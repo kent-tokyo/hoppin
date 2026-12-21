@@ -150,6 +150,8 @@ template = '''
 **Files at a web address.** `csv-input`, `excel-input`, `json-input`, `parquet-input` and `xml-input` also take `file = "https://example.com/export/sales.csv"` (or `http://`), for an API or a site that hands out a whole file. The file is downloaded to a temporary folder before the run, as for S3. `headers` adds request headers, usually a token from a parameter or environment variable: `headers = { Authorization = "Bearer ${API_TOKEN}" }`. HTTP 429 and 5xx answers and time-outs are tried again 3 times (`Retry-After` is honored). Messages show the URL without its query (it often holds a key); headers are never shown. Web addresses are read only: an output with an `https://` file stops before the run (send rows to an API with an `http` step). For a JSON API that returns rows page by page, use `rest-input`.
 
 
+For `http`, `require-body = true` requires `body-column` and stops before the request if its resolved value is NULL or empty. `fail-on-error = true` makes transport errors and non-2xx responses fail the pipeline. These settings are opt-in.
+
 ## Graphs
 
 ```toml

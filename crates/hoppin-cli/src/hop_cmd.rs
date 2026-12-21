@@ -8,7 +8,7 @@ hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
 Usage:
   hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
   hoppin hop script-fingerprint --step NAME [--json] <file.hpl>
-  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--generator-value] [--guard-csv] [--fallback-policy FILE] [--year-guard-policy FILE] [--csv-manifest FILE]
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--generator-value] [--guard-csv] [--fallback-policy FILE] [--year-guard-policy FILE] [--csv-manifest FILE] [--staged-replace-policy FILE]
                      <project folder | file.hpl | file.hwf | unit-test.json>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
@@ -53,6 +53,7 @@ Options:
                and CSV output, and fail child pipelines on rejected rows.
   --fallback-policy FILE  stage and publish explicitly selected fallback pairs.
   --year-guard-policy FILE  replace explicitly reviewed scripts with strict year guards.
+  --staged-replace-policy FILE  replace reviewed SQL calls with guarded staged transactions.
   --csv-manifest FILE     require named CSV files and exact input row counts;
                           optionally verify SHA-256 and byte counts.
   --json       the report as JSON
@@ -172,6 +173,7 @@ fn import(args: &[String]) -> Result<u8, String> {
     let mut fallback_config: Option<PathBuf> = None;
     let mut year_config: Option<PathBuf> = None;
     let mut manifest_config: Option<PathBuf> = None;
+    let mut staged_config: Option<PathBuf> = None;
     let mut json = false;
     let mut path: Option<PathBuf> = None;
     let mut it = args.iter();
@@ -206,6 +208,16 @@ fn import(args: &[String]) -> Result<u8, String> {
             "--fallback-policy" => {
                 fallback_config = Some(PathBuf::from(
                     it.next().ok_or("--fallback-policy needs a JSON file")?,
+                ));
+                guard_csv = true;
+            }
+            "--staged-replace-policy" => {
+                if staged_config.is_some() {
+                    return Err("--staged-replace-policy can be specified once".into());
+                }
+                staged_config = Some(PathBuf::from(
+                    it.next()
+                        .ok_or("--staged-replace-policy needs a JSON file")?,
                 ));
                 guard_csv = true;
             }
@@ -303,6 +315,26 @@ fn import(args: &[String]) -> Result<u8, String> {
         }
         Err(error) => return Err(error),
     };
+    let staged_policy = staged_config
+        .as_ref()
+        .map(|config| {
+            let root = root
+                .as_ref()
+                .ok_or("--staged-replace-policy requires a project folder")?;
+            crate::hop_staged_policy::Policy::load(root, config, &env, generator_value)
+        })
+        .transpose();
+    let staged_policy = match staged_policy {
+        Ok(policy) => policy,
+        Err(error) if json => {
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "dry_run": dry_run, "error": error})
+            );
+            return Ok(1);
+        }
+        Err(error) => return Err(error),
+    };
     let mut queue = Vec::new();
     if let Some(root) = &root {
         let mut inputs = Vec::new();
@@ -340,6 +372,24 @@ fn import(args: &[String]) -> Result<u8, String> {
         }
         return Err(error);
     }
+    if let Some(policy) = &staged_policy
+        && let Err(error) = policy.verify_collected(&queue)
+    {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"ok": false, "dry_run": dry_run, "error": error})
+            );
+            return Ok(1);
+        }
+        return Err(error);
+    }
+    let policies = ImportPolicies {
+        fallback: fallback_policy.as_ref(),
+        year: year_policy.as_ref(),
+        manifest: manifest_policy.as_ref(),
+        staged: staged_policy.as_ref(),
+    };
     let mut destinations = std::collections::BTreeMap::new();
     for (dst, src) in &queue {
         if let Some(previous) = destinations.insert(destination_key(dst), src.clone()) {
@@ -385,15 +435,8 @@ fn import(args: &[String]) -> Result<u8, String> {
                 }
                 return Ok(("kept", Vec::new(), Vec::new()));
             }
-            let (text, notes, count, runs) = import_definition(
-                &src,
-                &env,
-                generator_value,
-                guard_csv,
-                fallback_policy.as_ref(),
-                year_policy.as_ref(),
-                manifest_policy.as_ref(),
-            )?;
+            let (text, notes, count, runs) =
+                import_definition(&src, &env, generator_value, guard_csv, &policies)?;
             if !dry_run {
                 if guard_csv {
                     pending_writes.push((src.clone(), dst.clone(), text, notes.clone(), count));
@@ -505,15 +548,26 @@ pub(crate) fn import_pipeline(
     hoppin_hop::import::import_with_year_guards(src, env, generator, &guards)
 }
 
+struct ImportPolicies<'a> {
+    fallback: Option<&'a crate::hop_fallback::Policy>,
+    year: Option<&'a crate::hop_year_policy::Policy>,
+    manifest: Option<&'a crate::hop_csv_manifest::Policy>,
+    staged: Option<&'a crate::hop_staged_policy::Policy>,
+}
+
 fn import_definition(
     src: &std::path::Path,
     env: &[PathBuf],
     generator_value: bool,
     guard_csv: bool,
-    fallback_policy: Option<&crate::hop_fallback::Policy>,
-    year_policy: Option<&crate::hop_year_policy::Policy>,
-    manifest_policy: Option<&crate::hop_csv_manifest::Policy>,
+    policies: &ImportPolicies<'_>,
 ) -> Result<(String, Vec<String>, String, Vec<PathBuf>), String> {
+    let ImportPolicies {
+        fallback: fallback_policy,
+        year: year_policy,
+        manifest: manifest_policy,
+        staged: staged_policy,
+    } = *policies;
     if hoppin_hop::import_test::is_unit_test(src) {
         let i = hoppin_hop::import_test::import_test(src)?;
         let count = format!("{} expected data sets", i.test.expect.len());
@@ -701,6 +755,9 @@ fn import_definition(
                 }
             }
             if let Some(policy) = fallback_policy {
+                policy.workflow(src, &mut i.definition, &mut i.notes)?;
+            }
+            if let Some(policy) = staged_policy {
                 policy.workflow(src, &mut i.definition, &mut i.notes)?;
             }
             let count = format!("{} actions", i.definition.actions.len());

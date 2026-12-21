@@ -88,6 +88,46 @@ hoppin hop import --fallback-policy fallback.json --json ./project
 
 現在の自動構成は、主の失敗先が予備、両方の成功先が同じSQLである接続と、単独COPYのSQLを対象とする。複数COPY、DELETEやUPDATEを含むスクリプト、判断できない複数分岐は変換を停止して報告する。公開URIのS3オブジェクトキーには `HOPPIN_WORKFLOW_RUN_ID` を含める。年月などの変数も指定でき、実行時に展開したURIを公開前に検査し、公開した同一URIをCOPYに渡す。実行に成功した候補のローカル一時CSVは残るため、運用側で不要になった実行IDの一時フォルダーを削除する。
 
+### レビューしたSQL呼出しを複数ファイル更新に置き換える
+
+元のSQLの意味を自動推測せず、確認済みの呼出し箇所を `snowflake-replace-staged` に置き換える。対象テーブル・更新する組・ファイルと予定件数を、[複数CSVのマニフェスト](hop-snowflake-migration-safety.ja.md#当日分の複数csvを一括反映する)として先に用意する。元のSQLとマニフェストを比較し、更新対象、正規化、入力ファイル、トランザクション境界が意図どおりであることを確認する。元SQLの構文や同等性を自動で証明する機能ではない。
+
+Windows PowerShellで各ファイルの指紋を取得する（本文や接続先を表示する必要はない）。
+
+```powershell
+(Get-FileHash -Algorithm SHA256 .\pipelines\update.hpl).Hash
+(Get-FileHash -Algorithm SHA256 .\manifests\update.toml).Hash
+```
+
+共通の `staged-policy.json` に、取得した各指紋を設定する。各パスはプロジェクトルートからの相対パス。
+
+```json
+{
+  "replacements": [{
+    "workflow": "workflows/load.hwf",
+    "action": "更新",
+    "sql_pipeline": "pipelines/update.hpl",
+    "pipeline_sha256": "<update.hplの64桁の指紋>",
+    "manifest": "manifests/update.toml",
+    "manifest_sha256": "<update.tomlの64桁の指紋>",
+    "confirm_behavior_change": true
+  }]
+}
+```
+
+```text
+hoppin hop import --staged-replace-policy staged-policy.json --env environment.json --dry-run --json ./project
+hoppin hop import --staged-replace-policy staged-policy.json --env environment.json --json ./project
+```
+
+明示したHWFの呼出し箇所だけを置換し、呼出し回数と成功・失敗ホップを残す。同じSQLパイプラインの別の呼出し箇所や単独実行は置換しない。指紋が合わない場合、接続がSnowflakeと確認できない場合、SQL以外の処理を含む場合、子が非同期・再試行・明示パラメーター付きの場合は停止する。置換対象からの無条件ホップと、指定した通知またはABORT以外につながる失敗ホップも停止する。同じSQL呼出しを `--fallback-policy` と重ねて変換する構成は、この自動置換の対象外である。
+
+通知を挟む場合は同じ項目に `"notification_action": "通知"`、`"notification_pipeline": "pipelines/notice.hpl"`、`"notification_sha256": "<notice.hplの64桁の指紋>"` を追加する。通知は1行生成から1回POSTするパイプラインで、更新失敗時だけ呼び出され、通知の成功・失敗のどちらも同じABORTへ進む必要がある。指定した呼出しに限って、通信エラーと非2xx応答を通知失敗として記録し、元の更新失敗も保持する。通知先と本文は診断に表示しない。RowGeneratorが非標準の `value` を使う場合は `--generator-value` を明示する。互換指定なしで本文が空になる設定は変換を止め、実行時の変数展開後に本文が空になった場合もPOSTを送らずに失敗する。
+
+失敗は親の最終結果に保持する。実行時にもマニフェストの指紋を照合し、変更されていればSnowflakeへの接続前に停止する。日ごとの予定件数は固定マニフェストで `rows = "${ACTUAL_ROWS}"` のように変数指定でき、実行時に環境変数から1以上の整数を渡す。`--dry-run` はファイル内容の静的検査であり、実行時変数やSnowflake・S3の確認は行わない。実行IDごとのS3キーを一意にし、公開後に上書きしない運用が必要である。
+
+置換後はSQL子パイプラインを実行せず、代わりにマニフェストに定義した処理を実行する。子パイプラインの実行統計や結果行を後続で使う構成の同等性は保証されないため、利用者が経路を確認する。
+
 接続メタデータがない場合、インポートの環境ファイルに明示割当を指定できる。
 
 ```json

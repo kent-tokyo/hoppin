@@ -254,6 +254,102 @@ when = "missing"
 }
 
 #[test]
+fn retained_staged_failure_survives_successful_failure_branch_and_other_roots() {
+    let fixture = Fixture::new();
+    let workflow = r#"
+[[actions]]
+name = "replace"
+type = "snowflake-replace-staged"
+file = "missing-manifest.toml"
+retain-failure = true
+[[actions]]
+name = "notification"
+type = "log"
+text = "notified"
+[[actions]]
+name = "independent"
+type = "log"
+text = "ran"
+[[hops]]
+from = "replace"
+to = "notification"
+when = "failure"
+"#;
+    let result = fixture.run(workflow);
+    assert!(!result.ok, "{:?}", result.actions);
+    assert!(
+        result
+            .actions
+            .iter()
+            .any(|action| action.name == "notification" && action.ok)
+    );
+    assert!(
+        result
+            .actions
+            .iter()
+            .any(|action| action.name == "independent" && action.ok)
+    );
+    let legacy = fixture.run(&workflow.replace("retain-failure = true", ""));
+    assert!(legacy.ok, "legacy behavior should stay opt-in");
+}
+
+#[test]
+fn checked_notification_validates_one_body_and_connection_order() {
+    use hoppin_engine::definition::{self, StepKind};
+    let input = r#"
+[[steps]]
+name = "post"
+type = "http"
+url = "${HOOK_URL}"
+method = "POST"
+body-column = "payload"
+no-retry = true
+hide-endpoint = true
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["payload"]
+rows = [["body"]]
+[[hops]]
+from = "source"
+to = "post"
+"#;
+    let mut pipeline = definition::parse(input).unwrap();
+    workflow::protect_notification_pipeline(&mut pipeline).unwrap();
+    assert!(
+        matches!(&pipeline.steps[0].kind, StepKind::Http(options) if options.fail_on_error && options.require_body)
+    );
+    for invalid in [
+        input.replace("rows = [[\"body\"]]", "rows = [[\"\"]]"),
+        input.replace("rows = [[\"body\"]]", "rows = [[\"a\"], [\"b\"]]"),
+        input.replace("method = \"POST\"", "method = \"GET\""),
+        input.replace("no-retry = true", "no-retry = false"),
+        input.replace("hide-endpoint = true", "hide-endpoint = false"),
+        input
+            .replace("from = \"source\"", "from = \"post\"")
+            .replace("to = \"post\"", "to = \"source\""),
+    ] {
+        let parsed = definition::parse(&invalid);
+        if let Ok(mut parsed) = parsed {
+            assert!(workflow::protect_notification_pipeline(&mut parsed).is_err());
+        }
+    }
+    let detached = r#"[[actions]]
+name = "notify"
+type = "pipeline"
+file = "child.toml"
+fallback-check = "notification"
+wait = false
+"#;
+    assert!(workflow::parse(detached).unwrap_err().contains("must wait"));
+    assert!(
+        workflow::parse(&detached.replace("wait = false", "retries = 1"))
+            .unwrap_err()
+            .contains("without retries")
+    );
+}
+
+#[test]
 fn sql_allowlist_preserves_other_placeholders_and_quoted_semicolons() {
     let definition = workflow::parse(
         r#"

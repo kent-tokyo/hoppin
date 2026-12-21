@@ -27,7 +27,99 @@ pub(crate) struct Manifest {
 #[serde(deny_unknown_fields)]
 struct File {
     name: String,
-    rows: u64,
+    rows: ExpectedRows,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ExpectedRows {
+    Fixed(u64),
+    Variable(String),
+}
+
+impl ExpectedRows {
+    fn number(&self) -> Result<u64, String> {
+        match self {
+            Self::Fixed(value) if *value > 0 => Ok(*value),
+            _ => Err("file row counts must resolve to positive integers".into()),
+        }
+    }
+    fn valid_template(&self) -> bool {
+        match self {
+            Self::Fixed(value) => *value > 0,
+            Self::Variable(value) => value
+                .strip_prefix("${")
+                .and_then(|v| v.strip_suffix('}'))
+                .is_some_and(|name| {
+                    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                }),
+        }
+    }
+}
+
+/// Check the static shape of a manifest without expanding runtime values or
+/// connecting to Snowflake. Full validation occurs again at execution.
+pub fn validate_template(source: &str) -> Result<(), String> {
+    let value: Manifest =
+        toml::from_str(source).map_err(|_| "invalid staged replacement manifest TOML")?;
+    if value.target.trim().is_empty()
+        || value.stage.trim().is_empty()
+        || value.run_id.trim().is_empty()
+        || value.header_format.trim().is_empty()
+        || value.files.is_empty()
+        || value.files.iter().any(|file| {
+            file.name.trim().is_empty()
+                || !file.rows.valid_template()
+                || (!file.name.contains("${")
+                    && (file.name == "."
+                        || file.name == ".."
+                        || !file
+                            .name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))))
+        })
+        || value
+            .files
+            .iter()
+            .map(|file| &file.name)
+            .collect::<BTreeSet<_>>()
+            .len()
+            != value.files.len()
+        || value.columns.is_empty()
+        || value
+            .columns
+            .iter()
+            .any(|column| column.is_empty() || column.chars().any(char::is_control))
+        || value
+            .columns
+            .iter()
+            .map(|column| column.to_uppercase())
+            .collect::<BTreeSet<_>>()
+            .len()
+            != value.columns.len()
+        || value.scope_columns.is_empty()
+        || value.scope_columns.iter().collect::<BTreeSet<_>>().len() != value.scope_columns.len()
+        || value
+            .scope_columns
+            .iter()
+            .any(|column| !value.columns.contains(column))
+        || value.scopes.is_empty()
+        || value.scopes.iter().collect::<BTreeSet<_>>().len() != value.scopes.len()
+        || value
+            .scopes
+            .iter()
+            .any(|scope| scope.len() != value.scope_columns.len())
+        || value
+            .normalize_set
+            .as_ref()
+            .is_some_and(|sql| sql.trim().is_empty() || sql.contains(';'))
+    {
+        return Err("staged replacement manifest has incomplete files, columns or scopes".into());
+    }
+    if !source.contains("${") {
+        value.prepare()?;
+    }
+    Ok(())
 }
 
 impl Manifest {
@@ -41,6 +133,18 @@ impl Manifest {
         self.header_format = expand(&self.header_format)?;
         for file in &mut self.files {
             file.name = expand(&file.name)?;
+            if let ExpectedRows::Variable(expression) = &file.rows {
+                if !file.rows.valid_template() {
+                    return Err("file rows variable must be a single ${NAME} reference".into());
+                }
+                let resolved = expand(expression)?;
+                let count = resolved
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|value| *value > 0)
+                    .ok_or("file row counts must resolve to positive integers")?;
+                file.rows = ExpectedRows::Fixed(count);
+            }
         }
         for scope in &mut self.scopes {
             for value in scope {
@@ -67,7 +171,7 @@ impl Manifest {
         }
         if self.files.is_empty()
             || self.files.iter().any(|file| {
-                file.rows == 0
+                file.rows.number().is_err()
                     || file.name.is_empty()
                     || file.name == "."
                     || file.name == ".."
@@ -193,7 +297,9 @@ impl Manifest {
         let expected = self
             .files
             .iter()
-            .try_fold(0u64, |total, file| total.checked_add(file.rows))
+            .try_fold(0u64, |total, file| {
+                total.checked_add(file.rows.number().ok()?)
+            })
             .and_then(|total| i64::try_from(total).ok())
             .ok_or("total row count exceeds supported range")?;
         Ok(Plan {
@@ -291,6 +397,7 @@ impl Manifest {
         }
         let mut diagnostics = Vec::with_capacity(self.files.len());
         for (file, sql) in self.files.iter().zip(&plan.statements) {
+            let expected_rows = file.rows.number()?;
             let (report, query_id) = session
                 .copy(sql)
                 .await
@@ -300,15 +407,18 @@ impl Manifest {
             }
             let expected_suffix = format!("/{}/{}", self.run_id, file.name);
             if !matches!(report.files.as_slice(), [row] if row.loaded()
-                && row.rows_loaded == file.rows && row.rows_parsed == file.rows
+                && row.rows_loaded == expected_rows && row.rows_parsed == expected_rows
                 && (row.file == file.name || row.file.ends_with(&expected_suffix)))
             {
                 return Err(format!(
                     "COPY of {} ({query_id}) must load exactly {} rows from that file: {:?}",
-                    file.name, file.rows, report.files
+                    file.name, expected_rows, report.files
                 ));
             }
-            diagnostics.push(format!("{}: {} rows ({query_id})", file.name, file.rows));
+            diagnostics.push(format!(
+                "{}: {} rows ({query_id})",
+                file.name, expected_rows
+            ));
         }
         if let Some(set) = &self.normalize_set {
             session
@@ -747,9 +857,9 @@ rows = 2
     #[test]
     fn invalid_manifest_is_rejected_before_connecting() {
         let mut manifest = manifest();
-        manifest.files[1].rows = 0;
+        manifest.files[1].rows = ExpectedRows::Fixed(0);
         assert!(manifest.prepare().is_err());
-        manifest.files[1].rows = 2;
+        manifest.files[1].rows = ExpectedRows::Fixed(2);
         manifest.files[1].name = manifest.files[0].name.clone();
         assert!(manifest.prepare().is_err());
         manifest.files[1].name = "second.csv".into();
@@ -770,5 +880,41 @@ rows = 2
         assert!(plan.statements[0].contains("sales_202604.csv"));
         manifest.files[0].name = "sales_${MONTH}.csv".into();
         assert!(manifest.resolve(|_| Err("missing MONTH".into())).is_err());
+    }
+
+    #[test]
+    fn expected_rows_variables_are_resolved_before_any_update() {
+        let source = r#"
+target = "DB.PUBLIC.TARGET"
+stage = "@DB.PUBLIC.STAGE/runs/${RUN_ID}"
+run-id = "${RUN_ID}"
+header-format = "DB.PUBLIC.HEADER"
+columns = ["MONTH", "VALUE"]
+scope-columns = ["MONTH"]
+scopes = [["${MONTH}"]]
+[[files]]
+name = "first.csv"
+rows = "${ROWS}"
+"#;
+        validate_template(source).unwrap();
+        let expand = |value: &str, count: &str| {
+            Ok(value
+                .replace("${RUN_ID}", "run123")
+                .replace("${MONTH}", "202604")
+                .replace("${ROWS}", count))
+        };
+        let mut good: Manifest = toml::from_str(source).unwrap();
+        good.resolve(|s| expand(s, "3")).unwrap();
+        assert_eq!(good.prepare().unwrap().expected, 3);
+        for count in ["", "0", "-1", "1.5", "18446744073709551616"] {
+            let mut bad: Manifest = toml::from_str(source).unwrap();
+            assert!(bad.resolve(|s| expand(s, count)).is_err(), "{count:?}");
+        }
+        for value in ["${}", "${ROWS}x", "${ROWS-N}", "5"] {
+            assert!(
+                validate_template(&source.replace("${ROWS}", value)).is_err(),
+                "{value:?}"
+            );
+        }
     }
 }

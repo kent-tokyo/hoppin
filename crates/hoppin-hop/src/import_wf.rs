@@ -1626,7 +1626,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(size);
             }
         }
-        ActionKind::FileExists { file, .. } | ActionKind::SnowflakeReplaceStaged { file } => {
+        ActionKind::FileExists { file, .. } | ActionKind::SnowflakeReplaceStaged { file, .. } => {
             g(file)
         }
         ActionKind::FileMetrics {

@@ -1430,3 +1430,528 @@ fn verified_manifest_hashes_original_windows_31j_bytes_before_decoding() {
         "name\n日本\n"
     );
 }
+
+#[test]
+fn reviewed_staged_replacement_imports_without_toml_edits_and_fails_closed() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("workflows")).unwrap();
+    std::fs::create_dir(dir.join("pipelines")).unwrap();
+    std::fs::create_dir(dir.join("manifests")).unwrap();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    let pipeline = r#"<pipeline><info><name>sql</name></info><order><hop><from>trigger</from><to>sql</to><enabled>Y</enabled></hop></order>
+<transform><name>trigger</name><type>RowGenerator</type><fields/><limit>1</limit></transform>
+<transform><name>sql</name><type>ExecSQL</type><connection>DEMO</connection>
+<sql>EXECUTE IMMEDIATE $$ BEGIN DELETE FROM T; COPY INTO T FROM 's3://example/private.csv'; END; $$</sql>
+<execute_each_row>N</execute_each_row><single_statement>Y</single_statement><replace_variables>Y</replace_variables></transform></pipeline>"#;
+    let pipeline_file = dir.join("pipelines/update.hpl");
+    std::fs::write(&pipeline_file, pipeline).unwrap();
+    let digest: String = Sha256::digest(pipeline.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let workflow = r#"<workflow><name>w</name><actions>
+<action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+<action><name>update</name><type>PIPELINE</type><filename>${PROJECT_HOME}/pipelines/update.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+<action><name>done</name><type>SUCCESS</type></action><action><name>failed</name><type>ABORT</type><message>failed</message></action>
+</actions><hops><hop><from>Start</from><to>update</to><unconditional>Y</unconditional></hop>
+<hop><from>update</from><to>done</to><evaluation>Y</evaluation></hop>
+<hop><from>update</from><to>failed</to><evaluation>N</evaluation></hop></hops></workflow>"#;
+    std::fs::write(dir.join("workflows/main.hwf"), workflow).unwrap();
+    std::fs::write(
+        dir.join("env.json"),
+        r#"{"variables":[{"name":"DEMO_URL","value":"snowflake://"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("manifests/update.toml"),
+        r#"
+target = "DB.PUBLIC.T"
+stage = "@DB.PUBLIC.S/runs/${RUN_ID}"
+run-id = "${RUN_ID}"
+header-format = "DB.PUBLIC.F"
+columns = ["MONTH", "VALUE"]
+scope-columns = ["MONTH"]
+scopes = [["202604"]]
+[[files]]
+name = "a.csv"
+rows = 1
+[[files]]
+name = "b.csv"
+rows = 2
+"#,
+    )
+    .unwrap();
+    let manifest_path = dir.join("manifests/update.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+    let hash = |text: &str| -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let policy = serde_json::json!({"replacements":[{"workflow":"workflows/main.hwf","action":"update","sql_pipeline":"pipelines/update.hpl","pipeline_sha256":digest,"manifest":"manifests/update.toml","manifest_sha256":hash(&manifest),"confirm_behavior_change":true}]});
+    std::fs::write(dir.join("staged.json"), policy.to_string()).unwrap();
+    let args = [
+        "hop",
+        "import",
+        "--staged-replace-policy",
+        "staged.json",
+        "--env",
+        "env.json",
+        "--json",
+        ".",
+    ];
+    let dry = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--dry-run",
+            "--staged-replace-policy",
+            "staged.json",
+            "--env",
+            "env.json",
+            "--json",
+            ".",
+        ],
+    );
+    let dry_json = read_json(&dry);
+    assert!(dry.status.success(), "{dry_json}");
+    assert!(
+        dry_json
+            .to_string()
+            .contains("reviewed SQL child is replaced")
+    );
+    assert!(!dry_json.to_string().contains("private.csv"));
+    assert!(!dir.join("workflows/main.hoppin.toml").exists());
+    let dry_args = [
+        "hop",
+        "import",
+        "--dry-run",
+        "--staged-replace-policy",
+        "staged.json",
+        "--env",
+        "env.json",
+        "--json",
+        ".",
+    ];
+    let mut invalid = policy.clone();
+    invalid["replacements"][0]["confirm_behavior_change"] = false.into();
+    std::fs::write(dir.join("staged.json"), invalid.to_string()).unwrap();
+    let no_confirmation = read_json(&cli(dir, &dry_args));
+    assert_eq!(no_confirmation["ok"], false);
+    assert!(
+        no_confirmation
+            .to_string()
+            .contains("confirm_behavior_change")
+    );
+    let mut invalid = policy.clone();
+    invalid["replacements"][0]["manifest"] = "../outside.toml".into();
+    std::fs::write(dir.join("staged.json"), invalid.to_string()).unwrap();
+    let outside = read_json(&cli(dir, &dry_args));
+    assert_eq!(outside["ok"], false);
+    assert!(outside.to_string().contains("project-relative"));
+    let mut invalid = policy.clone();
+    invalid["replacements"]
+        .as_array_mut()
+        .unwrap()
+        .push(policy["replacements"][0].clone());
+    std::fs::write(dir.join("staged.json"), invalid.to_string()).unwrap();
+    let duplicate = read_json(&cli(dir, &dry_args));
+    assert_eq!(duplicate["ok"], false);
+    assert!(
+        duplicate
+            .to_string()
+            .contains("duplicate staged replacement")
+    );
+    let changed = pipeline.replace("<limit>1</limit>", "<limit>2</limit>");
+    std::fs::write(&pipeline_file, &changed).unwrap();
+    let mut invalid = policy.clone();
+    invalid["replacements"][0]["pipeline_sha256"] = hash(&changed).into();
+    std::fs::write(dir.join("staged.json"), invalid.to_string()).unwrap();
+    let multiple_rows = read_json(&cli(dir, &dry_args));
+    assert_eq!(multiple_rows["ok"], false);
+    assert!(
+        multiple_rows.to_string().contains("execute once"),
+        "{multiple_rows}"
+    );
+    std::fs::write(&pipeline_file, pipeline).unwrap();
+    std::fs::write(dir.join("staged.json"), policy.to_string()).unwrap();
+    let malformed = manifest.replace("rows = 2", "rows = 0");
+    std::fs::write(&manifest_path, &malformed).unwrap();
+    let mut reviewed_bad = policy.clone();
+    reviewed_bad["replacements"][0]["manifest_sha256"] = hash(&malformed).into();
+    std::fs::write(dir.join("staged.json"), reviewed_bad.to_string()).unwrap();
+    let bad_manifest = read_json(&cli(dir, &dry_args));
+    assert_eq!(bad_manifest["ok"], false);
+    assert!(bad_manifest.to_string().contains("incomplete"));
+    std::fs::write(&manifest_path, &manifest).unwrap();
+    std::fs::write(dir.join("staged.json"), policy.to_string()).unwrap();
+    let workflow_path = dir.join("workflows/main.hwf");
+    std::fs::write(
+        &workflow_path,
+        workflow.replace(
+            "<to>failed</to><evaluation>N</evaluation>",
+            "<to>done</to><evaluation>N</evaluation>",
+        ),
+    )
+    .unwrap();
+    let unsafe_branch = read_json(&cli(dir, &dry_args));
+    assert_eq!(unsafe_branch["ok"], false);
+    assert!(
+        unsafe_branch
+            .to_string()
+            .contains("failure hops must lead directly to ABORT"),
+        "{unsafe_branch}"
+    );
+    assert!(!dir.join("workflows/main.hoppin.toml").exists());
+    std::fs::write(&workflow_path, workflow).unwrap();
+    let imported = cli(dir, &args);
+    let import_report = read_json(&imported);
+    assert!(imported.status.success(), "{import_report}");
+    assert!(!import_report.to_string().contains("private-payload"));
+    let generated = std::fs::read_to_string(dir.join("workflows/main.hoppin.toml")).unwrap();
+    assert!(
+        generated.contains("type = \"snowflake-replace-staged\"")
+            && generated.contains("retain-failure = true"),
+        "{generated}"
+    );
+    assert!(
+        generated.contains("../manifests/update.toml"),
+        "{generated}"
+    );
+    assert!(generated.contains("manifest-sha256"), "{generated}");
+    std::fs::write(
+        &manifest_path,
+        manifest.replace("DB.PUBLIC.T", "DB.PUBLIC.OTHER"),
+    )
+    .unwrap();
+    let changed_manifest = cli(dir, &["run", "--json", "workflows/main.hoppin.toml"]);
+    let changed_report = read_json(&changed_manifest);
+    assert!(!changed_manifest.status.success());
+    assert!(
+        changed_report
+            .to_string()
+            .contains("manifest fingerprint changed"),
+        "{changed_report}"
+    );
+    std::fs::write(&manifest_path, &manifest).unwrap();
+    let execution = cli(dir, &["run", "--json", "workflows/main.hoppin.toml"]);
+    let report = read_json(&execution);
+    assert!(!execution.status.success(), "{report}");
+    assert!(report.to_string().contains("failed"), "{report}");
+    assert!(!report.to_string().contains("private.csv"));
+    std::fs::write(
+        &pipeline_file,
+        pipeline.replace("DELETE FROM T", "DELETE FROM OTHER"),
+    )
+    .unwrap();
+    let tampered = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--force",
+            "--dry-run",
+            "--staged-replace-policy",
+            "staged.json",
+            "--env",
+            "env.json",
+            "--json",
+            ".",
+        ],
+    );
+    let tampered = read_json(&tampered);
+    assert_eq!(tampered["ok"], false);
+    assert!(tampered.to_string().contains("fingerprint changed"));
+    assert!(!tampered.to_string().contains("DELETE FROM OTHER"));
+
+    // The notification child is guarded only at this call site, so shared
+    // notification pipelines do not have their generated TOML changed.
+    std::fs::write(&pipeline_file, pipeline).unwrap();
+    let notification = r#"<pipeline><info><name>notice</name></info><order><hop><from>source</from><to>post</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields><field><name>payload</name><type>String</type><nullif>{"text":"private-payload"}</nullif></field></fields></transform>
+<transform><name>post</name><type>Rest</type><method>POST</method><applicationType>JSON</applicationType><url>${HOOK_URL}</url><bodyField>payload</bodyField><connectionTimeout>10000</connectionTimeout><readTimeout>10000</readTimeout><result><fieldname>body</fieldname><code>status</code><response_time>ms</response_time></result></transform></pipeline>"#;
+    std::fs::write(dir.join("pipelines/notice.hpl"), notification).unwrap();
+    let with_notification = workflow
+        .replace("<action><name>failed</name>", "<action><name>notify</name><type>PIPELINE</type><filename>${PROJECT_HOME}/pipelines/notice.hpl</filename><wait_until_finished>Y</wait_until_finished></action><action><name>failed</name>")
+        .replace("<from>update</from><to>failed</to><evaluation>N</evaluation>", "<from>update</from><to>notify</to><evaluation>N</evaluation>")
+        .replace("</hops>", "<hop><from>notify</from><to>failed</to><evaluation>Y</evaluation></hop><hop><from>notify</from><to>failed</to><evaluation>N</evaluation></hop></hops>");
+    std::fs::write(&workflow_path, &with_notification).unwrap();
+    let mut policy_with_notification = policy.clone();
+    policy_with_notification["replacements"][0]["notification_action"] = "notify".into();
+    policy_with_notification["replacements"][0]["notification_pipeline"] =
+        "pipelines/notice.hpl".into();
+    policy_with_notification["replacements"][0]["notification_sha256"] = hash(notification).into();
+    std::fs::write(
+        dir.join("staged.json"),
+        policy_with_notification.to_string(),
+    )
+    .unwrap();
+    let notice_path = dir.join("pipelines/notice.hpl");
+    let nonstandard_notice = notification.replace(
+        "<nullif>{\"text\":\"private-payload\"}</nullif>",
+        "<nullif/><value>{\"text\":\"private-payload\"}</value>",
+    );
+    std::fs::write(&notice_path, &nonstandard_notice).unwrap();
+    let mut compatible = policy_with_notification.clone();
+    compatible["replacements"][0]["notification_sha256"] = hash(&nonstandard_notice).into();
+    std::fs::write(dir.join("staged.json"), compatible.to_string()).unwrap();
+    let empty = read_json(&cli(dir, &dry_args));
+    assert_eq!(empty["ok"], false);
+    assert!(empty.to_string().contains("nonempty body"), "{empty}");
+    let enabled = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--dry-run",
+            "--generator-value",
+            "--staged-replace-policy",
+            "staged.json",
+            "--env",
+            "env.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(enabled.status.success(), "{}", read_json(&enabled));
+    std::fs::write(&notice_path, notification).unwrap();
+    std::fs::write(
+        dir.join("staged.json"),
+        policy_with_notification.to_string(),
+    )
+    .unwrap();
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--force",
+            "--staged-replace-policy",
+            "staged.json",
+            "--env",
+            "env.json",
+            "--json",
+            ".",
+        ],
+    );
+    let notification_report = read_json(&imported);
+    assert!(imported.status.success(), "{notification_report}");
+    assert!(!notification_report.to_string().contains("private-payload"));
+    let generated = std::fs::read_to_string(dir.join("workflows/main.hoppin.toml")).unwrap();
+    assert!(
+        generated.contains("fallback-check = \"notification\""),
+        "{generated}"
+    );
+    let child = std::fs::read_to_string(dir.join("pipelines/notice.hoppin.toml")).unwrap();
+    assert!(
+        !child.contains("fail-on-error = true"),
+        "the shared child must not be mutated"
+    );
+    for (status, expected_ok) in [("200 OK", true), ("500 Internal Server Error", false)] {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/private-endpoint", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(10))
+                    }
+                    Err(error) => panic!("notification mock: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut data = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buf[..n]);
+                if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&data[..end]);
+                    let len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            String::from_utf8(data).unwrap()
+        });
+        let execution = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .current_dir(dir)
+            .args(["run", "--json", "workflows/main.hoppin.toml"])
+            .env("HOOK_URL", &endpoint)
+            .env_remove("RUN_ID")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost")
+            .output()
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.contains("private-payload"),
+            "notification body must be preserved"
+        );
+        let report = read_json(&execution);
+        assert!(!execution.status.success(), "{report}");
+        let actions = report["actions"].as_array().unwrap();
+        assert_eq!(
+            actions.iter().find(|a| a["name"] == "update").unwrap()["ok"],
+            false
+        );
+        assert_eq!(
+            actions.iter().find(|a| a["name"] == "notify").unwrap()["ok"],
+            expected_ok
+        );
+        assert_eq!(
+            actions.iter().find(|a| a["name"] == "failed").unwrap()["ok"],
+            false
+        );
+        let rendered = report.to_string();
+        assert!(
+            !rendered.contains("private-endpoint") && !rendered.contains("private-payload"),
+            "{rendered}"
+        );
+    }
+    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unreachable = format!(
+        "http://{}/private-endpoint",
+        reservation.local_addr().unwrap()
+    );
+    drop(reservation);
+    let output = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(["run", "--json", "workflows/main.hoppin.toml"])
+        .env("HOOK_URL", unreachable)
+        .env_remove("RUN_ID")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .output()
+        .unwrap();
+    let report = read_json(&output);
+    assert!(!output.status.success());
+    let actions = report["actions"].as_array().unwrap();
+    assert_eq!(
+        actions.iter().find(|a| a["name"] == "update").unwrap()["ok"],
+        false
+    );
+    assert_eq!(
+        actions.iter().find(|a| a["name"] == "notify").unwrap()["ok"],
+        false
+    );
+    assert!(!report.to_string().contains("private-endpoint"));
+
+    let variable_body = notification.replace(
+        "<nullif>{\"text\":\"private-payload\"}</nullif>",
+        "<nullif>${NOTICE_BODY}</nullif>",
+    );
+    std::fs::write(&notice_path, &variable_body).unwrap();
+    policy_with_notification["replacements"][0]["notification_sha256"] =
+        hash(&variable_body).into();
+    std::fs::write(
+        dir.join("staged.json"),
+        policy_with_notification.to_string(),
+    )
+    .unwrap();
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--force",
+            "--staged-replace-policy",
+            "staged.json",
+            "--env",
+            "env.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/private-endpoint", listener.local_addr().unwrap());
+    let output = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(["run", "--json", "workflows/main.hoppin.toml"])
+        .env("HOOK_URL", endpoint)
+        .env("NOTICE_BODY", "")
+        .env_remove("RUN_ID")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .output()
+        .unwrap();
+    let report = read_json(&output);
+    assert!(!output.status.success(), "{report}");
+    assert!(report.to_string().contains("body is empty"), "{report}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let variable_count = manifest.replacen("rows = 1", "rows = \"${COUNT_A}\"", 1);
+    std::fs::write(&manifest_path, &variable_count).unwrap();
+    policy_with_notification["replacements"][0]["manifest_sha256"] = hash(&variable_count).into();
+    std::fs::write(
+        dir.join("staged.json"),
+        policy_with_notification.to_string(),
+    )
+    .unwrap();
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--force",
+            "--staged-replace-policy",
+            "staged.json",
+            "--env",
+            "env.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    let output = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(["run", "--json", "workflows/main.hoppin.toml"])
+        .env("RUN_ID", "run123")
+        .env("COUNT_A", "0")
+        .env("NOTICE_BODY", "notice")
+        .env("HOOK_URL", "http://127.0.0.1:1/private-endpoint")
+        .env_remove("HOPPIN_SNOWFLAKE_ACCOUNT")
+        .env_remove("HOPPIN_SNOWFLAKE_PASSWORD")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .output()
+        .unwrap();
+    let report = read_json(&output);
+    assert!(!output.status.success());
+    assert!(report.to_string().contains("positive integers"), "{report}");
+}
