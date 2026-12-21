@@ -73,6 +73,7 @@ pub mod messages;
 mod metrics;
 pub mod pipeline;
 mod readiness;
+mod reject_sessions;
 pub mod replace;
 pub mod run;
 pub mod schedule;
@@ -121,7 +122,25 @@ pub fn router_with(options: Options) -> Router {
 
 fn router_with_history(options: Options, history_required: bool) -> Router {
     let any_host = options.any_host;
+    let reject_sessions = std::sync::Arc::new(reject_sessions::Registry::default());
     Router::new()
+        .route("/api/recovery/sessions", post(reject_sessions::open))
+        .route(
+            "/api/recovery/sessions/{id}",
+            get(reject_sessions::page).delete(reject_sessions::close),
+        )
+        .route(
+            "/api/recovery/sessions/{id}/validate",
+            post(reject_sessions::validate),
+        )
+        .route(
+            "/api/recovery/sessions/{id}/execute",
+            post(reject_sessions::execute),
+        )
+        .route(
+            "/api/recovery/sessions/{id}/status",
+            get(reject_sessions::status),
+        )
         .route("/api/replace/files", post(replace_files))
         .route("/api/replace/plan", post(replace_plan))
         .route("/api/health", get(health))
@@ -195,6 +214,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         )
         .fallback(static_file)
         .with_state(options)
+        .layer(axum::Extension(reject_sessions))
         .layer(axum::middleware::from_fn_with_state(
             any_host,
             local_host_only,

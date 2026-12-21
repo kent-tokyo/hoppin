@@ -8,6 +8,7 @@
   import ExcelResult from './lib/ExcelResult.svelte';
   import PipelineEditor from './lib/PipelineEditor.svelte';
   import HopReport from './lib/HopReport.svelte';
+  import Recovery from './lib/Recovery.svelte';
   import OutputCompare from './lib/OutputCompare.svelte';
   import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
 
@@ -15,8 +16,8 @@
 
   let version = $state('');
   // The hash lets each tool be opened directly or restored on reload.
-  const viewFromHash = () => location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : 'inspect';
-  let view = $state<'inspect' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare'>(viewFromHash());
+  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : 'inspect';
+  let view = $state<'inspect' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery'>(viewFromHash());
   let file = $state<File | null>(null);
   let preview = $state<Preview | null>(null);
   let error = $state('');
@@ -126,6 +127,7 @@
       <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
       <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
       <a href="#pipeline" aria-current={view === 'pipeline' ? 'page' : undefined}>{t('nav.pipeline')}</a>
+      <a href="#/recovery" aria-current={view === 'recovery' ? 'page' : undefined}>{t('recovery.nav')}</a>
       <a href="#/output-compare" aria-current={view === 'output-compare' ? 'page' : undefined}>{t('outputDiff.nav')}</a>
       <a href="#/hop-report" aria-current={view === 'hop-report' ? 'page' : undefined}>{t('nav.migration')}</a>
     </nav>
@@ -149,6 +151,8 @@
   <main class:wide={view === 'pipeline'}>
     {#if view === 'pipeline'}
       <PipelineEditor />
+    {:else if view === 'recovery'}
+      <Recovery />
     {:else if view === 'output-compare'}
       <OutputCompare />
     {:else if view === 'hop-report'}

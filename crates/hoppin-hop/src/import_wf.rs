@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use hoppin_engine::workflow::{
-    ActionDef, ActionKind, Compare, IfExists, SftpAction, When, WorkflowDef, WorkflowHop,
+    ActionDef, ActionKind, ChildWait, Compare, IfExists, SftpAction, When, WorkflowDef, WorkflowHop,
 };
 
 use crate::import::{DbCtx, environment_values, parameters, project_values};
@@ -17,9 +17,8 @@ use crate::model::{Condition, HopFile, Kind, Step};
 use crate::project::Project;
 use crate::xml::Element;
 
-pub(crate) const ASYNC_CHILD_NOTE: &str = "Hop starts this child without waiting, but Hoppin waits for it; execution order, failure branches and outputs can differ";
-pub(crate) const CHILD_TIMEOUT_NOTE: &str =
-    "Hop limits the child wait time, but Hoppin does not; failure branches and outputs can differ";
+pub(crate) const ASYNC_CHILD_NOTE: &str = "Hop starts this child without waiting; verify background side effects, result propagation and host-process lifetime";
+pub(crate) const CHILD_TIMEOUT_NOTE: &str = "child timeout cancellation is cooperative in Hoppin; verify partial result propagation and external side effects";
 
 /// The result of a workflow import.
 #[derive(Debug, Clone)]
@@ -709,14 +708,25 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                     params.push((n.to_string(), text(x, "value")));
                 }
             }
+            let wait = if kettle_child || yes(e, "wait_until_finished") {
+                match e.text_of("wait_timeout") {
+                    Some(value) if !value.trim().is_empty() => {
+                        ChildWait::Timeout(value.to_string())
+                    }
+                    _ => ChildWait::UntilFinished,
+                }
+            } else {
+                ChildWait::Detached
+            };
             if s.type_id == "PIPELINE" {
                 ActionKind::Pipeline {
                     file,
                     params,
+                    wait,
                     fail_on_rejected: false,
                 }
             } else {
-                ActionKind::Workflow { file, params }
+                ActionKind::Workflow { file, params, wait }
             }
         }
         "SQL" => {
@@ -1471,8 +1481,14 @@ fn resolve(file: &str, params: &[(String, String)], folder: &Path) -> Option<Str
 fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
     let g = |s: &mut String| *s = f(s);
     match k {
-        ActionKind::Pipeline { file, params, .. } | ActionKind::Workflow { file, params } => {
+        ActionKind::Pipeline {
+            file, params, wait, ..
+        }
+        | ActionKind::Workflow { file, params, wait } => {
             g(file);
+            if let ChildWait::Timeout(value) = wait {
+                g(value);
+            }
             for (_, v) in params {
                 g(v);
             }

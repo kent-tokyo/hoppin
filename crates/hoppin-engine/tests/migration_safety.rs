@@ -95,6 +95,10 @@ when = "success"
 fn incomplete_child_never_publishes_candidate_or_reaches_update() {
     let fixture = Fixture::new();
     fixture.write("child.toml", CHILD);
+    let timed_workflow = WORKFLOW.replace(
+        "fail-on-rejected = true",
+        "fail-on-rejected = true\ntimeout-ms = 10000",
+    );
     for input in [
         "code,n\n",
         "code,n\noutside,1\n",
@@ -103,7 +107,7 @@ fn incomplete_child_never_publishes_candidate_or_reaches_update() {
     ] {
         fixture.write("input.csv", input);
         fixture.write("candidate.csv", "code,n\nold1,1\nold2,2\n");
-        let result = fixture.run(WORKFLOW);
+        let result = fixture.run(&timed_workflow);
         assert!(!result.ok, "{:?}", result.actions);
         assert_eq!(fixture.read("candidate.csv"), "code,n\nold1,1\nold2,2\n");
         assert!(!fixture.path("updated.flag").exists());

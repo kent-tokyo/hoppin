@@ -223,7 +223,9 @@ impl Refs {
                 ActionKind::Pipeline {
                     file: f, params, ..
                 }
-                | ActionKind::Workflow { file: f, params } => {
+                | ActionKind::Workflow {
+                    file: f, params, ..
+                } => {
                     if let Some(child) = self.path(f, &base, &scope, file) {
                         let given = self.child_given(params, &scope);
                         self.definition(&child, given, env_file, depth + 1);

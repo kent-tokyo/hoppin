@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { columnExpression, arrange, connectionUrl, fold, matchesAll, shownUrl, emptyPipeline, listToml, removeStep, stringList, stringTable, tableToml, renameCaseTargets, renameStep, type Pipeline, type Step } from './pipeline';
+import { fieldKind, columnExpression, arrange, connectionUrl, fold, matchesAll, shownUrl, emptyPipeline, listToml, removeStep, stringList, stringTable, tableToml, renameCaseTargets, renameStep, type Pipeline, type Step } from './pipeline';
 
 const step = (name: string, type: string, fields: Record<string, string> = {}): Step => ({
   name,
@@ -228,5 +228,15 @@ describe('columnExpression', () => {
   it('quotes names and escapes embedded backticks', () => {
     expect(columnExpression('first name')).toBe('`first name`');
     expect(columnExpression('項目`名')).toBe('`項目``名`');
+  });
+});
+
+
+describe('child workflow wait settings', () => {
+  it('edits child wait as a boolean while keeping repeat wait as a separate value', () => {
+    expect(fieldKind('pipeline', 'wait')).toBe('bool');
+    expect(fieldKind('workflow', 'wait')).toBe('bool');
+    expect(fieldKind('repeat', 'wait')).not.toBe('bool');
+    expect(fieldKind('pipeline', 'timeout-ms')).toBe('text');
   });
 });

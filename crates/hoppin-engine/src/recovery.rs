@@ -221,6 +221,170 @@ impl RejectedBatch {
     }
 }
 
+/// A verified reject snapshot and resolved pipeline that can be reused by an
+/// interactive client for preview and replay of many corrections.
+pub struct RejectReplaySession {
+    batch: RejectedBatch,
+    manifest: PreparedRun,
+    steps: Vec<crate::definition::StepDef>,
+}
+
+impl RejectReplaySession {
+    pub fn open(
+        dir: &Path,
+        definition: &PipelineDef,
+        options: &RunOptions,
+    ) -> Result<Self, String> {
+        let batch = RejectedBatch::open(dir)?;
+        let manifest: PreparedRun = serde_json::from_slice(
+            &std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if file_digest(&dir.join("ready.json"))? != batch.manifest_digest {
+            return Err("prepared run changed while opening replay session".into());
+        }
+        if manifest.outputs.len() != 1 {
+            return Err("reject replay requires one output".into());
+        }
+        let steps = runner::resolve_replay_steps(definition, options)?;
+        Ok(Self {
+            batch,
+            manifest,
+            steps,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.batch.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.batch.entries.is_empty()
+    }
+    pub fn entry(&self, id: u64) -> Option<&RejectedEntry> {
+        self.batch.entry(id)
+    }
+
+    /// Read committed correction markers from the original destination.
+    pub fn resolved(&self) -> Result<std::collections::HashSet<u64>, String> {
+        if file_digest(&self.batch.dir.join("ready.json"))? != self.batch.manifest_digest {
+            return Err("reject batch belongs to a different run".into());
+        }
+        let output = &self.manifest.outputs[0];
+        let url = self
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::DbOutput { url, .. } if step.name == output.step => Some(url.clone()),
+                _ => None,
+            })
+            .ok_or("output connection missing")?;
+        resolved_rejections(
+            &self.batch.dir,
+            &std::collections::HashMap::from([(output.step.clone(), url)]),
+        )
+    }
+
+    /// Return a bounded page in stable reject-ID order.
+    pub fn page(&self, after: u64, limit: usize) -> Result<Vec<&RejectedEntry>, String> {
+        if !(1..=1000).contains(&limit) {
+            return Err("page size must be between 1 and 1000".into());
+        }
+        let end = (self.len() as u64).min(after.saturating_add(limit as u64));
+        if after >= end {
+            return Ok(Vec::new());
+        }
+        (after + 1..=end)
+            .map(|id| {
+                self.entry(id)
+                    .ok_or_else(|| format!("rejected row {id} not found"))
+            })
+            .collect()
+    }
+
+    /// Validate a correction and optionally commit it using the existing
+    /// destination transaction and idempotent per-rejection marker.
+    pub fn correct(
+        &self,
+        id: u64,
+        changes: &[(String, String)],
+        execute: bool,
+    ) -> Result<(hoppin_core::data::Schema, hoppin_core::data::Row), String> {
+        if file_digest(&self.batch.dir.join("ready.json"))? != self.batch.manifest_digest {
+            return Err("reject batch belongs to a different run".into());
+        }
+        if changes.is_empty() {
+            return Err("at least one correction is required".into());
+        }
+        let entry = self
+            .entry(id)
+            .ok_or_else(|| format!("rejected row {id} not found"))?;
+        let schema = entry.schema.as_ref().ok_or("rejected row has no schema")?;
+        let mut row = entry
+            .row
+            .clone()
+            .ok_or("rejected row has no typed values")?;
+        let mut seen = std::collections::HashSet::new();
+        for (column, value) in changes {
+            if !seen.insert(column) {
+                return Err(format!("duplicate correction for {column}"));
+            }
+            let index = schema
+                .index_of(column)
+                .ok_or_else(|| format!("column `{column}` not found"))?;
+            row.values[index] = hoppin_core::data::Value::Text(value.clone());
+        }
+        let output = &self.manifest.outputs[0];
+        let rejecting = self
+            .steps
+            .iter()
+            .find(|step| step.name == entry.step)
+            .ok_or("rejecting step missing")?;
+        let mut name = entry.step.as_str();
+        let mut downstream = Vec::new();
+        while name != output.step {
+            let mut links = self.manifest.links.iter().filter(|link| link.0 == name);
+            let next = links.next().ok_or("reject replay requires a single path")?;
+            if links.next().is_some() {
+                return Err("reject replay requires a single path".into());
+            }
+            name = &next.1;
+            if name != output.step {
+                downstream.push(
+                    self.steps
+                        .iter()
+                        .find(|step| step.name == name)
+                        .ok_or("downstream step missing")?
+                        .clone(),
+                );
+            }
+            if downstream.len() > self.steps.len() {
+                return Err("cyclic replay path".into());
+            }
+        }
+        let validated = transform_corrected_row(
+            &self.batch.dir,
+            entry,
+            rejecting,
+            row.clone(),
+            &downstream,
+            &output.step,
+        )?;
+        let url = self
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::DbOutput { url, .. } if step.name == output.step => Some(url),
+                _ => None,
+            })
+            .ok_or("output connection missing")?;
+        if execute {
+            self.batch
+                .replay(id, rejecting, row, &downstream, &output.step, url)?;
+        }
+        Ok(validated)
+    }
+}
+
 fn replay_verified_entry(
     dir: &Path,
     entry: &RejectedEntry,
