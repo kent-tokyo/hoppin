@@ -163,16 +163,20 @@ fn compare(a: &Record, b: &Record) -> ResultReport {
     r.required_str("kind", a.report.get("kind"), b.report.get("kind"));
     r.required_str("status", a.report.get("status"), b.report.get("status"));
     for (side, rec) in [("before", a), ("after", b)] {
-        let valid = match (
-            rec.report.get("kind").and_then(Value::as_str),
-            rec.report.get("status").and_then(Value::as_str),
-            rec.report.get("ok").and_then(Value::as_bool),
-        ) {
+        let valid = matches!(
+            (
+                rec.report.get("kind").and_then(Value::as_str),
+                rec.report.get("status").and_then(Value::as_str),
+                rec.report.get("ok").and_then(Value::as_bool),
+            ),
             (Some("workflow"), Some("success"), Some(true))
-            | (Some("workflow"), Some("failed"), Some(false))
-            | (Some("pipeline"), Some("success" | "rejected_rows"), Some(true)) => true,
-            _ => false,
-        };
+                | (Some("workflow"), Some("failed"), Some(false))
+                | (
+                    Some("pipeline"),
+                    Some("success" | "rejected_rows"),
+                    Some(true)
+                )
+        );
         if !valid {
             r.unavailable.push(format!("{side}.report_consistency"));
         }
