@@ -64,6 +64,8 @@ hoppin db copy --table 注文 --to-table raw.注文 --mode upsert --keys 注文�
 
 `--truncate`、`--mode upsert|update|delete`、`--keys`、`--update`、`--incremental` は、パイプラインの `db-input` / `db-output` ステップと同じ動作をする（[パイプライン](pipelines.ja.md) を参照）。`--full` を付けると一度だけ全件を読む。同じマシン上の MySQL 8.0 から PostgreSQL 16 への 100 万行のコピーは約 4 秒。
 
+PostgreSQL・SQLite・MySQL の対応構成では、中断したパイプラインの追加書き込みや増分取り込みを再開できます。[データベース復旧ガイド](recoverable-runs.md)（英語）と [Web UI での除外行の再投入手順](recoverable-runs.ja.md)を参照してください。
+
 ## 期間指定の洗い替え
 
 どの DB でも同じ手順:

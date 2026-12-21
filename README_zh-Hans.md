@@ -11,7 +11,7 @@
 
 **单一可执行文件、轻量高速的 ETL 工具。** Hoppin 是一款用 Rust 编写的 ETL 工具，可作为 Apache Hop 的迁移目标：它把 CSV、Excel、JSON、Parquet、数据库和 REST API 的数据加载到 Snowflake、PostgreSQL、MySQL、SQL Server、Oracle 等，运行从 Hop 导入的管道和工作流，并安全地重新加载指定期间的数据。它能读取任何编码的业务文件，对中文、日文和韩文数据的支持尤其完善。
 
-> Hoppin 仍在开发中（0.x，当前版本为 0.8.7）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
+> Hoppin 仍在开发中（0.x，当前版本为 0.8.8）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
 
 ## 为什么选择 Hoppin
 
@@ -176,7 +176,11 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输�
 
 结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每个管道和工作流在当前版本下的迁移状态（Ready / Ready with warnings / Partial / Planned / Unsupported）、每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为[管道定义](docs/pipelines.md)，把工作流转换为[工作流](docs/workflows.md)（连同其运行的所有管道和工作流；均为英文），之后可用 `hoppin run` 执行。`hoppin hop compare` 分别用 Hop 和 Hoppin 运行并比较输出。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。Hoppin 目前能接手多少 Hop 自带的示例项目，见 [兼容性报告](docs/hop-compat-report.md)（英文）。
 
+写入转换文件前，先用 `hoppin hop import --dry-run --json ./hop-project` 检查整个项目。参见[项目批量导入](docs/hop-project-compatibility.ja.md)和 [Snowflake 迁移指南](docs/hop-snowflake-migration-safety.ja.md)（日文）。
+
 ## Web 界面（预览版）
+
+在「恢复」页面中，可以编辑已保存运行中的拒绝行，验证修正值并预览输出，再重新写入。参见[恢复指南](docs/recoverable-runs.md#replay-rejected-rows-in-the-web-ui)（英文）。
 
 ```sh
 hoppin serve --open        # http://localhost:4580/

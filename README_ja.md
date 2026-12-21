@@ -11,7 +11,7 @@
 
 **シングルバイナリで動く、軽量・高速な ETL ツール。** Hoppin は Rust 製の ETL ツールで、Apache Hop からの乗り換え先として設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
 
-> Hoppin は開発中（0.x、現在のリリースは 0.8.7）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.8.8）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## Hoppin の特長
 
@@ -180,7 +180,11 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # Hop と Hoppin の出力を比
 
 すべてのパイプラインとワークフローを、プロジェクト設定（`project-config.json`、環境ファイル、`metadata/rdbms` の接続）と合わせて読み込み、Hoppin への移行に必要なことを報告します。各パイプライン・ワークフローが現在のバージョンでそのまま移行できるか（Ready / Ready with warnings / Partial / Planned / Unsupported）、Transform・アクションの種類ごとの Hoppin の対応状況、ロードマップの各 Phase で対応できるパイプライン・ワークフローの数、確認が必要な設定（未定義の変数、定義のない接続、実行対象なのに存在しないパイプライン）です。ファイルの変更や実行はしません。`hoppin hop import` はパイプラインを [パイプライン定義](docs/pipelines.ja.md) に、ワークフローを [ワークフロー](docs/workflows.ja.md)（そこから実行するパイプライン・ワークフローも含む）に変換し、`hoppin run` で実行できます。`hoppin hop compare` は Hop と Hoppin の両方で実行して出力を比較します。詳しくは [Apache Hop からの移行](docs/hop-migration.ja.md)。Hop 自身のサンプルプロジェクトをいまどれだけ引き継げるかは [互換性レポート](docs/hop-compat-report.ja.md) を参照。
 
+`hoppin hop import --dry-run --json ./hop-project` で、変換ファイルを書き出す前にプロジェクト全体を確認できます。[一括移行の手順](docs/hop-project-compatibility.ja.md)と [Snowflake 更新の移行手順](docs/hop-snowflake-migration-safety.ja.md)を参照してください。
+
 ## Web UI（プレビュー版）
+
+「復旧」画面では、保存した実行の除外行を修正し、検証とプレビューを行ってから再投入できます。[除外行を修正して再投入する手順](docs/recoverable-runs.ja.md)を参照してください。
 
 ステップの一覧は、画面の表示言語を切り替えなくても、対応する各言語の名称で検索できます。
 

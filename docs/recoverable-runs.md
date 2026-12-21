@@ -49,6 +49,32 @@ Rows are committed separately. Failures are reported per ID, processing
 continues, and the command exits with status 2 if any row fails. Repeating
 a committed correction uses the original per-row recovery marker.
 
+## Replay rejected rows in the Web UI
+
+Start with a run created with `hoppin run --recoverable`. Open **Recovery**,
+enter the run directory and original pipeline path on the server, and supply
+the original parameters as a JSON object with string values. The pipeline can
+also use the server's environment variables.
+
+1. Open the run and filter by failed step, column, reason, or recovery status.
+2. Edit values in the table or import the corrections JSON shown above.
+3. Select **Validate**. Hoppin checks every proposed edit without writing to
+   the destination and shows up to 100 transformed output rows.
+4. Review validation errors and the preview, then select **Replay validated
+   rows**. Only corrections that passed validation are written. The server
+   reports progress and success or failure per row.
+
+An active replay continues on the server after you leave the page. If the
+server restarts while the recovery page stays open, reopen the run and validate
+the retained edits again. Keep the corrections JSON if you need to reload the
+browser. Committed corrections are recognized by their recovery markers.
+
+The local Web UI has no user authentication. Keep the default loopback
+listener for recovery work. The server holds up to eight sessions in memory
+and expires idle sessions after at least 30 minutes. It loads each open run's
+reject journal into memory. See the [Japanese instructions](recoverable-runs.ja.md)
+for the Web UI labels.
+
 ## Atomic database incremental runs
 
 Use a stable job name within the destination database. Start and resume with

@@ -61,6 +61,7 @@ for command options and supported transforms.
 | Define file inputs, transformations and outputs in TOML | [ETL pipeline definitions](https://github.com/kent-tokyo/hoppin/blob/main/docs/pipelines.md) |
 | Run pipelines and other actions in sequence | [Workflow definitions](https://github.com/kent-tokyo/hoppin/blob/main/docs/workflows.md) |
 | Configure a Snowflake connection and load files | [Snowflake connector](https://github.com/kent-tokyo/hoppin/blob/main/docs/snowflake.md) |
+| Resume database writes or replay rejected rows | [Recoverable database runs](https://github.com/kent-tokyo/hoppin/blob/main/docs/recoverable-runs.md) |
 | Check database support and load or export rows | [Database connectors](https://github.com/kent-tokyo/hoppin/blob/main/docs/databases.md) |
 | Compare the parsed fields of two CSV outputs | [CSV output comparison](https://github.com/kent-tokyo/hoppin/blob/main/docs/compare-csv.md) |
 | Run Hoppin from Python or return data to pandas, Polars or Arrow | [Python API guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/python.md) |

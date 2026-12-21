@@ -61,6 +61,17 @@ The parser and the catalogue of transform and action types were checked against 
 
 ## `hoppin hop import`
 
+To try the conversion for an entire project, run
+`hoppin hop import --dry-run --json ./hop-project`. The report includes
+standalone files and child definitions reached by workflows. After reviewing
+errors and warnings, run `hoppin hop import ./hop-project` to save supported
+definitions next to their source files. See the [project migration checklist](hop-project-compatibility.ja.md) (Japanese).
+
+Text File Input with multiple header or footer records maps to the CSV
+settings `skip-leading` and `skip-trailing`. With a header, the last
+header record supplies the column names. Counts apply to parsed CSV records.
+Compare output when the metadata includes quoted multiline values.
+
 Regex Evaluation imports full-string matching and new string capture fields as `calc` expressions. The default Hop setting treats empty strings as null. Java and Rust regex semantics can differ, especially for Unicode; compare outputs before migration. Capture-field replacement, non-string or formatted capture fields, canonical-equivalence/comment/Unix-line modes, and patterns using Hop variables are not imported. Output field names must be new when Hop does not replace fields.
 
 For a Select Values step containing only one unrenamed Timestamp conversion with a year in its mask and no trimming, the error route reproduces Hop's JDBC-format description for invalid text made of ASCII letters and spaces. Other conversion errors retain Hoppin's description. The generated description uses the line endings of the machine where the import ran; compare error text again if moving the definition to another operating system.
