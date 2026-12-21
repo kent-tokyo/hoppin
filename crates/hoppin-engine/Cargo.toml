@@ -26,6 +26,7 @@ hoppin-snowflake.workspace = true
 chrono.workspace = true
 fastrand = "2"
 tempfile = "3"
+rusqlite = { version = "0.40", default-features = false }
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }

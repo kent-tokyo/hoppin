@@ -373,3 +373,185 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
+
+/// Disk-backed membership test for composite source and destination keys.
+/// Callers must independently validate that key types and database collations
+/// are lossless and compatible. Only exact integer and text keys are accepted.
+/// No data is deleted from the destination by this index.
+pub struct KeyIndex {
+    // Keep the connection before the directory so it closes first on Windows.
+    connection: rusqlite::Connection,
+    _directory: tempfile::TempDir,
+    target_phase: bool,
+}
+
+impl KeyIndex {
+    pub fn create(temp_dir: &Path) -> Result<Self, String> {
+        let directory = tempfile::Builder::new()
+            .prefix("hoppin-reconcile-keys-")
+            .tempdir_in(temp_dir)
+            .map_err(|e| format!("cannot create reconciliation key directory: {e}"))?;
+        let connection = rusqlite::Connection::open(directory.path().join("keys.sqlite"))
+            .map_err(|e| format!("cannot open reconciliation key index: {e}"))?;
+        connection.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; PRAGMA cache_size=-8192; CREATE TABLE source_keys (key BLOB PRIMARY KEY) WITHOUT ROWID; CREATE TABLE target_keys (key BLOB PRIMARY KEY) WITHOUT ROWID; BEGIN;")
+            .map_err(|e| format!("cannot initialize reconciliation key index: {e}"))?;
+        Ok(Self {
+            connection,
+            _directory: directory,
+            target_phase: false,
+        })
+    }
+
+    /// Record one transformed source key. Duplicate keys abort reconciliation.
+    pub fn source_key(&mut self, values: &[hoppin_core::data::Value]) -> Result<(), String> {
+        if self.target_phase {
+            return Err("source key recorded after target scan began".into());
+        }
+        let key = key_bytes(values)?;
+        self.connection
+            .prepare("INSERT INTO source_keys VALUES (?1)")
+            .and_then(|mut statement| statement.execute([&key]))
+            .map_err(|error| key_error(error, "source"))?;
+        Ok(())
+    }
+
+    /// End source insertion before scanning the destination snapshot.
+    pub fn begin_target(&mut self) -> Result<(), String> {
+        if self.target_phase {
+            return Err("target scan already began".into());
+        }
+        self.connection
+            .execute_batch("COMMIT; BEGIN;")
+            .map_err(|e| format!("cannot finish source key index: {e}"))?;
+        self.target_phase = true;
+        Ok(())
+    }
+
+    /// Return true if this target key is absent from the captured source.
+    /// Duplicate target keys abort rather than being counted twice.
+    pub fn target_missing(&mut self, values: &[hoppin_core::data::Value]) -> Result<bool, String> {
+        if !self.target_phase {
+            return Err("target scan has not begun".into());
+        }
+        let key = key_bytes(values)?;
+        self.connection
+            .prepare("INSERT INTO target_keys VALUES (?1)")
+            .and_then(|mut statement| statement.execute([&key]))
+            .map_err(|error| key_error(error, "target"))?;
+        self.connection
+            .prepare("SELECT NOT EXISTS(SELECT 1 FROM source_keys WHERE key = ?1)")
+            .and_then(|mut statement| statement.query_row([&key], |row| row.get(0)))
+            .map_err(|e| format!("cannot compare reconciliation keys: {e}"))
+    }
+}
+
+fn key_error(error: rusqlite::Error, side: &str) -> String {
+    if matches!(&error, rusqlite::Error::SqliteFailure(code, _) if code.code == rusqlite::ErrorCode::ConstraintViolation)
+    {
+        format!("duplicate {side} reconciliation key")
+    } else {
+        format!("cannot store {side} reconciliation key: {error}")
+    }
+}
+
+fn key_bytes(values: &[hoppin_core::data::Value]) -> Result<Vec<u8>, String> {
+    use hoppin_core::data::Value;
+    if values.is_empty()
+        || values
+            .iter()
+            .any(|v| !matches!(v, Value::Int(_) | Value::Text(_)))
+    {
+        return Err(
+            "reconciliation keys must be nonempty tuples of non-NULL integer or text values".into(),
+        );
+    }
+    if u32::try_from(values.len()).is_err()
+        || values
+            .iter()
+            .any(|v| matches!(v, Value::Text(text) if u32::try_from(text.len()).is_err()))
+    {
+        return Err("reconciliation key exceeds the supported size".into());
+    }
+    let mut out = Vec::new();
+    crate::spill::encode(
+        &Row {
+            row: 0,
+            values: values.to_vec(),
+        },
+        &mut out,
+    );
+    Ok(out)
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use hoppin_core::data::Value;
+
+    #[test]
+    fn composite_keys_are_typed_and_target_only_keys_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = KeyIndex::create(dir.path()).unwrap();
+        let key = |id, text: &str| vec![Value::Int(id), Value::Text(text.into())];
+        index.source_key(&key(1, "A")).unwrap();
+        index.source_key(&key(1, "a")).unwrap();
+        index.source_key(&key(1, "A ")).unwrap();
+        assert!(
+            index
+                .source_key(&key(1, "A"))
+                .unwrap_err()
+                .contains("duplicate source")
+        );
+        assert!(index.source_key(&[Value::Null]).is_err());
+        index.begin_target().unwrap();
+        assert!(!index.target_missing(&key(1, "A")).unwrap());
+        assert!(!index.target_missing(&key(1, "a")).unwrap());
+        assert!(index.target_missing(&key(2, "A")).unwrap());
+        assert!(
+            index
+                .target_missing(&[Value::Text("1".into()), Value::Text("A".into())])
+                .unwrap()
+        );
+        assert!(
+            index
+                .target_missing(&key(2, "A"))
+                .unwrap_err()
+                .contains("duplicate target")
+        );
+        assert!(index.source_key(&key(3, "x")).is_err());
+        drop(index);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn indexes_many_keys_and_reports_only_missing_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = KeyIndex::create(dir.path()).unwrap();
+        for i in 0..100_000 {
+            index
+                .source_key(&[Value::Int(i), Value::Text("東京".into())])
+                .unwrap();
+        }
+        index.begin_target().unwrap();
+        let mut missing = 0;
+        for i in 50_000..150_000 {
+            missing += usize::from(
+                index
+                    .target_missing(&[Value::Int(i), Value::Text("東京".into())])
+                    .unwrap(),
+            );
+        }
+        assert_eq!(missing, 50_000);
+    }
+
+    #[test]
+    fn phases_and_key_types_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = KeyIndex::create(dir.path()).unwrap();
+        assert!(index.target_missing(&[Value::Int(1)]).is_err());
+        assert!(index.source_key(&[]).is_err());
+        assert!(index.source_key(&[Value::Float(1.0)]).is_err());
+        index.begin_target().unwrap();
+        assert!(index.begin_target().is_err());
+    }
+}

@@ -1955,6 +1955,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "regex",
  "rskafka",
+ "rusqlite",
  "russh",
  "russh-sftp",
  "rust_decimal",
