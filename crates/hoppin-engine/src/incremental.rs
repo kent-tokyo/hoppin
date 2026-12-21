@@ -134,6 +134,7 @@ pub fn run(
         }),
         keys: keys.clone(),
         update: update.clone(),
+        skip_unchanged: lookback.is_some(),
         ..Write::default()
     };
     let mut transforms = Vec::new();

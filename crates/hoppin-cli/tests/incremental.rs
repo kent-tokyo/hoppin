@@ -4035,3 +4035,251 @@ fn mysql_atomic_lookback_rejects_stale_writer() {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
     }
 }
+
+#[test]
+fn sqlite_atomic_lookback_updates_only_changed_values() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-changes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT COLLATE NOCASE)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT COLLATE NOCASE)",
+            "CREATE TABLE audit (id INTEGER)",
+            "CREATE TRIGGER target_update AFTER UPDATE ON target BEGIN INSERT INTO audit VALUES (NEW.id); END",
+            "INSERT INTO source VALUES (1,'2026-12-21 12:00:00','a')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        "changes",
+        "--batch-size",
+        "2",
+        def.to_str().unwrap(),
+    ];
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    let count = || {
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &url,
+            "--query",
+            "SELECT COUNT(*) AS n FROM audit",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    run();
+    run();
+    assert_eq!(count(), "n\n0\n");
+    sql(&url, &["UPDATE source SET payload = 'A' WHERE id = 1"]);
+    run();
+    assert_eq!(count(), "n\n1\n");
+    sql(&url, &["UPDATE source SET payload = NULL WHERE id = 1"]);
+    run();
+    run();
+    assert_eq!(count(), "n\n2\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+fn live_atomic_lookback_updates_only_changed_values(url: &str, label: &str) {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-window-changes-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_changes_src_{}", std::process::id());
+    let target = format!("hoppin_changes_dst_{}", std::process::id());
+    let audit = format!("hoppin_changes_audit_{}", std::process::id());
+    let trigger = format!("hoppin_changes_trg_{}", std::process::id());
+    let function = format!("hoppin_changes_fn_{}", std::process::id());
+    let collation = format!("hoppin_changes_ci_{}", std::process::id());
+    let is_pg = label == "postgres";
+    let (time_type, payload_type, suffix) = if is_pg {
+        sql(
+            url,
+            &[&format!(
+                "CREATE COLLATION {collation} (provider = icu, locale = 'und-u-ks-level1', deterministic = false)"
+            )],
+        );
+        ("TIMESTAMP", format!("TEXT COLLATE \"{collation}\""), "")
+    } else {
+        (
+            "DATETIME",
+            "VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci".to_owned(),
+            " ENGINE=InnoDB",
+        )
+    };
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}){suffix}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}){suffix}"
+            ),
+            &format!("CREATE TABLE {audit} (id INTEGER){suffix}"),
+        ],
+    );
+    if is_pg {
+        sql(
+            url,
+            &[
+                &format!(
+                    "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO {audit} VALUES (NEW.id); RETURN NEW; END $$"
+                ),
+                &format!(
+                    "CREATE TRIGGER {trigger} AFTER UPDATE ON {target} FOR EACH ROW EXECUTE FUNCTION {function}()"
+                ),
+            ],
+        );
+    } else {
+        sql(
+            url,
+            &[&format!(
+                "CREATE TRIGGER {trigger} AFTER UPDATE ON {target} FOR EACH ROW INSERT INTO {audit} VALUES (NEW.id)"
+            )],
+        );
+    }
+    sql(
+        url,
+        &[&format!(
+            "INSERT INTO {source} VALUES (1,'2026-12-21 12:00:00','a')"
+        )],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let job = format!("hoppin_changes_{label}_{}", std::process::id());
+    let args = [
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--batch-size",
+        "2",
+        def.to_str().unwrap(),
+    ];
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    let count = || {
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            url,
+            "--query",
+            &format!("SELECT COUNT(*) AS n FROM {audit}"),
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    run();
+    run();
+    assert_eq!(count(), "n\n0\n");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET payload = 'A' WHERE id = 1")],
+    );
+    run();
+    assert_eq!(count(), "n\n1\n");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET payload = NULL WHERE id = 1")],
+    );
+    run();
+    run();
+    assert_eq!(count(), "n\n2\n");
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+            &format!("DROP TABLE {audit}"),
+        ],
+    );
+    if is_pg {
+        sql(
+            url,
+            &[
+                &format!("DROP FUNCTION {function}()"),
+                &format!("DROP COLLATION {collation}"),
+            ],
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn postgres_atomic_lookback_updates_only_changed_values() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        live_atomic_lookback_updates_only_changed_values(&url, "postgres");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_atomic_lookback_updates_only_changed_values() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        live_atomic_lookback_updates_only_changed_values(&url, "mysql");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}

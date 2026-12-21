@@ -71,7 +71,8 @@ cursor rows are outside this mode.
 To reread a bounded interval, add `lookback = "2h"` to the input and use a
 `db-output` with `mode = "upsert"`. Atomic lookback currently requires the
 same integer primary-key columns on both tables, preserves those keys through
-all transforms, and updates all non-key columns. Its incremental column must
+all transforms, and updates all non-key columns only when their stored values
+change. NULL and textual case differences are considered. Its incremental column must
 be a timestamp without a time zone: PostgreSQL `timestamp without time zone`,
 MySQL `datetime`, or a SQLite TEXT column containing consistently formatted
 `YYYY-MM-DD HH:MM:SS[.fraction]` values (one to nine fractional digits).

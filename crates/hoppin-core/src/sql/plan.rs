@@ -738,6 +738,37 @@ pub fn plan_merge(
     keys: &[String],
     update: &[String],
 ) -> Result<Plan, PlanError> {
+    plan_merge_inner(dialect, target, meta, mode, keys, update, false)
+}
+
+/// Like `plan_merge`, but avoid UPDATE when every loaded non-key value is
+/// identical. Used by replaying lookback windows to avoid no-op triggers.
+pub fn plan_merge_changed(
+    dialect: Dialect,
+    target: &Target,
+    meta: &LoadMeta,
+    mode: MergeMode,
+    keys: &[String],
+    update: &[String],
+) -> Result<Plan, String> {
+    if !matches!(
+        dialect,
+        Dialect::Sqlite | Dialect::Postgres | Dialect::MySql
+    ) {
+        return Err("change-only upsert is not supported by this database".into());
+    }
+    plan_merge_inner(dialect, target, meta, mode, keys, update, true).map_err(|e| e.to_string())
+}
+
+fn plan_merge_inner(
+    dialect: Dialect,
+    target: &Target,
+    meta: &LoadMeta,
+    mode: MergeMode,
+    keys: &[String],
+    update: &[String],
+    skip_unchanged: bool,
+) -> Result<Plan, PlanError> {
     if keys.is_empty() {
         return Err(PlanError::NoKeys);
     }
@@ -766,6 +797,19 @@ pub fn plan_merge(
     } else {
         update.iter().collect()
     };
+    let difference = if skip_unchanged {
+        set_cols.iter().map(|column| {
+            let name = q(column);
+            match d {
+                Dialect::Sqlite => format!("(typeof(t.{name}) <> typeof(s.{name}) OR CAST(t.{name} AS BLOB) IS NOT CAST(s.{name} AS BLOB))"),
+                Dialect::Postgres => format!("CAST(t.{name} AS TEXT) COLLATE \"C\" IS DISTINCT FROM CAST(s.{name} AS TEXT) COLLATE \"C\""),
+                Dialect::MySql => format!("NOT (CAST(t.{name} AS BINARY) <=> CAST(s.{name} AS BINARY))"),
+                _ => unreachable!("checked change detection dialect"),
+            }
+        }).collect::<Vec<_>>().join(" OR ")
+    } else {
+        String::new()
+    };
     let mut writes = Vec::new();
     if matches!(mode, MergeMode::Upsert | MergeMode::Update) && !set_cols.is_empty() {
         writes.push(if d.is_mysql_family() {
@@ -774,7 +818,8 @@ pub fn plan_merge(
                 .map(|c| format!("t.{} = s.{}", q(c), q(c)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("UPDATE {table} t JOIN {stage} s ON {on}\n  SET {set}")
+            let condition = if skip_unchanged { format!(" WHERE ({difference})") } else { String::new() };
+            format!("UPDATE {table} t JOIN {stage} s ON {on}\n  SET {set}{condition}")
         } else if d == Dialect::SqlServer {
             let set = set_cols
                 .iter()
@@ -798,7 +843,8 @@ pub fn plan_merge(
                 .collect::<Vec<_>>()
                 .join(", ");
             // SQLite needs AS for an UPDATE/DELETE alias.
-            format!("UPDATE {table} AS t SET {set}\n  FROM {stage} AS s WHERE {on}")
+            let condition = if skip_unchanged { format!(" AND ({difference})") } else { String::new() };
+            format!("UPDATE {table} AS t SET {set}\n  FROM {stage} AS s WHERE {on}{condition}")
         });
     }
     if matches!(mode, MergeMode::Upsert | MergeMode::InsertNew) {
@@ -977,6 +1023,48 @@ mod tests {
 
     fn position(plan: &Plan, f: impl Fn(&Step) -> bool) -> usize {
         plan.steps.iter().position(f).unwrap()
+    }
+
+    #[test]
+    fn change_only_upsert_is_opt_in_and_null_safe() {
+        let keys = vec!["対象月".to_string()];
+        for (dialect, expected) in [
+            (Dialect::Sqlite, "typeof(t."),
+            (Dialect::Postgres, "IS DISTINCT FROM"),
+            (Dialect::MySql, "<=>"),
+        ] {
+            let changed = plan_merge_changed(
+                dialect,
+                &target("sales"),
+                &meta(),
+                MergeMode::Upsert,
+                &keys,
+                &[],
+            )
+            .unwrap();
+            let ordinary = plan_merge(
+                dialect,
+                &target("sales"),
+                &meta(),
+                MergeMode::Upsert,
+                &keys,
+                &[],
+            )
+            .unwrap();
+            assert!(changed.to_sql_script().contains(expected), "{dialect:?}");
+            assert!(!ordinary.to_sql_script().contains(expected), "{dialect:?}");
+        }
+        assert!(
+            plan_merge_changed(
+                Dialect::Oracle,
+                &target("sales"),
+                &meta(),
+                MergeMode::Upsert,
+                &keys,
+                &[]
+            )
+            .is_err()
+        );
     }
 
     #[test]
