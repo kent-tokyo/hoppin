@@ -2895,6 +2895,134 @@ fn mysql_batch_replay_recovers_from_failure_and_kill() {
 }
 
 #[test]
+fn replay_session_pages_previews_and_commits_idempotently() {
+    let dir = std::env::temp_dir().join(format!("hoppin-replay-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
+    let count = std::env::var("HOPPIN_TEST_REPLAY_ROWS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1000);
+    assert!(count >= 2);
+    std::fs::write(
+        dir.join("input.csv"),
+        format!("id\n1\n{}", "bad\n".repeat(count)),
+    )
+    .unwrap();
+    let file = dir.join("pipeline.toml");
+    std::fs::write(
+        &file,
+        format!(
+            r#"
+name = "replay session"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = {{ id = "integer" }}
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = "result"
+"#
+        ),
+    )
+    .unwrap();
+    let run_dir = dir.join("run");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--recoverable",
+        run_dir.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    let definition = hoppin_engine::definition::read(&file).unwrap();
+    let options = hoppin_engine::runner::RunOptions {
+        base_dir: dir.clone(),
+        use_env: true,
+        ..Default::default()
+    };
+    let session =
+        hoppin_engine::recovery::RejectReplaySession::open(&run_dir, &definition, &options)
+            .unwrap();
+    assert_eq!(session.len(), count);
+    assert_eq!(
+        session
+            .page(count as u64 - 2, 100)
+            .unwrap()
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        [count as u64 - 1, count as u64]
+    );
+    assert!(session.page(0, 1001).is_err());
+    let correction = [("id".to_owned(), "2".to_owned())];
+    let (_, row) = session.correct(1, &correction, false).unwrap();
+    assert_eq!(row.values, [hoppin_core::data::Value::Int(2)]);
+    session.correct(1, &correction, true).unwrap();
+    session.correct(1, &correction, true).unwrap();
+    assert!(
+        session
+            .correct(1, &[("unknown".into(), "3".into())], false)
+            .is_err()
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT id FROM result ORDER BY id",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "id\n1\n2\n");
+    if let Some(n) = std::env::var("HOPPIN_TEST_REPLAY_EXECUTE")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        assert!(n < count);
+        let started = std::time::Instant::now();
+        for id in 2..=n as u64 + 1 {
+            session
+                .correct(id, &[("id".into(), (id + 1).to_string())], true)
+                .unwrap();
+        }
+        eprintln!(
+            "committed {n} additional corrections in {:?}",
+            started.elapsed()
+        );
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &url,
+            "--query",
+            "SELECT COUNT(*) AS n FROM result",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(out.replace("\r\n", "\n"), format!("n\n{}\n", n + 2));
+    }
+    let manifest = run_dir.join("ready.json");
+    let mut bytes = std::fs::read(&manifest).unwrap();
+    bytes.push(b' ');
+    std::fs::write(&manifest, bytes).unwrap();
+    assert!(
+        session
+            .correct(2, &[("id".into(), "3".into())], true)
+            .unwrap_err()
+            .contains("different run")
+    );
+    drop(session);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn batch_replay_validates_many_rejections() {
     let dir = std::env::temp_dir().join(format!("hoppin-batch-many-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
