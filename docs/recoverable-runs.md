@@ -88,7 +88,9 @@ the page position are picked up on a later run only if they are still inside
 that run's lookback interval. Changes older than the interval, or concurrent
 changes to the source while it is being read, require reconciliation; physical
 deletes are not propagated. Keep the source cursor and key values non-NULL and
-ensure the source and destination preserve the same key values.
+ensure the source and destination preserve the same key values. Do not run
+independent jobs that modify the same destination rows concurrently; the
+ledger coordinates competing runs of the same named job, not different jobs.
 
 The path can contain select, remove, rename, cast, validate, map, if-null
 and pass steps, then one PostgreSQL, SQLite or MySQL database output. A rejected

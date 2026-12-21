@@ -358,11 +358,19 @@ pub fn run(
     let window = if lookback.is_some() {
         // Reject NULL cursor values before writing any page: ordering NULLs
         // cannot be resumed using the tuple checkpoint.
-        let invalid = cursor_columns
+        let mut invalid = cursor_columns
             .iter()
             .map(|name| format!("{} IS NULL", source_column(name)))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+            .collect::<Vec<_>>();
+        if dialect == Dialect::Sqlite {
+            // SQLite integer affinity permits text in a composite primary key.
+            // Do not let target coercion collapse distinct source keys.
+            invalid.extend(
+                pk.iter()
+                    .map(|name| format!("typeof({}) <> 'integer'", source_column(name))),
+            );
+        }
+        let invalid = invalid.join(" OR ");
         let query = format!(
             "SELECT * FROM {} AS hoppin_input WHERE {invalid} LIMIT 1",
             dialect.quote_name(input_table)
@@ -370,7 +378,7 @@ pub fn run(
         let mut check = db_step::open_source(input_url, Some(&query), None, None)?;
         if check.next_item().map_err(|e| e.to_string())?.is_some() {
             return Err(
-                "atomic lookback requires non-NULL timestamp and primary key values".into(),
+                "atomic lookback requires non-NULL timestamps and non-NULL integer primary key values".into(),
             );
         }
         drop(check);

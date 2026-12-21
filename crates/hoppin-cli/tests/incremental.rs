@@ -3806,3 +3806,61 @@ keys = ['a','b']
     assert_eq!(out.replace("\r\n", "\n"), "a,b\n1,1\n1,2\n1,3\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sqlite_atomic_lookback_rejects_noninteger_storage_in_composite_key() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-storage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER NOT NULL, part INTEGER NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY (id,part))",
+            "CREATE TABLE target (id INTEGER NOT NULL, part INTEGER NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY (id,part))",
+            "INSERT INTO source VALUES (1,'abc','2026-12-21 12:00:00')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id','part']
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "bad-storage",
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("integer primary key"), "{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT COUNT(*) AS n FROM target",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
