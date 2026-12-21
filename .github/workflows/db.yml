@@ -136,6 +136,7 @@ jobs:
           -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo test -p hoppin-db --locked
       - run: cargo test -p hoppin-engine --test db_steps --locked
+      - run: cargo test -p hoppin-engine --lib reconcile_snapshot::tests --locked
       - run: cargo test -p hoppin --test incremental --features fault-injection --locked
       - uses: actions/setup-python@v5
         with:
