@@ -594,3 +594,58 @@ fn reviewed_script_fingerprint_rejects_unreviewed_extra_scripts_and_fields() {
         assert!(!error.contains("private"), "{error}");
     }
 }
+
+#[test]
+fn javascript_literals_preserve_values_through_import_and_execution() {
+    let dir = std::env::temp_dir().join(format!("hoppin-js-literals-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let template = r#"<pipeline><info><name>literal</name></info><order>
+      <hop><from>source</from><to>script</to><enabled>Y</enabled></hop>
+      <hop><from>script</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+        <field><name>payload</name><type>String</type><nullif>seed</nullif></field>
+      </fields></transform>
+      <transform><name>script</name><type>ScriptValueMod</type><jsScripts><jsScript>
+        <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script>
+      </jsScript></jsScripts><fields><field><name>payload</name><type>String</type><replace>Y</replace></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header>
+        <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    let cases = [
+        (r#"payload = "first\nsecond";"#, "first\nsecond"),
+        (r#"payload = "first\rsecond";"#, "first\rsecond"),
+        (r#"payload = "a\tb";"#, "a\tb"),
+        (r#"payload = "\b\f\v\0";"#, "\u{8}\u{c}\u{b}\0"),
+        (r#"payload = "\x41\x42";"#, "AB"),
+        (r#"payload = "\u65e5\u672c";"#, "日本"),
+        (r#"payload = "\uD83D\uDE00";"#, "😀"),
+        (
+            r#"payload = "{\"text\":\"it's ready\"}";"#,
+            "{\"text\":\"it's ready\"}",
+        ),
+        ("payload = \"a\\\r\nb\";", "ab"),
+        (r#"payload = "C:\\temp\\data";"#, r"C:\temp\data"),
+    ];
+    for (script, expected) in cases {
+        let xml = template.replace("SCRIPT", script);
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let capture = Arc::new(Capture::new("output"));
+        runner::run(
+            &definition,
+            &RunOptions {
+                base_dir: dir.clone(),
+                capture: Some(capture.clone()),
+                fail_on_rejected: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            *capture.rows.lock().unwrap(),
+            vec![vec![Value::Text(expected.into())]],
+            "{script}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

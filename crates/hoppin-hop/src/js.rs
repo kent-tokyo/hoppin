@@ -56,18 +56,18 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
         let declared = p.eat_word("var") || p.eat_word("let") || p.eat_word("const");
         let name = match p.next() {
             Some(Tok::Word(w)) if is_name(&w) => w,
-            _ => return Err(unsupported(line, script)),
+            _ => return Err(unsupported(line)),
         };
         if declared && p.at_separator() {
             // `var x;` alone: declared, assigned later (or never).
             continue;
         }
         if !p.eat(&Tok::Op("=".into())) {
-            return Err(unsupported(line, script));
+            return Err(unsupported(line));
         }
-        let e = p.expr().map_err(|_| unsupported(line, script))?;
+        let e = p.expr().map_err(|_| unsupported(line))?;
         if !p.at_separator() && p.peek().is_some() {
-            return Err(unsupported(line, script));
+            return Err(unsupported(line));
         }
         let (text, _) = p.emit(&e).map_err(|m| format!("line {line}: {m}"))?;
         p.vars.retain(|(n, _)| *n != name);
@@ -313,10 +313,9 @@ pub fn row_status(script: &str) -> Result<Option<RowStatus>, String> {
     }))
 }
 
-fn unsupported(line: usize, script: &str) -> String {
-    let text = script.lines().nth(line - 1).unwrap_or("").trim();
+fn unsupported(line: usize) -> String {
     format!(
-        "line {line} (`{text}`) is not a plain assignment Hoppin can turn into an expression; rewrite the script as `calc` expressions (if / loops / functions / Java calls / setVariable are not translated)"
+        "line {line} is not a plain assignment Hoppin can turn into an expression; rewrite the script as `calc` expressions (if / loops / functions / Java calls / setVariable are not translated)"
     )
 }
 
@@ -363,26 +362,35 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
     // A line break ends a statement only when the statement looks done.
     while i < c.len() {
         let ch = c[i];
-        if ch == '\n' {
+        if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
             out.push((Tok::Sep, line));
             line += 1;
             i += 1;
+            if ch == '\r' && c.get(i) == Some(&'\n') {
+                i += 1;
+            }
         } else if ch.is_whitespace() {
             i += 1;
         } else if ch == '/' && c.get(i + 1) == Some(&'/') {
-            while i < c.len() && c[i] != '\n' {
+            while i < c.len() && !matches!(c[i], '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                 i += 1;
             }
         } else if ch == '/' && c.get(i + 1) == Some(&'*') {
             i += 2;
             while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
-                if c[i] == '\n' {
+                if matches!(c[i], '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                    out.push((Tok::Sep, line));
                     line += 1;
+                    if c[i] == '\r' && c.get(i + 1) == Some(&'\n') {
+                        i += 1;
+                    }
                 }
                 i += 1;
             }
-            if i >= c.len() {
-                return Err(format!("line {line}: block comment is not closed"));
+            if i + 1 >= c.len() {
+                return Err(format!(
+                    "line {line}: JavaScript block comment is not closed"
+                ));
             }
             i += 2;
         } else if ch == '/'
@@ -391,7 +399,10 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
             i += 1;
             let mut pattern = String::new();
             let mut in_class = false;
-            while i < c.len() && c[i] != '\n' && (c[i] != '/' || in_class) {
+            while i < c.len()
+                && !matches!(c[i], '\n' | '\r' | '\u{2028}' | '\u{2029}')
+                && (c[i] != '/' || in_class)
+            {
                 match c[i] {
                     '\\' if i + 1 < c.len() => {
                         i += 1;
@@ -435,117 +446,13 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
                 ));
             }
             regex::Regex::new(&pattern)
-                .map_err(|e| format!("line {line}: unsupported regex: {e}"))?;
+                .map_err(|_| format!("line {line}: invalid or unsupported regex"))?;
             out.push((Tok::Regex(pattern, global), line));
         } else if ch == '"' || ch == '\'' {
-            let start_line = line;
-            let mut value = String::new();
-            let mut closed = false;
-            i += 1;
-            while i < c.len() {
-                if c[i] == ch {
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-                if matches!(c[i], '\n' | '\r') {
-                    return Err(format!("line {start_line}: a text value is not closed"));
-                }
-                if c[i] != '\\' {
-                    value.push(c[i]);
-                    i += 1;
-                    continue;
-                }
-                i += 1;
-                if i == c.len() {
-                    break;
-                }
-                match c[i] {
-                    '\n' => {
-                        line += 1;
-                        i += 1;
-                    }
-                    '\r' => {
-                        i += 1;
-                        if c.get(i) == Some(&'\n') {
-                            i += 1;
-                        }
-                        line += 1;
-                    }
-                    'n' => {
-                        value.push('\n');
-                        i += 1;
-                    }
-                    'r' => {
-                        value.push('\r');
-                        i += 1;
-                    }
-                    't' => {
-                        value.push('\t');
-                        i += 1;
-                    }
-                    'b' => {
-                        value.push('\u{0008}');
-                        i += 1;
-                    }
-                    'f' => {
-                        value.push('\u{000c}');
-                        i += 1;
-                    }
-                    'v' => {
-                        value.push('\u{000b}');
-                        i += 1;
-                    }
-                    '0' if !c.get(i + 1).is_some_and(char::is_ascii_digit) => {
-                        value.push('\0');
-                        i += 1;
-                    }
-                    'x' | 'u' => {
-                        let width = if c[i] == 'x' { 2 } else { 4 };
-                        let parse = |start: usize, width: usize| -> Option<u32> {
-                            c.get(start..start + width)?
-                                .iter()
-                                .try_fold(0, |n, digit| digit.to_digit(16).map(|d| n * 16 + d))
-                        };
-                        let first = parse(i + 1, width).ok_or_else(|| {
-                            format!("line {start_line}: invalid JavaScript character escape")
-                        })?;
-                        i += width + 1;
-                        let codepoint = if (0xd800..=0xdbff).contains(&first) {
-                            if c.get(i) != Some(&'\\') || c.get(i + 1) != Some(&'u') {
-                                return Err(format!(
-                                    "line {start_line}: unpaired UTF-16 surrogate"
-                                ));
-                            }
-                            let low = parse(i + 2, 4)
-                                .filter(|n| (0xdc00..=0xdfff).contains(n))
-                                .ok_or_else(|| {
-                                    format!("line {start_line}: unpaired UTF-16 surrogate")
-                                })?;
-                            i += 6;
-                            0x10000 + ((first - 0xd800) << 10) + low - 0xdc00
-                        } else {
-                            first
-                        };
-                        value.push(char::from_u32(codepoint).ok_or_else(|| {
-                            format!("line {start_line}: unpaired UTF-16 surrogate")
-                        })?);
-                    }
-                    d if d.is_ascii_digit() => {
-                        return Err(format!(
-                            "line {start_line}: legacy octal escapes are not supported"
-                        ));
-                    }
-                    d => {
-                        value.push(d);
-                        i += 1;
-                    }
-                }
-            }
-            if !closed {
-                return Err(format!("line {start_line}: a text value is not closed"));
-            }
-            out.push((Tok::Str(value), start_line));
+            let (value, next, next_line) = js_string(&c, i, line)?;
+            out.push((Tok::Str(value), line));
+            i = next;
+            line = next_line;
         } else if ch.is_ascii_digit()
             || (ch == '.' && c.get(i + 1).is_some_and(char::is_ascii_digit))
         {
@@ -815,9 +722,10 @@ impl Parser {
                     "+" if xt || yt => "||",
                     "+" => {
                         if !matches!(**a, E::Num(_)) && !matches!(**b, E::Num(_)) {
-                            self.notes.push(format!(
-                                "`{x} + {y}` adds numbers; if they are text, join them with ||"
-                            ));
+                            self.notes.push(
+                                "`+` adds numbers; if the values are text, join them with ||"
+                                    .into(),
+                            );
                         }
                         "+"
                     }
@@ -968,6 +876,96 @@ impl Parser {
             _ => Err(format!("Math.{m}() takes one value")),
         }
     }
+}
+
+/// Decode a JavaScript string literal without silently changing its value.
+/// Hoppin strings are UTF-8, so unmatched JavaScript surrogate code units
+/// cannot be represented and are rejected.
+fn js_string(c: &[char], start: usize, mut line: usize) -> Result<(String, usize, usize), String> {
+    let delimiter = c[start];
+    let mut i = start + 1;
+    let mut units = Vec::<u16>::new();
+    let hex = |start: usize, count: usize, line: usize| -> Result<u16, String> {
+        let mut value = 0u16;
+        for j in start..start + count {
+            let digit = c
+                .get(j)
+                .and_then(|v| v.to_digit(16))
+                .ok_or_else(|| format!("line {line}: invalid JavaScript hexadecimal escape"))?;
+            value = value * 16 + digit as u16;
+        }
+        Ok(value)
+    };
+    while let Some(&ch) = c.get(i) {
+        if ch == delimiter {
+            let value = String::from_utf16(&units).map_err(|_| {
+                format!("line {line}: JavaScript string has an unpaired UTF-16 surrogate")
+            })?;
+            return Ok((value, i + 1, line));
+        }
+        if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            return Err(format!("line {line}: a text value is not closed"));
+        }
+        if ch != '\\' {
+            units.extend(ch.encode_utf16(&mut [0; 2]).iter().copied());
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let Some(&escaped) = c.get(i) else {
+            return Err(format!("line {line}: a text value is not closed"));
+        };
+        match escaped {
+            '\n' => {
+                line += 1;
+                i += 1;
+            }
+            '\r' => {
+                line += 1;
+                i += 1;
+                if c.get(i) == Some(&'\n') {
+                    i += 1;
+                }
+            }
+            '\u{2028}' | '\u{2029}' => {
+                line += 1;
+                i += 1;
+            }
+            'x' => {
+                units.push(hex(i + 1, 2, line)?);
+                i += 3;
+            }
+            'u' => {
+                units.push(hex(i + 1, 4, line)?);
+                i += 5;
+            }
+            '0' if !c.get(i + 1).is_some_and(char::is_ascii_digit) => {
+                units.push(0);
+                i += 1;
+            }
+            '0'..='9' => {
+                return Err(format!(
+                    "line {line}: legacy octal or decimal escape is not translated"
+                ));
+            }
+            'n' | 'r' | 't' | 'b' | 'f' | 'v' => {
+                units.push(match escaped {
+                    'n' => 10,
+                    'r' => 13,
+                    't' => 9,
+                    'b' => 8,
+                    'f' => 12,
+                    _ => 11,
+                });
+                i += 1;
+            }
+            other => {
+                units.extend(other.encode_utf16(&mut [0; 2]).iter().copied());
+                i += 1;
+            }
+        }
+    }
+    Err(format!("line {line}: a text value is not closed"))
 }
 
 fn quote(s: &str) -> Result<String, String> {
@@ -1137,6 +1135,37 @@ ym = fmt.format(new java.util.Date());"#;
             one("// note\nvar f = a == 1 && !(b != 2);"),
             "a = 1 and not (b <> 2)"
         );
+    }
+
+    #[test]
+    fn literal_errors_are_rejected_without_disclosing_values() {
+        for source in [
+            r#"x = "secret-notification"; /* unclosed"#,
+            r#"x = "secret-notification"; if (x) {}"#,
+            r#"x = "secret-notification"; y = "\uD800";"#,
+            r#"x = "secret-notification"; y = "\xQ1";"#,
+            r#"x = "secret-notification"; y = "\012";"#,
+            r#"x = "secret-notification"; y = "unterminated"#,
+            r#"x = "secret-notification"; y = x.match(/(/);"#,
+            r#"x = x.match(/secret-notification(/);"#,
+        ] {
+            let error = translate(source).unwrap_err();
+            assert!(!error.contains("secret-notification"), "{error}");
+        }
+        let (_, notes) = translate(r#"var x = "secret-notification"; var y = x + z;"#).unwrap();
+        assert!(!notes.join("\n").contains("secret-notification"));
+    }
+
+    #[test]
+    fn cr_and_unicode_line_separators_preserve_statement_boundaries() {
+        let (a, _) = translate("x = 1;\ry = 2;\u{2028}z = 3;").unwrap();
+        assert_eq!(a.len(), 3);
+        let error = translate("x = 1;\r// comment\r\nif (x) {}").unwrap_err();
+        assert!(error.contains("line 3"), "{error}");
+        let (a, _) = translate("x = 1 /* comment\r\n */ y = 2").unwrap();
+        assert_eq!(a.len(), 2);
+        let error = translate("x = \"a\\\r\nb\";\nif (x) {}").unwrap_err();
+        assert!(error.contains("line 3"), "{error}");
     }
 
     #[test]
