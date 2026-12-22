@@ -2167,6 +2167,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             steps.retain(|step| step.name != trim_step);
             let mut columns = Vec::new();
             let mut repeated = Vec::new();
+            let mut casts = Vec::new();
+            let mut mask_fields = Vec::new();
             for field in fields {
                 let name = field
                     .text_of("name")
@@ -2176,16 +2178,51 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 let nullif = field.raw_text_of("nullif").unwrap_or("");
                 let ifnull = field.raw_text_of("ifnull").unwrap_or("");
                 let trim = field.text_of("trim_type").unwrap_or("none");
-                columns.push((
-                    name.to_string(),
-                    format!(
-                        "hop_text_input_string({}, {}, {}, {})",
-                        column(name),
-                        literal(nullif, "String"),
-                        literal(ifnull, "String"),
-                        literal(trim, "String")
-                    ),
-                ));
+                let mut value = format!(
+                    "hop_text_input_string({}, {}, {}, {})",
+                    column(name),
+                    literal(nullif, "String"),
+                    literal(ifnull, "String"),
+                    literal(trim, "String")
+                );
+                let typed = text_input_type(field, name)?;
+                if let Some(cast) = typed.cast {
+                    value = format!("hop_empty_to_null({value})");
+                    if let Some(group) = &typed.group {
+                        value = format!("replace({value}, {}, '')", literal(group, "String"));
+                    }
+                    if let Some(decimal) = &typed.decimal {
+                        value = format!("replace({value}, {}, '.')", literal(decimal, "String"));
+                    }
+                    if typed.date_pattern.is_none()
+                        && matches!(
+                            cast,
+                            hoppin_core::data::DataType::Integer
+                                | hoppin_core::data::DataType::Float
+                        )
+                    {
+                        // Hop reads "007" as 7; the strict cast rejects it.
+                        value = format!(
+                            "regex_replace({value}, {}, {})",
+                            literal("^([+-]?)0+([0-9])", "String"),
+                            literal("$1$2", "String")
+                        );
+                    }
+                    if let Some(pattern) = &typed.date_pattern {
+                        let func = if cast == hoppin_core::data::DataType::Date {
+                            "to_date"
+                        } else {
+                            "to_timestamp"
+                        };
+                        value = format!("{func}({value}, {})", literal(pattern, "String"));
+                    } else {
+                        casts.push((name.to_string(), cast));
+                    }
+                    if typed.mask_affects_output {
+                        mask_fields.push(name.to_string());
+                    }
+                }
+                columns.push((name.to_string(), value));
                 if yes(field, "repeat") == Some(true) {
                     repeated.push(hoppin_engine::repeat::RepeatColumn {
                         to: name.to_string(),
@@ -2199,6 +2236,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 kind: StepKind::Calc { columns },
                 note: None,
             });
+            if !casts.is_empty() {
+                steps.push(StepDef {
+                    name: named(&s.name, "types"),
+                    kind: StepKind::Cast { columns: casts },
+                    note: None,
+                });
+            }
+            if !mask_fields.is_empty() {
+                note(format!(
+                    "TextFileInput format masks for {} are used to read the values; outputs without a format of their own write them in Hoppin's default format",
+                    mask_fields.join(", ")
+                ));
+            }
             if !repeated.is_empty() {
                 steps.push(StepDef {
                     name: named(&s.name, "repeat fields"),
@@ -4030,22 +4080,7 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
         let name = field
             .text_of("name")
             .ok_or("TextFileInput field has no name")?;
-        if field
-            .text_of("type")
-            .is_some_and(|t| !t.eq_ignore_ascii_case("String"))
-        {
-            return Err(format!(
-                "TextFileInput field {name:?}: only String type is supported"
-            ));
-        }
-        if ["format", "currency", "decimal", "group"]
-            .iter()
-            .any(|key| field.text_of(key).is_some())
-        {
-            return Err(format!(
-                "TextFileInput field {name:?}: formatted string conversion is not supported"
-            ));
-        }
+        text_input_type(field, name)?;
         if let Some(marker) = field.raw_text_of("nullif")
             && (!hoppin_engine::funcs::supports_hop_text_null_marker(marker)
                 || marker.contains("${"))
@@ -4072,6 +4107,101 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a declared Text File Input field converts its text to.
+struct TextInputType {
+    /// `None` keeps the string.
+    cast: Option<hoppin_core::data::DataType>,
+    /// Grouping and decimal symbols to normalize before the cast.
+    group: Option<String>,
+    decimal: Option<String>,
+    /// Pattern for dates and timestamps.
+    date_pattern: Option<String>,
+    /// Hop would format this value differently when written without an
+    /// output format of its own.
+    mask_affects_output: bool,
+}
+
+fn text_input_type(field: &Element, name: &str) -> Result<TextInputType, String> {
+    let mask = field.text_of("format").unwrap_or("");
+    let ty = field.text_of("type").map_or("String", str::trim);
+    let unsupported_mask = || {
+        Err(format!(
+            "TextFileInput field {name:?}: format mask {mask:?} is not supported for type {ty}"
+        ))
+    };
+    let mut out = TextInputType {
+        cast: None,
+        group: None,
+        decimal: None,
+        date_pattern: None,
+        mask_affects_output: false,
+    };
+    let cast = match ty {
+        "" | "None" | "String" => {
+            if !mask.is_empty() {
+                return Err(format!(
+                    "TextFileInput field {name:?}: formatted string conversion is not supported"
+                ));
+            }
+            return Ok(out);
+        }
+        "Integer" => {
+            if !mask.chars().all(|c| matches!(c, '#' | '0' | ',')) {
+                return unsupported_mask();
+            }
+            out.mask_affects_output = !matches!(mask, "" | "#" | "0");
+            "integer"
+        }
+        "Number" => {
+            if !mask.chars().all(|c| matches!(c, '#' | '0' | ',' | '.')) {
+                return unsupported_mask();
+            }
+            out.mask_affects_output = !mask.is_empty();
+            "float"
+        }
+        "Boolean" => {
+            if !matches!(mask, "" | "Y/N" | "1/0" | "true/false" | "yes/no") {
+                return unsupported_mask();
+            }
+            out.mask_affects_output = !mask.is_empty();
+            "boolean"
+        }
+        "Date" | "Timestamp" => {
+            let pattern = if mask.is_empty() {
+                "yyyy/MM/dd HH:mm:ss.SSS"
+            } else {
+                mask
+            };
+            if !pattern
+                .chars()
+                .all(|c| "yMdHmsS".contains(c) || !c.is_ascii_alphabetic())
+            {
+                return unsupported_mask();
+            }
+            out.date_pattern = Some(pattern.to_string());
+            out.mask_affects_output = true;
+            if ty == "Date" && !pattern.contains('H') {
+                "date"
+            } else {
+                "timestamp"
+            }
+        }
+        _ => {
+            return Err(format!(
+                "TextFileInput field {name:?}: type {ty} is not supported"
+            ));
+        }
+    };
+    if matches!(ty, "Integer" | "Number") {
+        let group = field.raw_text_of("group").filter(|v| !v.is_empty());
+        let decimal = field.raw_text_of("decimal").filter(|v| !v.is_empty());
+        out.group = Some(group.unwrap_or(",").to_string());
+        out.decimal = decimal.filter(|d| *d != ".").map(str::to_string);
+    }
+    out.cast = Some(hoppin_engine::definition::parse_type(cast)?);
+    Ok(out)
 }
 
 fn input_file(e: &Element) -> Result<String, String> {
