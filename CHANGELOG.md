@@ -17,11 +17,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Apache Hop Text File Input drops the CR of a CR LF inside an enclosed value, as Hop does outside Unix-format files.
+- Apache Hop Concat Fields without forced enclosure joins values as they are.
+- Apache Hop Group By without a group writes no row for no input unless "always give back a result row" is set.
+- Apache Hop Text File Input with `null_if_not_enclosed` keeps `""` as an empty string. `csv-input` gains `quoted-empty`.
 
 ### Changed
 
 - `csv-output` writes gzip when the file name ends in `.gz`.
 - A release job that GitHub cancels because no runner took it is run again automatically.
+
+### Internal
+
+- The CLI integration tests for incremental loads, recovery and reconciliation are split into modules under `crates/hoppin-cli/tests/incremental/`, and the helpers that run the binary are shared.
+- The web UI's dictionaries are one file per language under `web/src/lib/i18n/`.
+- The workflow engine is split into modules under `crates/hoppin-engine/src/workflow/`.
+- The pipeline editor's folder search, unit tests and schedules moved into `web/src/lib/editor/`.
 
 ## [0.8.10] - 2026-12-22
 

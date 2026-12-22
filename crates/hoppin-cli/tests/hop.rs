@@ -1,5 +1,9 @@
 //! `hoppin hop analyze` on the sample Hop project in `fixtures/hop`.
 
+mod common;
+
+use common::hoppin_ok as hoppin;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -10,18 +14,6 @@ fn read_csv(path: impl AsRef<std::path::Path>) -> String {
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/sales-project")
-}
-
-fn hoppin(args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        out.status.success(),
-        String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
-    )
 }
 
 #[test]

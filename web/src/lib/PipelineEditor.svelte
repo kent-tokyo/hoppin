@@ -30,6 +30,10 @@
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
+  import { failure } from './editor/failure';
+  import { Finder } from './editor/finder.svelte';
+  import { Schedules } from './editor/schedules.svelte';
+  import { UnitTests } from './editor/unitTests.svelte';
   import { definitionDiff, type DiffLine } from './definitionDiff';
   import ColumnMap from './ColumnMap.svelte';
   import { hopNoteStyle } from './canvasNotes';
@@ -86,10 +90,6 @@
     resumeRun,
     runHistory,
     cancelRun,
-    deleteSchedule,
-    findFiles,
-    listTests,
-    runTest,
     matchesAll,
     shownUrl,
     openFile,
@@ -97,8 +97,6 @@
     keepConnection,
     savedConnections,
     pipelineOfSchedule,
-    saveSchedule,
-    schedules as listSchedules,
     rejectedUrl,
     runsExportUrl,
     runStatus,
@@ -121,10 +119,8 @@
     type ConnectionLibrary,
     type FoundFile,
     type TestFile,
-    type TestResult,
     type Schedule,
     type Timetable,
-    type CatchUp,
     type RunList,
     type Pipeline,
     type CanvasNote,
@@ -222,18 +218,6 @@
   let profileSteps = $state(false);
   let runMillis = $state(0);
   let showHistory = $state(false);
-  let showSchedules = $state(false);
-  let scheduleList = $state<Schedule[]>([]);
-  /** The schedule form: a new one (id null) or a change to one. */
-  let schForm = $state<{
-    id: number | null;
-    name: string;
-    enabled: boolean;
-    when: Timetable;
-    catch_up: CatchUp;
-    replace: boolean;
-  } | null>(null);
-  let schError = $state('');
   let runs = $state<RunEntry[]>([]);
   /** The run shown in the banner (or going). */
   let runId = $state<number | null>(null);
@@ -689,31 +673,6 @@
 
   // --- Finding pipelines in the folder -----------------------------------
 
-  let showFind = $state(false);
-  let findQuery = $state('');
-  let found = $state<{ folder: string; files: FoundFile[]; more: boolean } | null>(null);
-  let findError = $state('');
-  let findTimer: ReturnType<typeof setTimeout> | undefined;
-
-  function search(now = false) {
-    clearTimeout(findTimer);
-    const q = findQuery;
-    findTimer = setTimeout(
-      async () => {
-        try {
-          const a = await findFiles(q);
-          if (q === findQuery) {
-            found = a;
-            findError = '';
-          }
-        } catch (e) {
-          findError = failure(e);
-        }
-      },
-      now ? 0 : 200,
-    );
-  }
-
   async function openFound(f: FoundFile) {
     if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
     try {
@@ -731,44 +690,11 @@
       runResult = null;
       counts = {};
     } catch (e) {
-      findError = failure(e);
+      finder.error = failure(e);
     }
   }
 
   // --- Pipeline unit tests ------------------------------------------------
-
-  let showTests = $state(false);
-  let tests = $state<{ folder: string; tests: TestFile[] } | null>(null);
-  let testResults = $state<Record<string, TestResult | 'running'>>({});
-  let testsError = $state('');
-
-  async function loadTests() {
-    try {
-      tests = await listTests();
-      testsError = '';
-    } catch (e) {
-      testsError = failure(e);
-    }
-  }
-
-  async function runOneTest(path: string) {
-    testResults = { ...testResults, [path]: 'running' };
-    try {
-      const r = await runTest(path, secretList());
-      testResults = { ...testResults, [path]: r };
-      testsError = '';
-    } catch (e) {
-      testResults = Object.fromEntries(Object.entries(testResults).filter(([k]) => k !== path));
-      testsError = failure(e);
-    }
-  }
-
-  async function runAllTests() {
-    for (const tf of tests?.tests ?? []) if (!tf.problem) await runOneTest(tf.path);
-  }
-
-  const testsDone = $derived(Object.values(testResults).filter((r): r is TestResult => r !== 'running'));
-  const testsRunning = $derived(Object.values(testResults).includes('running'));
 
   function openTested(tf: TestFile) {
     if (tf.pipeline_path) openFound({ path: tf.pipeline_path } as FoundFile);
@@ -799,10 +725,6 @@
   }
 
   // --- Preview and run ----------------------------------------------------
-
-  function failure(e: unknown): string {
-    return e instanceof ApiError && e.offline ? t('error.server') : String(e);
-  }
 
   let previewRequest = 0;
   async function showPreview(step: string) {
@@ -1065,92 +987,6 @@
     }
   }
 
-  async function loadSchedules() {
-    try {
-      scheduleList = await listSchedules();
-      schError = '';
-    } catch (e) {
-      schError = failure(e);
-    }
-  }
-
-  function newSchedule() {
-    schError = '';
-    schForm = {
-      id: null,
-      name: p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled'),
-      enabled: true,
-      when: { every: 'day', time: '07:00' },
-      catch_up: 'once',
-      replace: true,
-    };
-  }
-
-  function editSchedule(x: Schedule) {
-    schError = '';
-    schForm = {
-      id: x.id,
-      name: x.name,
-      enabled: x.enabled,
-      when: structuredClone($state.snapshot(x.when)),
-      catch_up: x.catch_up,
-      replace: false,
-    };
-  }
-
-  /** Switches the form to another kind of timetable, keeping the time. */
-  function setEvery(every: Timetable['every']) {
-    if (!schForm) return;
-    const time = 'time' in schForm.when ? schForm.when.time : '07:00';
-    schForm.when =
-      every === 'minutes'
-        ? { every, minutes: 60 }
-        : every === 'day'
-          ? { every, time }
-          : every === 'week'
-            ? { every, days: [1, 2, 3, 4, 5], time }
-            : { every, day: 1, time };
-  }
-
-  async function submitSchedule() {
-    if (!schForm) return;
-    const f = $state.snapshot(schForm);
-    try {
-      await saveSchedule({
-        id: f.id ?? undefined,
-        name: f.name,
-        enabled: f.enabled,
-        when: f.when,
-        catch_up: f.catch_up,
-        pipeline: f.id === null || f.replace ? $state.snapshot(p) : undefined,
-      });
-      schForm = null;
-      await loadSchedules();
-    } catch (e) {
-      schError = failure(e);
-    }
-  }
-
-  async function toggleSchedule(x: Schedule, enabled: boolean) {
-    try {
-      await saveSchedule({ id: x.id, name: x.name, enabled, when: $state.snapshot(x.when), catch_up: x.catch_up });
-      await loadSchedules();
-    } catch (e) {
-      schError = failure(e);
-    }
-  }
-
-  async function removeSchedule(x: Schedule) {
-    if (!confirm(t('sch.deleteConfirm', { name: x.name }))) return;
-    try {
-      await deleteSchedule(x.id);
-      if (schForm?.id === x.id) schForm = null;
-      await loadSchedules();
-    } catch (e) {
-      schError = failure(e);
-    }
-  }
-
   async function openSchedule(x: Schedule) {
     try {
       const old = await pipelineOfSchedule(x.id);
@@ -1160,35 +996,7 @@
       sel = null;
       preview = null;
     } catch (e) {
-      schError = failure(e);
-    }
-  }
-
-  /** Short weekday names, Monday first, in the page's language. */
-  const weekdays = $derived(
-    [1, 2, 3, 4, 5, 6, 7].map((d) => new Date(2024, 0, d).toLocaleDateString(i18n.locale, { weekday: 'short' })),
-  );
-
-  function nextAt(ms: number): string {
-    return new Date(ms).toLocaleString(i18n.locale, {
-      weekday: 'short',
-      month: 'numeric',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  }
-
-  function describe(w: Timetable): string {
-    switch (w.every) {
-      case 'minutes':
-        return t('sch.desc.minutes', { n: i18n.number(w.minutes) });
-      case 'day':
-        return t('sch.desc.day', { time: w.time });
-      case 'week':
-        return t('sch.desc.week', { days: w.days.map((d) => weekdays[d - 1]).join(' '), time: w.time });
-      case 'month':
-        return t('sch.desc.month', { day: i18n.number(w.day), time: w.time });
+      sch.error = failure(e);
     }
   }
 
@@ -1285,6 +1093,9 @@
 
   const conns = $derived(connections(p));
   const secretList = (): Secrets => Object.entries(secrets).filter(([, v]) => v !== '');
+  const finder = new Finder();
+  const unit = new UnitTests(secretList);
+  const sch = new Schedules(() => p, () => isWf);
   const runtimeSecrets = (): Secrets => runtimeParameters(secretList(), profile, profileValues, p.parameters);
   let previousRuntime = '';
   $effect(() => {
@@ -1496,20 +1307,20 @@
       </button>
       <button
         class="btn"
-        aria-pressed={showFind}
+        aria-pressed={finder.show}
         onclick={() => {
-          showFind = !showFind;
-          if (showFind) search(true);
+          finder.show = !finder.show;
+          if (finder.show) finder.search(true);
         }}
       >
         <Search size={16} strokeWidth={1.5} />{t('pe.find.button')}
       </button>
       <button
         class="btn"
-        aria-pressed={showTests}
+        aria-pressed={unit.show}
         onclick={() => {
-          showTests = !showTests;
-          if (showTests) loadTests();
+          unit.show = !unit.show;
+          if (unit.show) unit.load();
         }}
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
@@ -1532,10 +1343,10 @@
       </button>
       <button
         class="btn"
-        aria-pressed={showSchedules}
+        aria-pressed={sch.show}
         onclick={() => {
-          showSchedules = !showSchedules;
-          if (showSchedules) loadSchedules();
+          sch.show = !sch.show;
+          if (sch.show) sch.load();
         }}
       >
         <CalendarClock size={16} strokeWidth={1.5} />{t('sch.button')}
@@ -1903,27 +1714,27 @@
         {/if}
       </div>
       {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
-      {#if showFind}
+      {#if finder.show}
         <section class="preview history find" aria-label={t('pe.find.title')}>
           <header>
             <h2>{t('pe.find.title')}</h2>
             <input
               class="input find-q"
               type="search"
-              bind:value={findQuery}
-              oninput={() => search()}
+              bind:value={finder.query}
+              oninput={() => finder.search()}
               placeholder={t('pe.find.placeholder')}
               aria-label={t('pe.find.placeholder')}
             />
-            <span class="muted small mono" title={found?.folder ?? ''}>{found?.folder ?? ''}</span>
+            <span class="muted small mono" title={finder.found?.folder ?? ''}>{finder.found?.folder ?? ''}</span>
             <span class="spacer"></span>
-            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showFind = false)}>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (finder.show = false)}>
               <X size={16} strokeWidth={1.5} />
             </button>
           </header>
           <div class="rows">
-            {#if findError}<p class="note bad">{findError}</p>{/if}
-            {#if found?.files.length}
+            {#if finder.error}<p class="note bad">{finder.error}</p>{/if}
+            {#if finder.found?.files.length}
               <table class="data">
                 <thead>
                   <tr>
@@ -1934,7 +1745,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each found.files as f (f.path)}
+                  {#each finder.found.files as f (f.path)}
                     <tr>
                       <td class="what" title={f.description}>
                         {f.name}
@@ -1955,40 +1766,40 @@
                   {/each}
                 </tbody>
               </table>
-              {#if found.more}<p class="note">{t('pe.find.more', { n: i18n.number(found.files.length) })}</p>{/if}
-            {:else if found}
-              <p class="note">{findQuery.trim() ? t('pe.find.none') : t('pe.find.empty')}</p>
+              {#if finder.found.more}<p class="note">{t('pe.find.more', { n: i18n.number(finder.found.files.length) })}</p>{/if}
+            {:else if finder.found}
+              <p class="note">{finder.query.trim() ? t('pe.find.none') : t('pe.find.empty')}</p>
             {/if}
           </div>
         </section>
       {/if}
-      {#if showTests}
+      {#if unit.show}
         <section class="preview history find tests" aria-label={t('pe.tests.title')}>
           <header>
             <h2>{t('pe.tests.title')}</h2>
-            <span class="muted small mono" title={tests?.folder ?? ''}>{tests?.folder ?? ''}</span>
-            {#if testsDone.length}
-              <span class="small" class:neg={testsDone.some((r) => !r.ok)}>
+            <span class="muted small mono" title={unit.list?.folder ?? ''}>{unit.list?.folder ?? ''}</span>
+            {#if unit.done.length}
+              <span class="small" class:neg={unit.done.some((r) => !r.ok)}>
                 {t('pe.tests.summary', {
-                  ok: i18n.number(testsDone.filter((r) => r.ok).length),
-                  bad: i18n.number(testsDone.filter((r) => !r.ok).length),
+                  ok: i18n.number(unit.done.filter((r) => r.ok).length),
+                  bad: i18n.number(unit.done.filter((r) => !r.ok).length),
                 })}
               </span>
             {/if}
             <span class="spacer"></span>
-            <button class="btn" onclick={runAllTests} disabled={testsRunning || !tests?.tests.some((x) => !x.problem)}>
+            <button class="btn" onclick={unit.runAll} disabled={unit.running || !unit.list?.tests.some((x) => !x.problem)}>
               <Play size={16} strokeWidth={1.5} />{t('pe.tests.runAll')}
             </button>
-            <button class="icon" title={t('pe.tests.reload')} aria-label={t('pe.tests.reload')} onclick={loadTests}>
+            <button class="icon" title={t('pe.tests.reload')} aria-label={t('pe.tests.reload')} onclick={unit.load}>
               <RefreshCw size={16} strokeWidth={1.5} />
             </button>
-            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showTests = false)}>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (unit.show = false)}>
               <X size={16} strokeWidth={1.5} />
             </button>
           </header>
           <div class="rows">
-            {#if testsError}<p class="note bad">{testsError}</p>{/if}
-            {#if tests?.tests.length}
+            {#if unit.error}<p class="note bad">{unit.error}</p>{/if}
+            {#if unit.list?.tests.length}
               <table class="data">
                 <thead>
                   <tr>
@@ -1999,8 +1810,8 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each tests.tests as tf (tf.path)}
-                    {@const r = testResults[tf.path]}
+                  {#each unit.list.tests as tf (tf.path)}
+                    {@const r = unit.results[tf.path]}
                     <tr>
                       <td class="what">
                         {tf.name}
@@ -2029,7 +1840,7 @@
                         {/if}
                       </td>
                       <td class="acts">
-                        <button class="link" onclick={() => runOneTest(tf.path)} disabled={!!tf.problem || r === 'running'}>
+                        <button class="link" onclick={() => unit.runOne(tf.path)} disabled={!!tf.problem || r === 'running'}>
                           <Play size={14} strokeWidth={1.5} />{t('pe.tests.run')}
                         </button>
                       </td>
@@ -2037,36 +1848,36 @@
                   {/each}
                 </tbody>
               </table>
-            {:else if tests}
+            {:else if unit.list}
               <p class="note">{t('pe.tests.empty')}</p>
             {/if}
           </div>
         </section>
       {/if}
-      {#if showSchedules}
+      {#if sch.show}
         <section class="preview history schedules" aria-label={t('sch.title')}>
           <header>
             <h2>{t('sch.title')}</h2>
             <span class="muted small">{t('sch.hint')}</span>
             <span class="spacer"></span>
-            {#if !schForm}
-              <button class="link" onclick={newSchedule} disabled={!answer || !!problem}>
+            {#if !sch.form}
+              <button class="link" onclick={sch.add} disabled={!answer || !!problem}>
                 <Plus size={14} strokeWidth={1.5} />{t('sch.add')}
               </button>
             {/if}
-            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showSchedules = false)}>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (sch.show = false)}>
               <X size={16} strokeWidth={1.5} />
             </button>
           </header>
           <div class="rows">
-            {#if schError}<p class="note bad">{schError}</p>{/if}
-            {#if schForm}
-              {@const f = schForm}
+            {#if sch.error}<p class="note bad">{sch.error}</p>{/if}
+            {#if sch.form}
+              {@const f = sch.form}
               <form
                 class="sch-form"
                 onsubmit={(e) => {
                   e.preventDefault();
-                  submitSchedule();
+                  sch.submit();
                 }}
               >
                 <label class="field">
@@ -2078,7 +1889,7 @@
                   <select
                     class="select"
                     value={f.when.every}
-                    onchange={(e) => setEvery((e.currentTarget as HTMLSelectElement).value as Timetable['every'])}
+                    onchange={(e) => sch.setEvery((e.currentTarget as HTMLSelectElement).value as Timetable['every'])}
                   >
                     <option value="minutes">{t('sch.kind.minutes')}</option>
                     <option value="day">{t('sch.kind.day')}</option>
@@ -2096,7 +1907,7 @@
                     {@const w = f.when}
                     <fieldset class="field days">
                       <legend>{t('sch.days')}</legend>
-                      {#each weekdays as name, i (i)}
+                      {#each sch.weekdays as name, i (i)}
                         <label class="day">
                           <input
                             type="checkbox"
@@ -2135,12 +1946,12 @@
                   <p class="muted small">{t('sch.what', { name: p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled') })}</p>
                 {/if}
                 <div class="sch-acts">
-                  <button class="btn" type="button" onclick={() => (schForm = null)}>{t('sch.cancel')}</button>
+                  <button class="btn" type="button" onclick={() => (sch.form = null)}>{t('sch.cancel')}</button>
                   <button class="btn" type="submit"><CalendarClock size={16} strokeWidth={1.5} />{t('sch.save')}</button>
                 </div>
               </form>
             {/if}
-            {#if scheduleList.length}
+            {#if sch.list.length}
               <table class="data">
                 <thead>
                   <tr>
@@ -2152,14 +1963,14 @@
                   </tr>
                 </thead>
                 <tbody>
-                  {#each scheduleList as x (x.id)}
+                  {#each sch.list as x (x.id)}
                     <tr>
                       <td>
                         <input
                           type="checkbox"
                           checked={x.enabled}
                           aria-label={t('sch.onFor', { name: x.name })}
-                          onchange={(e) => toggleSchedule(x, (e.currentTarget as HTMLInputElement).checked)}
+                          onchange={(e) => sch.toggle(x, (e.currentTarget as HTMLInputElement).checked)}
                         />
                       </td>
                       <td class="what">
@@ -2175,12 +1986,12 @@
                           </span>
                         {/if}
                       </td>
-                      <td>{describe(x.when)}</td>
-                      <td class="mono">{x.enabled && x.next_at ? nextAt(x.next_at) : t('sch.off')}</td>
+                      <td>{sch.describe(x.when)}</td>
+                      <td class="mono">{x.enabled && x.next_at ? sch.nextAt(x.next_at) : t('sch.off')}</td>
                       <td class="acts">
                         <button class="link" onclick={() => openSchedule(x)}>{t('pe.history.open')}</button>
-                        <button class="link" onclick={() => editSchedule(x)}>{t('sch.edit')}</button>
-                        <button class="link" onclick={() => removeSchedule(x)}>
+                        <button class="link" onclick={() => sch.edit(x)}>{t('sch.edit')}</button>
+                        <button class="link" onclick={() => sch.remove(x)}>
                           <Trash2 size={14} strokeWidth={1.5} />{t('sch.delete')}
                         </button>
                       </td>
@@ -2188,7 +1999,7 @@
                   {/each}
                 </tbody>
               </table>
-            {:else if !schForm && !schError}
+            {:else if !sch.form && !sch.error}
               <p class="note">{t('sch.empty')}</p>
             {/if}
           </div>
