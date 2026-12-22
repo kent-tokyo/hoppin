@@ -25,6 +25,7 @@
 - Webhook 通知の HTTP クライアントは `ureq`（同期・軽量）。通知の失敗はジョブの結果に影響させない。
 - CI: PR では Linux 1 ジョブ（fmt・clippy・test）、DB 関連の変更時は実 DB の連携テスト。ドキュメントだけの変更では Rust のチェックを省略する。macOS / Windows のテストは夜間・手動実行・リリース時のみ。
 - リリース: main のバージョンにタグが無ければ、3 OS のテスト後に自動でタグ付け・crates.io 公開・GitHub Release 作成（`.github/workflows/release.yml`）。
+- コードの構成: 大きな機能は「本体ファイル＋同名ディレクトリのモジュール」に分ける。`hoppin-engine` の `definition`（`parse` は TOML の読み込み、`write` は書き出し、ステップ種類ごとのファイル付き）、`runner`（`prepare`・`substitute`・`sources`・`transforms`・`capture`）、`workflow`、`funcs`。Web UI の翻訳は `web/src/lib/i18n/` の言語ごとのファイル。
 
 ## 残課題
 
