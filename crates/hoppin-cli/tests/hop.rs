@@ -2346,6 +2346,7 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
             loop {
                 match server.accept() {
                     Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
                         stream
                             .set_read_timeout(Some(Duration::from_secs(15)))
                             .unwrap();
