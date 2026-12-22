@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
+- Expression functions are split into modules by kind under `crates/hoppin-engine/src/funcs/`.
 - The CLI integration tests for incremental loads, recovery and reconciliation are split into modules under `crates/hoppin-cli/tests/incremental/`, and the helpers that run the binary are shared.
 - The web UI's dictionaries are one file per language under `web/src/lib/i18n/`.
 - The workflow engine is split into modules under `crates/hoppin-engine/src/workflow/`.
