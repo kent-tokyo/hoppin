@@ -26,9 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `csv-output` writes gzip when the file name ends in `.gz`.
 - A release job that GitHub cancels because no runner took it is run again automatically.
 - Writing CP932, CP949, GB18030, Big5 and the other legacy East Asian encodings is faster: encoding_rs now looks characters up in its full tables instead of searching them (`fast-legacy-encode`). 1,000,000 rows to CP932: 2.6 s → 0.9 s, to GB18030: 3.9 s → 1.1 s. Output is unchanged; the binary grows by about 180 KB. ([#402])
+- Expressions and functions, grouping, and reading CSV input do less work per row. Output is unchanged. ([#403])
+- Sorting by text columns is faster: most comparisons now look at a packed start of the sort key instead of the rows. 1,000,000 rows by two columns: 2.4 s → 1.3 s. ([#403])
 
 ### Internal
 
+- Expression functions are split into modules by kind under `crates/hoppin-engine/src/funcs/`.
 - The CLI integration tests for incremental loads, recovery and reconciliation are split into modules under `crates/hoppin-cli/tests/incremental/`, and the helpers that run the binary are shared.
 - The web UI's dictionaries are one file per language under `web/src/lib/i18n/`.
 - The workflow engine is split into modules under `crates/hoppin-engine/src/workflow/`.
@@ -1084,6 +1087,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#184]: https://github.com/kent-tokyo/hoppin/pull/184
 [#185]: https://github.com/kent-tokyo/hoppin/pull/185
 [#186]: https://github.com/kent-tokyo/hoppin/pull/186
+[#403]: https://github.com/kent-tokyo/hoppin/pull/403
 [#402]: https://github.com/kent-tokyo/hoppin/pull/402
 [#187]: https://github.com/kent-tokyo/hoppin/pull/187
 [#188]: https://github.com/kent-tokyo/hoppin/pull/188

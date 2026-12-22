@@ -33,9 +33,10 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::fmt::Write as _;
 
 use hoppin_core::data::{DataType, Schema, Value};
-use hoppin_core::number::parse_number;
+use hoppin_core::number::{parse_number, parse_number_cow};
 use rust_decimal::Decimal;
 
 use crate::funcs::{self, Func};
@@ -689,8 +690,13 @@ impl Expr {
             Expr::Concat(parts) => {
                 let mut s = String::new();
                 for p in parts {
-                    let v = p.value(row)?;
-                    s.push_str(&v.to_string());
+                    match &*p.value(row)? {
+                        Value::Text(t) => s.push_str(t),
+                        v => {
+                            // Writing to a String does not fail.
+                            let _ = write!(s, "{v}");
+                        }
+                    }
                 }
                 Cow::Owned(Value::Text(s))
             }
@@ -771,7 +777,7 @@ fn parse_dec(s: &str) -> Option<Decimal> {
 /// The value as a number; `Ok(None)` for NULL; `Err` names the expression.
 pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
     let text = |t: &str| -> Option<Num> {
-        let n = parse_number(t.trim())?;
+        let n = parse_number_cow(t.trim())?;
         if !n.contains('.')
             && let Ok(i) = n.parse::<i64>()
         {
@@ -1033,12 +1039,12 @@ pub fn conform(v: &Value, ty: DataType) -> Option<Value> {
 }
 
 /// The value as an exact decimal (`-12.5`), if it is a number.
-fn number(v: &Value) -> Option<String> {
+fn number(v: &Value) -> Option<Cow<'_, str>> {
     match v {
-        Value::Int(i) => Some(i.to_string()),
-        Value::Decimal(s) => Some(s.clone()),
-        Value::Float(f) if f.is_finite() => Some(format!("{f}")),
-        Value::Text(t) => parse_number(t.trim()),
+        Value::Int(i) => Some(i.to_string().into()),
+        Value::Decimal(s) => Some(s.as_str().into()),
+        Value::Float(f) if f.is_finite() => Some(format!("{f}").into()),
+        Value::Text(t) => parse_number_cow(t.trim()),
         _ => None,
     }
 }
