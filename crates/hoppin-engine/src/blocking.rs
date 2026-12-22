@@ -72,6 +72,12 @@ pub fn sort_key(s: &str) -> SortKey {
 /// value), for grouping and duplicate detection.
 pub fn key_text(values: &[&Value]) -> String {
     let mut s = String::new();
+    key_text_into(&mut s, values.iter().copied());
+    s
+}
+
+/// [`key_text`] appended to `s`, so that a buffer can be reused.
+fn key_text_into<'a>(s: &mut String, values: impl Iterator<Item = &'a Value>) {
     for v in values {
         match v {
             Value::Null => s.push('\0'),
@@ -105,7 +111,6 @@ pub fn key_text(values: &[&Value]) -> String {
         }
         s.push('\u{1f}');
     }
-    s
 }
 
 /// Sorts rows by columns (stable: equal rows keep their order).
@@ -989,6 +994,9 @@ pub struct GroupBy {
     out_types: Vec<DataType>,
     groups: HashMap<String, usize>,
     states: Vec<(Vec<Value>, Vec<State>)>,
+    /// Buffers reused from row to row.
+    key_buf: String,
+    nums: Vec<Option<Num>>,
     size: usize,
     budget: usize,
     dir: PathBuf,
@@ -1012,6 +1020,8 @@ impl GroupBy {
             out_types: Vec::new(),
             groups: HashMap::new(),
             states: Vec::new(),
+            key_buf: String::new(),
+            nums: Vec::new(),
             size: 0,
             budget: memory.unwrap_or(DEFAULT_MEMORY),
             dir: std::env::temp_dir(),
@@ -1217,7 +1227,8 @@ impl Transform for GroupBy {
         }
         // Numbers first, so a bad value rejects the row before any group
         // changes.
-        let mut nums = Vec::with_capacity(self.aggs.len());
+        let mut nums = std::mem::take(&mut self.nums);
+        nums.clear();
         for ((name, a), col) in self.aggs.iter().zip(&self.cols) {
             let n = match (a.func, col) {
                 (
@@ -1231,8 +1242,14 @@ impl Transform for GroupBy {
                     | AggFn::StdDevSampleHop,
                     Some(i),
                 ) => {
-                    let e = Expr::Idx(*i, a.column.clone().unwrap_or_default(), DataType::String);
-                    match num(&e, &row.values[*i]) {
+                    // The column name is only needed for the reason: not
+                    // copied for every row.
+                    let number = num(&Expr::Lit(Value::Null), &row.values[*i]).or_else(|_| {
+                        let e =
+                            Expr::Idx(*i, a.column.clone().unwrap_or_default(), DataType::String);
+                        num(&e, &row.values[*i])
+                    });
+                    match number {
                         Ok(n) => n,
                         Err(reason) => {
                             return Ok(Outcome::Reject {
@@ -1247,12 +1264,13 @@ impl Transform for GroupBy {
             };
             nums.push(n);
         }
-        let key_vals: Vec<&Value> = self.keys.iter().map(|&i| &row.values[i]).collect();
-        let k = key_text(&key_vals);
-        let at = match self.groups.get(&k) {
+        self.key_buf.clear();
+        key_text_into(&mut self.key_buf, self.keys.iter().map(|&i| &row.values[i]));
+        let at = match self.groups.get(self.key_buf.as_str()) {
             Some(&at) => at,
             None => {
-                let key: Vec<Value> = key_vals.into_iter().cloned().collect();
+                let k = self.key_buf.clone();
+                let key: Vec<Value> = self.keys.iter().map(|&i| row.values[i].clone()).collect();
                 self.size += 64 + k.len() + key.iter().map(value_size).sum::<usize>();
                 self.states.push((
                     key,
@@ -1265,7 +1283,12 @@ impl Transform for GroupBy {
         self.seq += 1;
         let seq = self.seq;
         let states = &mut self.states[at].1;
-        for (((s, (_, a)), col), n) in states.iter_mut().zip(&self.aggs).zip(&self.cols).zip(nums) {
+        for (((s, (_, a)), col), n) in states
+            .iter_mut()
+            .zip(&self.aggs)
+            .zip(&self.cols)
+            .zip(nums.iter().copied())
+        {
             let v = col.map(|i| &row.values[i]).unwrap_or(&Value::Null);
             // A list's size is the sum over its items: not worked out
             // again for every row.
@@ -1280,6 +1303,7 @@ impl Transform for GroupBy {
                 s.size().saturating_sub(before)
             };
         }
+        self.nums = nums;
         if self.size > self.budget {
             self.spill()?;
         }

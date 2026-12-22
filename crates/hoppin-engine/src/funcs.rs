@@ -9,6 +9,7 @@ use hoppin_core::data::{DataType, Value};
 use hoppin_core::date::{Date, Timestamp, parse_date, parse_timestamp};
 use regex::Regex;
 use rust_decimal::{Decimal, RoundingStrategy};
+use std::borrow::Cow;
 
 use crate::expr::{Expr, Num, conform_into, dec_value, num, numeric, truth, unify};
 
@@ -556,8 +557,12 @@ impl Func {
         let arg = |i: usize| args[i].value(row).map(|v| v.into_owned());
         // Text of argument `i`; `None` for NULL.
         let text = |i: usize| -> Result<Option<String>, String> {
-            let v = args[i].value(row)?;
-            Ok((!v.is_null()).then(|| v.to_string()))
+            Ok(match args[i].value(row)? {
+                v if v.is_null() => None,
+                // Already a String of its own: not copied again.
+                Cow::Owned(Value::Text(t)) => Some(t),
+                v => Some(v.to_string()),
+            })
         };
         let js_source = || -> Result<String, String> {
             match arg(0)? {

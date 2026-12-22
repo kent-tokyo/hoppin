@@ -3,6 +3,8 @@
 //! writes them: `1.234,56`, `1 234,56`, `1 234,56 Ft`. Parsed to exact
 //! decimal text, never to floating point.
 
+use std::borrow::Cow;
+
 use std::fmt;
 use std::str::FromStr;
 
@@ -54,6 +56,30 @@ impl FromStr for DecimalMark {
 /// Leading zeros (`007`) are rejected so codes stay text.
 pub fn parse_number(s: &str) -> Option<String> {
     parse_number_with(s, DecimalMark::Point)
+}
+
+/// [`parse_number`] that borrows `s` when it is already a plain number
+/// (most data), so it is not copied.
+pub fn parse_number_cow(s: &str) -> Option<Cow<'_, str>> {
+    if is_plain_number(s) {
+        return Some(Cow::Borrowed(s));
+    }
+    parse_number(s).map(Cow::Owned)
+}
+
+/// `-?digits(.digits)?` without a leading zero or a negative zero: what
+/// [`parse_number`] returns unchanged.
+fn is_plain_number(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    let (int, frac) = match digits.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (digits, None),
+    };
+    let all = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    all(int)
+        && !(int.len() > 1 && int.starts_with('0'))
+        && frac.is_none_or(all)
+        && !(digits.len() < s.len() && digits.bytes().all(|b| b == b'0' || b == b'.'))
 }
 
 /// Currency written after the amount with a decimal comma (`1 234,56 €`,
@@ -389,5 +415,35 @@ mod tests {
         assert_eq!("comma".parse::<DecimalMark>(), Ok(DecimalMark::Comma));
         assert_eq!(".".parse::<DecimalMark>(), Ok(DecimalMark::Point));
         assert!("semicolon".parse::<DecimalMark>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod cow_tests {
+    use super::*;
+
+    /// The borrowed fast path gives what `parse_number` gives.
+    #[test]
+    fn cow_matches_parse_number() {
+        let pieces = [
+            "", "-", "+", "0", "1", "7", "00", ".", ",", " ", "(", ")", "¥", "%", "e", "12",
+        ];
+        let mut all = vec![String::new()];
+        for _ in 0..4 {
+            let next: Vec<String> = all
+                .iter()
+                .flat_map(|a| pieces.iter().map(move |p| format!("{a}{p}")))
+                .collect();
+            all.extend(next);
+            all.sort_unstable();
+            all.dedup();
+        }
+        for s in &all {
+            assert_eq!(
+                parse_number_cow(s).map(Cow::into_owned),
+                parse_number(s),
+                "{s:?}"
+            );
+        }
     }
 }

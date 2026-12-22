@@ -178,6 +178,17 @@ pub fn parse_date(s: &str) -> Option<Date> {
 /// or `12/16/2026` ([`DateOrder::Mdy`]). The year has four digits.
 pub fn parse_date_with(s: &str, order: DateOrder) -> Option<Date> {
     let s = trim(s);
+    // ISO dates (most data) without the other forms' checks.
+    if let [a, b, c, d, b'-', e, f, b'-', g, h] = s.as_bytes()
+        && [a, b, c, d, e, f, g, h].iter().all(|x| x.is_ascii_digit())
+    {
+        let n = |x: &u8| u16::from(x - b'0');
+        return Date::new(
+            n(a) * 1000 + n(b) * 100 + n(c) * 10 + n(d),
+            (n(e) * 10 + n(f)) as u8,
+            (n(g) * 10 + n(h)) as u8,
+        );
+    }
     // Hungarian: a dot after every part, often with a space after it.
     let compact;
     let s = if s.ends_with('.') || s.contains(". ") {
