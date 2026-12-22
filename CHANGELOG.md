@@ -7,11 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.10] - 2026-12-22
+
 ### Fixed
 
 - Hop Text File Input fields of type Integer, Number, Date, Timestamp and Boolean are converted again, with their format mask and grouping and decimal symbols. String fields with currency or separator settings are no longer rejected. Masks that cannot be reproduced still stop the import.
 - Hop Text File Output fields with number, date and Boolean format masks are written as Hop writes them, and String field lengths cut and pad values as Hop does.
 - Hop Text File Input row numbers, row limits and gzip input are imported again, and a Start action is accepted whatever its legacy `start` tag says, as in Hop.
+
+### Changed
+
+- The Hop coverage report also runs on pull requests that change the importer or engine, and fails when a file that `main` imports stops importing.
+
+### Hop compatibility check
+
+On the pinned public Hop corpus, 1,082 of 2,522 definitions import (1,008 in 0.8.9, 1,090 in 0.8.8). In the fixed output cohort, 84 of 89 cases match, five cannot be run and none that matched before fails. Eight files that 0.8.8 imported are still rejected: multi-character separators (3), gzip output (1), per-file row numbers and kept blank lines (2 pipelines and their 2 workflows).
 
 ## [0.8.9] - 2026-12-22
 
@@ -896,7 +906,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.7...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.10...HEAD
+[0.8.10]: https://github.com/kent-tokyo/hoppin/compare/v0.8.9...v0.8.10
 [0.8.9]: https://github.com/kent-tokyo/hoppin/compare/v0.8.8...v0.8.9
 [0.8.8]: https://github.com/kent-tokyo/hoppin/compare/v0.8.7...v0.8.8
 [0.8.7]: https://github.com/kent-tokyo/hoppin/compare/v0.8.6...v0.8.7
