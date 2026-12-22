@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve more Apache Hop input and output settings, including CSV quoting, NULL and formatting options, and separate XLSX readers for POI and SAX_POI configurations. Import supported JavaScript string operations, literal regular expressions, and row-status conditions. Unsupported or unverified settings still produce diagnostics. [Hop migration reference](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/hop-migration.md) ([#368], [#369], [#370], [#372], [#373], [#374], [#375], [#376], [#383]).
 - Update the packaged CLI guide with examples for the general ETL workflow and links to migration and comparison guides ([#367]).
 
+### Fixed
+
+- Normalize Windows project paths consistently when resolving CSV manifests, year guards, and fallback policies.
+
 ### Hop compatibility check
 
 On the pinned public Hop corpus, 1,008 of 2,522 definitions were importable. Compared with the v0.8.3 and v0.8.4 baselines, 82 previously importable definitions became partial. The stricter checks reject configurations such as typed Text File Input fields or output formatting that the importer cannot preserve. In the fixed output cohort, 80 of 89 cases matched and nine could not be run. Four of those nine previously matched and now stop at Text File Input validation. See [the compatibility report](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/compatibility-reports.md#v089-hop-corpus-results).

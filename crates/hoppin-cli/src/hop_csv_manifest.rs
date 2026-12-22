@@ -1,4 +1,6 @@
 //! Explicit file sets and expected row counts for guarded Hop imports.
+
+use hoppin_core::paths::canonicalize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -88,9 +90,7 @@ impl Policy {
         }
         let mut targets = BTreeSet::new();
         for input in &mut config.inputs {
-            input.pipeline = root
-                .join(&input.pipeline)
-                .canonicalize()
+            input.pipeline = canonicalize(&root.join(&input.pipeline))
                 .map_err(|e| format!("CSV manifest pipeline cannot be resolved: {e}"))?;
             if !input.pipeline.starts_with(root) {
                 return Err("CSV manifest pipeline must be inside the project".into());
@@ -169,7 +169,7 @@ impl Policy {
     pub fn verify_collected(&self, files: &[(PathBuf, PathBuf)]) -> Result<(), String> {
         let collected: BTreeSet<PathBuf> = files
             .iter()
-            .filter_map(|(_, source)| source.canonicalize().ok())
+            .filter_map(|(_, source)| canonicalize(source).ok())
             .collect();
         for input in &self.inputs {
             if !collected.contains(&input.pipeline) {
@@ -188,8 +188,7 @@ impl Policy {
         def: &mut PipelineDef,
         notes: &mut Vec<String>,
     ) -> Result<(), String> {
-        let path = path
-            .canonicalize()
+        let path = canonicalize(path)
             .map_err(|e| format!("CSV manifest pipeline cannot be resolved: {e}"))?;
         for input in self.inputs.iter().filter(|input| input.pipeline == path) {
             if !def.fail_on_rejected
@@ -307,7 +306,7 @@ mod tests {
     #[test]
     fn rejects_partial_hashes_malformed_values_and_duplicate_files() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = canonicalize(dir.path()).unwrap();
         std::fs::write(root.join("input.hpl"), r#"<pipeline><info><name>x</name></info><transform><name>source</name><type>TextFileInput2</type></transform></pipeline>"#).unwrap();
         let good = "a".repeat(64);
         for (json, want) in [

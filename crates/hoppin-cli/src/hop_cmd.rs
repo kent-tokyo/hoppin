@@ -703,8 +703,7 @@ fn import_definition(
                         "guarded import requires every child definition to be resolved".into(),
                     );
                 }
-                let folder = src
-                    .canonicalize()
+                let folder = hoppin_core::paths::canonicalize(src)
                     .map_err(|e| e.to_string())?
                     .parent()
                     .ok_or("workflow has no parent directory")?

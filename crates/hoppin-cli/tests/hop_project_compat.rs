@@ -109,7 +109,7 @@ fn reviewed_year_policy_checks_dates_and_propagates_failures() {
     <transform><name>source</name><type>CSVInput</type><filename>input.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding>
       <fields><field><name>label</name><type>String</type></field><field><name>ymd</name><type>String</type></field></fields></transform>
     <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script></jsScript></jsScripts><fields/></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>sample-output.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header><file><name>sample-output.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
     std::fs::write(dir.join("sample.hpl"), &xml).unwrap();
     let hash: String = Sha256::digest(script.as_bytes())
         .iter()
@@ -298,10 +298,10 @@ fn year_policy_and_fallback_policy_import_together_and_stop_when_both_fail() {
     <hop><from>input</from><to>check</to><enabled>Y</enabled></hop><hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
     <transform><name>input</name><type>CSVInput</type><filename>primary.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding><fields><field><name>ymd</name><type>String</type></field></fields></transform>
     <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script></jsScript></jsScripts><fields/></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
     let fallback = r#"<pipeline><info><name>fallback</name></info><order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
     <transform><name>input</name><type>CSVInput</type><filename>fallback.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding><fields><field><name>ymd</name><type>String</type></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#;
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#;
     std::fs::write(dir.join("primary.hpl"), primary).unwrap();
     std::fs::write(dir.join("fallback.hpl"), fallback).unwrap();
     std::fs::write(dir.join("copy.hpl"), r#"<pipeline><info><name>copy</name></info><order><hop><from>trigger</from><to>sql</to><enabled>Y</enabled></hop></order>
@@ -488,7 +488,7 @@ fn ordered_row_status_failure_stops_parent_workflow_and_preserves_output() {
       else if (row[i] == 'footer') pipeline_Status = SKIP_PIPELINE;
       else pipeline_Status = CONTINUE_PIPELINE;
     ]]></jsScript_script></jsScript></jsScripts><fields/></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
       <file><name>sample-output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     let imported = cli(dir, &["hop", "import", "--guard-csv", "--json", "."]);
     assert!(imported.status.success(), "{}", read_json(&imported));
@@ -756,7 +756,7 @@ fn text_input_unsupported_filter_blocks_dry_run_without_writing() {
         <file><name>unavailable.csv</name><file_required>Y</file_required></file>
         <filters><filter><filter_string>secret-filter</filter_string></filter></filters>
         <fields><field><name>code</name><type>String</type></field></fields></transform>
-      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
         <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     let result = cli(dir, &["hop", "import", "--dry-run", "--json", "input.hpl"]);
     assert!(!result.status.success());
@@ -786,7 +786,7 @@ fn guarded_multifile_input_requires_each_file_to_have_a_data_row() {
     <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
     <file><name>arrivals</name><filemask>.*\.csv</filemask><file_required>Y</file_required></file>
     <fields><field><name>code</name><type>String</type></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
     <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     let dry = cli(
         dir,
@@ -851,7 +851,7 @@ fn manifest_import_checks_file_set_and_each_exact_count_before_publication() {
     <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
     <file><name>arrivals</name><filemask>.*\.csv</filemask><file_required>Y</file_required></file>
     <fields><field><name>code</name><type>String</type></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
     <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     std::fs::write(
         dir.join("manifest.json"),
@@ -1008,7 +1008,7 @@ fn manifest_expands_file_names_and_rejects_stale_files_before_output() {
     <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
     <file><name>arrivals</name><filemask>.*\.csv</filemask><file_required>Y</file_required></file>
     <fields><field><name>code</name><type>String</type></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
     <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     std::fs::write(dir.join("manifest.json"), r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a_${BATCH}.csv":1},"modified_after_unix":"${CUTOFF}"}]}"#).unwrap();
     let imported = cli(
@@ -1145,7 +1145,7 @@ fn manifest_verified_bytes_block_same_count_changes_and_preserve_output() {
     <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
     <file><name>input.csv</name><file_required>Y</file_required></file>
     <fields><field><name>code</name><type>String</type></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
     <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     // Exceeds the reader's detection sample, so integrity errors also occur
     // after rows have entered the deferred output.
@@ -1406,7 +1406,7 @@ fn verified_manifest_hashes_original_windows_31j_bytes_before_decoding() {
     <escapechar>␛</escapechar><header>N</header><nr_headerlines>1</nr_headerlines><encoding>Windows-31J</encoding>
     <file><name>input.csv</name><file_required>Y</file_required></file>
     <fields><field><name>name</name><type>String</type></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
     <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     let policy = serde_json::json!({"inputs":[{"pipeline":"input.hpl","step":"source","files":{"input.csv":{"rows":1,"sha256":hash,"bytes":bytes.len()}}}]});
     std::fs::write(dir.join("manifest.json"), policy.to_string()).unwrap();

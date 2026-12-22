@@ -80,7 +80,9 @@ fn import_hop_json_input() {
     let (code, out, err) = hoppin(&["run", dir.join("注文JSON.hoppin.toml").to_str().unwrap()]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/注文.csv")).unwrap(),
+        std::fs::read_to_string(dir.join("out/注文.csv"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "注文番号,顧客,金額\n1,山田,1234.50\n2,𠮷田,0.10\n3,王,99999999999999.99\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -216,7 +218,9 @@ fn import_hop_nested_arrays() {
     ]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/注文明細.csv")).unwrap(),
+        std::fs::read_to_string(dir.join("out/注文明細.csv"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "注文番号,顧客,商品,数量\n1,山田,A-01,2\n1,山田,B-02,1\n2,李,,\n3,김,C-03,5\n"
     );
 
@@ -262,7 +266,7 @@ fn import_hop_single_object_from_variable_file() {
 <transform><name>vars</name><type>GetVariable</type><fields><field><name>filename</name><variable>${{Internal.Entry.Current.Folder}}/answer.json</variable></field></fields></transform>
 <transform><name>json</name><type>JsonInput</type><IsInFields>Y</IsInFields><IsAFile>Y</IsAFile><valueField>filename</valueField><readurl>N</readurl><file><name/></file>
 <fields>{}{}</fields></transform>
-<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/out</name><extention>csv</extention></file>
+<transform><name>out</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/out</name><extention>csv</extention></file>
 <fields><field><name>test</name></field><field><name>reached</name></field></fields></transform>
 </pipeline>"#,
         field("test", "$.headers.Test"),

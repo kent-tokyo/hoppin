@@ -47,7 +47,7 @@ fn import_hop_simple_mapping_inline() {
 <output><mapping><connector><child>c</child><parent>added</parent></connector><main_path>Y</main_path></mapping></output>
 <parameters><inherit_all_vars>Y</inherit_all_vars></parameters>
 </mappings></transform>
-<transform><name>csv</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${Internal.Entry.Current.Folder}/out</name><extention>csv</extention></file><fields/></transform>
+<transform><name>csv</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${Internal.Entry.Current.Folder}/out</name><extention>csv</extention></file><fields/></transform>
 </pipeline>"#,
     )
     .unwrap();
