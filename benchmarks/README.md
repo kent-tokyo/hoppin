@@ -36,21 +36,19 @@ Mac M4, 16 GB. Read these numbers with their limits:
 ### Between Hoppin versions
 
 Same cloud VM for all builds, 1,000,000 rows (Excel: 300,000), median of seven
-runs. Main is 6f5e777, not yet released. The VM varies by about 30 %, so only
-large differences mean something. [Record](builds-2026-12-22.md)
+runs. Main is 6775336, not yet released. The VM varies by about 30 %, so only
+large differences mean something. [Record](builds-2026-12-22-sort-fix.md)
 
 | Workload | 0.6.0 | 0.8.10 | main |
 |---|---:|---:|---:|
-| Read a CSV file (UTF-8) | 0.35 s | 0.34 s | 0.35 s |
-| Convert CP932 → UTF-8 | 0.34 s | 0.33 s | 0.33 s |
-| Convert UTF-8 → CP932 | 1.79 s | 2.10 s | 0.62 s |
-| Convert .xlsx → CSV | 1.56 s | 0.84 s | 0.95 s |
-| Sort by two text columns with few different values | 3.24 s | 3.13 s | 3.95 s |
-| Group by two columns | 1.03 s | 0.86 s | 0.69 s |
-| Filter and calculate | 1.84 s | 1.69 s | 1.33 s |
-
-The sort is slower on main than in 0.8.10 for this data; the
-[record](builds-2026-12-22.md#sorting-on-main) has the details.
+| Read a CSV file (UTF-8) | 0.34 s | 0.32 s | 0.34 s |
+| Convert CP932 → UTF-8 | 0.32 s | 0.34 s | 0.33 s |
+| Convert UTF-8 → CP932 | 1.63 s | 1.63 s | 0.58 s |
+| Convert .xlsx → CSV | 1.72 s | 0.82 s | 0.81 s |
+| Sort by two text columns, few different values | 2.76 s | 3.18 s | 2.10 s |
+| Sort by two text columns, all different | 3.05 s | 3.51 s | 1.95 s |
+| Group by two columns | 0.92 s | 0.98 s | 0.62 s |
+| Filter and calculate | 1.83 s | 1.51 s | 1.39 s |
 
 ### Hoppin on its own
 
@@ -119,6 +117,7 @@ extension characters and quoted commas.
 
 | Date | Record | Machine |
 |---|---|---|
+| 2026-12-22 | [0.6.0, 0.8.10 and main after the sort fix](builds-2026-12-22-sort-fix.md) | Cloud VM |
 | 2026-12-22 | [0.6.0, 0.8.10 and main](builds-2026-12-22.md) | Cloud VM |
 | 2026-12-20 | [Typed CSV round trip, 10M rows](csv-roundtrip-10m-2026-12-20.md) | Mac M4 |
 | 2026-12-19 | [Standard deviation, 10M rows](stddev-10m-2026-12-19.md) | Mac M4 |
