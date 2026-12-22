@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin verify-migration` runs the execution-report comparison and every listed CSV comparison and gives one verdict, so equal row counts with different values fail. [Migration verification](docs/verify-migration.md).
+
 ## [0.8.10] - 2026-12-22
 
 ### Fixed
