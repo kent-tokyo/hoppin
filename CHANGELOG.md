@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.11] - 2026-12-22
+
 ### Added
 
 - `hoppin verify-migration` runs the execution-report comparison and every listed CSV comparison and gives one verdict, so equal row counts with different values fail. [Migration verification](docs/verify-migration.md).
@@ -939,7 +941,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.10...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.11...HEAD
+[0.8.11]: https://github.com/kent-tokyo/hoppin/compare/v0.8.10...v0.8.11
 [0.8.10]: https://github.com/kent-tokyo/hoppin/compare/v0.8.9...v0.8.10
 [0.8.9]: https://github.com/kent-tokyo/hoppin/compare/v0.8.8...v0.8.9
 [0.8.8]: https://github.com/kent-tokyo/hoppin/compare/v0.8.7...v0.8.8
