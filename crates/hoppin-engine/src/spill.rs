@@ -119,6 +119,76 @@ pub fn cmp_rows(keys: &[Key], a: &[Value], b: &[Value]) -> Ordering {
     Ordering::Equal
 }
 
+/// Sorts `rows` by `keys`; equal rows keep their order.
+///
+/// Comparing rows means following a pointer to every value, so the start of
+/// each row's key is packed into two integers and most comparisons stop
+/// there.
+pub fn sort_rows(keys: &[Key], rows: &mut [Row]) {
+    // The keys that are plain text in every row can be packed.
+    let packed = keys
+        .iter()
+        .take_while(|k| {
+            !k.ignore_case
+                && rows
+                    .iter()
+                    .all(|r| matches!(&r.values[k.index], Value::Text(s) if !s.contains('\0')))
+        })
+        .count();
+    if packed == 0 || u32::try_from(rows.len()).is_err() {
+        rows.sort_by(|a, b| cmp_rows(keys, &a.values, &b.values));
+        return;
+    }
+    let mut order: Vec<(u64, u64, u32)> = rows
+        .iter()
+        .zip(0u32..)
+        .map(|(r, i)| {
+            let (high, low) = prefix(&keys[..packed], &r.values);
+            (high, low, i)
+        })
+        .collect();
+    // The row's position breaks ties, which keeps the sort stable.
+    order.sort_unstable_by(|a, b| {
+        (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| {
+            cmp_rows(keys, &rows[a.2 as usize].values, &rows[b.2 as usize].values)
+                .then(a.2.cmp(&b.2))
+        })
+    });
+    // Move each row to its place, one cycle of the permutation at a time.
+    for start in 0..rows.len() {
+        let mut at = start;
+        loop {
+            let from = order[at].2 as usize;
+            order[at].2 = at as u32;
+            if from == start || from == at {
+                break;
+            }
+            rows.swap(at, from);
+            at = from;
+        }
+    }
+}
+
+/// The first 16 bytes of the text keys, each ended by a zero byte and
+/// inverted if the key is descending. Rows whose prefixes differ are in the
+/// same order as the prefixes.
+fn prefix(keys: &[Key], values: &[Value]) -> (u64, u64) {
+    let mut bytes = [0u8; 16];
+    let mut n = 0;
+    for k in keys {
+        let Value::Text(s) = &values[k.index] else {
+            break;
+        };
+        let flip = if k.desc { 0xFF } else { 0 };
+        for b in s.bytes().chain([0]).take(bytes.len() - n) {
+            bytes[n] = b ^ flip;
+            n += 1;
+        }
+    }
+    let all = u128::from_be_bytes(bytes);
+    ((all >> 64) as u64, all as u64)
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A temporary file, deleted when dropped.
@@ -713,5 +783,70 @@ mod tests {
         assert_eq!(parse_memory("2 gb"), Ok(2 << 30));
         assert_eq!(parse_memory("100"), Ok(100));
         assert!(parse_memory("lots").unwrap_err().contains("512MB"));
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+
+    /// `sort_rows` orders like a stable sort with `cmp_rows`.
+    #[test]
+    fn packed_sort_matches_plain_sort() {
+        let words = [
+            "",
+            "a",
+            "ab",
+            "abc",
+            "b",
+            "東京",
+            "東京都",
+            "客户137",
+            "客户13",
+            "x\0y",
+        ];
+        let mut seed = 7u64;
+        let mut next = move |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for round in 0..2000 {
+            let rows: Vec<Row> = (0..next(40))
+                .map(|row| Row {
+                    row,
+                    values: (0..3)
+                        .map(|_| {
+                            if round % 5 == 0 && next(10) == 0 {
+                                return Value::Null;
+                            }
+                            // The NUL word only now and then: it turns packing off.
+                            let limit = if round % 7 == 0 {
+                                words.len()
+                            } else {
+                                words.len() - 1
+                            };
+                            let mut s = words[next(limit as u64) as usize].to_string();
+                            if next(3) == 0 {
+                                s.push_str(words[next(limit as u64) as usize]);
+                            }
+                            Value::Text(s)
+                        })
+                        .collect(),
+                })
+                .collect();
+            let keys: Vec<Key> = (0..1 + next(3))
+                .map(|_| Key {
+                    index: next(3) as usize,
+                    desc: next(2) == 0,
+                    ignore_case: false,
+                })
+                .collect();
+            let mut plain = rows.clone();
+            plain.sort_by(|a, b| cmp_rows(&keys, &a.values, &b.values));
+            let mut packed = rows;
+            sort_rows(&keys, &mut packed);
+            let order = |r: &[Row]| r.iter().map(|r| r.row).collect::<Vec<_>>();
+            assert_eq!(order(&packed), order(&plain), "{keys:?}");
+        }
     }
 }
