@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Writing CP932, CP949, GB18030, Big5 and the other legacy East Asian encodings is faster: encoding_rs now looks characters up in its full tables instead of searching them (`fast-legacy-encode`). 1,000,000 rows to CP932: 2.6 s → 0.9 s, to GB18030: 3.9 s → 1.1 s. Output is unchanged; the binary grows by about 180 KB. ([#402])
 
+### Internal
+
+- The CLI integration tests for incremental loads, recovery and reconciliation are split into modules under `crates/hoppin-cli/tests/incremental/`, and the helpers that run the binary are shared.
+- The web UI's dictionaries are one file per language under `web/src/lib/i18n/`.
+- The workflow engine is split into modules under `crates/hoppin-engine/src/workflow/`.
+- The pipeline editor's folder search, unit tests and schedules moved into `web/src/lib/editor/`.
+
 ## [0.8.10] - 2026-12-22
 
 ### Fixed

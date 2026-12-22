@@ -1,19 +1,10 @@
 //! `hoppin run` with workflow definitions.
 
-use std::path::PathBuf;
-use std::process::Command;
+mod common;
 
-fn hoppin(args: &[&str]) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        out.status.code(),
-        String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
-    )
-}
+use common::hoppin;
+
+use std::path::PathBuf;
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("hoppin-wf-{name}-{}", std::process::id()));

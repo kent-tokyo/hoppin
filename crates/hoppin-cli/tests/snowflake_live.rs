@@ -13,6 +13,10 @@
 //! Run: `HOPPIN_TEST_SNOWFLAKE=1 cargo test -p hoppin --test snowflake_live
 //! -- --test-threads=1`. See docs/snowflake.md.
 
+mod common;
+
+use common::hoppin;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -29,18 +33,6 @@ fn enabled() -> Option<SnowflakeConfig> {
         "set HOPPIN_SNOWFLAKE_DATABASE and HOPPIN_SNOWFLAKE_SCHEMA for the test table"
     );
     Some(config)
-}
-
-fn hoppin(args: &[&str]) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        out.status.code(),
-        String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
-    )
 }
 
 fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
