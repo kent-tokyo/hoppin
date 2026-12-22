@@ -1414,6 +1414,23 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "Abort",
         "LoadFileInput",
         "DataSetInput",
+        "CreditCardValidator",
+        "StreamSchema",
+        "SortedSchemaMerge",
+        "JsonNormalizeInput",
+        "Flattener",
+        "GetVariable",
+        "Constant",
+        "NumberRange",
+        "SwitchCase",
+        "SetValueField",
+        "SetValueConstant",
+        "Unique",
+        "UniqueRowsByHashSet",
+        "DetectEmptyStream",
+        "FieldsChangeSequence",
+        "JavaFilter",
+        "MultiwayMergeJoin",
     ];
     assert!(
         hop.steps
@@ -1472,6 +1489,25 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "yaml-fields",
         "xml-input",
         "repeat",
+        "if-null-type",
+        "constant",
+        "unique",
+        "number-range",
+        "set-value-field",
+        "set-constant",
+        "field-split",
+        "sequence",
+        "aggregate",
+        "detect-empty",
+        "fuzzy-match",
+        "hop-field-split",
+        "split-fields",
+        "replace",
+        "union",
+        "normalise",
+        "flatten",
+        "closure",
+        "dynamic-constant",
         "sequence",
         "properties-input",
         "abort",
@@ -2964,4 +3000,75 @@ fn guarded_import_resolves_children_from_project_home() {
         "code\n00123\n"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every case Hoppin is known to reproduce: Hop unit tests with golden data,
+/// and pipelines that check their own result and stop when it is wrong.
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_fixed_cases_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/hop/coverage/0.8.11-fixed-cases.json"
+    ))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("hoppin-fixed-cases-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let project = dir.join("transforms");
+    copy_dir(&source, &project);
+    prepare_0108_dataset(&project);
+    let project_param = format!("PROJECT_HOME={}", project.display());
+    let mut failed = Vec::new();
+    for path in cases["unit_tests"].as_array().unwrap() {
+        let name = path
+            .as_str()
+            .unwrap()
+            .strip_prefix("metadata/unit-test/")
+            .unwrap()
+            .strip_suffix(".json")
+            .unwrap();
+        let imported = checked_official_import(&project, name);
+        let (ok, out, err) = hoppin(&[
+            "test",
+            "--param",
+            &project_param,
+            imported.to_str().unwrap(),
+        ]);
+        if !ok {
+            failed.push(format!("{name}: {out}{err}"));
+        }
+    }
+    for file in cases["self_checking"].as_array().unwrap() {
+        let file = file.as_str().unwrap();
+        let input = project.join(file);
+        let hop = hoppin_hop::model::HopFile::read(&input).unwrap();
+        // These only read their files, compare, and abort on a difference.
+        assert!(
+            hop.steps.iter().any(|s| s.type_id == "Abort")
+                && hop.steps.iter().all(|s| s.runs.is_empty()
+                    && !s.type_id.contains("Output")
+                    && !["ExecProcess", "Http", "Rest", "TableInput", "DBJoin"]
+                        .contains(&s.type_id.as_str())),
+            "{file}: not a read-only check"
+        );
+        let (ok, out, err) = hoppin(&["hop", "import", "--force", input.to_str().unwrap()]);
+        assert!(ok, "{file}: {out}{err}");
+        let definition = input.with_extension("hoppin.toml");
+        let parameters = hoppin_engine::definition::read(&definition)
+            .unwrap()
+            .parameters;
+        let mut args = vec!["run"];
+        if parameters.iter().any(|(key, _)| key == "PROJECT_HOME") {
+            args.extend(["--param", &project_param]);
+        }
+        args.push(definition.to_str().unwrap());
+        let (ok, out, err) = hoppin(&args);
+        if !ok {
+            failed.push(format!("{file}: {out}{err}"));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

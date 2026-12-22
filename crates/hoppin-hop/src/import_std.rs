@@ -241,12 +241,12 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             .collect();
         format!("concat({})", parts.join(&format!(", {}, ", text(sep))))
     } else {
-        let cols = &values;
+        // Without force_enclosure, Hop joins the values as they are.
         format!(
             "csv_line({}, {}, {})",
             text(sep),
-            text(enc),
-            cols.join(", ")
+            text(""),
+            values.join(", ")
         )
     };
     let mut out = vec![StepDef {
@@ -1662,7 +1662,7 @@ pub(crate) fn group_by(
     if !all_rows && flag(e, "add_linenr") {
         return Err("adding a line number per group is not supported yet".into());
     }
-    let group = e
+    let group: Vec<String> = e
         .child("group")
         .map(|g| {
             g.children_named("field")
@@ -1757,6 +1757,13 @@ pub(crate) fn group_by(
         };
         aggregates.push((name.to_string(), a));
     }
+    // Without a group, Hop writes nothing for no rows unless "always give
+    // back a result row" is checked; count the rows to leave that one out.
+    const ROWS: &str = "__hop_group_rows";
+    let drop_empty = !all_rows && group.is_empty() && !flag(e, "give_back_row");
+    if drop_empty {
+        aggregates.push((ROWS.to_string(), "count()".to_string()));
+    }
     let mut out = Vec::new();
     out.push(StepDef {
         name: s.name.clone(),
@@ -1786,6 +1793,22 @@ pub(crate) fn group_by(
         out.push(StepDef {
             name: named(&s.name, "integer averages"),
             kind: StepKind::Calc { columns: whole },
+            note: None,
+        });
+    }
+    if drop_empty {
+        out.push(StepDef {
+            name: named(&s.name, "rows seen"),
+            kind: StepKind::Filter {
+                condition: format!("{ROWS} > 0"),
+            },
+            note: None,
+        });
+        out.push(StepDef {
+            name: named(&s.name, "drop row count"),
+            kind: StepKind::Remove {
+                columns: vec![ROWS.to_string()],
+            },
             note: None,
         });
     }

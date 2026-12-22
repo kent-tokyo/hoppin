@@ -13,3 +13,5 @@ The release coverage workflow records the all-file, parsed-file and warning-free
 The curated and fixed-cohort output tests still run after an earlier comparison failure, so the artifact can show independent results. If the fixed-cohort test cannot produce results, its summary says they are unavailable; no missing cases are counted as matches. A failed step still fails the workflow.
 
 `0.8.10-status.json` records what `main` imported from the same corpus after the 0.8.10 compatibility fixes. Pull requests that touch the importer or engine fail if a file in it stops importing. They report the 0.8.3 and 0.8.4 transitions without failing; the release run still fails on them. Regenerate the map from `report.json` when a change deliberately adds importable files.
+
+`0.8.11-fixed-cases.json` lists the Hop transforms cases whose results Hoppin is expected to reproduce: unit tests with golden data, and pipelines that check their own result. `hop_fixed_cases_official_golden_tests` runs all of them.

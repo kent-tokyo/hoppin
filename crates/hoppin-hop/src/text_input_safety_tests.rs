@@ -85,7 +85,6 @@ fn unsupported_row_and_failure_settings_fail_with_actionable_diagnostics() {
         ),
         ("<line_wrapped>Y</line_wrapped>", "", "", "wrapped"),
         ("<layout_paged>Y</layout_paged>", "", "", "paged"),
-        ("<noempty>N</noempty>", "", "", "blank lines"),
         ("<include>Y</include>", "", "", "filename"),
         ("<sizeFieldName>size</sizeFieldName>", "", "", "filename"),
         (
@@ -211,11 +210,11 @@ fn invalid_separator_and_unresolved_field_definitions_do_not_import() {
                 "<separator>${SEP}</separator>",
                 1,
             ),
-            "fixed single",
+            "fixed text",
         ),
         (
             base.replacen("<separator>,</separator>", "<separator>||</separator>", 1),
-            "fixed single",
+            "without an enclosure",
         ),
         (
             base.replacen("<separator>,</separator>", "<separator>\"</separator>", 1),
@@ -557,5 +556,39 @@ fn row_numbers_and_row_limit_follow_hop() {
     let text: Vec<String> = rows.iter().map(|r| format!("{}:{}", r[0], r[4])).collect();
     assert_eq!(text, ["a:1", "b:2"]);
     drop(rows);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn long_separators_blank_lines_per_file_numbers_and_gzip_output_follow_hop() {
+    let dir = std::env::temp_dir().join(format!("hoppin-text-0811-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    std::fs::write(dir.join("parts/1.csv"), "a||1\n\nb||2\n").unwrap();
+    std::fs::write(dir.join("parts/2.csv"), "c||3\n").unwrap();
+    let source = r#"<pipeline><info><name>t</name></info>
+<transform><name>input</name><type>TextFileInput2</type><separator>||</separator><header>N</header>
+<noempty>N</noempty><rownum>Y</rownum><rownumByFile>Y</rownumByFile><rownum_field>nr</rownum_field>
+<encoding>UTF-8</encoding><file><name>parts/*.csv</name><file_required>Y</file_required></file>
+<fields><field><name>k</name><type>String</type></field><field><name>v</name><type>Integer</type></field></fields></transform>
+<transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+<compression>GZip</compression><format>UNIX</format><file><name>out</name><extention>csv</extention></file></transform>
+<order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order></pipeline>"#;
+    let file = HopFile::parse(source.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let def = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    runner::run(
+        &def,
+        &RunOptions {
+            base_dir: dir.clone(),
+            fail_on_rejected: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let gz = std::fs::read(dir.join("out.csv.gz")).unwrap();
+    assert!(gz.starts_with(&[0x1f, 0x8b]));
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&gz[..]), &mut text).unwrap();
+    assert_eq!(text, "k,v,nr\na,1,1\n,,2\nb,2,3\nc,3,1\n");
     std::fs::remove_dir_all(dir).unwrap();
 }

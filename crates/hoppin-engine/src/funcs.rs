@@ -84,6 +84,7 @@ enum F {
     PadRight,
     HopPadLeft,
     HopPadRight,
+    HopNumberFormat,
     Concat,
     Md5,
     Sha1,
@@ -221,6 +222,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("hop_pad_left", &[], F::HopPadLeft, 3, 3),
     ("hop_pad_right", &[], F::HopPadRight, 3, 3),
+    ("hop_number_format", &[], F::HopNumberFormat, 4, 4),
     ("concat", &[], F::Concat, 1, 64),
     ("hop_number_range", &[], F::HopNumberRange, 2, 3002),
     ("md5", &[], F::Md5, 1, 64),
@@ -483,7 +485,8 @@ impl Func {
             | F::SplitPart
             | F::NormalizeWidth
             | F::FormatDate
-            | F::ToText => DataType::String,
+            | F::ToText
+            | F::HopNumberFormat => DataType::String,
             F::HopJsIncludes
             | F::HopJsStartsWith
             | F::HopJsEndsWith
@@ -614,6 +617,7 @@ impl Func {
             | F::HopTextInputString
             | F::NullIf
             | F::If
+            | F::HopNumberFormat
             | F::ToText
             | F::ToNumber
             | F::ToBoolean

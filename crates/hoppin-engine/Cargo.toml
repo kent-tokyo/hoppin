@@ -17,6 +17,7 @@ readme = "README.md"
 fault-injection = []
 
 [dependencies]
+flate2.workspace = true
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true
 hoppin-csv.workspace = true

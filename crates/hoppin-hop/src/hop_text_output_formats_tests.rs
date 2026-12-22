@@ -317,3 +317,43 @@ fn hop_output_missing_settings_use_hop_defaults() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn fixed_and_grouped_number_masks_write_hop_text() {
+    let dir = std::env::temp_dir().join(format!("hoppin-output-masks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("in.csv"), "a;b;c\n1234567.5;0.125;5\n;;\n").unwrap();
+    let field = |name: &str, ty: &str, mask: &str| {
+        format!(
+            "<field><name>{name}</name><type>{ty}</type><format>{mask}</format><decimal>,</decimal><group>.</group></field>"
+        )
+    };
+    let source = format!(
+        r#"<pipeline><info><name>m</name></info>
+<transform><name>input</name><type>CSVInput</type><filename>in.csv</filename><separator>;</separator><header>Y</header>
+<fields><field><name>a</name><type>Number</type></field><field><name>b</name><type>Number</type></field><field><name>c</name><type>Integer</type></field></fields></transform>
+<transform><name>output</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>UNIX</format>
+<file><name>out</name><extention>csv</extention></file><fields>{}{}{}</fields></transform>
+<order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order></pipeline>"#,
+        field("a", "Number", "#,##0.00"),
+        field("b", "Number", "0.0#"),
+        field("c", "Integer", "00000"),
+    );
+    let file = HopFile::parse(source.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let def = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    runner::run(
+        &def,
+        &RunOptions {
+            base_dir: dir.clone(),
+            fail_on_rejected: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "a;b;c\n1.234.567,50;0,12;00005\n;;\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
