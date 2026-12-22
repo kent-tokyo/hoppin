@@ -67,7 +67,35 @@ impl Date {
 impl fmt::Display for Date {
     /// ISO 8601: `2026-11-04`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+        match self.iso_bytes() {
+            // Much cheaper than three padded fields.
+            Some(b) => f.write_str(std::str::from_utf8(&b).map_err(|_| fmt::Error)?),
+            None => write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day),
+        }
+    }
+}
+
+impl Date {
+    /// `YYYY-MM-DD`, for the years that fit in four digits.
+    fn iso_bytes(&self) -> Option<[u8; 10]> {
+        let year = self.year;
+        if year > 9999 || self.month > 99 || self.day > 99 {
+            return None;
+        }
+        let digit = |n: u16| b'0' + (n % 10) as u8;
+        let (month, day) = (u16::from(self.month), u16::from(self.day));
+        Some([
+            digit(year / 1000),
+            digit(year / 100),
+            digit(year / 10),
+            digit(year),
+            b'-',
+            digit(month / 10),
+            digit(month),
+            b'-',
+            digit(day / 10),
+            digit(day),
+        ])
     }
 }
 
@@ -433,6 +461,21 @@ mod tests {
         // Not dates.
         for s in ["2026..12.16", "2026. 12.", "1.234.567", "12.50"] {
             assert_eq!(parse_date(s), None, "{s}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod iso_tests {
+    use super::*;
+
+    #[test]
+    fn iso_text_matches_padded_formatting() {
+        for year in [0, 1, 999, 1900, 2026, 9999, 10000] {
+            for (month, day) in [(1, 1), (9, 30), (12, 31)] {
+                let d = Date { year, month, day };
+                assert_eq!(d.to_string(), format!("{year:04}-{month:02}-{day:02}"));
+            }
         }
     }
 }

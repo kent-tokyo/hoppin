@@ -2,6 +2,7 @@
 //! memory, and the order values sort in.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -139,21 +140,32 @@ pub fn sort_rows(keys: &[Key], rows: &mut [Row]) {
         rows.sort_by(|a, b| cmp_rows(keys, &a.values, &b.values));
         return;
     }
+    let ranks: Vec<_> = keys[..packed]
+        .iter()
+        .map(|k| ranks(rows, k.index))
+        .collect();
+    // With a rank for every key, the prefix is the whole key.
+    let complete = packed == keys.len() && keys.len() <= 8 && ranks.iter().all(Option::is_some);
     let mut order: Vec<(u64, u64, u32)> = rows
         .iter()
         .zip(0u32..)
         .map(|(r, i)| {
-            let (high, low) = prefix(&keys[..packed], &r.values);
+            let (high, low) = prefix(&keys[..packed], &ranks, &r.values);
             (high, low, i)
         })
         .collect();
+    drop(ranks);
     // The row's position breaks ties, which keeps the sort stable.
-    order.sort_unstable_by(|a, b| {
-        (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| {
-            cmp_rows(keys, &rows[a.2 as usize].values, &rows[b.2 as usize].values)
-                .then(a.2.cmp(&b.2))
-        })
-    });
+    if complete {
+        order.sort_unstable();
+    } else {
+        order.sort_unstable_by(|a, b| {
+            (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| {
+                cmp_rows(keys, &rows[a.2 as usize].values, &rows[b.2 as usize].values)
+                    .then(a.2.cmp(&b.2))
+            })
+        });
+    }
     // Move each row to its place, one cycle of the permutation at a time.
     for start in 0..rows.len() {
         let mut at = start;
@@ -169,20 +181,61 @@ pub fn sort_rows(keys: &[Key], rows: &mut [Row]) {
     }
 }
 
-/// The first 16 bytes of the text keys, each ended by a zero byte and
-/// inverted if the key is descending. Rows whose prefixes differ are in the
-/// same order as the prefixes.
-fn prefix(keys: &[Key], values: &[Value]) -> (u64, u64) {
+/// Distinct values a key may have and still be packed as a rank.
+const MAX_RANKS: usize = 4096;
+
+/// The position of each distinct value of a text column in sorted order, if
+/// there are few of them. Without it, rows that share the first characters
+/// (a handful of store names, say) would all have to be compared in full.
+fn ranks(rows: &[Row], index: usize) -> Option<HashMap<&str, u16>> {
+    let mut ranks = HashMap::new();
+    for r in rows {
+        let Value::Text(s) = &r.values[index] else {
+            return None;
+        };
+        if !ranks.contains_key(s.as_str()) {
+            if ranks.len() == MAX_RANKS {
+                return None;
+            }
+            ranks.insert(s.as_str(), 0);
+        }
+    }
+    let mut values: Vec<&str> = ranks.keys().copied().collect();
+    values.sort_unstable();
+    for (rank, value) in (0u16..).zip(values) {
+        ranks.insert(value, rank);
+    }
+    Some(ranks)
+}
+
+/// The first 16 bytes of the text keys, inverted where a key is descending:
+/// a key with ranks is two bytes, any other is its text ended by a zero
+/// byte. Rows whose prefixes differ are in the same order as the prefixes.
+fn prefix(keys: &[Key], ranks: &[Option<HashMap<&str, u16>>], values: &[Value]) -> (u64, u64) {
     let mut bytes = [0u8; 16];
     let mut n = 0;
-    for k in keys {
+    for (k, ranks) in keys.iter().zip(ranks) {
         let Value::Text(s) = &values[k.index] else {
             break;
         };
         let flip = if k.desc { 0xFF } else { 0 };
-        for b in s.bytes().chain([0]).take(bytes.len() - n) {
-            bytes[n] = b ^ flip;
-            n += 1;
+        let room = bytes.len() - n;
+        match ranks.as_ref().and_then(|r| r.get(s.as_str())) {
+            Some(rank) => {
+                if room < 2 {
+                    break;
+                }
+                for b in rank.to_be_bytes() {
+                    bytes[n] = b ^ flip;
+                    n += 1;
+                }
+            }
+            None => {
+                for b in s.bytes().chain([0]).take(room) {
+                    bytes[n] = b ^ flip;
+                    n += 1;
+                }
+            }
         }
     }
     let all = u128::from_be_bytes(bytes);
@@ -811,7 +864,10 @@ mod sort_tests {
             (seed >> 33) % n
         };
         for round in 0..2000 {
-            let rows: Vec<Row> = (0..next(40))
+            // Some rounds with more distinct values than get ranks.
+            let many = round == 1999;
+            let count = if many { 9000 } else { next(40) };
+            let rows: Vec<Row> = (0..count)
                 .map(|row| Row {
                     row,
                     values: (0..3)
@@ -828,6 +884,9 @@ mod sort_tests {
                             let mut s = words[next(limit as u64) as usize].to_string();
                             if next(3) == 0 {
                                 s.push_str(words[next(limit as u64) as usize]);
+                            }
+                            if many {
+                                s.push_str(&next(100_000).to_string());
                             }
                             Value::Text(s)
                         })
