@@ -42,10 +42,15 @@ type = "csv-output"
 file = "{file}"
 '''
 PIPELINES = {
-    'sort by two text columns': '''[[steps]]
+    'sort by two text columns, few values': '''[[steps]]
 name = "sort"
 type = "sort"
 columns = ["店舗", "商品名"]
+''',
+    'sort by two text columns, all different': '''[[steps]]
+name = "sort"
+type = "sort"
+columns = ["店舗", "伝票番号 desc"]
 ''',
     'group by two columns': '''[[steps]]
 name = "group"

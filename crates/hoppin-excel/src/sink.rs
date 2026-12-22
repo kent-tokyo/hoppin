@@ -123,7 +123,8 @@ fn variant(v: &Value) -> Result<Variant, String> {
             Some(f) => Variant::Float(f),
             None => Variant::Str(s.as_str().into()),
         },
-        Value::Text(s) if s.chars().count() > MAX_TEXT => {
+        // No text has more characters than bytes: count only the long ones.
+        Value::Text(s) if s.len() > MAX_TEXT && s.chars().count() > MAX_TEXT => {
             return Err(format!("text longer than Excel's {MAX_TEXT} characters"));
         }
         Value::Text(s) => Variant::Str(s.as_str().into()),
@@ -286,8 +287,12 @@ impl RecordSink for XlsxSink {
                 }
             }
         }
-        let path = self.path.clone();
-        let result = self.writer()?.append_row(&cells).map_err(|e| err(&path, e));
+        // Borrow the writer first: the path is only needed for an error.
+        let result = {
+            let w = self.writer()?;
+            w.append_row(&cells).map_err(|e| e.to_string())
+        };
+        let result = result.map_err(|e| err(&self.path, e));
         self.cells = cells;
         result?;
         self.rows += 1;

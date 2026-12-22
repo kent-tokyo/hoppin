@@ -39,7 +39,7 @@ class CompareBuildsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             report = self.run_benchmark(root, {'old': 'same', 'new': 'same'})
-            self.assertEqual(len(report['results']), 9)
+            self.assertEqual(len(report['results']), 10)
             for result in report['results']:
                 self.assertEqual(list(result['builds']), ['old', 'new'])
                 self.assertTrue(all(len(b['samples']) == 2 for b in result['builds'].values()))
