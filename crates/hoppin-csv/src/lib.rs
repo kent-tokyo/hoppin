@@ -20,7 +20,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use hoppin_core::locale::ValueFormat;
@@ -484,8 +484,13 @@ struct RawRow {
 /// `String`s of a [`Row`] (allocating on one thread and freeing on another
 /// is slow with some allocators), and the buffers are reused.
 struct RawBatch {
-    /// The fields of every row, checked once as a whole by the parser.
-    text: String,
+    /// UTF-8 (the decoder's output), checked by whoever reads it as text.
+    text: Vec<u8>,
+    /// `text`, moved here and checked, when rows are taken one by one.
+    checked: String,
+    /// Set once rows are taken one by one, so that the parser checks the
+    /// batches that follow on its own thread.
+    owned: Arc<AtomicBool>,
     ends: Vec<usize>,
     rows: Vec<RawRow>,
     /// The error that ended the input, after the rows.
@@ -499,7 +504,9 @@ struct RawBatch {
 impl Default for RawBatch {
     fn default() -> Self {
         RawBatch {
-            text: String::with_capacity(BATCH_BYTES + 4096),
+            text: Vec::with_capacity(BATCH_BYTES + 4096),
+            checked: String::new(),
+            owned: Arc::default(),
             ends: Vec::new(),
             rows: Vec::with_capacity(BATCH_ROWS),
             error: None,
@@ -510,12 +517,28 @@ impl Default for RawBatch {
 }
 
 impl RawBatch {
+    /// Checks the whole batch once, rather than each field of it.
+    fn check(&mut self) -> io::Result<()> {
+        if !self.text.is_empty() {
+            self.checked =
+                String::from_utf8(std::mem::take(&mut self.text)).map_err(|_| not_utf8())?;
+        }
+        Ok(())
+    }
+
     fn clear(&mut self) {
+        if !self.checked.is_empty() {
+            self.text = std::mem::take(&mut self.checked).into_bytes();
+        }
         self.text.clear();
         self.ends.clear();
         self.rows.clear();
         self.error = None;
         self.next = 0;
+    }
+
+    fn is_full(&self) -> bool {
+        self.rows.len() >= BATCH_ROWS || self.text.len() >= BATCH_BYTES
     }
 
     fn has_more(&self) -> bool {
@@ -528,6 +551,10 @@ impl RawBatch {
             return self.error.take().map(Err);
         };
         self.next += 1;
+        self.owned.store(true, Ordering::Relaxed);
+        if let Err(e) = self.check() {
+            return Some(Err(e));
+        }
         let mut fields = Vec::with_capacity(raw.fields);
         let mut start = if raw.first_field == 0 {
             0
@@ -535,7 +562,7 @@ impl RawBatch {
             self.ends[raw.first_field - 1]
         };
         for &end in &self.ends[raw.first_field..raw.first_field + raw.fields] {
-            fields.push(self.text[start..end].to_string());
+            fields.push(self.checked[start..end].to_string());
             start = end;
         }
         let line = raw.line;
@@ -566,26 +593,13 @@ impl<S: TextSource> Parser<S> {
     /// of the input (or after an error, which is stored in the batch).
     fn fill(&mut self, batch: &mut RawBatch) -> bool {
         batch.rows_encoding = self.encoding;
-        let mut text = std::mem::take(&mut batch.text).into_bytes();
-        let more = self.fill_rows(batch, &mut text);
-        mark_invalid(batch, &text);
-        match String::from_utf8(text) {
-            Ok(text) => {
-                batch.text = text;
-                more
-            }
-            Err(_) => {
-                // Only on a bug: see `utf8`.
-                batch.rows.clear();
-                batch.ends.clear();
-                batch.error = Some(not_utf8());
-                false
-            }
-        }
+        let more = self.fill_rows(batch);
+        mark_invalid(batch);
+        more
     }
 
-    fn fill_rows(&mut self, batch: &mut RawBatch, text: &mut Vec<u8>) -> bool {
-        while batch.rows.len() < BATCH_ROWS && text.len() < BATCH_BYTES {
+    fn fill_rows(&mut self, batch: &mut RawBatch) -> bool {
+        while !batch.is_full() {
             // Bytes, not `StringRecord`: the decoder's output is UTF-8
             // already, and the reader checks it once per batch (SIMD).
             match self.inner.read_byte_record(&mut self.record) {
@@ -611,16 +625,16 @@ impl<S: TextSource> Parser<S> {
             for f in self.record.iter() {
                 if self.normalize_width {
                     match utf8(f) {
-                        Ok(f) => text.extend_from_slice(normalize_width(f).as_bytes()),
+                        Ok(f) => batch.text.extend_from_slice(normalize_width(f).as_bytes()),
                         Err(e) => {
                             batch.error = Some(e);
                             return false;
                         }
                     }
                 } else {
-                    text.extend_from_slice(f);
+                    batch.text.extend_from_slice(f);
                 }
-                batch.ends.push(text.len());
+                batch.ends.push(batch.text.len());
             }
             let fields = batch.ends.len() - first_field;
             let expected = *self.expected.get_or_insert(fields);
@@ -816,13 +830,22 @@ impl RowStream {
         let (recycle, reuse) = mpsc::channel::<RawBatch>();
         let bytes_read = Arc::new(AtomicU64::new(parser.bytes_read()));
         let progress = Arc::clone(&bytes_read);
+        let owned = Arc::new(AtomicBool::new(false));
+        let taken = Arc::clone(&owned);
         let thread = std::thread::Builder::new()
             .name("hoppin-csv-reader".into())
             .spawn(move || {
                 loop {
                     let mut batch = reuse.try_recv().unwrap_or_default();
                     batch.clear();
+                    batch.owned = Arc::clone(&taken);
                     let more = parser.fill(&mut batch);
+                    if taken.load(Ordering::Relaxed)
+                        && let Err(e) = batch.check()
+                    {
+                        batch.rows.clear();
+                        batch.error = Some(e);
+                    }
                     // Published before the batch is sent, so the caller sees
                     // the final count once it has the last batch.
                     progress.store(parser.bytes_read(), Ordering::Release);
@@ -968,12 +991,25 @@ impl CsvReader {
             }
             let RawBatch {
                 text,
+                checked,
                 ends,
                 rows: raw_rows,
                 error,
                 next,
                 rows_encoding,
+                owned: _,
             } = rows.current();
+            let text = if checked.is_empty() {
+                match utf8(text) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        *done = true;
+                        return Err(e);
+                    }
+                }
+            } else {
+                checked.as_str()
+            };
             let mut fields: Vec<&str> = Vec::new();
             while let Some(raw) = raw_rows.get(*next).copied() {
                 *next += 1;
@@ -1064,7 +1100,8 @@ fn not_utf8() -> io::Error {
 
 /// Marks each row holding U+FFFD with the first such field. The batch is
 /// searched once, and field by field only when it has one.
-fn mark_invalid(batch: &mut RawBatch, text: &[u8]) {
+fn mark_invalid(batch: &mut RawBatch) {
+    let text = &batch.text;
     if memchr::memmem::find(text, REPLACEMENT).is_none() {
         return;
     }
