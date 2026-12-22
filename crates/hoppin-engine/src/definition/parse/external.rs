@@ -1,0 +1,526 @@
+//! Reading databases, services and other pipelines.
+
+use super::*;
+
+pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
+    let get = |k: &str| f.get(k);
+    let req = |k: &str| f.req(k);
+    let opt = |k: &str| f.opt(k);
+    let file = || f.file();
+    let explode = || f.explode();
+    let what = &f.what;
+    Ok(match f.ty.as_str() {
+        "rest-input" => {
+            let int = |k: &str| -> Result<Option<i64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(i)) => Ok(Some(*i)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` must be a whole number, for example {k} = 1"
+                    )),
+                }
+            };
+            let kind = StepKind::RestInput {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                method: opt("method")?,
+                headers: match get("headers") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "headers").map_err(|e| {
+                        format!("{what}: {e}; for example headers = {{ Authorization = \"Bearer ${{API_TOKEN}}\" }}")
+                    })?,
+                },
+                body: opt("body")?,
+                path: opt("path")?,
+                columns: match get("columns") {
+                    None => Vec::new(),
+                    Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                },
+                explode: explode()?,
+                next: opt("next")?,
+                cursor_param: opt("cursor-param")?,
+                page_param: opt("page-param")?,
+                page_start: int("page-start")?,
+                max_pages: match int("max-pages")? {
+                    None => None,
+                    Some(n) if n >= 1 => Some(n as u64),
+                    Some(_) => return Err(format!("{what}: `max-pages` must be 1 or more")),
+                },
+            };
+            if let Some(o) = kind.rest_options() {
+                // `${...}` is filled in at run time; check the rest now.
+                let o = crate::rest::RestOptions {
+                    url: if o.url.contains("${") {
+                        "https://x".into()
+                    } else {
+                        o.url
+                    },
+                    ..o
+                };
+                crate::rest::check(&o).map_err(|e| format!("{what}: {e}"))?;
+            }
+            kind
+        }
+        "db-input" => {
+            let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
+            let query = opt("query")?;
+            let table = opt("table")?;
+            if query.is_some() == table.is_some() {
+                return Err(format!(
+                    "{what}: a db-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
+                ));
+            }
+            let incremental = opt("incremental")?;
+            let incremental_key = match get("incremental-key") {
+                Some(v) => list(v, "incremental-key").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            };
+            let lookback = opt("lookback")?;
+            let nulls_every_run = match opt("incremental-nulls")?.as_deref() {
+                None | Some("first-run") => false,
+                Some("every-run") => true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what}: incremental-nulls = \"{other}\" is not known; use \"first-run\" \
+                         (rows with no value are read by the first run only, the default) or \
+                         \"every-run\" (read again on every run; use an upsert output)"
+                    ));
+                }
+            };
+            if incremental.is_none()
+                && (!incremental_key.is_empty() || lookback.is_some() || nulls_every_run)
+            {
+                return Err(format!(
+                    "{what}: `incremental-key`, `lookback` and `incremental-nulls` go with \
+                     `incremental` (incremental = \"updated_at\")"
+                ));
+            }
+            if let Some(lb) = &lookback
+                && !lb.contains("${")
+            {
+                crate::checkpoint::Lookback::parse(lb).map_err(|e| format!("{what}: {e}"))?;
+            }
+            StepKind::DbInput {
+                url,
+                query,
+                table,
+                incremental,
+                incremental_key,
+                lookback,
+                nulls_every_run,
+            }
+        }
+        "db-output" => {
+            let truncate = match get("truncate") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `truncate` must be true or false")),
+            };
+            let min_rows = match get("min-rows") {
+                None => 0,
+                Some(v) => v
+                    .as_integer()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .ok_or_else(|| format!("{what}: `min-rows` must be a non-negative integer"))?,
+            };
+            if min_rows > 0 && !truncate {
+                return Err(format!("{what}: `min-rows` requires `truncate = true`"));
+            }
+            let mode = match opt("mode")?.as_deref() {
+                None | Some("insert") => None,
+                Some("upsert") => Some(MergeMode::Upsert),
+                Some("update") => Some(MergeMode::Update),
+                Some("delete") => Some(MergeMode::Delete),
+                Some("insert-new") => Some(MergeMode::InsertNew),
+                Some(other) => {
+                    const MODES: [&str; 5] = ["insert", "insert-new", "upsert", "update", "delete"];
+                    let hint = closest(other, MODES.iter().copied())
+                        .map(|c| format!("did you mean `{c}`? "))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "{what}: unknown mode `{other}` ({hint}modes: {})",
+                        MODES.join(", ")
+                    ));
+                }
+            };
+            let names = |k: &str| -> Result<Vec<String>, String> {
+                match get(k) {
+                    Some(v) => list(v, k).map_err(|e| format!("{what}: {e}")),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let (keys, update) = (names("keys")?, names("update")?);
+            // No `keys`: the table's primary key, looked up when the step runs.
+            match mode {
+                Some(m) if truncate => {
+                    return Err(format!(
+                        "{what}: `truncate` deletes every row first, so mode = \"{}\" has nothing \
+                         to match; remove one of them",
+                        m.name()
+                    ));
+                }
+                Some(m @ (MergeMode::Delete | MergeMode::InsertNew)) if !update.is_empty() => {
+                    return Err(format!(
+                        "{what}: mode = \"{}\" does not use `update`",
+                        m.name()
+                    ));
+                }
+                None if !keys.is_empty() || !update.is_empty() => {
+                    return Err(format!(
+                        "{what}: `keys` and `update` are for mode = \"upsert\", \"update\", \"delete\" or \"insert-new\""
+                    ));
+                }
+                _ => {}
+            }
+            let stage = opt("stage")?;
+            let stage_url = opt("stage-url")?;
+            if stage.is_some() != stage_url.is_some() {
+                return Err(format!(
+                    "{what}: `stage` and `stage-url` must be specified together"
+                ));
+            }
+            StepKind::DbOutput {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
+                truncate,
+                min_rows,
+                work_table: opt("work-table")?,
+                mode,
+                keys,
+                update,
+                stage,
+                stage_url,
+            }
+        }
+        "db-sync" => {
+            let names = |k: &str| -> Result<Vec<String>, String> {
+                match get(k) {
+                    Some(v) => list(v, k).map_err(|e| format!("{what}: {e}")),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let kind = StepKind::DbSync {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
+                keys: names("keys")?,
+                update: names("update")?,
+                flag: opt("flag")?.unwrap_or_else(|| "flag".into()),
+                insert_when: opt("insert-when")?.unwrap_or_else(|| "new".into()),
+                update_when: opt("update-when")?.unwrap_or_else(|| "changed".into()),
+                delete_when: opt("delete-when")?.unwrap_or_else(|| "deleted".into()),
+            };
+            if let StepKind::DbSync {
+                insert_when,
+                update_when,
+                delete_when,
+                ..
+            } = &kind
+                && (insert_when == update_when
+                    || insert_when == delete_when
+                    || update_when == delete_when)
+            {
+                return Err(format!(
+                    "{what}: `insert-when`, `update-when` and `delete-when` must be different values"
+                ));
+            }
+            kind
+        }
+        "dimension" => {
+            let s = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
+            let cols = |k: &str| -> Result<Vec<(String, String)>, String> {
+                match get(k) {
+                    Some(v) => list_or_pairs(v, k).map_err(|e| format!("{what}: {e}")),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let keys = cols("keys")?;
+            if keys.is_empty() {
+                return Err(format!(
+                    "{what}: a dimension step needs `keys`, the natural key (keys = {{ \"顧客コード\" = \"customer_code\" }} or keys = [\"customer_code\"])"
+                ));
+            }
+            StepKind::Dimension(Box::new(crate::dimension::DimensionSpec {
+                url: s("url")?,
+                table: s("table")?,
+                keys,
+                fields: cols("fields")?,
+                update: cols("update")?,
+                update_all: cols("update-all")?,
+                key: s("key")?,
+                output: opt("output")?,
+                version: opt("version")?,
+                valid_from: opt("valid-from")?.unwrap_or_else(|| "date_from".into()),
+                valid_to: opt("valid-to")?.unwrap_or_else(|| "date_to".into()),
+                date: opt("date")?,
+                start: opt("start")?.unwrap_or_else(|| crate::dimension::START.into()),
+                end: opt("end")?.unwrap_or_else(|| crate::dimension::END.into()),
+            }))
+        }
+        "diff" => {
+            let step = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
+            let keys = list(req("keys")?, "keys").map_err(|e| format!("{what}: {e}"))?;
+            if keys.is_empty() {
+                return Err(format!("{what}: `keys` is empty"));
+            }
+            StepKind::Diff {
+                reference: step("reference")?,
+                compare: step("compare")?,
+                keys,
+                values: match get("values") {
+                    Some(v) => list(v, "values").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                flag: opt("flag")?.unwrap_or_else(|| "flag".into()),
+                changes: opt("changes")?,
+                keep: match get("keep") {
+                    Some(v) => {
+                        let keep = pairs(v, "keep").map_err(|e| format!("{what}: {e}"))?;
+                        for (to, from) in &keep {
+                            let ok = from.split_once('.').is_some_and(|(s, c)| {
+                                matches!(s, "reference" | "compare") && !c.is_empty()
+                            });
+                            if !ok {
+                                return Err(format!(
+                                    "{what}: keep.{to} is `{from}`; write `reference.<column>` or `compare.<column>` (keep = {{ \"old_name\" = \"reference.name\" }})"
+                                ));
+                            }
+                        }
+                        keep
+                    }
+                    None => Vec::new(),
+                },
+                align: match get("align") {
+                    None => false,
+                    Some(Value::Boolean(b)) => *b,
+                    Some(_) => return Err(format!("{what}: `align` must be true or false")),
+                },
+                memory: memory(opt("memory")?)?,
+            }
+        }
+        "kafka-input" => {
+            let num = |k: &str| -> Result<Option<u64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(n)) if *n >= 0 => Ok(Some(*n as u64)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` is a whole number, for example {k} = 5000"
+                    )),
+                }
+            };
+            let latest = match opt("from")?.as_deref() {
+                None | Some("earliest") => false,
+                Some("latest") => true,
+                Some(o) => {
+                    return Err(format!(
+                        "{what}: `from` is \"earliest\" or \"latest\", not \"{o}\""
+                    ));
+                }
+            };
+            StepKind::KafkaInput(Box::new(crate::kafka::KafkaInputOptions {
+                servers: text(req("servers")?, "servers").map_err(|e| format!("{what}: {e}"))?,
+                topic: text(req("topic")?, "topic").map_err(|e| format!("{what}: {e}"))?,
+                latest,
+                idle_ms: num("idle-ms")?.unwrap_or(5_000),
+                max_ms: num("max-ms")?,
+                max_rows: num("max-rows")?,
+            }))
+        }
+        "kafka-output" => StepKind::KafkaOutput(Box::new(crate::kafka::KafkaOutputOptions {
+            servers: text(req("servers")?, "servers").map_err(|e| format!("{what}: {e}"))?,
+            topic_column: opt("topic-column")?,
+            topic: match (opt("topic")?, opt("topic-column")?) {
+                (Some(t), None) => t,
+                (None, Some(_)) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `topic` or `topic-column`, not both"));
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "{what}: a kafka-output step needs `topic` (or `topic-column`)"
+                    ));
+                }
+            },
+            key: opt("key")?,
+            message: text(req("message")?, "message").map_err(|e| format!("{what}: {e}"))?,
+        })),
+        "db-query" => {
+            let flag = |k: &str| -> Result<bool, String> {
+                match get(k) {
+                    None => Ok(false),
+                    Some(Value::Boolean(b)) => Ok(*b),
+                    Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+                }
+            };
+            let execute = flag("execute")?;
+            let query_column = opt("query-column")?;
+            let query = match (get("query"), &query_column) {
+                (None, Some(_)) if execute => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `query` or `query-column`, not both"));
+                }
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "{what}: `query-column` (SQL from each row) only goes with execute = true"
+                    ));
+                }
+                _ => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
+            };
+            if query.trim().is_empty() && query_column.is_none() {
+                return Err(format!("{what}: `query` is empty"));
+            }
+            let mut counts = Vec::new();
+            for k in ["inserted", "updated", "deleted", "read"] {
+                let c = opt(k)?;
+                if c.is_some() && !execute {
+                    return Err(format!(
+                        "{what}: `{k}` (a row count) only goes with execute = true"
+                    ));
+                }
+                counts.push(c);
+            }
+            let [inserted, updated, deleted, read]: [Option<String>; 4] =
+                counts.try_into().unwrap_or_default();
+            StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                query,
+                query_column,
+                inserted,
+                updated,
+                deleted,
+                read,
+                params: match get("params") {
+                    Some(v) => list(v, "params").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                outer: flag("outer")?,
+                execute,
+                single_statement: flag("single-statement")?,
+                literal_sql: flag("literal-sql")?,
+                copy_expected_rows: opt("copy-expected-rows")?,
+                drop_input: match get("keep-input") {
+                    None => false,
+                    Some(Value::Boolean(b)) => !*b,
+                    Some(_) => return Err(format!("{what}: `keep-input` must be true or false")),
+                },
+            }))
+        }
+        "http" => {
+            let timeout = |key| {
+                get(key)
+                    .map(|value| {
+                        value
+                            .as_integer()
+                            .and_then(|number| u64::try_from(number).ok())
+                            .ok_or_else(|| {
+                                format!("{what}: {key} must be non-negative milliseconds")
+                            })
+                    })
+                    .transpose()
+            };
+            let flag = |key| {
+                get(key)
+                    .map(|value| {
+                        value
+                            .as_bool()
+                            .ok_or_else(|| format!("{what}: {key} must be true or false"))
+                    })
+                    .transpose()
+                    .map(|value| value.unwrap_or(false))
+            };
+            let o = crate::http::HttpOptions {
+                connect_timeout_ms: timeout("connect-timeout-ms")?,
+                read_timeout_ms: timeout("read-timeout-ms")?,
+                no_retry: flag("no-retry")?,
+                hide_endpoint: flag("hide-endpoint")?,
+                fail_on_error: flag("fail-on-error")?,
+                require_body: flag("require-body")?,
+                url: opt("url")?,
+                url_column: opt("url-column")?,
+                method: opt("method")?,
+                method_column: opt("method-column")?,
+                headers: match get("headers") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "headers").map_err(|e| {
+                        format!("{what}: {e}; for example headers = {{ Authorization = \"Bearer ${{API_TOKEN}}\" }}")
+                    })?,
+                },
+                header_columns: match get("header-columns") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "header-columns").map_err(|e| {
+                        format!("{what}: {e}; for example header-columns = {{ X-Request-Id = \"id\" }} (header = column)")
+                    })?,
+                },
+                params: match get("params") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "params").map_err(|e| {
+                        format!("{what}: {e}; for example params = {{ q = \"商品名\" }} (query parameter = column)")
+                    })?,
+                },
+                body_column: opt("body-column")?,
+                content_type: opt("content-type")?,
+                result: opt("result")?,
+                status: opt("status")?,
+                time: opt("time")?,
+                response_headers: opt("response-headers")?,
+            };
+            crate::http::check(&o).map_err(|e| format!("{what}: {e}"))?;
+            StepKind::Http(Box::new(o))
+        }
+        "run-each" => {
+            let table = |k: &str, eg: &str| -> Result<Vec<(String, String)>, String> {
+                match get(k) {
+                    None => Ok(Vec::new()),
+                    Some(v) => pairs(v, k).map_err(|e| format!("{what}: {e}; for example {eg}")),
+                }
+            };
+            let file_column = opt("file-column")?;
+            let file = match (&file_column, get("file")) {
+                (Some(_), None) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `file` or `file-column`, not both"));
+                }
+                (None, _) => file()?,
+            };
+            StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
+                file,
+                file_column,
+                params: table(
+                    "params",
+                    "params = { YM = \"月\" } (child parameter = column)",
+                )?,
+                values: table(
+                    "values",
+                    "values = { MODE = \"daily\" } (child parameter = text)",
+                )?,
+                result: opt("result")?,
+                errors: opt("errors")?,
+                message: opt("message")?,
+                group: match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                group_size: match get("group-size") {
+                    None => None,
+                    Some(Value::Integer(n)) if *n >= 1 => Some(*n as usize),
+                    Some(_) => {
+                        return Err(format!(
+                            "{what}: `group-size` is a whole number of rows, at least 1"
+                        ));
+                    }
+                },
+                results: table(
+                    "results",
+                    "results = { total = \"integer\" } (column = type)",
+                )?
+                .into_iter()
+                .map(|(c, t)| {
+                    parse_type(&t)
+                        .map(|t| (c.clone(), t))
+                        .map_err(|e| format!("{what}: results.{c}: {e}"))
+                })
+                .collect::<Result<_, _>>()?,
+                ..Default::default()
+            }))
+        }
+        other => unreachable!("`{other}` is read elsewhere"),
+    })
+}

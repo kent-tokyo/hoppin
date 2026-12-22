@@ -1,0 +1,364 @@
+//! Writing databases, services and other pipelines.
+
+use super::*;
+
+pub(super) fn step(o: &mut String, kind: &StepKind) {
+    match kind {
+        StepKind::RestInput {
+            url,
+            method,
+            headers,
+            body,
+            path,
+            columns,
+            explode,
+            next,
+            cursor_param,
+            page_param,
+            page_start,
+            max_pages,
+        } => {
+            let _ = writeln!(o, "url = {}", q(url));
+            opt(o, "method", method);
+            if !headers.is_empty() {
+                let items: Vec<String> = headers
+                    .iter()
+                    .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                    .collect();
+                let _ = writeln!(o, "headers = {{ {} }}", items.join(", "));
+            }
+            opt(o, "body", body);
+            opt(o, "path", path);
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+            write_explode(o, explode);
+            opt(o, "next", next);
+            opt(o, "cursor-param", cursor_param);
+            opt(o, "page-param", page_param);
+            if let Some(n) = page_start {
+                let _ = writeln!(o, "page-start = {n}");
+            }
+            if let Some(n) = max_pages {
+                let _ = writeln!(o, "max-pages = {n}");
+            }
+        }
+        StepKind::DbInput {
+            url,
+            query,
+            table,
+            incremental,
+            incremental_key,
+            lookback,
+            nulls_every_run,
+        } => {
+            let _ = writeln!(o, "url = {}", q(url));
+            opt(o, "query", query);
+            opt(o, "table", table);
+            opt(o, "incremental", incremental);
+            if !incremental_key.is_empty() {
+                let keys: Vec<String> = incremental_key.iter().map(|k| q(k)).collect();
+                let _ = writeln!(o, "incremental-key = [{}]", keys.join(", "));
+            }
+            opt(o, "lookback", lookback);
+            if *nulls_every_run {
+                let _ = writeln!(o, "incremental-nulls = \"every-run\"");
+            }
+        }
+        StepKind::DbOutput {
+            url,
+            table,
+            truncate,
+            min_rows,
+            work_table,
+            mode,
+            keys,
+            update,
+            stage,
+            stage_url,
+        } => {
+            let _ = writeln!(o, "url = {}", q(url));
+            let _ = writeln!(o, "table = {}", q(table));
+            opt(o, "stage", stage);
+            opt(o, "stage-url", stage_url);
+            opt(o, "work-table", work_table);
+            if *truncate {
+                let _ = writeln!(o, "truncate = true");
+            }
+            if *min_rows > 0 {
+                let _ = writeln!(o, "min-rows = {min_rows}");
+            }
+            if let Some(m) = mode {
+                let _ = writeln!(o, "mode = {}", q(m.name()));
+                let list = |v: &[String]| -> String {
+                    v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+                };
+                if !keys.is_empty() {
+                    let _ = writeln!(o, "keys = [{}]", list(keys));
+                }
+                if !update.is_empty() {
+                    let _ = writeln!(o, "update = [{}]", list(update));
+                }
+            }
+        }
+        StepKind::DbSync {
+            url,
+            table,
+            keys,
+            update,
+            flag,
+            insert_when,
+            update_when,
+            delete_when,
+        } => {
+            let list =
+                |v: &[String]| -> String { v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ") };
+            let _ = writeln!(o, "url = {}", q(url));
+            let _ = writeln!(o, "table = {}", q(table));
+            if !keys.is_empty() {
+                let _ = writeln!(o, "keys = [{}]", list(keys));
+            }
+            if !update.is_empty() {
+                let _ = writeln!(o, "update = [{}]", list(update));
+            }
+            for (k, v, d) in [
+                ("flag", flag, "flag"),
+                ("insert-when", insert_when, "new"),
+                ("update-when", update_when, "changed"),
+                ("delete-when", delete_when, "deleted"),
+            ] {
+                if v != d {
+                    let _ = writeln!(o, "{k} = {}", q(v));
+                }
+            }
+        }
+        StepKind::Dimension(d) => {
+            let _ = writeln!(o, "url = {}\ntable = {}", q(&d.url), q(&d.table));
+            let mut named = |k: &str, v: &[(String, String)]| {
+                if v.is_empty() {
+                    return;
+                }
+                if v.iter().all(|(a, b)| a == b) {
+                    let items: Vec<String> = v.iter().map(|(a, _)| q(a)).collect();
+                    let _ = writeln!(o, "{k} = [{}]", items.join(", "));
+                } else {
+                    let items: Vec<String> = v
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "{k} = {{ {} }}", items.join(", "));
+                }
+            };
+            named("keys", &d.keys);
+            named("fields", &d.fields);
+            named("update", &d.update);
+            named("update-all", &d.update_all);
+            let _ = writeln!(o, "key = {}", q(&d.key));
+            opt(o, "output", &d.output);
+            opt(o, "version", &d.version);
+            if d.valid_from != "date_from" {
+                let _ = writeln!(o, "valid-from = {}", q(&d.valid_from));
+            }
+            if d.valid_to != "date_to" {
+                let _ = writeln!(o, "valid-to = {}", q(&d.valid_to));
+            }
+            opt(o, "date", &d.date);
+            if d.start != crate::dimension::START {
+                let _ = writeln!(o, "start = {}", q(&d.start));
+            }
+            if d.end != crate::dimension::END {
+                let _ = writeln!(o, "end = {}", q(&d.end));
+            }
+        }
+        StepKind::Diff {
+            reference,
+            compare,
+            keys,
+            values,
+            flag,
+            changes,
+            keep,
+            align,
+            memory,
+        } => {
+            let list =
+                |v: &[String]| -> String { v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ") };
+            let _ = writeln!(o, "reference = {}\ncompare = {}", q(reference), q(compare));
+            let _ = writeln!(o, "keys = [{}]", list(keys));
+            if !values.is_empty() {
+                let _ = writeln!(o, "values = [{}]", list(values));
+            }
+            if flag != "flag" {
+                let _ = writeln!(o, "flag = {}", q(flag));
+            }
+            opt(o, "changes", changes);
+            if !keep.is_empty() {
+                let _ = writeln!(
+                    o,
+                    "keep = {{ {} }}",
+                    keep.iter()
+                        .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            if *align {
+                let _ = writeln!(o, "align = true");
+            }
+            opt(o, "memory", memory);
+        }
+        StepKind::KafkaInput(k) => {
+            let _ = writeln!(o, "servers = {}\ntopic = {}", q(&k.servers), q(&k.topic));
+            if k.latest {
+                let _ = writeln!(o, "from = \"latest\"");
+            }
+            if k.idle_ms != 5_000 {
+                let _ = writeln!(o, "idle-ms = {}", k.idle_ms);
+            }
+            if let Some(m) = k.max_ms {
+                let _ = writeln!(o, "max-ms = {m}");
+            }
+            if let Some(m) = k.max_rows {
+                let _ = writeln!(o, "max-rows = {m}");
+            }
+        }
+        StepKind::KafkaOutput(k) => {
+            let _ = writeln!(o, "servers = {}", q(&k.servers));
+            match &k.topic_column {
+                Some(c) => {
+                    let _ = writeln!(o, "topic-column = {}", q(c));
+                }
+                None => {
+                    let _ = writeln!(o, "topic = {}", q(&k.topic));
+                }
+            }
+            if let Some(key) = &k.key {
+                let _ = writeln!(o, "key = {}", q(key));
+            }
+            let _ = writeln!(o, "message = {}", q(&k.message));
+        }
+        StepKind::DbQuery(d) => {
+            let _ = writeln!(o, "url = {}", q(&d.url));
+            match &d.query_column {
+                Some(c) => {
+                    let _ = writeln!(o, "query-column = {}", q(c));
+                }
+                None => {
+                    let _ = writeln!(o, "query = {}", q(&d.query));
+                }
+            }
+            if !d.params.is_empty() {
+                let items: Vec<String> = d.params.iter().map(|a| q(a)).collect();
+                let _ = writeln!(o, "params = [{}]", items.join(", "));
+            }
+            if d.outer {
+                let _ = writeln!(o, "outer = true");
+            }
+            if d.execute {
+                let _ = writeln!(o, "execute = true");
+            }
+            if d.single_statement {
+                let _ = writeln!(o, "single-statement = true");
+            }
+            if d.literal_sql {
+                let _ = writeln!(o, "literal-sql = true");
+            }
+            opt(o, "copy-expected-rows", &d.copy_expected_rows);
+            if d.drop_input {
+                let _ = writeln!(o, "keep-input = false");
+            }
+            for (k, c) in [
+                ("inserted", &d.inserted),
+                ("updated", &d.updated),
+                ("deleted", &d.deleted),
+                ("read", &d.read),
+            ] {
+                if let Some(c) = c {
+                    let _ = writeln!(o, "{k} = {}", q(c));
+                }
+            }
+        }
+        StepKind::RunEach(r) => {
+            match &r.file_column {
+                Some(c) => {
+                    let _ = writeln!(o, "file-column = {}", q(c));
+                }
+                None => {
+                    let _ = writeln!(o, "file = {}", q(&r.file));
+                }
+            }
+            for (k, v) in [("params", &r.params), ("values", &r.values)] {
+                if !v.is_empty() {
+                    let items: Vec<String> = v
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "{k} = {{ {} }}", items.join(", "));
+                }
+            }
+            opt(o, "result", &r.result);
+            opt(o, "errors", &r.errors);
+            opt(o, "message", &r.message);
+            if !r.group.is_empty() {
+                let items: Vec<String> = r.group.iter().map(|a| q(a)).collect();
+                let _ = writeln!(o, "group = [{}]", items.join(", "));
+            }
+            if let Some(n) = r.group_size {
+                let _ = writeln!(o, "group-size = {n}");
+            }
+            if !r.results.is_empty() {
+                let items: Vec<String> = r
+                    .results
+                    .iter()
+                    .map(|(c, t)| format!("{} = {}", key(c), q(&type_text(*t))))
+                    .collect();
+                let _ = writeln!(o, "results = {{ {} }}", items.join(", "));
+            }
+        }
+        StepKind::Http(h) => {
+            let map = |o: &mut String, k: &str, v: &[(String, String)]| {
+                if !v.is_empty() {
+                    let items: Vec<String> = v
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "{k} = {{ {} }}", items.join(", "));
+                }
+            };
+            opt(o, "url", &h.url);
+            opt(o, "url-column", &h.url_column);
+            opt(o, "method", &h.method);
+            opt(o, "method-column", &h.method_column);
+            map(o, "headers", &h.headers);
+            map(o, "header-columns", &h.header_columns);
+            map(o, "params", &h.params);
+            opt(o, "body-column", &h.body_column);
+            opt(o, "content-type", &h.content_type);
+            opt(o, "result", &h.result);
+            opt(o, "status", &h.status);
+            opt(o, "time", &h.time);
+            for (key, value) in [
+                ("connect-timeout-ms", h.connect_timeout_ms),
+                ("read-timeout-ms", h.read_timeout_ms),
+            ] {
+                if let Some(value) = value {
+                    let _ = writeln!(o, "{key} = {value}");
+                }
+            }
+            if h.no_retry {
+                let _ = writeln!(o, "no-retry = true");
+            }
+            if h.hide_endpoint {
+                let _ = writeln!(o, "hide-endpoint = true");
+            }
+            if h.fail_on_error {
+                let _ = writeln!(o, "fail-on-error = true");
+            }
+            if h.require_body {
+                let _ = writeln!(o, "require-body = true");
+            }
+            opt(o, "response-headers", &h.response_headers);
+        }
+        _ => unreachable!("written elsewhere"),
+    }
+}
