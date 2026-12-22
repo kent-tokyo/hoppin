@@ -61,6 +61,7 @@ enum F {
     PadRight,
     HopPadLeft,
     HopPadRight,
+    HopNumberFormat,
     Concat,
     Md5,
     Sha1,
@@ -198,6 +199,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("hop_pad_left", &[], F::HopPadLeft, 3, 3),
     ("hop_pad_right", &[], F::HopPadRight, 3, 3),
+    ("hop_number_format", &[], F::HopNumberFormat, 4, 4),
     ("concat", &[], F::Concat, 1, 64),
     ("hop_number_range", &[], F::HopNumberRange, 2, 3002),
     ("md5", &[], F::Md5, 1, 64),
@@ -460,7 +462,8 @@ impl Func {
             | F::SplitPart
             | F::NormalizeWidth
             | F::FormatDate
-            | F::ToText => DataType::String,
+            | F::ToText
+            | F::HopNumberFormat => DataType::String,
             F::HopJsIncludes
             | F::HopJsStartsWith
             | F::HopJsEndsWith
@@ -1453,6 +1456,20 @@ impl Func {
                 let d =
                     d.round_dp_with_strategy(places as u32, RoundingStrategy::MidpointNearestEven);
                 Value::Text(format!("{d:.prec$}", prec = places as usize))
+            }
+            F::HopNumberFormat => {
+                let v = arg(0)?;
+                if v.is_null() {
+                    return Ok(Value::Null);
+                }
+                let mask = text(1)?.unwrap_or_default();
+                let pattern = crate::hop_number_format::parse(&mask)
+                    .ok_or_else(|| format!("number mask `{mask}` is not supported"))?;
+                let (decimal, group) = (text(2)?.unwrap_or_default(), text(3)?.unwrap_or_default());
+                Value::Text(
+                    crate::hop_number_format::format(&v, &pattern, &decimal, &group)
+                        .ok_or_else(|| format!("`{v}` is not a number"))?,
+                )
             }
             F::ToText => match arg(0)? {
                 Value::Null => Value::Null,

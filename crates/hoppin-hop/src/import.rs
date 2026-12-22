@@ -4392,23 +4392,21 @@ fn text_output_format(field: &Element, name: &str) -> Result<Option<String>, Str
     let text = |s: &str| literal(s, "String");
     let expr = match ty {
         "Integer" if matches!(mask, "#" | "0") => return Ok(None),
-        "Number" => {
-            let Some(places) = mask
-                .strip_prefix("0.")
-                .filter(|p| !p.is_empty() && p.len() <= 15 && p.chars().all(|c| c == '#'))
-                .map(str::len)
-            else {
-                return unsupported();
+        "Integer" | "Number" | "BigNumber" if hoppin_engine::supports_hop_number_mask(mask) => {
+            let symbol = |key: &str, default: &str| {
+                text(
+                    field
+                        .raw_text_of(key)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default),
+                )
             };
-            let mut out = format!("to_text(round_half_even({value}, {places}), {places})");
-            out = format!("regex_replace({out}, {}, {})", text("0+$"), text(""));
-            out = format!("regex_replace({out}, {}, {})", text("[.]$"), text(""));
-            if let Some(decimal) = field.raw_text_of("decimal").filter(|d| !d.is_empty())
-                && decimal != "."
-            {
-                out = format!("replace({out}, {}, {})", text("."), text(decimal));
-            }
-            out
+            format!(
+                "hop_number_format({value}, {}, {}, {})",
+                text(mask),
+                symbol("decimal", "."),
+                symbol("group", ",")
+            )
         }
         "Date" | "Timestamp"
             if mask

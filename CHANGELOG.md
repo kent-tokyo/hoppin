@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin verify-migration` runs the execution-report comparison and every listed CSV comparison and gives one verdict, so equal row counts with different values fail. [Migration verification](docs/verify-migration.md).
 - Apache Hop Text File Input: separators of several characters (without an enclosure), blank lines kept (`noempty=N`) and row numbers that restart in each file. Pipeline definitions gain the `csv-input` settings `blank-row-columns` and `file-row-number`.
 - Apache Hop Text File Output with GZip compression.
+- Apache Hop Text File Output number masks made of `#`, `0`, `,` and a decimal point, such as `0.00`, `#,##0.00` and `0.0#`. Pipeline expressions gain `hop_number_format`.
 
 ### Changed
 
