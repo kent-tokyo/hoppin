@@ -1263,6 +1263,9 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::CsvInput {
+            blank_row_columns: None,
+            file_row_number: None,
+            quoted_empty: None,
             window: Default::default(),
             null_values: None,
             missing_columns: None,
@@ -1821,16 +1824,24 @@ pub(crate) fn named(name: &str, suffix: &str) -> String {
 pub(crate) fn file_name(e: &Element) -> Option<String> {
     let f = e.child("file")?;
     let name = f.text_of("name")?.to_string();
-    Some(
-        match f
-            .text_of("extention")
-            .or_else(|| f.text_of("extension"))
-            .filter(|ext| !ext.is_empty())
-        {
-            Some(ext) => format!("{name}.{ext}"),
-            None => name,
-        },
-    )
+    let mut name = match f
+        .text_of("extention")
+        .or_else(|| f.text_of("extension"))
+        .filter(|ext| !ext.is_empty())
+    {
+        Some(ext) => format!("{name}.{ext}"),
+        None => name,
+    };
+    // Hop adds this to the names it compresses.
+    if gzip_output(e) {
+        name.push_str(".gz");
+    }
+    Some(name)
+}
+
+fn gzip_output(e: &Element) -> bool {
+    e.text_of("compression")
+        .is_some_and(|c| c.eq_ignore_ascii_case("GZip"))
 }
 
 /// A `calc` that sets the same column twice (Hop applies its changes one
@@ -1988,6 +1999,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
+                    blank_row_columns: None,
+                    file_row_number: None,
+                    quoted_empty: None,
                     window: Default::default(),
                     null_values: None,
                     missing_columns: None,
@@ -2114,6 +2128,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
+                    blank_row_columns: (yes(e, "noempty") == Some(false)).then(|| {
+                        e.child("fields")
+                            .map_or(0, |f| f.children_named("field").count().max(1))
+                            as u64
+                    }),
+                    quoted_empty: quoted_empty_kept(e).then(|| QUOTED_EMPTY.to_string()),
+                    file_row_number: rows_numbered_per_file(e)
+                        .then(|| e.text_of("rownum_field").map(str::to_string))
+                        .flatten(),
                     window: RecordWindow {
                         skip_leading,
                         skip_trailing,
@@ -2143,12 +2166,18 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             )?;
             // Text File Input uses the fields in their XML order, independent
             // of the header names. CSV File Input uses different matching rules.
+            let per_file = rows_numbered_per_file(e)
+                .then(|| e.text_of("rownum_field"))
+                .flatten();
             if let Some(StepDef {
-                kind: StepKind::CsvFields { header, .. },
+                kind: StepKind::CsvFields { columns, header },
                 ..
             }) = steps.get_mut(1)
             {
                 *header = false;
+                if let Some(number) = per_file {
+                    columns.insert(0, number.to_string());
+                }
             }
             let fields: Vec<_> = e
                 .child("fields")
@@ -2185,6 +2214,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     literal(ifnull, "String"),
                     literal(trim, "String")
                 );
+                // Unless the file is Unix only, Hop drops the CR of a CR LF
+                // inside an enclosed value.
+                if e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
+                    && !e
+                        .text_of("format")
+                        .is_some_and(|f| f.eq_ignore_ascii_case("Unix"))
+                {
+                    value = format!(
+                        "replace({value}, {}, {})",
+                        literal("\r\n", "String"),
+                        literal("\n", "String")
+                    );
+                }
                 let typed = text_input_type(field, name)?;
                 if let Some(cast) = typed.cast {
                     value = format!("hop_empty_to_null({value})");
@@ -2221,6 +2263,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     if typed.mask_affects_output {
                         mask_fields.push(name.to_string());
                     }
+                }
+                if quoted_empty_kept(e) {
+                    // Typed values are NULL either way.
+                    let empty = if typed.cast.is_some() { "null" } else { "''" };
+                    value = format!(
+                        "if({} = {}, {empty}, {value})",
+                        column(name),
+                        literal(QUOTED_EMPTY, "String")
+                    );
                 }
                 columns.push((name.to_string(), value));
                 if yes(field, "repeat") == Some(true) {
@@ -2259,7 +2310,25 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     note: None,
                 });
             }
-            if yes(e, "rownum") == Some(true)
+            if let Some(number) = per_file {
+                // Hop puts the row number after the fields.
+                let mut columns: Vec<String> = e
+                    .child("fields")
+                    .into_iter()
+                    .flat_map(|f| f.children_named("field"))
+                    .filter_map(|f| f.text_of("name"))
+                    .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
+                    .collect();
+                columns.push(number.to_string());
+                steps.push(StepDef {
+                    name: named(&s.name, "row number"),
+                    kind: StepKind::Select {
+                        columns,
+                        keep_unspecified: false,
+                    },
+                    note: None,
+                });
+            } else if yes(e, "rownum") == Some(true)
                 && let Some(column) = e.text_of("rownum_field")
             {
                 steps.push(StepDef {
@@ -2663,8 +2732,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 _ => return Err("TextFileOutput format is not UNIX, DOS, CR or None".into()),
             };
             let compression = e.text_of("compression");
-            if compression.is_some_and(|value| !value.eq_ignore_ascii_case("None"))
-                || (compression.is_none() && yes(f, "zipped") == Some(true))
+            if compression.is_some_and(|value| {
+                !value.eq_ignore_ascii_case("None") && !value.eq_ignore_ascii_case("GZip")
+            }) || (compression.is_none() && yes(f, "zipped") == Some(true))
             {
                 return Err("TextFileOutput compression is not supported by csv-output".into());
             }
@@ -4047,18 +4117,50 @@ fn text_input_optional(e: &Element) -> bool {
         .any(|node| node.text.trim().eq_ignore_ascii_case("N"))
 }
 
+/// Stands for `""` while the text fields are converted.
+const QUOTED_EMPTY: &str = "\u{1e}";
+
+/// `null_if_not_enclosed`: `""` stays an empty string while an empty
+/// unquoted value is NULL.
+fn quoted_empty_kept(e: &Element) -> bool {
+    yes(e, "null_if_not_enclosed") == Some(true)
+        && e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
+}
+
+/// Whether the row number starts again in each of several files.
+fn rows_numbered_per_file(e: &Element) -> bool {
+    yes(e, "rownum") == Some(true)
+        && yes(e, "rownumByFile") == Some(true)
+        && input_file(e)
+            .is_ok_and(|file| file.contains('*') || file.contains('?') || file.contains(';'))
+}
+
 fn validate_text_file_input(e: &Element) -> Result<(), String> {
     let enabled = |name| yes(e, name) == Some(true);
     let nonempty = |node: &Element, name| node.text_of(name).is_some();
     let separator = e
         .raw_text_of("separator")
         .ok_or("TextFileInput requires an explicit separator")?;
-    if separator.contains("${")
-        || separator.len() != 1
+    if separator.chars().count() > 1 {
+        // Split on the text as written; only possible without quoting.
+        if separator.contains("${")
+            || separator.starts_with("$[")
+            || separator.contains(['\r', '\n', '\u{1f}'])
+            || matches!(separator, "\\t" | "tab" | "auto")
+        {
+            return Err("TextFileInput separator must be a fixed text".into());
+        }
+        if e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty()) {
+            return Err(
+                "TextFileInput separators of several characters are supported only without an enclosure"
+                    .into(),
+            );
+        }
+    } else if separator.len() != 1
         || !separator.is_ascii()
         || matches!(separator.as_bytes()[0], 0 | b'\r' | b'\n')
     {
-        return Err("TextFileInput separator must be a fixed single ASCII character".into());
+        return Err("TextFileInput separator must be fixed ASCII or a longer text".into());
     }
     if e.raw_text_of("enclosure") == Some(separator) {
         return Err("TextFileInput separator and enclosure cannot be the same character".into());
@@ -4080,9 +4182,6 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
     }
     if enabled("line_wrapped") || enabled("layout_paged") {
         return Err("TextFileInput wrapped or paged layouts are not supported".into());
-    }
-    if yes(e, "noempty") == Some(false) {
-        return Err("TextFileInput noempty=N keeps blank lines, which is not supported".into());
     }
     if enabled("include")
         || enabled("prependFileName")
@@ -4135,11 +4234,10 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
         if e.text_of("rownum_field").is_none() {
             return Err("TextFileInput row-number column has no name".into());
         }
-        if enabled("rownumByFile")
-            && input_file(e)
-                .is_ok_and(|file| file.contains('*') || file.contains('?') || file.contains(';'))
-        {
-            return Err("TextFileInput row numbers that restart per file are not supported".into());
+        if rows_numbered_per_file(e) && text_input_optional(e) {
+            return Err(
+                "TextFileInput row numbers that restart per file need required files".into(),
+            );
         }
     }
     if let (Some(a), Some(b)) = (
@@ -4329,23 +4427,21 @@ fn text_output_format(field: &Element, name: &str) -> Result<Option<String>, Str
     let text = |s: &str| literal(s, "String");
     let expr = match ty {
         "Integer" if matches!(mask, "#" | "0") => return Ok(None),
-        "Number" => {
-            let Some(places) = mask
-                .strip_prefix("0.")
-                .filter(|p| !p.is_empty() && p.len() <= 15 && p.chars().all(|c| c == '#'))
-                .map(str::len)
-            else {
-                return unsupported();
+        "Integer" | "Number" | "BigNumber" if hoppin_engine::supports_hop_number_mask(mask) => {
+            let symbol = |key: &str, default: &str| {
+                text(
+                    field
+                        .raw_text_of(key)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default),
+                )
             };
-            let mut out = format!("to_text(round_half_even({value}, {places}), {places})");
-            out = format!("regex_replace({out}, {}, {})", text("0+$"), text(""));
-            out = format!("regex_replace({out}, {}, {})", text("[.]$"), text(""));
-            if let Some(decimal) = field.raw_text_of("decimal").filter(|d| !d.is_empty())
-                && decimal != "."
-            {
-                out = format!("replace({out}, {}, {})", text("."), text(decimal));
-            }
-            out
+            format!(
+                "hop_number_format({value}, {}, {}, {})",
+                text(mask),
+                symbol("decimal", "."),
+                symbol("group", ",")
+            )
         }
         "Date" | "Timestamp"
             if mask
@@ -7148,7 +7244,12 @@ mod tests {
             d.links()
         );
         assert!(!d.links().iter().any(|h| h.from == "out"));
-        assert!(hop("count", "count (end)") && hop("keep", "keep (end)"));
+        // Without a group, `count` is followed by the steps that drop its row
+        // for no input.
+        assert!(
+            hop("count (drop row count)", "count (drop row count) (end)")
+                && hop("keep", "keep (end)")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

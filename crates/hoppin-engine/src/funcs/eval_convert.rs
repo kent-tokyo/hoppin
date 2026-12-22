@@ -44,6 +44,23 @@ impl Func {
                     c.arg(2)?
                 }
             }
+            F::HopNumberFormat => {
+                let v = c.arg(0)?;
+                if v.is_null() {
+                    return Ok(Value::Null);
+                }
+                let mask = c.text(1)?.unwrap_or_default();
+                let pattern = crate::hop_number_format::parse(&mask)
+                    .ok_or_else(|| format!("number mask `{mask}` is not supported"))?;
+                let (decimal, group) = (
+                    c.text(2)?.unwrap_or_default(),
+                    c.text(3)?.unwrap_or_default(),
+                );
+                Value::Text(
+                    crate::hop_number_format::format(&v, &pattern, &decimal, &group)
+                        .ok_or_else(|| format!("`{v}` is not a number"))?,
+                )
+            }
             F::ToText if args.len() == 2 => {
                 // A number with exactly `places` decimals (60 -> "60.0").
                 let v = c.arg(0)?;

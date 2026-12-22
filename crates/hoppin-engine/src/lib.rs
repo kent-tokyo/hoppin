@@ -22,6 +22,8 @@ pub mod flow;
 pub mod funcs;
 mod graph;
 pub mod hop_field_split;
+mod hop_number_format;
+pub use hop_number_format::supports as supports_hop_number_mask;
 pub mod hop_row_status;
 pub mod hop_year_guard;
 pub mod http;

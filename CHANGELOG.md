@@ -7,8 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin verify-migration` runs the execution-report comparison and every listed CSV comparison and gives one verdict, so equal row counts with different values fail. [Migration verification](docs/verify-migration.md).
+- Apache Hop Text File Input: separators of several characters (without an enclosure), blank lines kept (`noempty=N`) and row numbers that restart in each file. Pipeline definitions gain the `csv-input` settings `blank-row-columns` and `file-row-number`.
+- Apache Hop Text File Output with GZip compression.
+- Apache Hop Text File Output number masks made of `#`, `0`, `,` and a decimal point, such as `0.00`, `#,##0.00` and `0.0#`. Pipeline expressions gain `hop_number_format`.
+
+### Fixed
+
+- Apache Hop Text File Input drops the CR of a CR LF inside an enclosed value, as Hop does outside Unix-format files.
+- Apache Hop Concat Fields without forced enclosure joins values as they are.
+- Apache Hop Group By without a group writes no row for no input unless "always give back a result row" is set.
+- Apache Hop Text File Input with `null_if_not_enclosed` keeps `""` as an empty string. `csv-input` gains `quoted-empty`.
+
 ### Changed
 
+- `csv-output` writes gzip when the file name ends in `.gz`.
+- A release job that GitHub cancels because no runner took it is run again automatically.
 - Converting CSV to `.xlsx` is about 20% faster: less work per row, and the workbook is byte-identical. ([#407])
 - Sorting by columns with few different values (store or product names, say) is no longer slower than in 0.8.10: such columns are packed as their rank. 1,000,000 rows by two such columns: 1.8 s in 0.8.10, 1.4 s now. ([#406])
 - Reading SQLite is about 10% faster: dates and whole numbers are written with less formatting work. ([#406])

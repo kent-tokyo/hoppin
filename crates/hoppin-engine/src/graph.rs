@@ -820,7 +820,7 @@ impl Segment {
                     )));
                 }
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                let mut sink = CsvSink::new(file, &options, path.to_string_lossy())
+                let mut sink = CsvSink::new(CsvTarget::new(file), &options, path.to_string_lossy())
                     .with_footer(*footer)
                     .with_trailer(ending_line.clone())
                     .with_trim_columns(trim_columns.clone())
@@ -1039,7 +1039,46 @@ trait FileOut {
     fn pending(&mut self) -> Option<Pending>;
 }
 
-struct CsvOut(Option<CsvSink<OutputFile>>);
+struct CsvOut(Option<CsvSink<CsvTarget>>);
+
+/// A CSV file; names ending in `.gz` are written with gzip.
+enum CsvTarget {
+    Plain(OutputFile),
+    Gzip(Box<flate2::write::GzEncoder<OutputFile>>),
+}
+
+impl CsvTarget {
+    fn new(file: OutputFile) -> Self {
+        let gzip = file
+            .target()
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gz"));
+        if gzip {
+            CsvTarget::Gzip(Box::new(flate2::write::GzEncoder::new(
+                file,
+                flate2::Compression::default(),
+            )))
+        } else {
+            CsvTarget::Plain(file)
+        }
+    }
+}
+
+impl std::io::Write for CsvTarget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            CsvTarget::Plain(f) => f.write(buf),
+            CsvTarget::Gzip(f) => f.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            CsvTarget::Plain(f) => f.flush(),
+            CsvTarget::Gzip(f) => f.flush(),
+        }
+    }
+}
 
 impl FileOut for CsvOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
@@ -1049,10 +1088,23 @@ impl FileOut for CsvOut {
         RecordSink::write(self.0.as_mut().expect("open"), row)
     }
     fn finish(&mut self) -> Result<(), DataError> {
-        RecordSink::finish(self.0.as_mut().expect("open"))
+        let sink = self.0.as_mut().expect("open");
+        RecordSink::finish(sink)?;
+        // Write the gzip trailer while an error can still be reported.
+        match sink.get_mut() {
+            CsvTarget::Plain(_) => Ok(()),
+            CsvTarget::Gzip(f) => f
+                .try_finish()
+                .map_err(|e| DataError::new(Location::default(), e.to_string())),
+        }
     }
     fn pending(&mut self) -> Option<Pending> {
-        self.0.take().map(|s| Pending::File(s.into_inner()))
+        self.0.take().map(|s| {
+            Pending::File(match s.into_inner() {
+                CsvTarget::Plain(f) => f,
+                CsvTarget::Gzip(f) => f.finish().expect("finished already"),
+            })
+        })
     }
 }
 
