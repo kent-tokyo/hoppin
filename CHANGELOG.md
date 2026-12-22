@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Hop Text File Input fields of type Integer, Number, Date, Timestamp and Boolean are converted again, with their format mask and grouping and decimal symbols. String fields with currency or separator settings are no longer rejected. Masks that cannot be reproduced still stop the import.
+
 ## [0.8.9] - 2026-12-22
 
 ### Added

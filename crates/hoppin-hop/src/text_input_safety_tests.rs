@@ -225,10 +225,10 @@ fn invalid_separator_and_unresolved_field_definitions_do_not_import() {
         (
             base.replacen(
                 "<fields>",
-                "<fields><field><name>bad</name><type>Integer</type></field>",
+                "<fields><field><name>bad</name><type>Binary</type></field>",
                 1,
             ),
-            "only String",
+            "type Binary is not supported",
         ),
     ] {
         let file = HopFile::parse(source.as_bytes()).unwrap();
@@ -478,6 +478,53 @@ fn japanese_null_marker_and_default_are_preserved_on_import() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][0], Value::Text("未設定".into()));
     assert_eq!(rows[1][0], Value::Text("未設定".into()));
+    drop(rows);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn typed_fields_are_converted_with_their_separators_and_patterns() {
+    let dir = std::env::temp_dir().join(format!("hoppin-text-typed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("input.csv"), "1.234,5;007;2026/12/22;-\n").unwrap();
+    let source = r#"<pipeline><info><name>typed</name></info><order>
+    <hop><from>read</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>read</name><type>TextFileInput2</type><separator>;</separator>
+    <enclosure>"</enclosure><header>N</header><file><name>input.csv</name></file><fields>
+    <field><name>amount</name><type>Number</type><format>#.#</format><decimal>,</decimal><group>.</group></field>
+    <field><name>count</name><type>Integer</type><format>#</format></field>
+    <field><name>day</name><type>Date</type><format>yyyy/MM/dd</format></field>
+    <field><name>missing</name><type>Integer</type><nullif>-</nullif></field>
+    </fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <file><name>output.csv</name><extention/></file></transform></pipeline>"#;
+    let file = HopFile::parse(source.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let def = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    let capture = Arc::new(Capture::new("output"));
+    runner::run(
+        &def,
+        &RunOptions {
+            base_dir: dir.clone(),
+            capture: Some(capture.clone()),
+            fail_on_rejected: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rows = capture.rows.lock().unwrap();
+    assert_eq!(rows.len(), 1);
+    let text: Vec<String> = rows[0]
+        .iter()
+        .map(|v| {
+            if v.is_null() {
+                "NULL".into()
+            } else {
+                v.to_string()
+            }
+        })
+        .collect();
+    assert_eq!(text, ["1234.5", "7", "2026-12-22", "NULL"]);
     drop(rows);
     std::fs::remove_dir_all(dir).unwrap();
 }
