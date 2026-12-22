@@ -2635,6 +2635,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             }
             let mut null_tokens = Vec::new();
             let mut trim_columns = Vec::new();
+            let mut formats = Vec::new();
             for field in e
                 .child("fields")
                 .into_iter()
@@ -2663,19 +2664,63 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         trim_columns.push((name.to_string(), mode));
                     }
                 }
-                if field.raw_text_of("format").is_some() {
-                    return Err(format!(
-                        "TextFileOutput field {name:?}: format mask is not supported"
-                    ));
-                }
-                for option in ["length", "precision"] {
-                    if field
-                        .text_of(option)
-                        .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
-                    {
-                        return Err(format!(
-                            "TextFileOutput field {name:?}: {option} is not supported"
+                let formatted = field.text_of("format").is_some();
+                if formatted {
+                    if let Some(expr) = text_output_format(field, name)? {
+                        formats.push((name.to_string(), expr));
+                    }
+                } else if field.text_of("type").map_or("String", str::trim) == "String" {
+                    // Hop cuts a String to the field length and, unless "Do not
+                    // right-pad fields" is checked, pads it with spaces to it.
+                    let length = field
+                        .text_of("length")
+                        .map(|v| v.parse::<i64>())
+                        .transpose()
+                        .map_err(|_| {
+                            format!("TextFileOutput field {name:?}: length is not supported")
+                        })?
+                        .filter(|n| *n >= 0);
+                    if let Some(length) = length {
+                        if field
+                            .text_of("trim_type")
+                            .is_some_and(|t| !t.eq_ignore_ascii_case("none"))
+                            || length > 1_000_000
+                        {
+                            return Err(format!(
+                                "TextFileOutput field {name:?}: length with trimming or above 1000000 is not supported"
+                            ));
+                        }
+                        let value = column(name);
+                        let cut = if yes(f, "do_not_right_pad") == Some(true) || length == 0 {
+                            format!("substr({value}, 1, {length})")
+                        } else {
+                            format!(
+                                "substr(hop_pad_right(concat({value}, \" \"), {length}, \" \"), 1, {length})"
+                            )
+                        };
+                        formats.push((
+                            name.to_string(),
+                            format!("if({value} is null, null, {cut})"),
                         ));
+                        note(format!(
+                            "output field {name:?} is cut to {length} characters{} as Hop does",
+                            if yes(f, "do_not_right_pad") == Some(true) {
+                                ""
+                            } else {
+                                " and padded with spaces"
+                            }
+                        ));
+                    }
+                } else {
+                    for option in ["length", "precision"] {
+                        if field
+                            .text_of(option)
+                            .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
+                        {
+                            return Err(format!(
+                                "TextFileOutput field {name:?}: {option} is not supported"
+                            ));
+                        }
                     }
                 }
             }
@@ -2695,13 +2740,23 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 })
                 .unwrap_or_default();
             if !fields.is_empty() {
-                note("number and date formats of the output fields are not applied (values are written as read or cast)".into());
+                note(
+                    "fields without an output format of their own are written as read or cast"
+                        .into(),
+                );
                 out.push(StepDef {
                     name: named(&s.name, "columns"),
                     kind: StepKind::Select {
                         columns: fields,
                         keep_unspecified: false,
                     },
+                    note: None,
+                });
+            }
+            if !formats.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "formats"),
+                    kind: StepKind::Calc { columns: formats },
                     note: None,
                 });
             }
@@ -4202,6 +4257,60 @@ fn text_input_type(field: &Element, name: &str) -> Result<TextInputType, String>
     }
     out.cast = Some(hoppin_engine::definition::parse_type(cast)?);
     Ok(out)
+}
+
+/// The expression that writes a field as Text File Output's format mask
+/// does, or `None` when the value already prints that way.
+fn text_output_format(field: &Element, name: &str) -> Result<Option<String>, String> {
+    let mask = field.text_of("format").unwrap_or("");
+    let ty = field.text_of("type").map_or("String", str::trim);
+    let value = column(name);
+    let unsupported = || {
+        Err(format!(
+            "TextFileOutput field {name:?}: format mask is not supported"
+        ))
+    };
+    let text = |s: &str| literal(s, "String");
+    let expr = match ty {
+        "Integer" if matches!(mask, "#" | "0") => return Ok(None),
+        "Number" => {
+            let Some(places) = mask
+                .strip_prefix("0.")
+                .filter(|p| !p.is_empty() && p.len() <= 15 && p.chars().all(|c| c == '#'))
+                .map(str::len)
+            else {
+                return unsupported();
+            };
+            let mut out = format!("to_text(round_half_even({value}, {places}), {places})");
+            out = format!("regex_replace({out}, {}, {})", text("0+$"), text(""));
+            out = format!("regex_replace({out}, {}, {})", text("[.]$"), text(""));
+            if let Some(decimal) = field.raw_text_of("decimal").filter(|d| !d.is_empty())
+                && decimal != "."
+            {
+                out = format!("replace({out}, {}, {})", text("."), text(decimal));
+            }
+            out
+        }
+        "Date" | "Timestamp"
+            if mask
+                .chars()
+                .all(|c| "yMdHmsS".contains(c) || !c.is_ascii_alphabetic()) =>
+        {
+            format!("format_date({value}, {})", text(mask))
+        }
+        "Boolean" => {
+            let Some((yes, no)) = mask.split_once('/') else {
+                return unsupported();
+            };
+            format!(
+                "if({value} is null, null, if({value}, {}, {}))",
+                text(yes),
+                text(no)
+            )
+        }
+        _ => return unsupported(),
+    };
+    Ok(Some(expr))
 }
 
 fn input_file(e: &Element) -> Result<String, String> {
