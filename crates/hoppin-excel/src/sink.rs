@@ -287,9 +287,10 @@ impl RecordSink for XlsxSink {
                 }
             }
         }
-        let result = match self.writer() {
-            Ok(w) => w.append_row(&cells).map_err(|e| e.to_string()),
-            Err(e) => return Err(e),
+        // Borrow the writer first: the path is only needed for an error.
+        let result = {
+            let w = self.writer()?;
+            w.append_row(&cells).map_err(|e| e.to_string())
         };
         let result = result.map_err(|e| err(&self.path, e));
         self.cells = cells;
