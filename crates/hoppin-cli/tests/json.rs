@@ -235,7 +235,9 @@ fn import_hop_nested_arrays() {
     let (code, out, err) = hoppin(&["run", dir.join("明細列JSON.hoppin.toml").to_str().unwrap()]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/明細列.csv")).unwrap(),
+        std::fs::read_to_string(dir.join("out/明細列.csv"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "注文番号,商品,数量\n1,A-01,2\n1,B-02,1\n2,,\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
