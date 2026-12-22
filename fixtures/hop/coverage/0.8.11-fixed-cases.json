@@ -96,6 +96,7 @@
     "metadata/unit-test/0120-mask-fields-normalize UNIT.json"
   ],
   "self_checking": [
+    "0003-field-splitter-enclosure.hpl",
     "0003-field-splitter-escape-string.hpl",
     "0003-field-splitter-using-ids.hpl",
     "0006-groupby-alwaysgiveback-result.hpl",

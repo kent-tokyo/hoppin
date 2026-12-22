@@ -241,12 +241,12 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             .collect();
         format!("concat({})", parts.join(&format!(", {}, ", text(sep))))
     } else {
-        let cols = &values;
+        // Without force_enclosure, Hop joins the values as they are.
         format!(
             "csv_line({}, {}, {})",
             text(sep),
-            text(enc),
-            cols.join(", ")
+            text(""),
+            values.join(", ")
         )
     };
     let mut out = vec![StepDef {
