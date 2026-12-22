@@ -99,6 +99,7 @@
     "0003-field-splitter-enclosure.hpl",
     "0003-field-splitter-escape-string.hpl",
     "0003-field-splitter-using-ids.hpl",
+    "0006-groupby-alwaysgiveback-result-false.hpl",
     "0006-groupby-alwaysgiveback-result.hpl",
     "0040-text-file-input-enclosure.hpl",
     "0040-text-file-input-rownum.hpl",
