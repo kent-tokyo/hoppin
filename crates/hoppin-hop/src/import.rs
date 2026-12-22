@@ -2211,6 +2211,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     literal(ifnull, "String"),
                     literal(trim, "String")
                 );
+                // Unless the file is Unix only, Hop drops the CR of a CR LF
+                // inside an enclosed value.
+                if e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
+                    && !e
+                        .text_of("format")
+                        .is_some_and(|f| f.eq_ignore_ascii_case("Unix"))
+                {
+                    value = format!(
+                        "replace({value}, {}, {})",
+                        literal("\r\n", "String"),
+                        literal("\n", "String")
+                    );
+                }
                 let typed = text_input_type(field, name)?;
                 if let Some(cast) = typed.cast {
                     value = format!("hop_empty_to_null({value})");
