@@ -17,7 +17,9 @@ use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value
 use rust_decimal::Decimal;
 
 use crate::expr::{DIV_SCALE, Expr, Num, dec_value, num, numeric};
-use crate::spill::{DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, row_size, value_size};
+use crate::spill::{
+    DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, row_size, sort_rows, value_size,
+};
 use crate::transform::{Outcome, Rows, Transform};
 
 fn missing(name: &str, schema: &Schema) -> DataError {
@@ -140,8 +142,7 @@ impl Sort {
 
     fn spill(&mut self) -> Result<(), DataError> {
         let keys = &self.resolved;
-        self.buf
-            .sort_by(|a, b| cmp_rows(keys, &a.values, &b.values));
+        sort_rows(keys, &mut self.buf);
         let run = Run::write(&self.dir, "sort", self.buf.drain(..))?;
         self.runs.push(run);
         self.size = 0;
@@ -180,7 +181,7 @@ impl Transform for Sort {
         if self.runs.is_empty() {
             let keys = &self.resolved;
             let mut rows = std::mem::take(&mut self.buf);
-            rows.sort_by(|a, b| cmp_rows(keys, &a.values, &b.values));
+            sort_rows(keys, &mut rows);
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         if !self.buf.is_empty() {
