@@ -7224,7 +7224,10 @@ mod tests {
         assert!(!d.links().iter().any(|h| h.from == "out"));
         // Without a group, `count` is followed by the steps that drop its row
         // for no input.
-        assert!(d.links().iter().any(|h| h.to == "count (end)") && hop("keep", "keep (end)"));
+        assert!(
+            hop("count (drop row count)", "count (drop row count) (end)")
+                && hop("keep", "keep (end)")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
