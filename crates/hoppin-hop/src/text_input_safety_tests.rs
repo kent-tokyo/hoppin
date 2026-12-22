@@ -100,7 +100,6 @@ fn unsupported_row_and_failure_settings_fail_with_actionable_diagnostics() {
             "",
             "error suppression",
         ),
-        ("<limit>5</limit>", "", "", "row limit"),
         ("", "<file_required>${REQ}</file_required>", "", "dynamic"),
         (
             "",
@@ -525,6 +524,38 @@ fn typed_fields_are_converted_with_their_separators_and_patterns() {
         })
         .collect();
     assert_eq!(text, ["1234.5", "7", "2026-12-22", "NULL"]);
+    drop(rows);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn row_numbers_and_row_limit_follow_hop() {
+    let dir = std::env::temp_dir().join(format!("hoppin-text-rownum-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("input.csv"), "a,1,x,y\nb,2,x,y\nc,3,x,y\n").unwrap();
+    let source = xml(
+        "<rownum>Y</rownum><rownum_field>nr</rownum_field><limit>2</limit>",
+        "<file_required>Y</file_required>",
+        "",
+        "N",
+    );
+    let file = HopFile::parse(source.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let def = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    let capture = Arc::new(Capture::new("output"));
+    runner::run(
+        &def,
+        &RunOptions {
+            base_dir: dir.clone(),
+            capture: Some(capture.clone()),
+            fail_on_rejected: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rows = capture.rows.lock().unwrap();
+    let text: Vec<String> = rows.iter().map(|r| format!("{}:{}", r[0], r[4])).collect();
+    assert_eq!(text, ["a:1", "b:2"]);
     drop(rows);
     std::fs::remove_dir_all(dir).unwrap();
 }

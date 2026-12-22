@@ -499,8 +499,10 @@ fn validate_workflow_graph(file: &HopFile) -> Result<(), String> {
         ));
     }
     for start in &starts {
-        if start.element.text_of("start").is_some_and(|value| {
-            !matches!(
+        // Hop's Start action is a start whatever its `start` tag says; only
+        // a legacy dummy entry is not one.
+        if start.element.text_of("dummy").is_some_and(|value| {
+            matches!(
                 value.trim().to_ascii_uppercase().as_str(),
                 "Y" | "T" | "TRUE" | "1"
             )
@@ -1767,7 +1769,7 @@ mod tests {
                 xml(
                     &format!(
                         "{}{end}",
-                        start.replace("<start>Y</start>", "<start>N</start>")
+                        start.replace("<start>Y</start>", "<start>N</start><dummy>Y</dummy>")
                     ),
                     hop,
                 ),

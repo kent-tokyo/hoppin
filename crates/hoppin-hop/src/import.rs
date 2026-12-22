@@ -2259,6 +2259,53 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     note: None,
                 });
             }
+            if yes(e, "rownum") == Some(true)
+                && let Some(column) = e.text_of("rownum_field")
+            {
+                steps.push(StepDef {
+                    name: named(&s.name, "row number"),
+                    kind: StepKind::Sequence {
+                        column: column.to_string(),
+                        start: 1,
+                        increment: 1,
+                        max: None,
+                        reset: Vec::new(),
+                    },
+                    note: None,
+                });
+            }
+            let limit = e
+                .text_of("limit")
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|n| *n > 0);
+            if let Some(limit) = limit {
+                const COUNTER: &str = "__hop_row_limit";
+                steps.push(StepDef {
+                    name: named(&s.name, "row count"),
+                    kind: StepKind::Sequence {
+                        column: COUNTER.to_string(),
+                        start: 1,
+                        increment: 1,
+                        max: None,
+                        reset: Vec::new(),
+                    },
+                    note: None,
+                });
+                steps.push(StepDef {
+                    name: named(&s.name, "row limit"),
+                    kind: StepKind::Filter {
+                        condition: format!("{COUNTER} <= {limit}"),
+                    },
+                    note: None,
+                });
+                steps.push(StepDef {
+                    name: named(&s.name, "drop row count"),
+                    kind: StepKind::Remove {
+                        columns: vec![COUNTER.to_string()],
+                    },
+                    note: None,
+                });
+            }
             if text_input_optional(e) {
                 note("TextFileInput optional local paths produce zero rows when absent; without guarded output a downstream output may replace earlier data".into());
             }
@@ -4038,7 +4085,6 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
         return Err("TextFileInput noempty=N keeps blank lines, which is not supported".into());
     }
     if enabled("include")
-        || enabled("rownum")
         || enabled("prependFileName")
         || [
             "shortFileFieldName",
@@ -4053,7 +4099,9 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
         .iter()
         .any(|name| nonempty(e, name))
     {
-        return Err("TextFileInput filename, row-number or filename-prefixed output fields are not supported".into());
+        return Err(
+            "TextFileInput filename or filename-prefixed output fields are not supported".into(),
+        );
     }
     if ["error_ignored", "skip_bad_files", "error_line_skipped"]
         .iter()
@@ -4079,11 +4127,19 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
         return Err("TextFileInput external schema definitions are not supported".into());
     }
     if let Some(limit) = e.text_of("limit") {
-        let n = limit
+        limit
             .parse::<i64>()
             .map_err(|_| "TextFileInput row limit must be a fixed integer")?;
-        if n > 0 {
-            return Err("TextFileInput row limit is not supported".into());
+    }
+    if enabled("rownum") {
+        if e.text_of("rownum_field").is_none() {
+            return Err("TextFileInput row-number column has no name".into());
+        }
+        if enabled("rownumByFile")
+            && input_file(e)
+                .is_ok_and(|file| file.contains('*') || file.contains('?') || file.contains(';'))
+        {
+            return Err("TextFileInput row numbers that restart per file are not supported".into());
         }
     }
     if let (Some(a), Some(b)) = (
@@ -4121,7 +4177,7 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
             return Err("TextFileInput dynamic or unknown file_required is not supported".into());
         }
         if f.text_of("compression")
-            .is_some_and(|c| !c.eq_ignore_ascii_case("None"))
+            .is_some_and(|c| !c.eq_ignore_ascii_case("None") && !c.eq_ignore_ascii_case("GZip"))
             || yes(f, "zipped") == Some(true)
         {
             return Err("TextFileInput explicit compression is not supported".into());
