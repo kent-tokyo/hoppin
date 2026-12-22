@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `csv-output` writes gzip when the file name ends in `.gz`.
+- A release job that GitHub cancels because no runner took it is run again automatically.
 
 ## [0.8.10] - 2026-12-22
 
