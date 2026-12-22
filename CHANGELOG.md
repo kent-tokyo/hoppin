@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `csv-output` writes gzip when the file name ends in `.gz`.
 - A release job that GitHub cancels because no runner took it is run again automatically.
+- Converting CSV to `.xlsx` is about 20% faster: less work per row, and the workbook is byte-identical. ([#407])
 - Sorting by columns with few different values (store or product names, say) is no longer slower than in 0.8.10: such columns are packed as their rank. 1,000,000 rows by two such columns: 1.8 s in 0.8.10, 1.4 s now. ([#406])
 - Reading SQLite is about 10% faster: dates and whole numbers are written with less formatting work. ([#406])
 - Writing CP932, CP949, GB18030, Big5 and the other legacy East Asian encodings is faster: encoding_rs now looks characters up in its full tables instead of searching them (`fast-legacy-encode`). 1,000,000 rows to CP932: 2.6 s → 0.9 s, to GB18030: 3.9 s → 1.1 s. Output is unchanged; the binary grows by about 180 KB. ([#402])
@@ -1091,6 +1092,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#184]: https://github.com/kent-tokyo/hoppin/pull/184
 [#185]: https://github.com/kent-tokyo/hoppin/pull/185
 [#186]: https://github.com/kent-tokyo/hoppin/pull/186
+[#407]: https://github.com/kent-tokyo/hoppin/pull/407
 [#406]: https://github.com/kent-tokyo/hoppin/pull/406
 [#405]: https://github.com/kent-tokyo/hoppin/pull/405
 [#403]: https://github.com/kent-tokyo/hoppin/pull/403
