@@ -6,7 +6,7 @@
 #
 # Results go to benchmarks/results/<date>-<host>.md. Apache Hop numbers are
 # measured separately on the baseline machine (Mac M4 / 16 GB) with the same
-# files; see benchmarks/README.md.
+# files; see benchmarks/csv-hop-2026-12-16.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROWS="${1:-1000000}"

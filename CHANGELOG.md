@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
+- Benchmark documents are reorganized: `benchmarks/README.md` (now also in Japanese) summarizes the results, targets and how to repeat them, and links to one record per measurement. `benchmarks/compare_builds.py` times several Hoppin builds in alternating order and checks that their outputs are identical. ([#405])
 - Expression functions are split into modules by kind under `crates/hoppin-engine/src/funcs/`.
 - The CLI integration tests for incremental loads, recovery and reconciliation are split into modules under `crates/hoppin-cli/tests/incremental/`, and the helpers that run the binary are shared.
 - The web UI's dictionaries are one file per language under `web/src/lib/i18n/`.
@@ -1074,6 +1075,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#185]: https://github.com/kent-tokyo/hoppin/pull/185
 [#186]: https://github.com/kent-tokyo/hoppin/pull/186
 [#406]: https://github.com/kent-tokyo/hoppin/pull/406
+[#405]: https://github.com/kent-tokyo/hoppin/pull/405
 [#403]: https://github.com/kent-tokyo/hoppin/pull/403
 [#402]: https://github.com/kent-tokyo/hoppin/pull/402
 [#187]: https://github.com/kent-tokyo/hoppin/pull/187
