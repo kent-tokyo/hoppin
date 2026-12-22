@@ -366,7 +366,6 @@ fn csv_to_xlsx(c: &Common, input: &str, output: &str) -> Result<u8, String> {
     while let Some(item) = src.next_item().map_err(|e| e.to_string())? {
         let (line, reason, raw) = match item {
             Item::Row(mut r) => {
-                let raw: Vec<String> = r.values.iter().map(ToString::to_string).collect();
                 r.values = std::mem::take(&mut r.values)
                     .into_iter()
                     .map(|v| xlsx_value(v, c.all_text))
@@ -376,7 +375,11 @@ fn csv_to_xlsx(c: &Common, input: &str, output: &str) -> Result<u8, String> {
                         written += 1;
                         continue;
                     }
-                    Some(reason) => (r.row, reason, raw),
+                    // Typing a value keeps its text, so the fields are as read.
+                    Some(reason) => {
+                        let raw = r.values.iter().map(ToString::to_string).collect();
+                        (r.row, reason, raw)
+                    }
                 }
             }
             Item::Rejected(r) => (r.location.row.unwrap_or(0), r.reason, r.raw),
