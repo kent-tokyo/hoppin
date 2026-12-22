@@ -367,7 +367,7 @@ Talend の tMap のようなマッピング編集画面を Web GUI に作る。
 - [x] ヘッダー行の自動判定と NULL の扱い
 - [x] `hoppin inspect`（文字コード、区切り文字、行数、不正行、期間、列の型）と `hoppin convert`（リジェクトファイル付きの文字コード変換）
 - [x] ベンチマーク環境（`benchmarks/run.sh`）: クラウド VM で 100 万行を約 1 秒、メモリ 13 MB
-- [x] Apache Hop との速度比較（Mac M4 で 100 万行・1000 万行。[ベンチマーク](benchmarks/README.md)）
+- [x] Apache Hop との速度比較（Mac M4 で 100 万行・1000 万行。[ベンチマーク](benchmarks/README.ja.md)）
 - [ ] `.hpl` / `.hwf` サンプル収集（Phase 0 へ移動）
 - [x] 引用符内の改行（RFC 4180）に対応。型推論で「不明」な型を出さない（Hop の不満点）
 - [x] ファイルパターンに一致するファイルがなければ既定でエラー。gzip 入力（Hop の不満点）
