@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.
 
+### Internal
+
+- Split the Apache Hop pipeline import (`import.rs`) into modules by kind of step; imports are unchanged.
+
 ## [0.8.11] - 2026-12-22
 
 ### Added
