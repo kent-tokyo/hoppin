@@ -484,8 +484,8 @@ struct RawRow {
 /// `String`s of a [`Row`] (allocating on one thread and freeing on another
 /// is slow with some allocators), and the buffers are reused.
 struct RawBatch {
-    /// UTF-8 (the decoder's output), checked by whoever reads it as text.
-    text: Vec<u8>,
+    /// The fields of every row, checked once as a whole by the parser.
+    text: String,
     ends: Vec<usize>,
     rows: Vec<RawRow>,
     /// The error that ended the input, after the rows.
@@ -499,7 +499,7 @@ struct RawBatch {
 impl Default for RawBatch {
     fn default() -> Self {
         RawBatch {
-            text: Vec::with_capacity(BATCH_BYTES + 4096),
+            text: String::with_capacity(BATCH_BYTES + 4096),
             ends: Vec::new(),
             rows: Vec::with_capacity(BATCH_ROWS),
             error: None,
@@ -522,10 +522,6 @@ impl RawBatch {
         self.next < self.rows.len() || self.error.is_some()
     }
 
-    fn is_full(&self) -> bool {
-        self.rows.len() >= BATCH_ROWS || self.text.len() >= BATCH_BYTES
-    }
-
     /// The next row, then the error if there is one; `None` when used up.
     fn pop(&mut self) -> Option<io::Result<Row>> {
         let Some(raw) = self.rows.get(self.next).copied() else {
@@ -539,10 +535,7 @@ impl RawBatch {
             self.ends[raw.first_field - 1]
         };
         for &end in &self.ends[raw.first_field..raw.first_field + raw.fields] {
-            match utf8(&self.text[start..end]) {
-                Ok(f) => fields.push(f.to_string()),
-                Err(e) => return Some(Err(e)),
-            }
+            fields.push(self.text[start..end].to_string());
             start = end;
         }
         let line = raw.line;
@@ -573,7 +566,26 @@ impl<S: TextSource> Parser<S> {
     /// of the input (or after an error, which is stored in the batch).
     fn fill(&mut self, batch: &mut RawBatch) -> bool {
         batch.rows_encoding = self.encoding;
-        while !batch.is_full() {
+        let mut text = std::mem::take(&mut batch.text).into_bytes();
+        let more = self.fill_rows(batch, &mut text);
+        mark_invalid(batch, &text);
+        match String::from_utf8(text) {
+            Ok(text) => {
+                batch.text = text;
+                more
+            }
+            Err(_) => {
+                // Only on a bug: see `utf8`.
+                batch.rows.clear();
+                batch.ends.clear();
+                batch.error = Some(not_utf8());
+                false
+            }
+        }
+    }
+
+    fn fill_rows(&mut self, batch: &mut RawBatch, text: &mut Vec<u8>) -> bool {
+        while batch.rows.len() < BATCH_ROWS && text.len() < BATCH_BYTES {
             // Bytes, not `StringRecord`: the decoder's output is UTF-8
             // already, and the reader checks it once per batch (SIMD).
             match self.inner.read_byte_record(&mut self.record) {
@@ -596,40 +608,23 @@ impl<S: TextSource> Parser<S> {
             }
             let line = self.record.position().map_or(0, |p| p.line());
             let first_field = batch.ends.len();
-            let row_start = batch.text.len();
             for f in self.record.iter() {
                 if self.normalize_width {
                     match utf8(f) {
-                        Ok(f) => batch.text.extend_from_slice(normalize_width(f).as_bytes()),
+                        Ok(f) => text.extend_from_slice(normalize_width(f).as_bytes()),
                         Err(e) => {
                             batch.error = Some(e);
                             return false;
                         }
                     }
                 } else {
-                    batch.text.extend_from_slice(f);
+                    text.extend_from_slice(f);
                 }
-                batch.ends.push(batch.text.len());
+                batch.ends.push(text.len());
             }
-            // Search the row once; only a row with U+FFFD is searched field
-            // by field. (`str::contains(char)` is slow on CJK text: the last
-            // byte of U+FFFD, 0xBD, is a common continuation byte.)
-            let column = memchr::memmem::find(&batch.text[row_start..], REPLACEMENT)
-                .and_then(|_| {
-                    let mut start = row_start;
-                    batch.ends[first_field..].iter().position(|&end| {
-                        let found =
-                            memchr::memmem::find(&batch.text[start..end], REPLACEMENT).is_some();
-                        start = end;
-                        found
-                    })
-                })
-                .map(|i| i + 1);
             let fields = batch.ends.len() - first_field;
             let expected = *self.expected.get_or_insert(fields);
-            let kind = if let Some(column) = column {
-                RowKind::InvalidBytes { column }
-            } else if fields != expected {
+            let kind = if fields != expected {
                 RowKind::FieldCount { expected }
             } else {
                 RowKind::Good
@@ -979,13 +974,6 @@ impl CsvReader {
                 next,
                 rows_encoding,
             } = rows.current();
-            let text = match utf8(text) {
-                Ok(t) => t,
-                Err(e) => {
-                    *done = true;
-                    return Err(e);
-                }
-            };
             let mut fields: Vec<&str> = Vec::new();
             while let Some(raw) = raw_rows.get(*next).copied() {
                 *next += 1;
@@ -1067,8 +1055,34 @@ impl Iterator for CsvReader {
 /// `bytes` as text. The decoder only writes UTF-8 and CSV fields are split
 /// at ASCII bytes, so this fails only on a bug.
 fn utf8(bytes: &[u8]) -> io::Result<&str> {
-    simdutf8::basic::from_utf8(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "decoded text is not UTF-8"))
+    simdutf8::basic::from_utf8(bytes).map_err(|_| not_utf8())
+}
+
+fn not_utf8() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "decoded text is not UTF-8")
+}
+
+/// Marks each row holding U+FFFD with the first such field. The batch is
+/// searched once, and field by field only when it has one.
+fn mark_invalid(batch: &mut RawBatch, text: &[u8]) {
+    if memchr::memmem::find(text, REPLACEMENT).is_none() {
+        return;
+    }
+    let finder = memchr::memmem::Finder::new(REPLACEMENT);
+    let mut start = 0;
+    for row in &mut batch.rows {
+        let ends = &batch.ends[row.first_field..row.first_field + row.fields];
+        let mut column = None;
+        for (i, &end) in ends.iter().enumerate() {
+            if column.is_none() && finder.find(&text[start..end]).is_some() {
+                column = Some(i + 1);
+            }
+            start = end;
+        }
+        if let Some(column) = column {
+            row.kind = RowKind::InvalidBytes { column };
+        }
+    }
 }
 
 /// U+FFFD in UTF-8.
