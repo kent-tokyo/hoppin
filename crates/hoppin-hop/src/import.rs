@@ -1265,6 +1265,7 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
         kind: StepKind::CsvInput {
             blank_row_columns: None,
             file_row_number: None,
+            quoted_empty: None,
             window: Default::default(),
             null_values: None,
             missing_columns: None,
@@ -2000,6 +2001,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 StepKind::CsvInput {
                     blank_row_columns: None,
                     file_row_number: None,
+                    quoted_empty: None,
                     window: Default::default(),
                     null_values: None,
                     missing_columns: None,
@@ -2131,6 +2133,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                             .map_or(0, |f| f.children_named("field").count().max(1))
                             as u64
                     }),
+                    quoted_empty: quoted_empty_kept(e).then(|| QUOTED_EMPTY.to_string()),
                     file_row_number: rows_numbered_per_file(e)
                         .then(|| e.text_of("rownum_field").map(str::to_string))
                         .flatten(),
@@ -2260,6 +2263,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     if typed.mask_affects_output {
                         mask_fields.push(name.to_string());
                     }
+                }
+                if quoted_empty_kept(e) {
+                    // Typed values are NULL either way.
+                    let empty = if typed.cast.is_some() { "null" } else { "''" };
+                    value = format!(
+                        "if({} = {}, {empty}, {value})",
+                        column(name),
+                        literal(QUOTED_EMPTY, "String")
+                    );
                 }
                 columns.push((name.to_string(), value));
                 if yes(field, "repeat") == Some(true) {
@@ -4103,6 +4115,16 @@ fn text_input_optional(e: &Element) -> bool {
         .iter()
         .flat_map(|file| file.children_named("file_required"))
         .any(|node| node.text.trim().eq_ignore_ascii_case("N"))
+}
+
+/// Stands for `""` while the text fields are converted.
+const QUOTED_EMPTY: &str = "\u{1e}";
+
+/// `null_if_not_enclosed`: `""` stays an empty string while an empty
+/// unquoted value is NULL.
+fn quoted_empty_kept(e: &Element) -> bool {
+    yes(e, "null_if_not_enclosed") == Some(true)
+        && e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
 }
 
 /// Whether the row number starts again in each of several files.

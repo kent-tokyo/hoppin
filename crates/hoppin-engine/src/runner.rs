@@ -1643,6 +1643,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             missing_columns,
             blank_row_columns,
             file_row_number,
+            quoted_empty,
             min_file_rows,
             expected_files,
             expected_sha256,
@@ -1655,6 +1656,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             window: *window,
             blank_row_columns: *blank_row_columns,
             file_row_number: file_row_number.clone(),
+            quoted_empty: quoted_empty.clone(),
             file: f(file),
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
@@ -2846,6 +2848,7 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             window,
             blank_row_columns,
             file_row_number,
+            quoted_empty,
             ..
         } => {
             let quote = crate::definition::csv_enclosure(enclosure.as_deref()).map_err(err)?;
@@ -2868,6 +2871,7 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
                         && !matches!(s.as_str(), "\\t" | "tab" | "auto")
                 }),
                 blank_row_fields: blank_row_columns.map(|n| n as usize),
+                quoted_empty: quoted_empty.clone(),
                 header: match header {
                     None => HeaderMode::Auto,
                     Some(true) => HeaderMode::Yes,
@@ -3445,6 +3449,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             missing_columns: None,
             blank_row_columns: None,
             file_row_number: None,
+            quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,
             expected_sha256: None,

@@ -257,6 +257,8 @@ pub enum StepKind {
         missing_columns: Option<Vec<String>>,
         /// Keep empty lines as rows of this many NULLs.
         blank_row_columns: Option<u64>,
+        /// Read `""` as this text, apart from an empty unquoted value.
+        quoted_empty: Option<String>,
         /// Add a row number column that starts again in every file.
         file_row_number: Option<String>,
         /// Minimum parsed data rows required in each input file.
@@ -1620,6 +1622,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "min-file-rows",
             "blank-row-columns",
             "file-row-number",
+            "quoted-empty",
             "expected-files",
             "expected-sha256",
             "expected-bytes",
@@ -2011,6 +2014,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     _ => return Err(format!("{what}: `blank-row-columns` must be a positive integer")),
                 },
                 file_row_number: opt("file-row-number")?,
+                quoted_empty: opt("quoted-empty")?,
                 min_modified_unix: opt("min-modified-unix")?,
                 expected_sha256: get("expected-sha256").map(|v| {
                     let table = v.as_table().ok_or("`expected-sha256` must be a table")?;
@@ -3796,6 +3800,7 @@ impl PipelineDef {
                     missing_columns,
                     blank_row_columns,
                     file_row_number,
+                    quoted_empty,
                     min_file_rows,
                     expected_files,
                     expected_sha256,
@@ -3821,6 +3826,7 @@ impl PipelineDef {
                         let _ = writeln!(o, "blank-row-columns = {columns}");
                     }
                     opt(&mut o, "file-row-number", file_row_number);
+                    opt(&mut o, "quoted-empty", quoted_empty);
                     opt(&mut o, "min-modified-unix", min_modified_unix);
                     if let Some(files) = expected_sha256 {
                         let entries = files

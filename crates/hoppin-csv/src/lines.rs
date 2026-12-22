@@ -11,6 +11,9 @@ pub(crate) struct Lines<R: Read> {
     separator: Option<String>,
     /// What an empty line outside quotes becomes.
     blank: Option<Vec<u8>>,
+    /// What a quoted empty field becomes.
+    quoted_empty: Option<Vec<u8>>,
+    delimiter: u8,
     quote: u8,
     quoted: bool,
     line: Vec<u8>,
@@ -22,6 +25,7 @@ impl<R: Read> Lines<R> {
         inner: R,
         separator: Option<String>,
         blank_row_fields: Option<usize>,
+        quoted_empty: Option<String>,
         delimiter: u8,
         quote: u8,
     ) -> Self {
@@ -39,6 +43,13 @@ impl<R: Read> Lines<R> {
             inner: BufReader::new(inner),
             separator,
             blank,
+            quoted_empty: quoted_empty.map(|marker| {
+                let mut field = vec![quote];
+                field.extend(marker.bytes());
+                field.push(quote);
+                field
+            }),
+            delimiter,
             quote,
             quoted: false,
             line: Vec::new(),
@@ -64,21 +75,62 @@ impl<R: Read> Lines<R> {
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             self.line = text.replace(separator, "\u{1f}").into_bytes();
         }
-        if let Some(blank) = &self.blank {
-            if !self.quoted && matches!(self.line.as_slice(), b"\n" | b"\r\n") {
-                self.line.splice(0..0, blank.iter().copied());
-            }
-            if self.quote != 0 && self.line.iter().filter(|&&b| b == self.quote).count() % 2 == 1 {
-                self.quoted = !self.quoted;
-            }
+        if !self.quoted
+            && matches!(self.line.as_slice(), b"\n" | b"\r\n")
+            && let Some(blank) = &self.blank
+        {
+            self.line.splice(0..0, blank.iter().copied());
+        }
+        let starts_quoted = self.quoted;
+        if self.quote != 0 && self.line.iter().filter(|&&b| b == self.quote).count() % 2 == 1 {
+            self.quoted = !self.quoted;
+        }
+        if let Some(marked) = &self.quoted_empty
+            && self.quote != 0
+        {
+            self.line = mark(
+                &self.line,
+                marked,
+                self.delimiter,
+                self.quote,
+                starts_quoted,
+            );
         }
         Ok(())
     }
 }
 
+/// `line` with each field that is exactly two quotes replaced by `marked`.
+fn mark(line: &[u8], marked: &[u8], delimiter: u8, quote: u8, mut quoted: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(line.len());
+    let mut field_start = !quoted;
+    let mut at = 0;
+    while at < line.len() {
+        let byte = line[at];
+        let after = line.get(at + 2);
+        if field_start
+            && byte == quote
+            && line.get(at + 1) == Some(&quote)
+            && after.is_none_or(|&b| b == delimiter || b == b'\r' || b == b'\n')
+        {
+            out.extend_from_slice(marked);
+            at += 2;
+            field_start = false;
+            continue;
+        }
+        if byte == quote {
+            quoted = !quoted;
+        }
+        field_start = !quoted && byte == delimiter;
+        out.push(byte);
+        at += 1;
+    }
+    out
+}
+
 impl<R: Read> Read for Lines<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.separator.is_none() && self.blank.is_none() {
+        if self.separator.is_none() && self.blank.is_none() && self.quoted_empty.is_none() {
             return self.inner.read(out);
         }
         if self.at == self.line.len() {

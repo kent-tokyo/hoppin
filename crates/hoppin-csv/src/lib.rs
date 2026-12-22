@@ -71,6 +71,9 @@ pub struct CsvOptions {
     pub separator_text: Option<String>,
     /// Keep empty lines as rows of this many empty fields.
     pub blank_row_fields: Option<usize>,
+    /// Read a quoted empty field (`""`) as this text, to keep it apart from
+    /// an empty unquoted one.
+    pub quoted_empty: Option<String>,
 }
 
 impl Default for CsvOptions {
@@ -86,6 +89,7 @@ impl Default for CsvOptions {
             format: ValueFormat::default(),
             separator_text: None,
             blank_row_fields: None,
+            quoted_empty: None,
         }
     }
 }
@@ -389,16 +393,21 @@ fn prepare<R: Read, S: TextSource>(
             input,
             options.separator_text.clone(),
             options.blank_row_fields,
+            options.quoted_empty.clone(),
             delimiter,
             quote,
         )
     };
-    if options.separator_text.is_some() || options.blank_row_fields.is_some() {
+    if options.separator_text.is_some()
+        || options.blank_row_fields.is_some()
+        || options.quoted_empty.is_some()
+    {
         let mut rewritten = String::new();
         lines::Lines::new(
             text.as_bytes(),
             options.separator_text.clone(),
             options.blank_row_fields,
+            options.quoted_empty.clone(),
             delimiter,
             quote,
         )

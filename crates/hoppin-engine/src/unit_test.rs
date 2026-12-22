@@ -871,6 +871,7 @@ fn prepare(
             missing_columns: None,
             blank_row_columns: None,
             file_row_number: None,
+            quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,
             expected_sha256: None,

@@ -102,6 +102,7 @@
     "0006-groupby-alwaysgiveback-result-false.hpl",
     "0006-groupby-alwaysgiveback-result.hpl",
     "0040-text-file-input-enclosure.hpl",
+    "0040-text-file-input-null-if-not-enclosed.hpl",
     "0040-text-file-input-rownum.hpl",
     "0057-filter-rows-targets.hpl",
     "0121-text-file-input-dos-crlf.hpl",
