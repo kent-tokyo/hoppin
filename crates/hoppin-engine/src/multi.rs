@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hoppin_core::data::{DataError, DataType, Item, Location, RecordSource, Schema};
+use hoppin_core::data::{DataError, DataType, Field, Item, Location, RecordSource, Schema};
 
 /// Whether the file name part of `path` has `*` or `?`.
 pub fn is_pattern(path: &Path) -> bool {
@@ -252,6 +252,56 @@ impl RecordSource for MultiSource {
             .get(self.current.min(self.sources.len().saturating_sub(1)))
             .map(|s| s.name())
             .unwrap_or_default()
+    }
+}
+
+/// Adds a first column that numbers one file's rows from 1.
+pub struct NumberedSource {
+    inner: Box<dyn RecordSource>,
+    schema: Schema,
+    row: i64,
+}
+
+impl NumberedSource {
+    pub fn new(inner: Box<dyn RecordSource>, column: &str) -> Result<Self, String> {
+        let mut fields = inner.schema().fields.clone();
+        // An empty file has no columns and no rows; leave it that way.
+        if fields.is_empty() {
+            return Ok(NumberedSource {
+                inner,
+                schema: Schema::new(fields),
+                row: 0,
+            });
+        }
+        if fields.iter().any(|f| f.name == column) {
+            return Err(format!("the row number column `{column}` already exists"));
+        }
+        fields.insert(0, Field::new(column, DataType::Integer));
+        Ok(NumberedSource {
+            inner,
+            schema: Schema::new(fields),
+            row: 0,
+        })
+    }
+}
+
+impl RecordSource for NumberedSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let mut item = self.inner.next_item()?;
+        if let Some(Item::Row(row)) = &mut item {
+            self.row += 1;
+            row.values
+                .insert(0, hoppin_core::data::Value::Int(self.row));
+        }
+        Ok(item)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
     }
 }
 

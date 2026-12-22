@@ -1641,6 +1641,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             enclosure,
             null_values,
             missing_columns,
+            blank_row_columns,
+            file_row_number,
             min_file_rows,
             expected_files,
             expected_sha256,
@@ -1651,6 +1653,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             headers,
         } => StepKind::CsvInput {
             window: *window,
+            blank_row_columns: *blank_row_columns,
+            file_row_number: file_row_number.clone(),
             file: f(file),
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
@@ -2840,13 +2844,30 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             expected_bytes,
             header,
             window,
+            blank_row_columns,
+            file_row_number,
             ..
         } => {
             let quote = crate::definition::csv_enclosure(enclosure.as_deref()).map_err(err)?;
             let mut options = CsvOptions {
                 quote,
                 encoding: encoding(enc, step)?,
-                delimiter: delimiter(del, step)?,
+                delimiter: match del.as_deref() {
+                    Some(s)
+                        if quote == 0
+                            && s.chars().count() > 1
+                            && !matches!(s, "\\t" | "tab" | "auto") =>
+                    {
+                        None
+                    }
+                    _ => delimiter(del, step)?,
+                },
+                separator_text: del.clone().filter(|s| {
+                    quote == 0
+                        && s.chars().count() > 1
+                        && !matches!(s.as_str(), "\\t" | "tab" | "auto")
+                }),
+                blank_row_fields: blank_row_columns.map(|n| n as usize),
                 header: match header {
                     None => HeaderMode::Auto,
                     Some(true) => HeaderMode::Yes,
@@ -2857,7 +2878,7 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             if let Some(values) = null_values {
                 options.null_values.clone_from(values);
             }
-            if let Some(hashes) = expected_sha256 {
+            let source: Box<dyn RecordSource> = if let Some(hashes) = expected_sha256 {
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -2878,6 +2899,12 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
                 Box::new(
                     CsvSource::open_window(path, options, *window).map_err(|e| err(e.message))?,
                 )
+            };
+            match file_row_number {
+                Some(column) => {
+                    Box::new(crate::multi::NumberedSource::new(source, column).map_err(&err)?)
+                }
+                None => source,
             }
         }
         StepKind::ExcelInput {
@@ -3416,6 +3443,8 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
         } => StepKind::CsvInput {
             window: Default::default(),
             missing_columns: None,
+            blank_row_columns: None,
+            file_row_number: None,
             min_file_rows: 0,
             expected_files: None,
             expected_sha256: None,

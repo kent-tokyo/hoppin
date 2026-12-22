@@ -255,6 +255,10 @@ pub enum StepKind {
         null_values: Option<Vec<String>>,
         /// Empty source schema when an optional local file is absent.
         missing_columns: Option<Vec<String>>,
+        /// Keep empty lines as rows of this many NULLs.
+        blank_row_columns: Option<u64>,
+        /// Add a row number column that starts again in every file.
+        file_row_number: Option<String>,
         /// Minimum parsed data rows required in each input file.
         min_file_rows: u64,
         /// Exact parsed data row count for each required basename.
@@ -1614,6 +1618,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "null-values",
             "missing-columns",
             "min-file-rows",
+            "blank-row-columns",
+            "file-row-number",
             "expected-files",
             "expected-sha256",
             "expected-bytes",
@@ -1999,6 +2005,12 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 enclosure,
                 null_values: get("null-values").map(|v| list(v, "null-values")).transpose()?,
                 missing_columns,
+                blank_row_columns: match get("blank-row-columns") {
+                    None => None,
+                    Some(Value::Integer(n)) if *n > 0 => Some(*n as u64),
+                    _ => return Err(format!("{what}: `blank-row-columns` must be a positive integer")),
+                },
+                file_row_number: opt("file-row-number")?,
                 min_modified_unix: opt("min-modified-unix")?,
                 expected_sha256: get("expected-sha256").map(|v| {
                     let table = v.as_table().ok_or("`expected-sha256` must be a table")?;
@@ -3782,6 +3794,8 @@ impl PipelineDef {
                     enclosure,
                     null_values,
                     missing_columns,
+                    blank_row_columns,
+                    file_row_number,
                     min_file_rows,
                     expected_files,
                     expected_sha256,
@@ -3803,6 +3817,10 @@ impl PipelineDef {
                         let listed = columns.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
                         let _ = writeln!(o, "missing-columns = [{listed}]");
                     }
+                    if let Some(columns) = blank_row_columns {
+                        let _ = writeln!(o, "blank-row-columns = {columns}");
+                    }
+                    opt(&mut o, "file-row-number", file_row_number);
                     opt(&mut o, "min-modified-unix", min_modified_unix);
                     if let Some(files) = expected_sha256 {
                         let entries = files

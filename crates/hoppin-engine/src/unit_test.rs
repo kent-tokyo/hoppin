@@ -869,6 +869,8 @@ fn prepare(
             window: Default::default(),
             null_values: None,
             missing_columns: None,
+            blank_row_columns: None,
+            file_row_number: None,
             min_file_rows: 0,
             expected_files: None,
             expected_sha256: None,

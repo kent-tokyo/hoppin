@@ -10,6 +10,7 @@
 
 pub mod infer;
 pub mod inspect;
+mod lines;
 pub mod record;
 pub mod sniff;
 mod verified;
@@ -65,6 +66,11 @@ pub struct CsvOptions {
     /// How numbers and dates are written (`--decimal`, `--date-order`,
     /// `--locale`), for type inference and loads.
     pub format: ValueFormat,
+    /// A literal separator of several characters. Such files are split on it
+    /// as written, without quoting.
+    pub separator_text: Option<String>,
+    /// Keep empty lines as rows of this many empty fields.
+    pub blank_row_fields: Option<usize>,
 }
 
 impl Default for CsvOptions {
@@ -78,6 +84,8 @@ impl Default for CsvOptions {
             null_values: vec![String::new(), "NULL".into(), "null".into(), "\\N".into()],
             normalize_width: false,
             format: ValueFormat::default(),
+            separator_text: None,
+            blank_row_fields: None,
         }
     }
 }
@@ -180,7 +188,7 @@ struct Prepared<S: TextSource> {
     has_header: bool,
     headers: Vec<String>,
     renamed: Vec<(String, String)>,
-    parser: Parser<S>,
+    parser: Parser<lines::Lines<S>>,
 }
 
 impl CsvReader {
@@ -366,11 +374,39 @@ fn prepare<R: Read, S: TextSource>(
             text.truncate(i + 1);
         }
     }
-    let delimiter = options
-        .delimiter
-        .unwrap_or_else(|| sniff::delimiter_after(&text, options.quote, window.skip_leading));
+    let quote = if options.separator_text.is_some() {
+        0
+    } else {
+        options.quote
+    };
+    let delimiter = match (&options.separator_text, options.delimiter) {
+        (Some(_), _) => lines::UNIT_SEPARATOR,
+        (None, Some(delimiter)) => delimiter,
+        (None, None) => sniff::delimiter_after(&text, quote, window.skip_leading),
+    };
+    let rewrite = |input: S| {
+        lines::Lines::new(
+            input,
+            options.separator_text.clone(),
+            options.blank_row_fields,
+            delimiter,
+            quote,
+        )
+    };
+    if options.separator_text.is_some() || options.blank_row_fields.is_some() {
+        let mut rewritten = String::new();
+        lines::Lines::new(
+            text.as_bytes(),
+            options.separator_text.clone(),
+            options.blank_row_fields,
+            delimiter,
+            quote,
+        )
+        .read_to_string(&mut rewritten)?;
+        text = rewritten;
+    }
     let limit = 200usize.saturating_add(window.skip_leading);
-    let sample_rows = sniff::parse(&text, delimiter, options.quote, limit);
+    let sample_rows = sniff::parse(&text, delimiter, quote, limit);
     let sample_end = if complete && sample_rows.len() < limit {
         sample_rows.len().saturating_sub(window.skip_trailing)
     } else {
@@ -386,12 +422,12 @@ fn prepare<R: Read, S: TextSource>(
     let decoder = DecodeReader::new(stream, encoding, ErrorMode::Replace);
     let mut inner = csv::ReaderBuilder::new()
         .delimiter(delimiter)
-        .quote(options.quote)
-        .quoting(options.quote != 0)
+        .quote(quote)
+        .quoting(quote != 0)
         .has_headers(false)
         .flexible(true)
         .buffer_capacity(READ_BUF)
-        .from_reader(source(decoder)?);
+        .from_reader(rewrite(source(decoder)?));
     let mut record = csv::StringRecord::new();
     for _ in 0..window.skip_leading {
         if !inner.read_record(&mut record).map_err(csv_err)? {
@@ -652,6 +688,12 @@ impl<S: TextSource> Parser<S> {
 /// Decoded (UTF-8) text and how much input it came from.
 trait TextSource: Read {
     fn bytes_read(&self) -> u64;
+}
+
+impl<S: TextSource> TextSource for lines::Lines<S> {
+    fn bytes_read(&self) -> u64 {
+        self.get_ref().bytes_read()
+    }
 }
 
 impl<R: Read> TextSource for DecodeReader<R> {

@@ -207,6 +207,10 @@ impl<W: Write> CsvSink<W> {
         self
     }
 
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.out
+    }
+
     pub fn into_inner(self) -> W {
         self.out
     }
