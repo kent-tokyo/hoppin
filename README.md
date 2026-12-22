@@ -272,7 +272,7 @@ For installation, command examples and Rust API links, see the [Hoppin CLI docum
 | `crates/hoppin-python` | Python package `hoppin` (PyO3 + maturin) |
 | `web/` | Web UI (Svelte 5 + TypeScript) |
 | `packaging/windows/` | `start-hoppin.bat` and the Windows zip readme |
-| `benchmarks/` | Performance comparison with Apache Hop |
+| `benchmarks/` | [Benchmarks](benchmarks/README.md): results, targets, scripts |
 | `fixtures/` | CJK test files per encoding, Hop compatibility fixtures |
 | `docs/` | Specs and design notes |
 | `ROADMAP.md` | [Roadmap](ROADMAP.md) |

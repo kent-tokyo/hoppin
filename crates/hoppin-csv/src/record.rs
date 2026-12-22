@@ -316,6 +316,11 @@ impl<W: Write> RecordSink for CsvSink<W> {
                     }
                     f.push_str(trimmed);
                 }
+                // The common types skip a level of formatting.
+                Value::Decimal(d) => f.push_str(d),
+                Value::Int(i) => {
+                    let _ = write!(f, "{i}");
+                }
                 v => {
                     let _ = write!(f, "{v}");
                 }
