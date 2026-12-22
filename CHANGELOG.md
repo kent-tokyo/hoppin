@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Apache Hop Text File Output with GZip compression.
 - Apache Hop Text File Output number masks made of `#`, `0`, `,` and a decimal point, such as `0.00`, `#,##0.00` and `0.0#`. Pipeline expressions gain `hop_number_format`.
 
+### Fixed
+
+- Apache Hop Text File Input drops the CR of a CR LF inside an enclosed value, as Hop does outside Unix-format files.
+
 ### Changed
 
 - `csv-output` writes gzip when the file name ends in `.gz`.
