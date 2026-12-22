@@ -1,6 +1,17 @@
 name: Hop coverage report
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/hop-coverage.yml
+      - crates/hoppin-cli/tests/hop.rs
+      - crates/hoppin-cli/src/hop_cmd.rs
+      - crates/hoppin-engine/src/**
+      - crates/hoppin-hop/src/**
+      - fixtures/hop/coverage/**
+      - scripts/hop_*.py
+      - Cargo.toml
+      - Cargo.lock
   release:
     types: [published]
   workflow_dispatch:
@@ -68,10 +79,15 @@ jobs:
         run: mkdir -p hop-coverage
       - name: Analyze against 0.8.3 baseline
         if: ${{ !cancelled() }}
-        run: python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.3-status.json --output hop-coverage/from-0.8.3 --fail-on-regression
+        run: python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.3-status.json --output hop-coverage/from-0.8.3 ${{ github.event_name != 'pull_request' && '--fail-on-regression' || '' }}
       - name: Analyze against 0.8.4 baseline
         if: ${{ !cancelled() }}
-        run: python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.4-status.json --output hop-coverage/from-0.8.4 --fail-on-regression
+        run: python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.4-status.json --output hop-coverage/from-0.8.4 ${{ github.event_name != 'pull_request' && '--fail-on-regression' || '' }}
+      # Pull requests must not lose anything that main imports. The older
+      # baselines still report what has not been recovered since them.
+      - name: Analyze against 0.8.10 baseline
+        if: ${{ !cancelled() }}
+        run: python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.10-status.json --output hop-coverage/from-0.8.10 --fail-on-regression
       - name: Run curated Hop golden tests
         if: ${{ !cancelled() }}
         env:
