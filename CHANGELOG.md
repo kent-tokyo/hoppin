@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
-- Split the pipeline definition code (`definition.rs`) into reading, writing and graph modules; behavior is unchanged.
+- Split the pipeline definition code (`definition.rs`) into reading, writing and graph modules, and the runner (`runner.rs`) into capture, preparation, substitution, source and transform modules; behavior is unchanged.
 - Benchmark documents are reorganized: `benchmarks/README.md` (now also in Japanese) summarizes the results, targets and how to repeat them, and links to one record per measurement. `benchmarks/compare_builds.py` times several Hoppin builds in alternating order and checks that their outputs are identical. ([#405])
 - Expression functions are split into modules by kind under `crates/hoppin-engine/src/funcs/`.
 - The CLI integration tests for incremental loads, recovery and reconciliation are split into modules under `crates/hoppin-cli/tests/incremental/`, and the helpers that run the binary are shared.
