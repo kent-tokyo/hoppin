@@ -1880,6 +1880,7 @@ dependencies = [
  "sha2 0.11.0",
  "tempfile",
  "tokio",
+ "toml",
  "ureq",
 ]
 
@@ -1946,6 +1947,7 @@ dependencies = [
  "crc32fast",
  "csv",
  "fastrand",
+ "flate2",
  "hoppin-core",
  "hoppin-csv",
  "hoppin-db",
@@ -1999,6 +2001,7 @@ dependencies = [
 name = "hoppin-hop"
 version = "0.8.10"
 dependencies = [
+ "flate2",
  "hoppin-core",
  "hoppin-engine",
  "quick-xml 0.42.0",
