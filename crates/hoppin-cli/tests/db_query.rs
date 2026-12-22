@@ -1,19 +1,10 @@
 //! The `db-query` step: a query or statements run once per row (SQLite).
 
-use std::path::PathBuf;
-use std::process::Command;
+mod common;
 
-fn hoppin(args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
-        .args(args)
-        .output()
-        .unwrap();
-    (
-        out.status.success(),
-        String::from_utf8(out.stdout).unwrap(),
-        String::from_utf8(out.stderr).unwrap(),
-    )
-}
+use common::hoppin_ok as hoppin;
+
+use std::path::PathBuf;
 
 #[test]
 fn db_query_per_row() {
