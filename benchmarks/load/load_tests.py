@@ -18,7 +18,7 @@ names (`売上明細`: 订单号, 客户, 金额 DECIMAL(18,4), 日期), then ch
   memory       peak RSS of every hoppin run
 
 Usage: python3 benchmarks/load/load_tests.py [ROWS] [--hoppin PATH] [--only sqlite,postgres,...]
-Writes benchmarks/results/load-<rows>.md (not committed) and prints it.
+Results: benchmarks/load/README.md. Writes benchmarks/results/load-<rows>.md (not committed) and prints it.
 """
 import argparse
 import decimal

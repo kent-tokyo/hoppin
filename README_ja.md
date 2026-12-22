@@ -15,7 +15,7 @@
 
 ## Hoppin の特長
 
-- **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.md)では 1,000 万行の CSV の読み込み・変換が Apache Hop の 4〜6 倍速く、メモリは約 9 MiB
+- **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.ja.md)では 1,000 万行の CSV の読み込み・変換が Apache Hop の 4〜6 倍速く、メモリは約 9 MiB
 - **Apache Hop からの移行先**: `hoppin hop analyze` で Hop プロジェクトの移行に必要な作業を報告し、`hoppin hop import` で `.hpl` / `.hwf` を Hoppin のパイプライン・ワークフローに変換、`hoppin hop compare` で出力が一致するかを確認
 - **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、REST API、S3、SFTP から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite へ。一括ロード、upsert、増分読み込みに対応
 - **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き
@@ -269,7 +269,7 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `crates/hoppin-python` | Python Binding（PyO3） |
 | `web/` | Web UI（Svelte 5 + TypeScript） |
 | `packaging/windows/` | `start-hoppin.bat` と Windows 版 zip の説明 |
-| `benchmarks/` | Apache Hop との性能比較 |
+| `benchmarks/` | [ベンチマーク](benchmarks/README.ja.md)（結果・目標・スクリプト） |
 | `fixtures/` | 文字コード別の CJK テストファイル、Hop 互換性テスト |
 | `docs/` | 仕様・設計メモ |
 | `ROADMAP_ja.md` | [ロードマップ](ROADMAP_ja.md) |

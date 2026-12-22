@@ -251,7 +251,7 @@ Claude Code：`claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `crates/hoppin-python` | Python 绑定（PyO3） |
 | `web/` | Web 界面（Svelte 5 + TypeScript） |
 | `packaging/windows/` | `start-hoppin.bat` 及 Windows 版 zip 说明 |
-| `benchmarks/` | 与 Apache Hop 的性能对比 |
+| `benchmarks/` | [基准测试](benchmarks/README.md)（结果、目标、脚本） |
 | `fixtures/` | 按编码分类的 CJK 测试文件、Hop 兼容性测试文件 |
 | `docs/` | 规格与设计说明 |
 | `ROADMAP.md` | [路线图](ROADMAP.md)（英文） |
