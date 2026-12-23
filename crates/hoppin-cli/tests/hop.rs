@@ -3193,3 +3193,43 @@ fn metadata_injection_from_a_data_grid_is_filled_in_while_importing() {
     let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
     assert_eq!(written, "second;first\n2;1\n");
 }
+
+#[test]
+fn dimension_lookup_without_update_finds_the_row_valid_now() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-dim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.execute("CREATE TABLE dim (tk INTEGER, k TEXT, v TEXT, date_from TEXT, date_to TEXT)")
+                .await
+                .unwrap();
+            db.execute("INSERT INTO dim VALUES (1,'a','old','1900-01-01','2000-01-01'), (2,'a','now','2000-01-01','2199-12-31')")
+                .await
+                .unwrap();
+        });
+    let pipeline = r#"<pipeline><info><name>look</name></info><order>
+      <hop><from>in</from><to>dim</to><enabled>Y</enabled></hop><hop><from>dim</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>in</name><type>DataGrid</type><fields><field><name>k</name><type>String</type></field></fields><data><line><item>a</item></line><line><item>zz</item></line></data></transform>
+      <transform><name>dim</name><type>DimensionLookup</type><connection>local</connection><table>dim</table><update>N</update>
+        <fields><key><name>k</name><lookup>k</lookup></key><date><name/><from>date_from</from><to>date_to</to></date>
+        <field><name>v</name><lookup>v</lookup></field><return><name>tk</name><rename>dim_key</rename></return></fields></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>${PROJECT_HOME}/looked</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    std::fs::write(dir.join("look.hpl"), pipeline).unwrap();
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let (ok, out, err) = hoppin(&["hop", "import", &p("look.hpl")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("look.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        read_csv(dir.join("looked.csv")),
+        "k;dim_key;v\na;2;now\nzz;0;\n"
+    );
+}
