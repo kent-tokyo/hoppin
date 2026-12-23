@@ -17,6 +17,7 @@ use crate::model::{HopFile, Kind, Step};
 use crate::project::Project;
 use crate::xml::Element;
 
+mod amounts;
 mod context;
 mod data;
 mod database;
@@ -190,7 +191,7 @@ fn convert_with_year_guards(
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
-    for s in order {
+    for &s in &order {
         let converted = if let Some(guard) = guards.iter().find(|guard| guard.step == s.name) {
             notes.push(format!("{}: reviewed JavaScript is replaced by the selected strict year guard; field `{}`, year `{}`, {} footer markers; valid other years and listed footer rows are skipped, missing or invalid dates fail; verify changed behavior", s.name, guard.field, guard.year, guard.footer_values.len()));
             Ok(vec![StepDef {
@@ -525,6 +526,7 @@ fn convert_with_year_guards(
             "an sftp:// file name had a password; it is not written to the file: set HOPPIN_SFTP_PASSWORD, or sign in with a key (HOPPIN_SFTP_KEY)".into(),
         );
     }
+    notes.extend(order.iter().filter_map(|s| amounts::note(s)));
     let _ = folder;
 
     Ok(Imported {

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Importing a Hop pipeline now warns when a field named like an amount (price, total, 金額, ...) is a Hop `Number`, which is floating point; use `BigNumber` / `decimal` for exact amounts.
 - `verify-migration` compares Excel outputs sheet by sheet and cell by cell
   (`[[excel]]` checks).
 - `hoppin verify-migration` compares database tables or queries by key (`[[db]]`), treating NULL and an empty string as different.
