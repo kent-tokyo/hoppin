@@ -47,6 +47,8 @@ cargo install hoppin
 hoppin inspect 销售明细_202611.csv
 ```
 
+如需更快的二进制文件，可在克隆的仓库中进行基于性能分析的优化（PGO）构建（需要 Python 3 和 `rustup component add llvm-tools`）：`python3 scripts/pgo_build.py build` 会生成 `target/release/hoppin`。
+
 ```text
 File           销售明细_202611.csv (63.0 MB)
 Encoding       gb18030 (confidence medium: character statistics)
