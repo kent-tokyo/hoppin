@@ -28,6 +28,7 @@ for _ in $(seq 1 30); do
 done
 if [[ "$ready" != 1 ]]; then docker logs "$container"; exit 1; fi
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["name"] == "hoppin" and d["ui"] is True, d' "$tmpdir/health.json"
-# Listening beyond loopback, the page asks for the token.
-[[ "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:14580/)" == 401 ]]
-curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:14580/ | grep -qi '<!doctype html>'
+curl -fsS http://127.0.0.1:14580/ | grep -qi '<!doctype html>'
+# Listening beyond loopback, the data behind the page asks for the token.
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:14580/metrics)" == 401 ]]
+curl -fsS -o /dev/null -H "Authorization: Bearer $token" http://127.0.0.1:14580/metrics
