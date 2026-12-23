@@ -2,7 +2,7 @@
 
 [English](verify-migration.md)
 
-`hoppin verify-migration` は、保存した実行記録と CSV 出力をまとめて比較し、1つの合否を出す。パイプラインやワークフローは再実行しない。件数が一致するだけでは合格にならないため、比較する出力を1つ以上指定する必要がある。
+`hoppin verify-migration` は、保存した実行記録と出力（CSV ファイルと DB のテーブル）をまとめて比較し、1つの合否を出す。パイプラインやワークフローは再実行しない。件数が一致するだけでは合格にならないため、比較する出力を1つ以上指定する必要がある。
 
 ```toml
 # checks.toml。パスはこのファイルからの相対パス
@@ -16,7 +16,7 @@ after = "hoppin/sales.csv"
 options = ["--key", "id", "--numeric", "amount"]   # compare-csv のオプション
 ```
 
-DB のテーブルはキーで突き合わせます。
+DB のテーブルはキーで突き合わせる。
 
 ```toml
 [[db]]
@@ -26,7 +26,7 @@ after = { url = "${HOPPIN_DB_URL}", query = "SELECT id, amount, city FROM dwh.sa
 options = ["--numeric", "amount"]  # compare-csv のオプション
 ```
 
-`url` の書き方は [`db-input`](pipelines.ja.md) と同じです。パスワードは環境変数から渡してください。`table` か `SELECT` の `query` を指定します。列名は両側で一致させ、選択や改名は `query` で行います。NULL と空文字は別の値として扱います。行は比較用の一時フォルダーに書き出し、終了後に削除します。
+`url` の書き方は [`db-input`](pipelines.ja.md) と同じ。パスワードは環境変数から渡す。`table` か `SELECT` の `query` を指定する。列名は両側で一致させ、選択や改名は `query` で行う。NULL と空文字は別の値として扱う。行は比較用の一時フォルダーに書き出し、終了後に削除する。
 
 ```sh
 hoppin verify-migration --json checks.toml
