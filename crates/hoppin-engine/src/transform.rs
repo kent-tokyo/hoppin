@@ -295,6 +295,8 @@ pub struct Select {
     names: Vec<String>,
     keep_unspecified: bool,
     indices: Vec<usize>,
+    /// No column is selected twice, so values can be moved.
+    distinct: bool,
 }
 
 impl Select {
@@ -303,6 +305,7 @@ impl Select {
             keep_unspecified: false,
             names: names.into_iter().map(Into::into).collect(),
             indices: Vec::new(),
+            distinct: false,
         }
     }
 }
@@ -328,6 +331,9 @@ impl Transform for Select {
                 }
             }
         }
+        let mut sorted = self.indices.clone();
+        sorted.sort_unstable();
+        self.distinct = sorted.windows(2).all(|w| w[0] != w[1]);
         Ok(Schema::new(
             self.indices
                 .iter()
@@ -336,12 +342,15 @@ impl Transform for Select {
         ))
     }
 
-    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
-        let values = self
-            .indices
-            .iter()
-            .map(|&i| row.values[i].clone())
-            .collect();
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        let values = if self.distinct {
+            self.indices
+                .iter()
+                .map(|&i| std::mem::replace(&mut row.values[i], Value::Null))
+                .collect()
+        } else {
+            self.indices.iter().map(|&i| row.values[i].clone()).collect()
+        };
         Ok(Outcome::Keep(Row {
             row: row.row,
             values,
@@ -404,16 +413,17 @@ impl Transform for CsvFields {
                 .collect(),
         ))
     }
-    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        // Each source fills one field (see `output_schema`), so its value
+        // can be moved.
         Ok(Outcome::Keep(Row {
             row: row.row,
             values: self
                 .sources
                 .iter()
                 .map(|i| {
-                    i.and_then(|i| row.values.get(i))
-                        .cloned()
-                        .unwrap_or(Value::Null)
+                    i.and_then(|i| row.values.get_mut(i))
+                        .map_or(Value::Null, |v| std::mem::replace(v, Value::Null))
                 })
                 .collect(),
         }))

@@ -33,10 +33,11 @@ on:
 permissions:
   contents: read
 
-# Releases wait for each other; a pull request's build has a group of its
-# own, so it never replaces a pending release.
+# Releases wait for each other; a build that publishes nothing (a pull
+# request, or a run by hand without `publish`) has a group of its own, so it
+# never replaces a pending release.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('release-python-pr-{0}', github.ref) || 'release-python' }}
+  group: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.publish)) && format('release-python-build-{0}', github.ref) || 'release-python' }}
   cancel-in-progress: false
 
 jobs:

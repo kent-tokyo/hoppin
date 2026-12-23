@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Windows ZIP, the container image and the Python wheels (except Intel macOS) are built with profile-guided optimization, so they run faster with the same output. `cargo install` builds are unchanged; `python3 scripts/pgo_build.py build` makes a profile-guided build from a clone.
 - The fixed Apache Hop output cases now also cover Set field value and file-pattern inputs in subfolders (112 cases).
+- Imported Apache Hop pipelines that write text files run faster (Hop-compatible CSV output and the field steps no longer copy each value). Output is unchanged.
 
 ### Fixed
 
