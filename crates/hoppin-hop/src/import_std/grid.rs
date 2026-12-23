@@ -91,6 +91,7 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
         }
         columns.push(name.to_string());
     }
+    let mut limit_variable = None;
     let (rows, repeat) = if s.type_id == "DataGrid" {
         let rows: Vec<Vec<String>> = e
             .child("data")
@@ -114,9 +115,16 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
             return Err("rows are generated without end (never ending); Hoppin runs end when the input ends".into());
         }
         let limit = txt(e, "limit").unwrap_or("10");
-        let repeat: u64 = limit.parse().map_err(|_| {
-            format!("the row limit `{limit}` is not a whole number (variables are not supported here yet)")
-        })?;
+        // A variable as the limit is read when the pipeline runs.
+        let variable = limit.starts_with("${") && limit.find('}') == Some(limit.len() - 1);
+        let repeat: u64 = if variable {
+            limit_variable = Some(limit.to_string());
+            1
+        } else {
+            limit
+                .parse()
+                .map_err(|_| format!("the row limit `{limit}` is not a whole number"))?
+        };
         let row = fields
             .iter()
             .map(|f| {
@@ -141,7 +149,7 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
             "{}: Hop sends rows with no fields; Hoppin adds a column `row` (value 1)",
             s.name
         ));
-        return Ok(vec![StepDef {
+        let out = vec![StepDef {
             name: s.name.clone(),
             kind: StepKind::DataGrid {
                 columns,
@@ -149,7 +157,8 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                 repeat,
             },
             note: None,
-        }]);
+        }];
+        return limited(s, out, limit_variable);
     }
     for (ci, col, n) in fixed {
         let fits = rows.iter().all(|r| {
@@ -184,5 +193,65 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
             note: None,
         });
     }
+    limited(s, out, limit_variable)
+}
+
+/// Repeats the generated row as many times as `limit` (a `${...}` variable)
+/// says when the pipeline runs; none for zero.
+fn limited(s: &Step, mut out: Vec<StepDef>, limit: Option<String>) -> Result<Vec<StepDef>, String> {
+    let Some(limit) = limit else {
+        return Ok(out);
+    };
+    const ROWS: &str = "_hoppin_rows";
+    const COPIES: &str = "_hoppin_copies";
+    let Some(StepKind::DataGrid { columns, rows, .. }) = out.first_mut().map(|s| &mut s.kind)
+    else {
+        return Err("the generated rows cannot be limited by a variable".into());
+    };
+    columns.push(ROWS.into());
+    for row in rows.iter_mut() {
+        row.push(limit.clone());
+    }
+    let int = hoppin_engine::definition::parse_type("integer")?;
+    let step = |name: &str, kind: StepKind| StepDef {
+        name: named(&s.name, name),
+        kind,
+        note: None,
+    };
+    out.extend([
+        step(
+            "limit",
+            StepKind::Cast {
+                columns: vec![(ROWS.into(), int)],
+            },
+        ),
+        step(
+            "any rows",
+            StepKind::Filter {
+                condition: format!("{ROWS} > 0"),
+            },
+        ),
+        step(
+            "copies",
+            StepKind::Calc {
+                columns: vec![(COPIES.into(), format!("{ROWS} - 1"))],
+            },
+        ),
+        step(
+            "repeat",
+            StepKind::CloneRows {
+                count: 0,
+                count_column: Some(COPIES.into()),
+                flag: None,
+                number: None,
+            },
+        ),
+        step(
+            "helper columns",
+            StepKind::Remove {
+                columns: vec![ROWS.into(), COPIES.into()],
+            },
+        ),
+    ]);
     Ok(out)
 }

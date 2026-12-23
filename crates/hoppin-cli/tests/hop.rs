@@ -3127,3 +3127,25 @@ fn a_transform_number_in_an_output_name_is_zero() {
     assert!(ok, "{out}{err}");
     assert!(dir.path().join("out_0.csv").exists());
 }
+
+#[test]
+fn a_variable_row_limit_is_read_when_the_pipeline_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"<pipeline><info><name>limit</name></info><order>
+      <hop><from>rows</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>rows</name><type>RowGenerator</type><limit>${COUNT}</limit><fields><field><name>code</name><type>String</type><nullif>A</nullif></field></fields></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>out</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    let input = dir.path().join("limit.hpl");
+    std::fs::write(&input, source).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let definition = dir.path().join("limit.hoppin.toml");
+    for count in [3usize, 1, 0] {
+        let param = format!("COUNT={count}");
+        let (ok, out, err) = hoppin(&["run", "--param", &param, definition.to_str().unwrap()]);
+        assert!(ok, "{out}{err}");
+        let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap_or_default();
+        assert_eq!(written.matches('A').count(), count, "{written}");
+    }
+}

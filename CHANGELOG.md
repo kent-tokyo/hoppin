@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Apache Hop Generate Rows with a variable as the row limit (`${COUNT}`); the value is read when the pipeline runs.
 - `validate` rules gain `not-pattern`. Apache Hop Data Validator "regular expression not allowed" is imported into it.
 - Apache Hop Text File Output with the transform number in the file name (one copy: `name_0.csv`).
 - Separators of several characters now work together with an enclosure, in pipeline definitions and in Apache Hop Text File Input: a separator inside a quoted value is part of the value.
