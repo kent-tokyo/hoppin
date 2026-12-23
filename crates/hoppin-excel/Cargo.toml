@@ -30,6 +30,7 @@ hoppin-csv.workspace = true
 hoppin-encoding.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 # Path only: cargo publish drops it, so the hoppin-engine -> hoppin-excel
 # dependency does not make a publish cycle.
 hoppin-engine = { path = "../hoppin-engine" }

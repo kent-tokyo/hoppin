@@ -1,0 +1,8 @@
+[advisories]
+ignore = [
+    # quick-xml 0.38, only through office-crypto 0.4.0 (no newer release). It
+    # parses just the encryption header of a password-protected workbook,
+    # which hoppin-excel refuses above 64 KiB.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]

@@ -14,7 +14,6 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write # Codecov upload via OIDC (no token secret)
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,6 +26,9 @@ jobs:
   # web/ did not change; the job still reports success.
   ci:
     name: CI (Linux)
+    permissions:
+      contents: read
+      id-token: write # Codecov upload via OIDC (no token secret)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
