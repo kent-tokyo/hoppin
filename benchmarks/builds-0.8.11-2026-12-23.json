@@ -1,0 +1,936 @@
+{
+  "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "runs": 7,
+  "warmup": 1,
+  "builds": {
+    "0.8.10": {
+      "version": "hoppin 0.8.10",
+      "binary_sha256": "f4fde3382d2fda034c1e585b8177f575592cd9f7897496d0f2805b27d8541d7c"
+    },
+    "0.8.11": {
+      "version": "hoppin 0.8.11",
+      "binary_sha256": "029214aa5b034b07da2ff09b22a0d9fe4157d08c05e68bd2ff335fffa16acbd3"
+    }
+  },
+  "inputs": {
+    "sales.cp932.csv": {
+      "bytes": 65959950,
+      "sha256": "d912b168a6ecd4beae5ee811733da800be625582b5b5529e777b72cb89ee080f"
+    },
+    "sales.db": {
+      "bytes": 83120128,
+      "sha256": "1cf9fe211f326c76613f86f6cc15c2cc3079830da4c34a3067c5e60688c49f23"
+    },
+    "sales.utf-8.csv": {
+      "bytes": 79965244,
+      "sha256": "55c09275db6012691ea3d268d2c441ec090f00594f7bbd480cc430a47f5fd5d4"
+    },
+    "sales.xlsx": {
+      "bytes": 16158395,
+      "sha256": "f221de224078fa005c5cda755ccf7942b141ee6fff90b45807f5e373c8c59967"
+    }
+  },
+  "results": [
+    {
+      "task": "inspect utf-8",
+      "rows": 1000000,
+      "output_sha256": null,
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 0.232,
+          "median_peak_rss_bytes": 13414400,
+          "samples": [
+            {
+              "seconds": 0.2281,
+              "peak_rss_bytes": 13070336
+            },
+            {
+              "seconds": 0.3009,
+              "peak_rss_bytes": 13451264
+            },
+            {
+              "seconds": 0.2699,
+              "peak_rss_bytes": 13905920
+            },
+            {
+              "seconds": 0.232,
+              "peak_rss_bytes": 13418496
+            },
+            {
+              "seconds": 0.3223,
+              "peak_rss_bytes": 13205504
+            },
+            {
+              "seconds": 0.2276,
+              "peak_rss_bytes": 13168640
+            },
+            {
+              "seconds": 0.2213,
+              "peak_rss_bytes": 13414400
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.2967,
+          "median_peak_rss_bytes": 14336000,
+          "samples": [
+            {
+              "seconds": 0.2962,
+              "peak_rss_bytes": 14401536
+            },
+            {
+              "seconds": 0.2486,
+              "peak_rss_bytes": 15032320
+            },
+            {
+              "seconds": 0.2967,
+              "peak_rss_bytes": 14127104
+            },
+            {
+              "seconds": 0.336,
+              "peak_rss_bytes": 14336000
+            },
+            {
+              "seconds": 0.3214,
+              "peak_rss_bytes": 14278656
+            },
+            {
+              "seconds": 0.3458,
+              "peak_rss_bytes": 14086144
+            },
+            {
+              "seconds": 0.295,
+              "peak_rss_bytes": 14774272
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "inspect cp932",
+      "rows": 1000000,
+      "output_sha256": null,
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 0.2245,
+          "median_peak_rss_bytes": 13975552,
+          "samples": [
+            {
+              "seconds": 0.2238,
+              "peak_rss_bytes": 13484032
+            },
+            {
+              "seconds": 0.2235,
+              "peak_rss_bytes": 13606912
+            },
+            {
+              "seconds": 0.2333,
+              "peak_rss_bytes": 14061568
+            },
+            {
+              "seconds": 0.2192,
+              "peak_rss_bytes": 13406208
+            },
+            {
+              "seconds": 0.2245,
+              "peak_rss_bytes": 13975552
+            },
+            {
+              "seconds": 0.2502,
+              "peak_rss_bytes": 14184448
+            },
+            {
+              "seconds": 0.2368,
+              "peak_rss_bytes": 14139392
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.272,
+          "median_peak_rss_bytes": 14954496,
+          "samples": [
+            {
+              "seconds": 0.2584,
+              "peak_rss_bytes": 15519744
+            },
+            {
+              "seconds": 0.2421,
+              "peak_rss_bytes": 14643200
+            },
+            {
+              "seconds": 0.272,
+              "peak_rss_bytes": 15417344
+            },
+            {
+              "seconds": 0.2923,
+              "peak_rss_bytes": 14495744
+            },
+            {
+              "seconds": 0.2707,
+              "peak_rss_bytes": 14557184
+            },
+            {
+              "seconds": 0.2795,
+              "peak_rss_bytes": 15331328
+            },
+            {
+              "seconds": 0.3269,
+              "peak_rss_bytes": 14954496
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "convert utf-8 → utf-8",
+      "rows": 1000000,
+      "output_sha256": "55c09275db6012691ea3d268d2c441ec090f00594f7bbd480cc430a47f5fd5d4",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 0.229,
+          "median_peak_rss_bytes": 12754944,
+          "samples": [
+            {
+              "seconds": 0.3062,
+              "peak_rss_bytes": 12828672
+            },
+            {
+              "seconds": 0.229,
+              "peak_rss_bytes": 12754944
+            },
+            {
+              "seconds": 0.2805,
+              "peak_rss_bytes": 12644352
+            },
+            {
+              "seconds": 0.227,
+              "peak_rss_bytes": 12783616
+            },
+            {
+              "seconds": 0.2146,
+              "peak_rss_bytes": 12877824
+            },
+            {
+              "seconds": 0.2166,
+              "peak_rss_bytes": 12591104
+            },
+            {
+              "seconds": 0.2453,
+              "peak_rss_bytes": 12722176
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.2024,
+          "median_peak_rss_bytes": 14098432,
+          "samples": [
+            {
+              "seconds": 0.2034,
+              "peak_rss_bytes": 14282752
+            },
+            {
+              "seconds": 0.254,
+              "peak_rss_bytes": 13848576
+            },
+            {
+              "seconds": 0.2064,
+              "peak_rss_bytes": 14147584
+            },
+            {
+              "seconds": 0.195,
+              "peak_rss_bytes": 14204928
+            },
+            {
+              "seconds": 0.1938,
+              "peak_rss_bytes": 14073856
+            },
+            {
+              "seconds": 0.2024,
+              "peak_rss_bytes": 13922304
+            },
+            {
+              "seconds": 0.2005,
+              "peak_rss_bytes": 14098432
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "convert cp932 → utf-8",
+      "rows": 1000000,
+      "output_sha256": "55c09275db6012691ea3d268d2c441ec090f00594f7bbd480cc430a47f5fd5d4",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 0.3017,
+          "median_peak_rss_bytes": 12955648,
+          "samples": [
+            {
+              "seconds": 0.2517,
+              "peak_rss_bytes": 12943360
+            },
+            {
+              "seconds": 0.28,
+              "peak_rss_bytes": 13172736
+            },
+            {
+              "seconds": 0.3534,
+              "peak_rss_bytes": 12910592
+            },
+            {
+              "seconds": 0.3104,
+              "peak_rss_bytes": 12939264
+            },
+            {
+              "seconds": 0.3017,
+              "peak_rss_bytes": 12955648
+            },
+            {
+              "seconds": 0.3109,
+              "peak_rss_bytes": 12955648
+            },
+            {
+              "seconds": 0.2311,
+              "peak_rss_bytes": 12984320
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.2759,
+          "median_peak_rss_bytes": 14565376,
+          "samples": [
+            {
+              "seconds": 0.2025,
+              "peak_rss_bytes": 14508032
+            },
+            {
+              "seconds": 0.2055,
+              "peak_rss_bytes": 14385152
+            },
+            {
+              "seconds": 0.2898,
+              "peak_rss_bytes": 14741504
+            },
+            {
+              "seconds": 0.2972,
+              "peak_rss_bytes": 14548992
+            },
+            {
+              "seconds": 0.2759,
+              "peak_rss_bytes": 14888960
+            },
+            {
+              "seconds": 0.202,
+              "peak_rss_bytes": 14565376
+            },
+            {
+              "seconds": 0.2807,
+              "peak_rss_bytes": 14827520
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "convert utf-8 → cp932",
+      "rows": 1000000,
+      "output_sha256": "d912b168a6ecd4beae5ee811733da800be625582b5b5529e777b72cb89ee080f",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 1.4378,
+          "median_peak_rss_bytes": 12931072,
+          "samples": [
+            {
+              "seconds": 1.4775,
+              "peak_rss_bytes": 13012992
+            },
+            {
+              "seconds": 1.4838,
+              "peak_rss_bytes": 13058048
+            },
+            {
+              "seconds": 1.4378,
+              "peak_rss_bytes": 12845056
+            },
+            {
+              "seconds": 1.4246,
+              "peak_rss_bytes": 12775424
+            },
+            {
+              "seconds": 1.453,
+              "peak_rss_bytes": 13053952
+            },
+            {
+              "seconds": 1.3964,
+              "peak_rss_bytes": 12931072
+            },
+            {
+              "seconds": 1.3952,
+              "peak_rss_bytes": 12902400
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.4414,
+          "median_peak_rss_bytes": 14184448,
+          "samples": [
+            {
+              "seconds": 0.4597,
+              "peak_rss_bytes": 14327808
+            },
+            {
+              "seconds": 0.4653,
+              "peak_rss_bytes": 14311424
+            },
+            {
+              "seconds": 0.473,
+              "peak_rss_bytes": 14168064
+            },
+            {
+              "seconds": 0.4414,
+              "peak_rss_bytes": 13832192
+            },
+            {
+              "seconds": 0.435,
+              "peak_rss_bytes": 14249984
+            },
+            {
+              "seconds": 0.4273,
+              "peak_rss_bytes": 14184448
+            },
+            {
+              "seconds": 0.422,
+              "peak_rss_bytes": 14114816
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "convert xlsx → csv",
+      "rows": 300000,
+      "output_sha256": "36ab8bf74f586103a3dc0c8c454c6173b615c6fd0e32867a40e1a5961d6358a8",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 0.6394,
+          "median_peak_rss_bytes": 14491648,
+          "samples": [
+            {
+              "seconds": 0.6404,
+              "peak_rss_bytes": 14323712
+            },
+            {
+              "seconds": 0.6427,
+              "peak_rss_bytes": 14856192
+            },
+            {
+              "seconds": 0.6338,
+              "peak_rss_bytes": 14491648
+            },
+            {
+              "seconds": 0.6394,
+              "peak_rss_bytes": 14364672
+            },
+            {
+              "seconds": 0.6358,
+              "peak_rss_bytes": 14282752
+            },
+            {
+              "seconds": 0.6318,
+              "peak_rss_bytes": 14729216
+            },
+            {
+              "seconds": 0.6398,
+              "peak_rss_bytes": 14495744
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.6394,
+          "median_peak_rss_bytes": 15495168,
+          "samples": [
+            {
+              "seconds": 0.6385,
+              "peak_rss_bytes": 15458304
+            },
+            {
+              "seconds": 0.6426,
+              "peak_rss_bytes": 15540224
+            },
+            {
+              "seconds": 0.6408,
+              "peak_rss_bytes": 15466496
+            },
+            {
+              "seconds": 0.6394,
+              "peak_rss_bytes": 15556608
+            },
+            {
+              "seconds": 0.6412,
+              "peak_rss_bytes": 15495168
+            },
+            {
+              "seconds": 0.6341,
+              "peak_rss_bytes": 15376384
+            },
+            {
+              "seconds": 0.6313,
+              "peak_rss_bytes": 15499264
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "convert csv → xlsx",
+      "rows": 300000,
+      "output_sha256": "f221de224078fa005c5cda755ccf7942b141ee6fff90b45807f5e373c8c59967",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 0.347,
+          "median_peak_rss_bytes": 17014784,
+          "samples": [
+            {
+              "seconds": 0.3524,
+              "peak_rss_bytes": 18083840
+            },
+            {
+              "seconds": 0.3543,
+              "peak_rss_bytes": 17014784
+            },
+            {
+              "seconds": 0.3436,
+              "peak_rss_bytes": 17653760
+            },
+            {
+              "seconds": 0.3495,
+              "peak_rss_bytes": 16912384
+            },
+            {
+              "seconds": 0.3394,
+              "peak_rss_bytes": 17272832
+            },
+            {
+              "seconds": 0.3429,
+              "peak_rss_bytes": 16908288
+            },
+            {
+              "seconds": 0.347,
+              "peak_rss_bytes": 16781312
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.2503,
+          "median_peak_rss_bytes": 18104320,
+          "samples": [
+            {
+              "seconds": 0.2818,
+              "peak_rss_bytes": 18272256
+            },
+            {
+              "seconds": 0.2475,
+              "peak_rss_bytes": 17817600
+            },
+            {
+              "seconds": 0.2544,
+              "peak_rss_bytes": 18104320
+            },
+            {
+              "seconds": 0.2492,
+              "peak_rss_bytes": 18276352
+            },
+            {
+              "seconds": 0.2503,
+              "peak_rss_bytes": 18104320
+            },
+            {
+              "seconds": 0.2466,
+              "peak_rss_bytes": 17690624
+            },
+            {
+              "seconds": 0.2544,
+              "peak_rss_bytes": 18407424
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "run: SQLite → csv",
+      "rows": 1000000,
+      "output_sha256": "55c09275db6012691ea3d268d2c441ec090f00594f7bbd480cc430a47f5fd5d4",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 1.0885,
+          "median_peak_rss_bytes": 18767872,
+          "samples": [
+            {
+              "seconds": 1.0977,
+              "peak_rss_bytes": 18341888
+            },
+            {
+              "seconds": 1.0639,
+              "peak_rss_bytes": 18669568
+            },
+            {
+              "seconds": 1.0769,
+              "peak_rss_bytes": 19030016
+            },
+            {
+              "seconds": 1.0885,
+              "peak_rss_bytes": 18767872
+            },
+            {
+              "seconds": 1.094,
+              "peak_rss_bytes": 18767872
+            },
+            {
+              "seconds": 1.1246,
+              "peak_rss_bytes": 18841600
+            },
+            {
+              "seconds": 1.0864,
+              "peak_rss_bytes": 18460672
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 1.0897,
+          "median_peak_rss_bytes": 19963904,
+          "samples": [
+            {
+              "seconds": 1.0968,
+              "peak_rss_bytes": 19820544
+            },
+            {
+              "seconds": 1.0758,
+              "peak_rss_bytes": 19963904
+            },
+            {
+              "seconds": 1.0761,
+              "peak_rss_bytes": 19992576
+            },
+            {
+              "seconds": 1.0897,
+              "peak_rss_bytes": 19750912
+            },
+            {
+              "seconds": 1.1088,
+              "peak_rss_bytes": 20090880
+            },
+            {
+              "seconds": 1.0885,
+              "peak_rss_bytes": 19841024
+            },
+            {
+              "seconds": 1.1174,
+              "peak_rss_bytes": 20127744
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "run: sort by two text columns, few values",
+      "rows": 1000000,
+      "output_sha256": "9cf8a24d837cfe7f8c76b109e084a06f1fd710b845147dd20ce8f95c02358a46",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 2.3155,
+          "median_peak_rss_bytes": 321265664,
+          "samples": [
+            {
+              "seconds": 2.3155,
+              "peak_rss_bytes": 321449984
+            },
+            {
+              "seconds": 2.2491,
+              "peak_rss_bytes": 321089536
+            },
+            {
+              "seconds": 2.3199,
+              "peak_rss_bytes": 321257472
+            },
+            {
+              "seconds": 2.2527,
+              "peak_rss_bytes": 321888256
+            },
+            {
+              "seconds": 2.3209,
+              "peak_rss_bytes": 321650688
+            },
+            {
+              "seconds": 2.3667,
+              "peak_rss_bytes": 321249280
+            },
+            {
+              "seconds": 2.2591,
+              "peak_rss_bytes": 321265664
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 1.736,
+          "median_peak_rss_bytes": 310403072,
+          "samples": [
+            {
+              "seconds": 1.736,
+              "peak_rss_bytes": 310403072
+            },
+            {
+              "seconds": 1.688,
+              "peak_rss_bytes": 320618496
+            },
+            {
+              "seconds": 1.7144,
+              "peak_rss_bytes": 320684032
+            },
+            {
+              "seconds": 1.7449,
+              "peak_rss_bytes": 309702656
+            },
+            {
+              "seconds": 1.7329,
+              "peak_rss_bytes": 309755904
+            },
+            {
+              "seconds": 1.741,
+              "peak_rss_bytes": 309751808
+            },
+            {
+              "seconds": 1.7678,
+              "peak_rss_bytes": 321572864
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "run: sort by two text columns, all different",
+      "rows": 1000000,
+      "output_sha256": "c87244ede4fdc199cbb779e949057e8ade446baa1f54325c1c752b485bd4194e",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 2.2907,
+          "median_peak_rss_bytes": 321470464,
+          "samples": [
+            {
+              "seconds": 2.2907,
+              "peak_rss_bytes": 321585152
+            },
+            {
+              "seconds": 2.2919,
+              "peak_rss_bytes": 321863680
+            },
+            {
+              "seconds": 2.273,
+              "peak_rss_bytes": 321245184
+            },
+            {
+              "seconds": 2.2254,
+              "peak_rss_bytes": 321470464
+            },
+            {
+              "seconds": 2.1821,
+              "peak_rss_bytes": 321564672
+            },
+            {
+              "seconds": 2.3072,
+              "peak_rss_bytes": 321454080
+            },
+            {
+              "seconds": 2.3215,
+              "peak_rss_bytes": 321273856
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 1.6068,
+          "median_peak_rss_bytes": 320745472,
+          "samples": [
+            {
+              "seconds": 1.6919,
+              "peak_rss_bytes": 320618496
+            },
+            {
+              "seconds": 1.6068,
+              "peak_rss_bytes": 320757760
+            },
+            {
+              "seconds": 1.5988,
+              "peak_rss_bytes": 320987136
+            },
+            {
+              "seconds": 1.5409,
+              "peak_rss_bytes": 320684032
+            },
+            {
+              "seconds": 1.568,
+              "peak_rss_bytes": 320745472
+            },
+            {
+              "seconds": 1.7016,
+              "peak_rss_bytes": 320835584
+            },
+            {
+              "seconds": 1.7079,
+              "peak_rss_bytes": 320552960
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "run: group by two columns",
+      "rows": 1000000,
+      "output_sha256": "bdaa63e504b93681e6b779bd4bb31c6ae7a44a4e679739c7f5962994ae7723f7",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 0.6849,
+          "median_peak_rss_bytes": 15581184,
+          "samples": [
+            {
+              "seconds": 0.6849,
+              "peak_rss_bytes": 16146432
+            },
+            {
+              "seconds": 0.7159,
+              "peak_rss_bytes": 16068608
+            },
+            {
+              "seconds": 0.6784,
+              "peak_rss_bytes": 15425536
+            },
+            {
+              "seconds": 0.722,
+              "peak_rss_bytes": 15511552
+            },
+            {
+              "seconds": 0.681,
+              "peak_rss_bytes": 15900672
+            },
+            {
+              "seconds": 0.6874,
+              "peak_rss_bytes": 15507456
+            },
+            {
+              "seconds": 0.6846,
+              "peak_rss_bytes": 15581184
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 0.5394,
+          "median_peak_rss_bytes": 15917056,
+          "samples": [
+            {
+              "seconds": 0.5394,
+              "peak_rss_bytes": 15773696
+            },
+            {
+              "seconds": 0.5306,
+              "peak_rss_bytes": 15634432
+            },
+            {
+              "seconds": 0.56,
+              "peak_rss_bytes": 16351232
+            },
+            {
+              "seconds": 0.545,
+              "peak_rss_bytes": 15958016
+            },
+            {
+              "seconds": 0.5687,
+              "peak_rss_bytes": 15912960
+            },
+            {
+              "seconds": 0.5181,
+              "peak_rss_bytes": 16494592
+            },
+            {
+              "seconds": 0.5385,
+              "peak_rss_bytes": 15917056
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "run: filter and calculate",
+      "rows": 1000000,
+      "output_sha256": "4a86cabf922e1eeec9b8206b2fb48d18928ad191b8b346c0cbb3baebe42c59dc",
+      "builds": {
+        "0.8.10": {
+          "median_seconds": 1.405,
+          "median_peak_rss_bytes": 15843328,
+          "samples": [
+            {
+              "seconds": 1.4193,
+              "peak_rss_bytes": 16015360
+            },
+            {
+              "seconds": 1.405,
+              "peak_rss_bytes": 15835136
+            },
+            {
+              "seconds": 1.4288,
+              "peak_rss_bytes": 15843328
+            },
+            {
+              "seconds": 1.45,
+              "peak_rss_bytes": 15794176
+            },
+            {
+              "seconds": 1.3957,
+              "peak_rss_bytes": 15794176
+            },
+            {
+              "seconds": 1.3944,
+              "peak_rss_bytes": 16314368
+            },
+            {
+              "seconds": 1.3709,
+              "peak_rss_bytes": 15843328
+            }
+          ]
+        },
+        "0.8.11": {
+          "median_seconds": 1.2623,
+          "median_peak_rss_bytes": 16285696,
+          "samples": [
+            {
+              "seconds": 1.3028,
+              "peak_rss_bytes": 16138240
+            },
+            {
+              "seconds": 1.2826,
+              "peak_rss_bytes": 16285696
+            },
+            {
+              "seconds": 1.3022,
+              "peak_rss_bytes": 17084416
+            },
+            {
+              "seconds": 1.2444,
+              "peak_rss_bytes": 16842752
+            },
+            {
+              "seconds": 1.2623,
+              "peak_rss_bytes": 16093184
+            },
+            {
+              "seconds": 1.228,
+              "peak_rss_bytes": 16138240
+            },
+            {
+              "seconds": 1.2335,
+              "peak_rss_bytes": 17149952
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -11,12 +11,15 @@ script stops. Input files come from the `gen_sales` example. macOS and Linux.
     --rows 1000000 --runs 5 --output /tmp/builds.json
 """
 import argparse
+import csv
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import resource
 import shutil
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -78,6 +81,19 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def write_database(source, target):
+    """The CSV as the SQLite table `sales`; quantities and amounts are integers."""
+    with source.open(encoding='utf-8', newline='') as stream:
+        rows = csv.reader(stream)
+        header = next(rows)
+        columns = ', '.join(f'{name} {"INTEGER" if name in ("数量", "単価", "金額") else "TEXT"}' for name in header)
+        database = sqlite3.connect(target)
+        database.execute(f'CREATE TABLE sales ({columns})')
+        database.executemany(f'INSERT INTO sales VALUES ({", ".join("?" * len(header))})', rows)
+        database.commit()
+        database.close()
+
+
 def sample_peak(pid, stop, peak):
     """Linux: ru_maxrss of a child includes the memory of the Python that
     forked it, so read the program's own high-water mark instead."""
@@ -108,7 +124,13 @@ def timed_run(command, cwd):
         sampler.join()
     if process.returncode:
         raise RuntimeError(f'{command} exited {process.returncode}: {log.read_text(errors="replace")[-2000:]}')
-    return elapsed, peak[0] if sampler else usage.ru_maxrss
+    if not sampler:
+        return elapsed, usage.ru_maxrss
+    # Above this Python's own size, ru_maxrss is the program's, and it also
+    # covers programs that a launcher script started.
+    if usage.ru_maxrss > resource.getrusage(resource.RUSAGE_SELF).ru_maxrss:
+        return elapsed, max(peak[0], usage.ru_maxrss * 1024)
+    return elapsed, peak[0]
 
 
 def tasks(rows, excel_rows):
@@ -119,6 +141,8 @@ def tasks(rows, excel_rows):
     yield 'convert cp932 → utf-8', rows, ['convert', 'sales.cp932.csv', 'out.csv'], 'out.csv'
     yield 'convert utf-8 → cp932', rows, ['convert', '--to', 'cp932', 'sales.utf-8.csv', 'out.csv'], 'out.csv'
     yield 'convert xlsx → csv', excel_rows, ['convert', 'sales.xlsx', 'out.csv'], 'out.csv'
+    yield 'convert csv → xlsx', excel_rows, ['convert', 'excel.csv', 'out.xlsx'], 'out.xlsx'
+    yield 'run: SQLite → csv', rows, ['run', 'sqlite.toml'], 'sqlite.csv'
     for index, name in enumerate(PIPELINES):
         yield f'run: {name}', rows, ['run', f'pipeline{index}.toml'], f'pipeline{index}.csv'
 
@@ -133,6 +157,10 @@ def execute(builds, generator, rows, excel_rows, runs, warmup, work_dir):
         # The last build writes the workbook that every build reads.
         subprocess.run([list(builds.values())[-1], 'convert', 'excel.csv', 'sales.xlsx'],
                        cwd=root, check=True, capture_output=True)
+        write_database(root / 'sales.utf-8.csv', root / 'sales.db')
+        (root / 'sqlite.toml').write_text(
+            'format = 1\nname = "sqlite"\n[[steps]]\nname = "in"\ntype = "db-input"\nurl = "sqlite:sales.db"\n'
+            'query = "SELECT * FROM sales"\n' + OUTPUT.format(file='sqlite.csv'), encoding='utf-8')
         for index, (name, steps) in enumerate(PIPELINES.items()):
             (root / f'pipeline{index}.toml').write_text(
                 INPUT.format(name=name) + steps + OUTPUT.format(file=f'pipeline{index}.csv'), encoding='utf-8')
