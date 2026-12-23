@@ -297,6 +297,7 @@ pub(super) const RULE_KEYS: &[&str] = &[
     "min-length",
     "max-length",
     "pattern",
+    "not-pattern",
     "not-starts-with",
     "not-ends-with",
     "allowed",
@@ -345,10 +346,12 @@ pub(super) fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, Strin
         Some(Value::Boolean(b)) => *b,
         Some(_) => return Err(format!("{what}: `only-null` is true or false")),
     };
-    if let Some(p) = s("pattern")?
-        && !p.contains("${")
-    {
-        regex::Regex::new(&p).map_err(|e| format!("{what}: pattern `{p}`: {e}"))?;
+    for k in ["pattern", "not-pattern"] {
+        if let Some(p) = s(k)?
+            && !p.contains("${")
+        {
+            regex::Regex::new(&p).map_err(|e| format!("{what}: {k} `{p}`: {e}"))?;
+        }
     }
     let r = crate::validate::Rule {
         column,
@@ -360,6 +363,7 @@ pub(super) fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, Strin
         min_length: n("min-length")?,
         max_length: n("max-length")?,
         pattern: s("pattern")?,
+        not_pattern: s("not-pattern")?,
         not_starts_with: s("not-starts-with")?.filter(|x| !x.is_empty()),
         not_ends_with: s("not-ends-with")?.filter(|x| !x.is_empty()),
         allowed: match get("allowed") {
@@ -374,7 +378,7 @@ pub(super) fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, Strin
         ..Default::default()
     }) {
         return Err(format!(
-            "{what}: no rule for `{}` (required, only-null, type, min, max, min-length, max-length, pattern, not-starts-with, not-ends-with, allowed)",
+            "{what}: no rule for `{}` (required, only-null, type, min, max, min-length, max-length, pattern, not-pattern, not-starts-with, not-ends-with, allowed)",
             r.column
         ));
     }

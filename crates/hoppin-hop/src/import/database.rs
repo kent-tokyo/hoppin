@@ -364,7 +364,7 @@ pub(super) fn step(
                 .ok_or("no database connection is set")?;
             let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
             if yes(e, "update") != Some(true) {
-                return Err("lookup only (no update) is not supported yet; use a db-lookup step on the dimension table".into());
+                return dimension_lookup(s, db, conn, notes);
             }
             if yes(e, "use_start_date_alternative") == Some(true) {
                 return Err("an alternative start date is not supported yet".into());
@@ -854,4 +854,78 @@ pub(super) fn step(
         }
         other => unreachable!("`{other}` is imported elsewhere"),
     }
+}
+
+/// Dimension lookup without update: the row of the dimension that is valid now,
+/// with key 0 when there is none. Only the current time is supported as the
+/// date; a date taken from a field needs a comparison per row.
+fn dimension_lookup(
+    s: &Step,
+    db: &mut DbCtx,
+    conn: &str,
+    notes: &mut Vec<String>,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |x: &crate::xml::Element, k: &str| {
+        x.text_of(k)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let f = e.child("fields").ok_or("no fields")?;
+    let d = f.child("date");
+    if d.and_then(|d| t(d, "name")).is_some() {
+        return Err("lookup only (no update) with a date from a field is not supported yet; use a db-lookup step on the dimension table".into());
+    }
+    let mut keys = Vec::new();
+    for k in f.children_named("key") {
+        let stream = t(k, "name").ok_or("a key without a stream field")?;
+        let column = t(k, "lookup").unwrap_or_else(|| stream.clone());
+        keys.push((stream, column));
+    }
+    if keys.is_empty() {
+        return Err("no key fields".into());
+    }
+    let r = f.child("return").ok_or("no technical key")?;
+    let key = t(r, "name").ok_or("no technical key field")?;
+    let output = t(r, "rename").unwrap_or_else(|| key.clone());
+    let mut values = vec![(key, output.clone())];
+    for fl in f.children_named("field") {
+        let column = t(fl, "lookup")
+            .or_else(|| t(fl, "name"))
+            .ok_or("a field without a name")?;
+        let name = t(fl, "name").unwrap_or_else(|| column.clone());
+        values.push((column, name));
+    }
+    let table = t(e, "table").ok_or("no table")?;
+    let table = match t(e, "schema") {
+        Some(schema) => format!("{schema}.{table}"),
+        None => table,
+    };
+    let from = d
+        .and_then(|d| t(d, "from"))
+        .unwrap_or_else(|| "date_from".into());
+    let to = d
+        .and_then(|d| t(d, "to"))
+        .unwrap_or_else(|| "date_to".into());
+    notes.push(format!(
+        "{}: the dimension is read once at the start; rows valid at that time are looked up",
+        s.name
+    ));
+    let url = db.url(conn, notes)?;
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::DbLookup {
+            url,
+            table: None,
+            query: Some(format!(
+                "SELECT * FROM {table} WHERE {from} <= CURRENT_TIMESTAMP AND {to} > CURRENT_TIMESTAMP"
+            )),
+            keys,
+            values,
+            defaults: vec![(output, "0".into())],
+            memory: None,
+        },
+        note: None,
+    }])
 }

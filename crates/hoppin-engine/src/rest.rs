@@ -116,7 +116,7 @@ pub fn with_param(url: &str, key: &str, value: &str) -> String {
     format!("{path}?{}{frag}", parts.join("&"))
 }
 
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {

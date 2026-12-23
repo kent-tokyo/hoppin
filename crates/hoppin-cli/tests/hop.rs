@@ -3107,3 +3107,129 @@ fn a_long_separator_keeps_enclosed_values_together() {
     assert!(written.contains("\"x||y\""), "{written}");
     assert!(written.contains("\"two \"\"quotes\"\"\""), "{written}");
 }
+
+#[test]
+fn a_transform_number_in_an_output_name_is_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"<pipeline><info><name>split</name></info><order>
+      <hop><from>grid</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>grid</name><type>DataGrid</type><fields><field><name>code</name><type>String</type></field></fields><data><line><item>A</item></line></data></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>out</name><extention>csv</extention><split>Y</split></file><fields/></transform></pipeline>"#;
+    let input = dir.path().join("split.hpl");
+    std::fs::write(&input, source).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&[
+        "run",
+        dir.path().join("split.hoppin.toml").to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    assert!(dir.path().join("out_0.csv").exists());
+}
+
+#[test]
+fn a_variable_row_limit_is_read_when_the_pipeline_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"<pipeline><info><name>limit</name></info><order>
+      <hop><from>rows</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>rows</name><type>RowGenerator</type><limit>${COUNT}</limit><fields><field><name>code</name><type>String</type><nullif>A</nullif></field></fields></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>out</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    let input = dir.path().join("limit.hpl");
+    std::fs::write(&input, source).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let definition = dir.path().join("limit.hoppin.toml");
+    for count in [3usize, 1, 0] {
+        let param = format!("COUNT={count}");
+        let (ok, out, err) = hoppin(&["run", "--param", &param, definition.to_str().unwrap()]);
+        assert!(ok, "{out}{err}");
+        let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap_or_default();
+        assert_eq!(written.matches('A').count(), count, "{written}");
+    }
+}
+
+#[test]
+fn metadata_injection_from_a_data_grid_is_filled_in_while_importing() {
+    let dir = tempfile::tempdir().unwrap();
+    let grid = |name: &str, field: &str, values: &[&str]| {
+        let lines: String = values
+            .iter()
+            .map(|v| format!("<line><item>{v}</item></line>"))
+            .collect();
+        format!(
+            "<transform><name>{name}</name><type>DataGrid</type><fields><field><name>{field}</name><type>String</type></field></fields><data>{lines}</data></transform>"
+        )
+    };
+    let mapping = |key: &str, grid: &str, field: &str| {
+        format!(
+            "<mapping><target_transform_name>pick</target_transform_name><target_attribute_key>{key}</target_attribute_key><target_detail>Y</target_detail><source_transform>{grid}</source_transform><source_field>{field}</source_field></mapping>"
+        )
+    };
+    let child = r#"<pipeline><info><name>template</name></info><order>
+      <hop><from>in</from><to>pick</to><enabled>Y</enabled></hop><hop><from>pick</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>in</name><type>DataGrid</type><fields><field><name>a</name><type>String</type></field><field><name>b</name><type>String</type></field></fields><data><line><item>1</item><item>2</item></line></data></transform>
+      <transform><name>pick</name><type>SelectValues</type><fields/></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>out</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    std::fs::write(dir.path().join("template.hpl"), child).unwrap();
+    let parent = format!(
+        "<pipeline><info><name>parent</name></info><order><hop><from>names</from><to>inject</to><enabled>Y</enabled></hop><hop><from>renames</from><to>inject</to><enabled>Y</enabled></hop></order>{}{}<transform><name>inject</name><type>MetaInject</type><filename>${{Internal.Entry.Current.Folder}}/template.hpl</filename><no_execution>N</no_execution><mappings>{}{}</mappings></transform></pipeline>",
+        grid("names", "name", &["b", "a"]),
+        grid("renames", "to", &["second", "first"]),
+        mapping("FIELD_NAME", "names", "name"),
+        mapping("FIELD_RENAME", "renames", "to"),
+    );
+    let input = dir.path().join("parent.hpl");
+    std::fs::write(&input, parent).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&[
+        "run",
+        dir.path().join("parent.hoppin.toml").to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+    assert_eq!(written, "second;first\n2;1\n");
+}
+
+#[test]
+fn dimension_lookup_without_update_finds_the_row_valid_now() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-dim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.execute("CREATE TABLE dim (tk INTEGER, k TEXT, v TEXT, date_from TEXT, date_to TEXT)")
+                .await
+                .unwrap();
+            db.execute("INSERT INTO dim VALUES (1,'a','old','1900-01-01','2000-01-01'), (2,'a','now','2000-01-01','2199-12-31')")
+                .await
+                .unwrap();
+        });
+    let pipeline = r#"<pipeline><info><name>look</name></info><order>
+      <hop><from>in</from><to>dim</to><enabled>Y</enabled></hop><hop><from>dim</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>in</name><type>DataGrid</type><fields><field><name>k</name><type>String</type></field></fields><data><line><item>a</item></line><line><item>zz</item></line></data></transform>
+      <transform><name>dim</name><type>DimensionLookup</type><connection>local</connection><table>dim</table><update>N</update>
+        <fields><key><name>k</name><lookup>k</lookup></key><date><name/><from>date_from</from><to>date_to</to></date>
+        <field><name>v</name><lookup>v</lookup></field><return><name>tk</name><rename>dim_key</rename></return></fields></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>${PROJECT_HOME}/looked</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    std::fs::write(dir.join("look.hpl"), pipeline).unwrap();
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let (ok, out, err) = hoppin(&["hop", "import", &p("look.hpl")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("look.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        read_csv(dir.join("looked.csv")),
+        "k;dim_key;v\na;2;now\nzz;0;\n"
+    );
+}

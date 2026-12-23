@@ -26,6 +26,8 @@ pub struct HttpOptions {
     pub params: Vec<(String, String)>,
     /// The column sent as the request body.
     pub body_column: Option<String>,
+    /// Fields of a form-encoded body, from columns: (field, column).
+    pub form_columns: Vec<(String, String)>,
     /// `Content-Type` of the body (default `application/json`).
     pub content_type: Option<String>,
     /// Column for the response body (default `result`).
@@ -50,6 +52,9 @@ pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", 
 
 /// Checks the settings that do not depend on the rows.
 pub fn check(o: &HttpOptions) -> Result<(), String> {
+    if o.body_column.is_some() && !o.form_columns.is_empty() {
+        return Err("set `body-column` or `form-columns`, not both".into());
+    }
     if o.require_body && o.body_column.is_none() {
         return Err("require-body needs a body-column".into());
     }
@@ -111,6 +116,7 @@ pub struct Http {
     url_at: Option<usize>,
     method_at: Option<usize>,
     body_at: Option<usize>,
+    form_at: Vec<(String, usize)>,
     params_at: Vec<(String, usize)>,
     headers_at: Vec<(String, usize)>,
 }
@@ -137,6 +143,7 @@ impl Http {
             url_at: None,
             method_at: None,
             body_at: None,
+            form_at: Vec::new(),
             params_at: Vec::new(),
             headers_at: Vec::new(),
         })
@@ -173,10 +180,13 @@ impl Http {
                 if body.is_some() {
                     req = req.header(
                         "Content-Type",
-                        self.o
-                            .content_type
-                            .as_deref()
-                            .unwrap_or("application/json; charset=utf-8"),
+                        self.o.content_type.as_deref().unwrap_or(
+                            if self.o.form_columns.is_empty() {
+                                "application/json; charset=utf-8"
+                            } else {
+                                "application/x-www-form-urlencoded; charset=utf-8"
+                            },
+                        ),
                     );
                 }
                 let own = self.o.headers.iter().chain(row_headers);
@@ -286,6 +296,12 @@ impl Transform for Http {
             .as_deref()
             .map(|c| find(input, c))
             .transpose()?;
+        self.form_at = self
+            .o
+            .form_columns
+            .iter()
+            .map(|(p, c)| Ok((p.clone(), find(input, c)?)))
+            .collect::<Result<_, DataError>>()?;
         self.params_at = self
             .o
             .params
@@ -375,6 +391,23 @@ impl Transform for Http {
             .map(|i| row.values[i].clone())
             .filter(|v| !v.is_null())
             .map(|v| v.to_string());
+        let body = if self.form_at.is_empty() {
+            body
+        } else {
+            let fields: Vec<String> = self
+                .form_at
+                .iter()
+                .filter(|(_, i)| !row.values[*i].is_null())
+                .map(|(p, i)| {
+                    format!(
+                        "{}={}",
+                        crate::rest::encode(p),
+                        crate::rest::encode(&row.values[*i].to_string())
+                    )
+                })
+                .collect();
+            Some(fields.join("&"))
+        };
         if self.o.require_body && body.as_deref().is_none_or(str::is_empty) {
             return Err(DataError::new(
                 Location::default().with_row(row.row),

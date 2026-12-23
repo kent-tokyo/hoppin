@@ -456,6 +456,12 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                     })?,
                 },
                 body_column: opt("body-column")?,
+                form_columns: match get("form-columns") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "form-columns").map_err(|e| {
+                        format!("{what}: {e}; for example form-columns = {{ id = \"id\" }} (form field = column)")
+                    })?,
+                },
                 content_type: opt("content-type")?,
                 result: opt("result")?,
                 status: opt("status")?,

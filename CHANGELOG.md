@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Apache Hop Dimension Lookup without update is imported as a database lookup of the rows valid now (the current time as the date, key 0 when not found).
+- `http` step: `form-columns` sends columns as a form-encoded body. Apache Hop HTTP Post body parameters are imported with it.
+- Apache Hop Metadata Injection is imported when the injected settings come from Data Grid rows and the template runs in place (Select values, Calculator, Add sequence, Generate rows, Abort and Sorted merge settings).
+- Apache Hop Generate Rows with a variable as the row limit (`${COUNT}`); the value is read when the pipeline runs.
+- `validate` rules gain `not-pattern`. Apache Hop Data Validator "regular expression not allowed" is imported into it.
+- Apache Hop Text File Output with the transform number in the file name (one copy: `name_0.csv`).
 - Separators of several characters now work together with an enclosure, in pipeline definitions and in Apache Hop Text File Input: a separator inside a quoted value is part of the value.
 - Importing a Hop pipeline now warns when a field named like an amount (price, total, 金額, ...) is a Hop `Number`, which is floating point; use `BigNumber` / `decimal` for exact amounts.
 - `verify-migration` compares Excel outputs sheet by sheet and cell by cell
@@ -28,7 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Split the incremental load engine (`incremental.rs`) into checks, reconciliation and commit ledger modules; behavior is unchanged.
 - Split the row transforms (`transform.rs`), the graph executor (`graph.rs`) and the database steps (`db_step.rs`) into modules; behavior is unchanged.
+- Split the MCP server (`mcp.rs`) into its tool table and the tools that answer in process; behavior is unchanged.
 - Split the Apache Hop pipeline import (`import.rs`) into modules by kind of step; imports are unchanged.
+- Split the rest of the Apache Hop import (`import_std.rs`, `import_wf.rs`) into modules; imports are unchanged.
+- The editor's Find, Tests, Schedules and History panels are components under `web/src/lib/editor/`; the screen is unchanged.
 
 ### Security
 

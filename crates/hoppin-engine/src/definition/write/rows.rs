@@ -380,6 +380,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                     ("min", &r.min),
                     ("max", &r.max),
                     ("pattern", &r.pattern),
+                    ("not-pattern", &r.not_pattern),
                     ("not-starts-with", &r.not_starts_with),
                     ("not-ends-with", &r.not_ends_with),
                     ("message", &r.message),
