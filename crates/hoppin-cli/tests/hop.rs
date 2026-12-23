@@ -1324,6 +1324,14 @@ fn checked_local_input(project: &std::path::Path, pipeline: &std::path::Path, fi
         Some(relative) => (project, relative),
         None => (pipeline.parent().unwrap(), file),
     };
+    // A file pattern is checked by the folder it starts from.
+    let relative = match relative.find(['*', '?']) {
+        Some(at) if relative[at..].contains("..") => return false,
+        Some(at) => relative[..at]
+            .rsplit_once('/')
+            .map_or(".", |(folder, _)| folder),
+        None => relative,
+    };
     !relative.contains("${")
         && !relative.contains("://")
         && !std::path::Path::new(relative).is_absolute()
@@ -1495,6 +1503,7 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "number-range",
         "set-value-field",
         "set-constant",
+        "copy-field",
         "field-split",
         "sequence",
         "aggregate",

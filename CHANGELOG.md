@@ -9,15 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `verify-migration` compares Excel outputs sheet by sheet and cell by cell
+  (`[[excel]]` checks).
+- `hoppin verify-migration` compares database tables or queries by key (`[[db]]`), treating NULL and an empty string as different.
 - Benchmarks of 0.8.11 with charts: the same `.hpl` files in Apache Hop 2.20 and in Hoppin, exports against Faucet 1.19.0, start-up, idle server memory and a 10 GB conversion, with the scripts to repeat them. [Benchmarks](benchmarks/README.md).
 
 ### Changed
 
 - The Windows ZIP, the container image and the Python wheels (except Intel macOS) are built with profile-guided optimization, so they run faster with the same output. `cargo install` builds are unchanged; `python3 scripts/pgo_build.py build` makes a profile-guided build from a clone.
+- The fixed Apache Hop output cases now also cover Set field value and file-pattern inputs in subfolders (112 cases).
 
 ### Fixed
 
 - The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.
+
+### Internal
+
+- Split the incremental load engine (`incremental.rs`) into checks, reconciliation and commit ledger modules; behavior is unchanged.
+- Split the Apache Hop pipeline import (`import.rs`) into modules by kind of step; imports are unchanged.
 
 ## [0.8.11] - 2026-12-22
 
