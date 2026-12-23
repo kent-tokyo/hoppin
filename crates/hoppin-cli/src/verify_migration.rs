@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 const HELP: &str = "\
 hoppin verify-migration [--json] CHECKS.toml\n\
-Compare the saved run reports and every listed CSV file or database table of a migration\n\
+Compare the saved run reports and every listed CSV file, workbook or database table of a migration\n\
 and give one verdict. Nothing in the pipelines or workflows is run again; database checks\n\
 only read. Paths are relative to CHECKS.toml.\n\
 Exit status: 0 passed, 2 different, 3 incomplete, 1 invalid input or I/O error.";
@@ -22,6 +22,8 @@ struct Checks {
     csv: Vec<Csv>,
     #[serde(default)]
     db: Vec<Db>,
+    #[serde(default)]
+    excel: Vec<Excel>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +41,16 @@ struct Csv {
     /// Extra `compare-csv` options, such as `["--key", "id"]`.
     #[serde(default)]
     options: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Excel {
+    before: PathBuf,
+    after: PathBuf,
+    /// Sheets to compare; all of them when not given.
+    #[serde(default)]
+    sheets: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,8 +97,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let checks: Checks =
         toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", file.display()))?;
     // Equal row counts say nothing about values, so at least one output is required.
-    if checks.csv.is_empty() && checks.db.is_empty() {
-        return Err("list at least one [[csv]] or [[db]] output to compare".into());
+    if checks.csv.is_empty() && checks.db.is_empty() && checks.excel.is_empty() {
+        return Err("list at least one [[csv]], [[db]] or [[excel]] output to compare".into());
     }
     let base = file.parent().unwrap_or(Path::new("."));
     let path = |p: &Path| base.join(p).display().to_string();
@@ -115,6 +127,25 @@ pub fn run(args: &[String]) -> Result<u8, String> {
 
     for (i, db) in checks.db.iter().enumerate() {
         results.push(check_db(&format!("db[{i}]"), db, base)?);
+    }
+
+    for (i, excel) in checks.excel.iter().enumerate() {
+        let compared = crate::compare_excel::compare(
+            &base.join(&excel.before),
+            &base.join(&excel.after),
+            &excel.sheets,
+        );
+        let (code, report, error) = match compared {
+            Ok((different, report)) => (if different { 2 } else { 0 }, report, None),
+            Err(error) => (1, Value::Null, Some(error)),
+        };
+        results.push(Outcome {
+            name: format!("excel[{i}]"),
+            command: "compare-excel",
+            code,
+            report,
+            error,
+        });
     }
 
     // An error outranks a difference, which outranks a missing record.

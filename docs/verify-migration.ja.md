@@ -40,3 +40,17 @@ hoppin verify-migration --json checks.toml
 | 3 | 実行記録が不足し、差異はない |
 
 `--max-details` を指定しない限り、CSV の値はレポートに出さない。詳細は[実行記録の比較](compare-runs.ja.md)と [CSV 比較](compare-csv.ja.md)を参照。
+
+## Excel 出力
+
+```toml
+[[excel]]
+before = "before/report.xlsx"
+after = "after/report.xlsx"
+sheets = ["Summary"]   # 省略可。既定は全シート
+```
+
+セルはシート・行・列で対応付け、保存されている値と型を比べる(整数と同じ値の小数は等しいとみなす)。
+数式は保存された計算結果で比べる。書式と表示形式は比べない。
+レポートには最初の 20 件の違いをシート・行・列・種類(`value`、`type`、`missing`)で示し、値は出さない。
+片方にしかないシートも違いとして扱う。

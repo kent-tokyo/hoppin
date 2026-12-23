@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `verify-migration` compares Excel outputs sheet by sheet and cell by cell
+  (`[[excel]]` checks).
 - `hoppin verify-migration` compares database tables or queries by key (`[[db]]`), treating NULL and an empty string as different.
 
 ## [0.8.11] - 2026-12-22

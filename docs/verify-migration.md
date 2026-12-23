@@ -40,3 +40,18 @@ hoppin verify-migration --json checks.toml
 | 3 | A run report is incomplete and nothing differs. |
 
 CSV values are left out of the report unless a check passes `--max-details`. See [execution report comparison](compare-runs.md) and [CSV comparison](compare-csv.md).
+
+## Excel outputs
+
+```toml
+[[excel]]
+before = "before/report.xlsx"
+after = "after/report.xlsx"
+sheets = ["Summary"]   # optional; all sheets by default
+```
+
+Cells are matched by sheet, row and column, and compared by stored value and type
+(a whole number equals the same number with decimals). Formulas are compared by
+their saved result; styles and number formats are not compared. The report lists
+the first 20 differences as sheet, row, column and kind (`value`, `type`,
+`missing`), never the values. A sheet on one side only is a difference.
