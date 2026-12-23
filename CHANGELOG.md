@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.
+
 ## [0.8.11] - 2026-12-22
 
 ### Added
