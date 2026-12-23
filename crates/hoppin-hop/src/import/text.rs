@@ -688,7 +688,7 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
         .raw_text_of("separator")
         .ok_or("TextFileInput requires an explicit separator")?;
     if separator.chars().count() > 1 {
-        // Split on the text as written; only possible without quoting.
+        // Split on the text as written, outside enclosed values.
         if separator.contains("${")
             || separator.starts_with("$[")
             || separator.contains(['\r', '\n', '\u{1f}'])
@@ -696,11 +696,10 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
         {
             return Err("TextFileInput separator must be a fixed text".into());
         }
-        if e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty()) {
-            return Err(
-                "TextFileInput separators of several characters are supported only without an enclosure"
-                    .into(),
-            );
+        if e.raw_text_of("enclosure")
+            .is_some_and(|q| !q.is_empty() && separator.contains(q))
+        {
+            return Err("TextFileInput separator cannot contain the enclosure".into());
         }
     } else if separator.len() != 1
         || !separator.is_ascii()

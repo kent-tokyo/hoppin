@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Separators of several characters now work together with an enclosure, in pipeline definitions and in Apache Hop Text File Input: a separator inside a quoted value is part of the value.
 - Importing a Hop pipeline now warns when a field named like an amount (price, total, 金額, ...) is a Hop `Number`, which is floating point; use `BigNumber` / `decimal` for exact amounts.
 - `verify-migration` compares Excel outputs sheet by sheet and cell by cell
   (`[[excel]]` checks).
