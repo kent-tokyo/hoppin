@@ -466,15 +466,10 @@ pub(super) fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
     for v in e.children_named("validator_field") {
         let column = txt(v, "name").ok_or("a validation without a field")?;
         let what = txt(v, "validation_name").unwrap_or(column);
-        for k in ["is_sourcing_values", "regular_expression_not_allowed"] {
-            let set = if k.ends_with("allowed") && k != "only_null_allowed" {
-                txt(v, k).is_some()
-            } else {
-                flag(v, k)
-            };
-            if set {
-                return Err(format!("validation `{what}`: `{k}` is not supported yet"));
-            }
+        if flag(v, "is_sourcing_values") {
+            return Err(format!(
+                "validation `{what}`: `is_sourcing_values` is not supported yet"
+            ));
         }
         let mut patterns = Vec::new();
         if let Some(p) = txt(v, "regular_expression") {
@@ -532,6 +527,7 @@ pub(super) fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             min_length: length("min_length"),
             max_length: length("max_length"),
             pattern: patterns.pop(),
+            not_pattern: txt(v, "regular_expression_not_allowed").map(str::to_string),
             not_starts_with: v
                 .raw_text_of("start_string_not_allowed")
                 .map(str::to_string),
@@ -555,6 +551,12 @@ pub(super) fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             kind: StepKind::Pass,
             note: None,
         }]);
+    }
+    if flag(e, "validate_all") && !flag(e, "concat_errors") && rules.len() > 1 {
+        notes.push(format!(
+            "{}: Hop writes one error row for each failed rule; Hoppin writes one row with the reasons joined by `; `",
+            s.name
+        ));
     }
     if flag(e, "concat_errors") {
         notes.push(format!(

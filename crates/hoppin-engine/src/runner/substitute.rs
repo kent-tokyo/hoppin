@@ -822,6 +822,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                     min: o(&r.min, f),
                     max: o(&r.max, f),
                     pattern: o(&r.pattern, f),
+                    not_pattern: o(&r.not_pattern, f),
                     not_starts_with: o(&r.not_starts_with, f),
                     not_ends_with: o(&r.not_ends_with, f),
                     message: o(&r.message, f),

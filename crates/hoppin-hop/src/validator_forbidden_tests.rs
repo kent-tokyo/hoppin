@@ -58,3 +58,13 @@ fn imports_literal_forbidden_boundaries_with_other_rules() {
         );
     }
 }
+
+#[test]
+fn a_forbidden_regular_expression_becomes_not_pattern() {
+    let xml = r#"<pipeline><info><name>p</name></info><order><hop><from>grid</from><to>check</to><enabled>Y</enabled></hop></order><transform><name>grid</name><type>DataGrid</type><fields><field><name>code</name><type>String</type></field></fields><data><line><item>abc</item></line></data></transform><transform><name>check</name><type>Validator</type><validator_field><name>code</name><validation_name>no letters</validation_name><null_allowed>Y</null_allowed><only_null_allowed>N</only_null_allowed><only_numeric_allowed>N</only_numeric_allowed><regular_expression_not_allowed>[a-z]+</regular_expression_not_allowed></validator_field></transform></pipeline>"#;
+    let dir = std::env::temp_dir();
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let result = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let toml = result.definition.to_toml();
+    assert!(toml.contains("not-pattern = \"[a-z]+\""), "{toml}");
+}
