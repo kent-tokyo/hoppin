@@ -2,13 +2,50 @@
 
 English | [Japanese](README.ja.md)
 
-How fast Hoppin is, how much memory it uses, and how to repeat each
-measurement. Every number links to a record with the versions, the machine,
-the method and the limits of the comparison.
+**Six typical Apache Hop pipelines run 3.6–22× faster in Hoppin** at
+1 million rows (Excel: 100,000) and 1.7–3.6× faster at 10 million, from the
+same `.hpl` files and with the same output rows. Hoppin starts in
+milliseconds, and it converts a 10 GB CSV file in 42 seconds with 14 MiB of
+memory.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="charts/hop-time.en.dark.svg">
+  <img src="charts/hop-time.en.light.svg" alt="Time for six pipelines at 1M rows: Hoppin 0.24 to 2.45 s, Apache Hop 4.36 to 8.90 s">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="charts/hop-memory.en.dark.svg">
+  <img src="charts/hop-memory.en.light.svg" alt="Peak memory for the same pipelines: Hoppin 15 to 322 MiB, Apache Hop 533 to 1,132 MiB">
+</picture>
+
+Every number on this page links to a record with the versions, the machine,
+the method and the limits of the comparison, and you can
+[run the measurements yourself](#run-them-yourself).
 
 ## Results at a glance
 
-### Compared with Apache Hop 2.20
+### The same pipelines in Apache Hop 2.20
+
+Hoppin 0.8.11 imported each `.hpl` file unedited. Linux cloud VM with 4 CPUs,
+medians, start-up included, output rows compared after every run.
+[Record](hop-2026-12-23.md)
+
+| Pipeline | Hoppin, 1M rows | Hop, 1M rows | Faster | Hoppin, 10M rows | Hop, 10M rows | Faster |
+|---|---:|---:|---:|---:|---:|---:|
+| Excel → CSV (100,000 rows) | 0.24 s | 5.24 s | **21.8×** | – | – | – |
+| Group by two columns, sum and count | 0.45 s | 4.36 s | **9.7×** | 4.18 s | 14.91 s | **3.6×** |
+| CSV, CP932 → UTF-8 | 1.31 s | 5.02 s | **3.8×** | 12.46 s | 20.99 s | **1.7×** |
+| Look up a 100,000-row master | 1.56 s | 5.78 s | **3.7×** | 14.07 s | 24.77 s | **1.8×** |
+| Sort by two text columns | 2.45 s | 8.90 s | **3.6×** | 25.40 s | 51.70 s | **2.0×** |
+| Filter and calculate | 1.66 s | 5.91 s | **3.6×** | 17.54 s | 34.44 s | **2.0×** |
+
+Hop takes 2.8 s to start and Hoppin 5 ms, which matters most for small jobs.
+Without start-up Hoppin is 1.7–10.2× faster at 1M rows and 1.5–2.9× at 10M.
+
+### CSV commands and Snowflake loads against Apache Hop 2.20
+
+`hoppin inspect` and `hoppin convert` skip the pipeline engine and are the
+fastest way to read or convert a CSV file. Mac M4, 16 GB.
 
 | Workload | Hoppin | Apache Hop | Hop / Hoppin | Record |
 |---|---:|---:|---:|---|
@@ -19,41 +56,57 @@ the method and the limits of the comparison.
 | CSV → Snowflake, 10M rows | 16.9 s, 68 MB | 34.6 s, 523 MB | 2.0× | [Snowflake](snowflake/results-shared-s3-10m-2026-12-19.md) |
 | Excel → Snowflake, 100,000 rows | 5.7 s, 27 MB | 11.1 s, 848 MB | 2.0× | [Snowflake](snowflake/results-shared-s3-excel-2026-12-19.md) |
 
-Mac M4, 16 GB. Read these numbers with their limits:
-
-- Times include start-up. Hop's is 1.29 s; without it the CSV ratios are
-  3.4–5.1× (read) and 4.3–4.8× (convert).
-- The CSV rows are from a build of 2026-12-16 (cd14b53, before 0.2.0) and a
-  single set of Hop runs. Later builds were compared with that build only on
-  another machine, see below.
+- Times include start-up, 1.29 s for Hop on this Mac. Without it the CSV
+  ratios are 3.4–5.1× (read) and 4.3–4.8× (convert).
+- The CSV rows are from a build of 2026-12-16 (cd14b53, before 0.2.0).
 - The Snowflake rows load through the same S3 stage and end with the same
-  data, but the two products check and record a load differently. They compare
-  these workflows, not identical implementations.
-- Not compared with Hop yet: Excel without Snowflake, joins, sorting,
-  grouping. No other product (Pentaho, Talend, KNIME, Polars, DuckDB) has
-  been measured.
+  data, but the two products check and record a load differently.
 
-### Between Hoppin versions
+### Compared with Faucet 1.19.0
 
-Same cloud VM for all builds, 1,000,000 rows (Excel: 300,000), median of seven
-runs. Main is 6775336, not yet released. The VM varies by about 30 %, so only
-large differences mean something. [Record](builds-2026-12-22-sort-fix.md)
+Faucet is a native Rust program too, so this difference is not about Java or
+start-up. 1,000,000 rows on the cloud VM; two export tasks only.
+[Record](faucet-2026-12-23.md)
 
-| Workload | 0.6.0 | 0.8.10 | main |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="charts/faucet-time.en.dark.svg">
+  <img src="charts/faucet-time.en.light.svg" alt="CSV to JSON Lines: Hoppin 0.57 s, Faucet 1.74 s. SQLite to JSON Lines: Hoppin 1.21 s, Faucet 14.26 s">
+</picture>
+
+| Workload | Hoppin | Faucet | Faster |
 |---|---:|---:|---:|
-| Read a CSV file (UTF-8) | 0.34 s | 0.32 s | 0.34 s |
-| Convert CP932 → UTF-8 | 0.32 s | 0.34 s | 0.33 s |
-| Convert UTF-8 → CP932 | 1.63 s | 1.63 s | 0.58 s |
-| Convert .xlsx → CSV | 1.72 s | 0.82 s | 0.81 s |
-| Sort by two text columns, few different values | 2.76 s | 3.18 s | 2.10 s |
-| Sort by two text columns, all different | 3.05 s | 3.51 s | 1.95 s |
-| Group by two columns | 0.92 s | 0.98 s | 0.62 s |
-| Filter and calculate | 1.83 s | 1.51 s | 1.39 s |
+| SQLite → JSON Lines | 1.21 s, 17 MiB | 14.26 s, 36 MiB | **11.8×** |
+| CSV → JSON Lines | 0.57 s, 15 MiB | 1.74 s, 36 MiB | **3.0×** |
+
+Pentaho, Talend, KNIME, Polars and DuckDB have not been measured.
+
+### From 0.8.10 to 0.8.11
+
+The same cloud VM, 1,000,000 rows (Excel: 300,000), median of seven
+alternating runs. [Record](builds-0.8.11-2026-12-23.md)
+
+| Workload | 0.8.10 | 0.8.11 | Faster |
+|---|---:|---:|---:|
+| Convert UTF-8 → CP932 | 1.44 s | 0.44 s | 3.3× |
+| Sort by two text columns, all different | 2.29 s | 1.61 s | 1.4× |
+| Convert CSV → .xlsx | 0.35 s | 0.25 s | 1.4× |
+| Sort by two text columns, few different values | 2.32 s | 1.74 s | 1.3× |
+| Group by two columns | 0.68 s | 0.54 s | 1.3× |
+| Filter and calculate | 1.41 s | 1.26 s | 1.1× |
+| Convert CP932 → UTF-8 | 0.30 s | 0.28 s | about the same |
+| Convert .xlsx → CSV | 0.64 s | 0.64 s | the same |
+| SQLite → CSV | 1.09 s | 1.09 s | the same |
+| Read a CSV file (UTF-8) | 0.23 s | 0.30 s | 0.8×, not confirmed on a second VM |
+
+An [earlier record](builds-2026-12-22-sort-fix.md) goes back to 0.6.0, which
+took 2.1× as long as 0.8.10 to read `.xlsx`.
 
 ### Hoppin on its own
 
 | Workload | Time | Peak memory | Record |
 |---|---:|---:|---|
+| Convert a 10 GB CSV file, CP932 → UTF-8, 152M rows (cloud VM) | 42.2 s | 14 MiB | [Footprint](footprint-2026-12-23.md) |
+| Start `hoppin serve` until it answers (cloud VM) | 7 ms | 21 MiB idle | [Footprint](footprint-2026-12-23.md) |
 | CSV → two integer casts → CSV, 10M rows (Mac M4) | 2.66 s | 13 MiB | [CSV round trip](csv-roundtrip-10m-2026-12-20.md) |
 | Standard deviation of 10M integers (Mac M4) | 1.62 s | 13 MiB | [Standard deviation](stddev-10m-2026-12-19.md) |
 | CSV → PostgreSQL, 10M rows (cloud VM) | 49.3 s | 50 MB | [Database loads](load/README.md) |
@@ -65,19 +118,24 @@ From the [roadmap](../ROADMAP.md#benchmark-targets).
 
 | Target | Status |
 |---|---|
-| CSV, 1M rows: 2× Hop's speed | Met: 2.6–3.6× (0.1.0) |
-| CSV, 10M rows: 3× Hop's speed (final: 5×) | Met: 4.0–5.8×. Convert reaches the final target (5.0–5.3×); read reaches it only for GB18030 |
-| At most 50 % of Hop's memory (final: 25 %) | Met for every workload above: at most about 13 % |
-| Excel, 100,000 rows: 1.5× Hop's speed (final: 3×) | Not measured without Snowflake |
-| Joins and aggregation: same as Hop (final: 2×) | Not measured |
-| Simple 10 GB CSV conversion in at most 512 MB | Not measured at 10 GB; memory stays flat up to 10M rows (0.8 GB) |
+| CSV, 1M rows: 2× Hop's speed | Met: 3.8× for an imported pipeline, 2.6–3.6× for the commands (0.1.0) |
+| CSV, 10M rows: 3× Hop's speed (final: 5×) | Met by the commands: 4.0–5.8×. Not met by an imported pipeline: 1.7× |
+| Excel, 100,000 rows: 1.5× Hop's speed (final: 3×) | Met, final target too: 21.8× |
+| Joins and aggregation: same as Hop (final: 2×) | Met: lookup 1.8–3.7×, group-by 3.6–9.7×. The lookup misses the final target at 10M rows |
+| At most 50 % of Hop's memory (final: 25 %) | Met: 2–10 % in most pipelines, sorting 23–28 % |
+| Simple 10 GB CSV conversion in at most 512 MB | Met: 14 MiB |
+| Start-up of the command in at most 100 ms | Met: 2.9 ms |
+| Start-up of the server in at most 1 s, idle in at most 80 MB | Met: 7 ms, 21 MiB |
 
 ## Run them yourself
 
 | Script | Measures |
 |---|---|
 | [`run.sh`](run.sh) | `inspect` and `convert` on CSV files in UTF-8, CP932 and GB18030 |
-| [`compare_builds.py`](compare_builds.py) | CSV, Excel, sort, group-by and expressions in two or more Hoppin builds, in alternating order; stops when an output differs |
+| [`compare_builds.py`](compare_builds.py) | CSV, Excel, SQLite, sort, group-by and expressions in two or more Hoppin builds, in alternating order; stops when an output differs |
+| [`compare_hop.py`](compare_hop.py) | the same `.hpl` files in Apache Hop and in Hoppin; stops when the rows differ |
+| [`compare_faucet.py`](compare_faucet.py) | CSV and SQLite to JSON Lines in Faucet and in Hoppin; stops when the rows differ |
+| [`footprint.py`](footprint.py) | start-up, idle server memory and a 10 GB conversion |
 | [`csv_roundtrip_10m.py`](csv_roundtrip_10m.py) | a typed CSV round trip, every output byte checked |
 | [`stddev_10m.py`](stddev_10m.py) | standard deviation, checked against the exact value |
 | [`load/load_tests.py`](load/README.md) | loads into SQLite, PostgreSQL, MySQL, SQL Server and Oracle, with total, duplicate, abort and incremental checks |
@@ -112,11 +170,17 @@ extension characters and quoted commas.
   13 MB); `compare_builds.py` reads the process's own peak instead.
 - Save it as `<what>-<date>.md`, with the raw samples in a `.json` of the same
   name, and link it below. Do not edit the numbers of an old record.
+- `python3 benchmarks/charts.py` draws the charts of this page from the JSON
+  records.
 
 ## All records
 
 | Date | Record | Machine |
 |---|---|---|
+| 2026-12-23 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.11](hop-2026-12-23.md) | Cloud VM |
+| 2026-12-23 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.11](faucet-2026-12-23.md) | Cloud VM |
+| 2026-12-23 | [Start-up, idle server and a 10 GB file](footprint-2026-12-23.md) | Cloud VM |
+| 2026-12-23 | [0.8.10 and 0.8.11](builds-0.8.11-2026-12-23.md) | Cloud VM |
 | 2026-12-22 | [0.6.0, 0.8.10 and main after the sort fix](builds-2026-12-22-sort-fix.md) | Cloud VM |
 | 2026-12-22 | [0.6.0, 0.8.10 and main](builds-2026-12-22.md) | Cloud VM |
 | 2026-12-20 | [Typed CSV round trip, 10M rows](csv-roundtrip-10m-2026-12-20.md) | Mac M4 |

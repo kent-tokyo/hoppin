@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Benchmarks of 0.8.11 with charts: the same `.hpl` files in Apache Hop 2.20 and in Hoppin, exports against Faucet 1.19.0, start-up, idle server memory and a 10 GB conversion, with the scripts to repeat them. [Benchmarks](benchmarks/README.md).
+
 ### Fixed
 
 - The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.
