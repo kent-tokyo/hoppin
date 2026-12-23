@@ -101,6 +101,13 @@ alternating runs. [Record](builds-0.8.11-2026-12-23.md)
 An [earlier record](builds-2026-12-22-sort-fix.md) goes back to 0.6.0, which
 took 2.1× as long as 0.8.10 to read `.xlsx`.
 
+The release after 0.8.11 gains again: with profile-guided optimization the
+Windows ZIP, the container image and most Python wheels run the same code
+1.6× faster for filter and calculate, 1.2–1.3× for group-by and reading
+`.xlsx`, and 1.0–1.2× in the other tasks.
+That VM was noisy, so take these as rough values.
+[Record](pgo-0.8.11-2026-12-23.md)
+
 ### Hoppin on its own
 
 | Workload | Time | Peak memory | Record |
@@ -180,6 +187,7 @@ extension characters and quoted commas.
 | 2026-12-23 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.11](hop-2026-12-23.md) | Cloud VM |
 | 2026-12-23 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.11](faucet-2026-12-23.md) | Cloud VM |
 | 2026-12-23 | [Start-up, idle server and a 10 GB file](footprint-2026-12-23.md) | Cloud VM |
+| 2026-12-23 | [0.8.11 with and without profile-guided optimization](pgo-0.8.11-2026-12-23.md) | Cloud VM |
 | 2026-12-23 | [0.8.10 and 0.8.11](builds-0.8.11-2026-12-23.md) | Cloud VM |
 | 2026-12-22 | [0.6.0, 0.8.10 and main after the sort fix](builds-2026-12-22-sort-fix.md) | Cloud VM |
 | 2026-12-22 | [0.6.0, 0.8.10 and main](builds-2026-12-22.md) | Cloud VM |
