@@ -47,6 +47,8 @@ cargo install hoppin
 hoppin inspect 売上明細表_202611.csv
 ```
 
+より速いバイナリが必要な場合は、クローンしたリポジトリでプロファイルに基づく最適化（PGO）ビルドができます（Python 3 と `rustup component add llvm-tools` が必要）。`python3 scripts/pgo_build.py build` で `target/release/hoppin` が作られます。
+
 ```text
 File           売上明細表_202611.csv (63.0 MB)
 Encoding       cp932 (only encoding without invalid bytes)

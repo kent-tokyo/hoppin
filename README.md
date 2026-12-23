@@ -47,6 +47,8 @@ cargo install hoppin
 hoppin inspect sales_202611.csv
 ```
 
+For a faster binary, build from a clone with profile-guided optimization (Python 3 and `rustup component add llvm-tools` needed): `python3 scripts/pgo_build.py build` writes `target/release/hoppin`.
+
 ```text
 File           sales_202611.csv (63.0 MB)
 Encoding       cp932 (only encoding without invalid bytes)

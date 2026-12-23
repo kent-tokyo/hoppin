@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The Windows ZIP, the container image and the Python wheels (except Intel macOS) are built with profile-guided optimization, so they run faster with the same output. `cargo install` builds are unchanged; `python3 scripts/pgo_build.py build` makes a profile-guided build from a clone.
+
 ### Fixed
 
 - The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.

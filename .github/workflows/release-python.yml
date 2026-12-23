@@ -16,6 +16,7 @@ on:
     paths:
       - .github/workflows/release-python.yml
       - crates/hoppin-python/**
+      - scripts/pgo_build.py
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -104,7 +105,7 @@ jobs:
     name: wheel (${{ matrix.os }} ${{ matrix.target }})
     needs: check
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +129,14 @@ jobs:
           working-directory: crates/hoppin-python
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
-          args: --release --locked --out dist
+          rustup-components: llvm-tools
+          # Releases and runs by hand are profile-guided (pgo-command in
+          # pyproject.toml); this builds twice, so pull requests skip it.
+          # The Intel macOS wheel is cross-compiled and cannot be trained.
+          args: >-
+            --release --locked --out dist
+            ${{ (needs.check.outputs.publish == 'true' || github.event_name == 'workflow_dispatch')
+            && !(matrix.os == 'macos-latest' && matrix.target == 'x86_64') && '--pgo' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}
