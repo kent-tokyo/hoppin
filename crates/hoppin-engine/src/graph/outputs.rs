@@ -1,0 +1,358 @@
+//! The outputs at the end of a segment.
+
+use super::*;
+
+/// A file output that hands back what is left to commit.
+pub(super) trait FileOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError>;
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError>;
+    fn finish(&mut self) -> Result<(), DataError>;
+    fn pending(&mut self) -> Option<Pending>;
+}
+
+pub(super) struct CsvOut(pub(super) Option<CsvSink<CsvTarget>>);
+
+/// A CSV file; names ending in `.gz` are written with gzip.
+pub(super) enum CsvTarget {
+    Plain(OutputFile),
+    Gzip(Box<flate2::write::GzEncoder<OutputFile>>),
+}
+
+impl CsvTarget {
+    pub(super) fn new(file: OutputFile) -> Self {
+        let gzip = file
+            .target()
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gz"));
+        if gzip {
+            CsvTarget::Gzip(Box::new(flate2::write::GzEncoder::new(
+                file,
+                flate2::Compression::default(),
+            )))
+        } else {
+            CsvTarget::Plain(file)
+        }
+    }
+}
+
+impl std::io::Write for CsvTarget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            CsvTarget::Plain(f) => f.write(buf),
+            CsvTarget::Gzip(f) => f.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            CsvTarget::Plain(f) => f.flush(),
+            CsvTarget::Gzip(f) => f.flush(),
+        }
+    }
+}
+
+impl FileOut for CsvOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        RecordSink::begin(self.0.as_mut().expect("open"), schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        RecordSink::write(self.0.as_mut().expect("open"), row)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        let sink = self.0.as_mut().expect("open");
+        RecordSink::finish(sink)?;
+        // Write the gzip trailer while an error can still be reported.
+        match sink.get_mut() {
+            CsvTarget::Plain(_) => Ok(()),
+            CsvTarget::Gzip(f) => f
+                .try_finish()
+                .map_err(|e| DataError::new(Location::default(), e.to_string())),
+        }
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.take().map(|s| {
+            Pending::File(match s.into_inner() {
+                CsvTarget::Plain(f) => f,
+                CsvTarget::Gzip(f) => f.finish().expect("finished already"),
+            })
+        })
+    }
+}
+
+pub(super) struct JsonOut(pub(super) crate::json::JsonWriter);
+
+impl FileOut for JsonOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+pub(super) struct JsonGroupFileOut(pub(super) crate::json_group::JsonFile);
+
+impl FileOut for JsonGroupFileOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.write(row).map(|_| None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0.finish()
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+/// The writer and the step name (for template errors).
+pub(super) struct XmlOut(pub(super) crate::xml_out::XmlWriter, pub(super) String);
+
+impl FileOut for XmlOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), format!("step `{}`: {e}", self.1)))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+/// Rows kept in memory (`RunOptions::capture`); nothing to commit.
+pub(super) struct DurableOut {
+    pub(super) capture: Arc<crate::runner::Capture>,
+    pub(super) writer: Option<crate::spill::DurableRowsWriter>,
+}
+
+impl FileOut for DurableOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        *self.capture.schema.lock().expect("capture") = Some(schema.clone());
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.writer
+            .as_mut()
+            .expect("open")
+            .write_row(row)
+            .map_err(|error| DataError::new(Location::default(), error.to_string()))?;
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.writer
+            .take()
+            .expect("open")
+            .finish()
+            .map_err(|error| DataError::new(Location::default(), error.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        None
+    }
+}
+
+pub(super) struct MemOut(
+    pub(super) Arc<crate::runner::Capture>,
+    pub(super) Vec<Vec<Value>>,
+);
+
+impl MemOut {
+    /// Sends the rows so far to a streaming capture's reader.
+    pub(super) fn send(&mut self) -> Result<(), DataError> {
+        let Some((to, _)) = &self.0.stream else {
+            return Ok(());
+        };
+        if self.1.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.1);
+        to.send(crate::runner::Captured::Rows(rows))
+            .map_err(|_| DataError::new(Location::default(), "the reader stopped reading rows"))
+    }
+}
+
+impl FileOut for MemOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        if let Some((to, _)) = &self.0.stream {
+            return to
+                .send(crate::runner::Captured::Schema(schema.clone()))
+                .map_err(|_| {
+                    DataError::new(Location::default(), "the reader stopped reading rows")
+                });
+        }
+        *self.0.schema.lock().expect("capture") = Some(schema.clone());
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        match &self.0.stream {
+            Some((_, chunk)) => {
+                self.1.push(row.values.clone());
+                if self.1.len() >= *chunk {
+                    self.send()?;
+                }
+            }
+            None => self
+                .0
+                .rows
+                .lock()
+                .expect("capture")
+                .push(row.values.clone()),
+        }
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.send()
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        None
+    }
+}
+
+/// A size-limited typed capture; no output file is committed.
+pub(super) struct BoundedOut(pub(super) Arc<crate::runner::BoundedCapture>);
+
+impl FileOut for BoundedOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema);
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.keep(row)?;
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        Ok(())
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        None
+    }
+}
+
+pub(super) struct ParquetOut(pub(super) crate::parquet::ParquetWriter);
+
+impl FileOut for ParquetOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+pub(super) struct XlsxOut {
+    pub(super) sink: XlsxSink,
+    pub(super) temp: PathBuf,
+    pub(super) target: PathBuf,
+    pub(super) done: bool,
+    /// The temporary file is removed on drop (not handed to a commit).
+    pub(super) temp_owned: bool,
+}
+
+impl FileOut for XlsxOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        RecordSink::begin(&mut self.sink, schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        RecordSink::write(&mut self.sink, row)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        RecordSink::finish(&mut self.sink)?;
+        self.done = true;
+        Ok(())
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        // From here the pending rename owns the temporary file.
+        let handed = std::mem::replace(&mut self.done, false);
+        handed.then(|| {
+            self.temp_owned = false;
+            Pending::Rename {
+                temp: self.temp.clone(),
+                target: self.target.clone(),
+            }
+        })
+    }
+}
+
+impl Drop for XlsxOut {
+    fn drop(&mut self) {
+        if self.temp_owned {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
+/// A temporary name next to `target`, for a file renamed into place at the
+/// end.
+pub(super) fn temp_name(target: &std::path::Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = target
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    target.with_file_name(format!(".{name}.hoppin-{}{ext}", std::process::id()))
+}
+
+pub(super) fn encoding(name: &Option<String>, step: &StepDef) -> Result<TextEncoding, String> {
+    match name.as_deref() {
+        None | Some("" | "auto") => Ok(TextEncoding::Utf8),
+        Some(e) => e.parse::<TextEncoding>().map_err(|_| {
+            format!(
+                "step `{}`: unknown encoding `{e}` (for example UTF-8, Shift_JIS, CP932, EUC-JP, GB18030, Big5, EUC-KR)",
+                step.name
+            )
+        }),
+    }
+}
+
+pub(super) fn delimiter(d: &Option<String>, step: &StepDef) -> Result<u8, String> {
+    match d.as_deref() {
+        None | Some("" | "auto") => Ok(b','),
+        Some("\\t" | "tab" | "\t") => Ok(b'\t'),
+        Some(s) if s.len() == 1 && s.is_ascii() => Ok(s.as_bytes()[0]),
+        Some(s) => Err(format!(
+            "step `{}`: the delimiter must be one character (`,`, `;`, `|` or tab), not `{s}`",
+            step.name
+        )),
+    }
+}
