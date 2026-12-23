@@ -77,6 +77,15 @@ fn contains(data: &[u8], pattern: &[u8]) -> bool {
     }
 }
 
+/// Whether `data` holds either pattern, searching once when both are single
+/// bytes (the usual case).
+fn contains_either(data: &[u8], a: &[u8], b: &[u8]) -> bool {
+    match (a, b) {
+        ([a], [b]) => memchr::memchr2(*a, *b, data).is_some(),
+        _ => contains(data, a) || contains(data, b),
+    }
+}
+
 /// Serializes one record as a CSV line in the target encoding.
 pub struct LineEncoder {
     writer: csv::Writer<SharedBuf>,
@@ -235,7 +244,7 @@ impl LineEncoder {
                     line.extend_from_slice(delimiter);
                 }
                 let value = self.encode_piece(text)?;
-                let special = contains(&value, delimiter) || contains(&value, quote);
+                let special = contains_either(&value, delimiter, quote);
                 let quoted = !quote.is_empty()
                     && if header {
                         (self.quote_all && *string_type) || (!fix_disabled && special)
