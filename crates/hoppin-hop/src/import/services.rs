@@ -466,6 +466,7 @@ pub(super) fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef
             method_column,
             headers: Vec::new(),
             header_columns: pairs("headers", "header"),
+            form_columns: Vec::new(),
             params: pairs("parameters", "parameter"),
             body_column: t(e, "bodyField"),
             content_type,
@@ -557,6 +558,8 @@ pub(super) fn http_client(
     };
     let mut params = Vec::new();
     let mut header_columns = Vec::new();
+    let mut form_columns = Vec::new();
+    let entity = t(e, "requestEntity").filter(|_| post);
     if let Some(l) = e.child("lookup") {
         for a in l.children_named("arg") {
             let (Some(field), Some(name)) = (t(a, "name"), t(a, "parameter")) else {
@@ -564,9 +567,11 @@ pub(super) fn http_client(
             };
             if yes(a, "header") == Some(true) {
                 header_columns.push((name, field));
+            } else if post && entity.is_none() {
+                form_columns.push((name, field));
             } else if post {
-                return Err(format!(
-                    "body parameter {name} (from field {field}) is not supported yet; build the body in a calc column and send it as the request body"
+                note(format!(
+                    "body parameter {name} is not sent: the request body field is used instead, as in Hop"
                 ));
             } else {
                 params.push((name, field));
@@ -605,7 +610,8 @@ pub(super) fn http_client(
             headers: Vec::new(),
             header_columns,
             params,
-            body_column: if post { t(e, "requestEntity") } else { None },
+            body_column: entity,
+            form_columns,
             content_type: None,
             result: rt("name").filter(|n| n != "result"),
             status: rt("code"),

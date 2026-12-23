@@ -871,6 +871,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 method_column: h.method_column.clone(),
                 headers,
                 header_columns: h.header_columns.clone(),
+                form_columns: h.form_columns.clone(),
                 params: h.params.clone(),
                 body_column: h.body_column.clone(),
                 content_type,
