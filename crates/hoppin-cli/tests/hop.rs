@@ -1324,6 +1324,14 @@ fn checked_local_input(project: &std::path::Path, pipeline: &std::path::Path, fi
         Some(relative) => (project, relative),
         None => (pipeline.parent().unwrap(), file),
     };
+    // A file pattern is checked by the folder it starts from.
+    let relative = match relative.find(['*', '?']) {
+        Some(at) if relative[at..].contains("..") => return false,
+        Some(at) => relative[..at]
+            .rsplit_once('/')
+            .map_or(".", |(folder, _)| folder),
+        None => relative,
+    };
     !relative.contains("${")
         && !relative.contains("://")
         && !std::path::Path::new(relative).is_absolute()
@@ -1495,6 +1503,7 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "number-range",
         "set-value-field",
         "set-constant",
+        "copy-field",
         "field-split",
         "sequence",
         "aggregate",
@@ -3071,4 +3080,30 @@ fn hop_fixed_cases_official_golden_tests() {
     }
     std::fs::remove_dir_all(dir).unwrap();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn a_long_separator_keeps_enclosed_values_together() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("input.txt"),
+        "code||memo\nA||\"x||y\"\nB||\"two \"\"quotes\"\"\"\n",
+    )
+    .unwrap();
+    let source = r#"<pipeline><info><name>long</name></info><order>
+      <hop><from>read</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>read</name><type>TextFileInput2</type><separator>||</separator><enclosure>"</enclosure><header>Y</header><encoding>UTF-8</encoding>
+      <file><name>input.txt</name><file_required>Y</file_required></file><fields>
+      <field><name>code</name><type>String</type></field><field><name>memo</name><type>String</type></field></fields></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><enclosure>"</enclosure><header>Y</header><format>Unix</format><encoding>UTF-8</encoding><enclosure_forced>Y</enclosure_forced>
+      <file><name>out</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    let input = dir.path().join("long.hpl");
+    std::fs::write(&input, source).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", dir.path().join("long.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+    assert!(written.contains("\"x||y\""), "{written}");
+    assert!(written.contains("\"two \"\"quotes\"\"\""), "{written}");
 }

@@ -227,7 +227,8 @@ def markdown(report):
     for r in report['results']:
         hop, hoppin = r['engines']['hop'], r['engines']['hoppin']
         net = '–'
-        if start and r['task'] != 'startup':
+        # A task no slower than start-up alone leaves nothing to divide by.
+        if start and r['task'] != 'startup' and hoppin['median_seconds'] > start['hoppin']:
             net = f'{(hop["median_seconds"] - start["hop"]) / (hoppin["median_seconds"] - start["hoppin"]):.1f}×'
         lines.append(f'| {r["label"]} | {r["rows"]:,} | {hop["median_seconds"]:.2f} s | {hoppin["median_seconds"]:.2f} s '
                      f'| {hop["median_seconds"] / hoppin["median_seconds"]:.1f}× | {net} | {hop["median_peak_rss_bytes"] / 1048576:.0f} MiB '

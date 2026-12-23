@@ -10,6 +10,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod compare_csv;
+mod compare_excel;
 mod compare_runs;
 mod csv_cmd;
 mod db_cmd;
