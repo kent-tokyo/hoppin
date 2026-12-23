@@ -1,0 +1,857 @@
+//! Database steps.
+
+use super::*;
+
+pub(super) fn step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let one = |kind: StepKind| {
+        Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind,
+            note: None,
+        }])
+    };
+    let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
+    match s.type_id.as_str() {
+        "TableInput" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let sql = e.text_of("sql").unwrap_or("").trim().to_string();
+            if sql.is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            if e.text_of("lookup").is_some_and(|l| !l.trim().is_empty()) {
+                if yes(e, "execute_each_row") != Some(true) {
+                    note("the query runs once per incoming row (Hop reads one row for the `?` values)".into());
+                }
+                if yes(e, "variables_active") == Some(false) && sql.contains("${") {
+                    note("Hop did not replace variables in this query, Hoppin does".into());
+                }
+                let url = db.url(conn, notes)?;
+                return one(StepKind::DbQuery(Box::new(
+                    hoppin_engine::db_query::DbQueryOptions {
+                        url,
+                        query: sql,
+                        params: vec!["*".into()],
+                        drop_input: true,
+                        ..Default::default()
+                    },
+                )));
+            }
+            if let Some(l) = e.text_of("limit").filter(|l| !matches!(*l, "" | "0")) {
+                note(format!(
+                    "the row limit ({l}) is not carried over; add LIMIT to the query"
+                ));
+            }
+            if yes(e, "variables_active") == Some(false) && sql.contains("${") {
+                note("Hop did not replace variables in this query, Hoppin does".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbInput {
+                url,
+                query: Some(sql),
+                table: None,
+                incremental: None,
+                incremental_key: Vec::new(),
+                lookback: None,
+                nulls_every_run: false,
+            })
+        }
+        "DBJoin" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            if e.text_of("sql_from_file")
+                .is_some_and(|f| !f.trim().is_empty())
+            {
+                return Err("SQL read from a file is not supported yet; paste the query".into());
+            }
+            let sql = e.text_of("sql").unwrap_or("").trim().to_string();
+            if sql.is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            let params = e
+                .child("parameter")
+                .map(|p| {
+                    p.children_named("field")
+                        .filter_map(|f| f.text_of("name").map(|n| n.trim().to_string()))
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(l) = e
+                .text_of("rowlimit")
+                .filter(|l| !matches!(l.trim(), "" | "0"))
+            {
+                note(format!(
+                    "the row limit ({l}) is not carried over; add LIMIT to the query"
+                ));
+            }
+            if yes(e, "replace_vars") == Some(false) && sql.contains("${") {
+                note("Hop did not replace variables in this query, Hoppin does".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbQuery(Box::new(
+                hoppin_engine::db_query::DbQueryOptions {
+                    url,
+                    query: sql,
+                    params,
+                    outer: yes(e, "outer_join") == Some(true),
+                    ..Default::default()
+                },
+            )))
+        }
+        "ExecSql" | "ExecSQL" => {
+            let each = yes(e, "execute_each_row") == Some(true);
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let sql = match e
+                .text_of("sql_from_file")
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+            {
+                Some(f) => {
+                    let path = db.project.resolve_path(f, db.folder).ok_or_else(|| {
+                        format!("the SQL file {f} uses a variable without a value")
+                    })?;
+                    let text = std::fs::read_to_string(&path).map_err(|err| {
+                        format!("cannot read the SQL file {}: {err}", path.display())
+                    })?;
+                    note(format!(
+                        "the SQL was copied from {f}; edit `query` when the file changes"
+                    ));
+                    text
+                }
+                None => e.raw_text_of("sql").unwrap_or("").to_string(),
+            };
+            if sql.trim().is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            let truncate = regex::Regex::new(
+                r#"(?i)^\s*TRUNCATE\s+(?:TABLE\s+)?((?:"(?:[^"]|"")+"|[a-z_][\w$]*)(?:\.(?:"(?:[^"]|"")+"|[a-z_][\w$]*))*)\s*;?\s*$"#,
+            ).expect("static TRUNCATE recognizer");
+            if let Some(target) = truncate.captures(&sql).and_then(|captures| captures.get(1)) {
+                note(format!(
+                    "standalone TRUNCATE clears every row of {}",
+                    target.as_str()
+                ));
+            }
+            let params: Vec<String> = e
+                .child("arguments")
+                .map(|p| {
+                    p.children_named("argument")
+                        .filter_map(|f| f.text_of("name").map(|n| n.trim().to_string()))
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if yes(e, "set_params") != Some(true) && !params.is_empty() {
+                return Err("arguments written into the SQL as text (not as `?` values) are not supported yet".into());
+            }
+            let count = |k: &str| {
+                e.text_of(k)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            let url = db.url(conn, notes)?;
+            let snowflake = db
+                .urls
+                .iter()
+                .any(|(key, value)| value == "snowflake://" && url == format!("${{{key}}}"));
+            let single_statement = yes(e, "single_statement") == Some(true);
+            if single_statement && !snowflake && sql.contains("$$") {
+                return Err("dollar-quoted ExecSQL needs a resolved Snowflake connection".into());
+            }
+            if snowflake
+                && (!params.is_empty() && single_statement
+                    || ["insert_field", "update_field", "delete_field", "read_field"]
+                        .iter()
+                        .any(|key| count(key).is_some()))
+            {
+                return Err("Snowflake ExecSQL cannot import bound arguments in single-statement mode or row-count columns".into());
+            }
+            let mut o = hoppin_engine::db_query::DbQueryOptions {
+                url,
+                query: sql,
+                params,
+                execute: true,
+                single_statement: snowflake && single_statement,
+                literal_sql: yes(e, "replace_variables")
+                    .or_else(|| yes(e, "variable_substitution"))
+                    .is_some_and(|replace| !replace),
+                inserted: count("insert_field"),
+                updated: count("update_field"),
+                deleted: count("delete_field"),
+                read: count("read_field"),
+                ..Default::default()
+            };
+            if each {
+                return one(StepKind::DbQuery(Box::new(o)));
+            }
+            // Once, before any row: Hop sends one row with the counts.
+            if !o.params.is_empty() {
+                return Err("arguments need “execute for each row”".into());
+            }
+            o.drop_input = true;
+            if db.fed.contains(&s.name) {
+                if !db.once_triggers.contains(&s.name) {
+                    return Err("one-time ExecSQL needs a single un-fed RowGenerator with no fields and limit = 1".into());
+                }
+                return one(StepKind::DbQuery(Box::new(o)));
+            }
+            Ok(vec![
+                StepDef {
+                    name: named(&s.name, "start"),
+                    kind: StepKind::DataGrid {
+                        columns: vec!["start".into()],
+                        rows: vec![vec!["1".into()]],
+                        repeat: 1,
+                    },
+                    note: None,
+                },
+                StepDef {
+                    name: s.name.clone(),
+                    kind: StepKind::DbQuery(Box::new(o)),
+                    note: None,
+                },
+            ])
+        }
+        "ExecSqlRow" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let column = e
+                .text_of("sql_field")
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+                .ok_or("no field with the SQL is set")?;
+            if yes(e, "sqlFromfile") == Some(true) {
+                return Err("the field holds SQL file names; not supported yet".into());
+            }
+            let count = |k: &str| {
+                e.text_of(k)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            if e.text_of("commit")
+                .is_some_and(|c| !matches!(c.trim(), "" | "0" | "1"))
+            {
+                note("the commit size is not used: each row's SQL is committed on its own".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbQuery(Box::new(
+                hoppin_engine::db_query::DbQueryOptions {
+                    url,
+                    query_column: Some(column.to_string()),
+                    execute: true,
+                    inserted: count("insert_field"),
+                    updated: count("update_field"),
+                    deleted: count("delete_field"),
+                    read: count("read_field"),
+                    ..Default::default()
+                },
+            )))
+        }
+        "DBLookup" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let l = e.child("lookup").ok_or("no lookup settings")?;
+            let t = |k: &str| l.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            let drop_missing = yes(l, "eat_row_on_failure") == Some(true);
+            let mut keys = Vec::new();
+            for k in l.children_named("key") {
+                let kt = |n: &str| k.text_of(n).map(str::trim).filter(|x| !x.is_empty());
+                let cond = kt("condition").unwrap_or("=");
+                if cond != "=" {
+                    return Err(format!(
+                        "lookup condition `{cond}` is not supported yet (only =)"
+                    ));
+                }
+                let main = kt("name").ok_or("a key without a field")?;
+                let field = kt("field").ok_or("a key without a table column")?;
+                keys.push((main.to_string(), field.to_string()));
+            }
+            let mut values = Vec::new();
+            let mut defaults = Vec::new();
+            for v in l.children_named("value") {
+                let vt = |n: &str| v.text_of(n).map(str::trim).filter(|x| !x.is_empty());
+                let name = vt("name").ok_or("a return value without a column")?;
+                let to = vt("rename").unwrap_or(name);
+                values.push((name.to_string(), to.to_string()));
+                if let Some(d) = vt("default") {
+                    defaults.push((to.to_string(), d.to_string()));
+                }
+            }
+            if keys.is_empty() || values.is_empty() {
+                return Err("a database lookup needs at least one key and one return value".into());
+            }
+            let table = t("table").ok_or("no table")?;
+            let table = match t("schema") {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            if yes(l, "fail_on_multiple") == Some(true) {
+                note("“fail on multiple results” is not carried over: the first row of a key is used".into());
+            }
+            note("the table is read once at the start, not queried per row (cache settings are not needed)".into());
+            let query = t("orderby").map(|o| format!("SELECT * FROM {table} ORDER BY {o}"));
+            let url = db.url(conn, notes)?;
+            // “Do not pass the row if the lookup fails”: the key column is
+            // looked up too and rows without it are dropped.
+            let mut found = "_hoppin_lookup_found".to_string();
+            let mut added = false;
+            if drop_missing {
+                let k = keys.first().ok_or("no lookup keys")?.1.clone();
+                match values.iter().find(|(c, _)| *c == k) {
+                    Some((_, to)) => found = to.clone(),
+                    None => {
+                        values.push((k, found.clone()));
+                        added = true;
+                    }
+                }
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbLookup {
+                    url,
+                    table: query.is_none().then_some(table),
+                    query,
+                    keys,
+                    values,
+                    defaults,
+                    memory: None,
+                },
+                note: None,
+            }];
+            if drop_missing {
+                out.push(StepDef {
+                    name: named(&s.name, "found"),
+                    kind: StepKind::Filter {
+                        condition: format!("{} is not null", column(&found)),
+                    },
+                    note: None,
+                });
+            }
+            if added {
+                out.push(StepDef {
+                    name: named(&s.name, "found column"),
+                    kind: StepKind::Remove {
+                        columns: vec![found],
+                    },
+                    note: None,
+                });
+            }
+            Ok(out)
+        }
+        "DimensionLookup" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            if yes(e, "update") != Some(true) {
+                return Err("lookup only (no update) is not supported yet; use a db-lookup step on the dimension table".into());
+            }
+            if yes(e, "use_start_date_alternative") == Some(true) {
+                return Err("an alternative start date is not supported yet".into());
+            }
+            let f = e.child("fields").ok_or("no fields")?;
+            let ft = |el: &crate::xml::Element, n: &str| {
+                el.text_of(n)
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string)
+            };
+            let mut keys = Vec::new();
+            for k in f.children_named("key") {
+                let stream = ft(k, "name").ok_or("a key without a stream field")?;
+                let column = ft(k, "lookup").unwrap_or_else(|| stream.clone());
+                keys.push((stream, column));
+            }
+            if keys.is_empty() {
+                return Err("no key fields".into());
+            }
+            let (mut fields, mut update, mut update_all) = (Vec::new(), Vec::new(), Vec::new());
+            for fl in f.children_named("field") {
+                let column = ft(fl, "lookup")
+                    .or_else(|| ft(fl, "name"))
+                    .ok_or("a field without a name")?;
+                let stream = ft(fl, "name").unwrap_or_else(|| column.clone());
+                let kind = ft(fl, "update").unwrap_or_else(|| "Insert".into());
+                match kind.to_ascii_lowercase().replace(' ', "").as_str() {
+                    "insert" | "y" => fields.push((stream, column)),
+                    "update" | "n" => update.push((stream, column)),
+                    "punchthrough" => update_all.push((stream, column)),
+                    _ => {
+                        return Err(format!(
+                            "field `{column}`: update type `{kind}` is not supported yet"
+                        ));
+                    }
+                }
+            }
+            let d = f.child("date");
+            let r = f.child("return").ok_or("no technical key")?;
+            let key = ft(r, "name").ok_or("no technical key field")?;
+            let method = ft(r, "creation_method").unwrap_or_else(|| "tablemax".into());
+            if !method.eq_ignore_ascii_case("tablemax") || yes(r, "use_autoinc") == Some(true) {
+                return Err(format!(
+                    "technical key creation `{method}` is not supported yet (only “use table maximum + 1”)"
+                ));
+            }
+            let year = |k: &str| t(k).and_then(|y| y.parse::<u32>().ok());
+            let table = t("table").ok_or("no table")?;
+            let table = match t("schema") {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            if t("commit").is_some() {
+                note("the changes are written in one transaction at the end of the run (the commit size is not used)".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::Dimension(Box::new(
+                hoppin_engine::dimension::DimensionSpec {
+                    url,
+                    table,
+                    keys,
+                    fields,
+                    update,
+                    update_all,
+                    output: ft(r, "rename").filter(|n| *n != key),
+                    key,
+                    version: ft(r, "version"),
+                    valid_from: d
+                        .and_then(|d| ft(d, "from"))
+                        .unwrap_or_else(|| "date_from".into()),
+                    valid_to: d
+                        .and_then(|d| ft(d, "to"))
+                        .unwrap_or_else(|| "date_to".into()),
+                    date: d.and_then(|d| ft(d, "name")),
+                    start: year("min_year").map_or_else(
+                        || hoppin_engine::dimension::START.into(),
+                        |y| format!("{y:04}-01-01 00:00:00"),
+                    ),
+                    end: year("max_year").map_or_else(
+                        || hoppin_engine::dimension::END.into(),
+                        |y| format!("{y:04}-12-31 23:59:59"),
+                    ),
+                },
+            )))
+        }
+        "TableOutput" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            if yes(e, "tablename_in_field") == Some(true) {
+                return Err(
+                    "the table name comes from a field; write one table per pipeline".into(),
+                );
+            }
+            if yes(e, "partitioning_enabled") == Some(true) {
+                return Err("partitioning over several tables is not supported".into());
+            }
+            let table = e.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match e.text_of("schema").map(str::trim).filter(|x| !x.is_empty()) {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            if yes(e, "ignore_errors") == Some(true) {
+                note("Hop ignored insert errors; Hoppin loads all rows or none".into());
+            }
+            if yes(e, "return_keys") == Some(true) {
+                note("returning generated keys is not carried over".into());
+            }
+            let mut out = Vec::new();
+            if yes(e, "specify_fields") == Some(true) {
+                let mut keep = Vec::new();
+                let mut rename = Vec::new();
+                for f in e
+                    .child("fields")
+                    .map(|f| f.children_named("field"))
+                    .into_iter()
+                    .flatten()
+                {
+                    let column = f.text_of("column_name").unwrap_or("").to_string();
+                    let stream = f.text_of("stream_name").unwrap_or(&column).to_string();
+                    if column.is_empty() {
+                        continue;
+                    }
+                    if stream != column {
+                        rename.push((stream.clone(), column));
+                    }
+                    keep.push(stream);
+                }
+                if !keep.is_empty() {
+                    out.push(StepDef {
+                        name: named(&s.name, "fields"),
+                        kind: StepKind::Select {
+                            columns: keep,
+                            keep_unspecified: false,
+                        },
+                        note: None,
+                    });
+                }
+                if !rename.is_empty() {
+                    out.push(StepDef {
+                        name: named(&s.name, "column names"),
+                        kind: StepKind::Rename { columns: rename },
+                        note: None,
+                    });
+                }
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
+                    url: db.url(conn, notes)?,
+                    table,
+                    min_rows: 0,
+                    work_table: None,
+                    truncate: yes(e, "truncate") == Some(true),
+                    mode: None,
+                    keys: Vec::new(),
+                    update: Vec::new(),
+                },
+                note: None,
+            });
+            Ok(out)
+        }
+        "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let table = e.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match e.text_of("schema").map(str::trim).filter(|x| !x.is_empty()) {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            let (truncate, mode) = if s.type_id == "MsSqlServerBulkLoader" {
+                (yes(e, "truncate") == Some(true), None)
+            } else if s.type_id == "PGBulkLoader" {
+                match e.text_of("load_action").map(str::trim).unwrap_or("INSERT") {
+                    "" | "INSERT" => (false, None),
+                    "TRUNCATE" => (true, None),
+                    other => return Err(format!("load action {other:?} is not supported")),
+                }
+            } else if yes(e, "replace") == Some(true) {
+                // LOAD DATA … REPLACE: a row whose key exists replaces it.
+                note(
+                    "REPLACE became mode = \"upsert\" on the table's primary key: \
+                      existing rows are updated in place instead of deleted and inserted again; \
+                      two rows with the same key in the file stop the load (MySQL kept the last)"
+                        .into(),
+                );
+                (false, Some(MergeMode::Upsert))
+            } else if yes(e, "ignore") == Some(true) {
+                // LOAD DATA … IGNORE: a row whose key exists is skipped.
+                note(
+                    "IGNORE became mode = \"insert-new\" on the table's primary key; \
+                      Hop also kept the first of two rows with the same key in the file, \
+                      Hoppin stops on such rows instead (add a unique step to keep one)"
+                        .into(),
+                );
+                (false, Some(MergeMode::InsertNew))
+            } else {
+                (false, None)
+            };
+            note(
+                "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL \
+                  and SQL Server, in one transaction"
+                    .into(),
+            );
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            let mssql = s.type_id == "MsSqlServerBulkLoader";
+            let mappings: Vec<&Element> = if mssql {
+                if yes(e, "specify_fields") == Some(true) {
+                    e.child("fields")
+                        .map(|f| f.children_named("field").collect())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                e.children_named("mapping").collect()
+            };
+            let (table_key, stream_key) = if mssql {
+                ("table_field", "stream_field")
+            } else {
+                ("field_name", "stream_name")
+            };
+            for m in mappings {
+                let column = m.text_of(table_key).unwrap_or("").trim().to_string();
+                let stream = m
+                    .text_of(stream_key)
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .unwrap_or(&column)
+                    .to_string();
+                if column.is_empty() {
+                    continue;
+                }
+                if stream != column {
+                    rename.push((stream.clone(), column));
+                }
+                keep.push(stream);
+            }
+            let mut out = Vec::new();
+            if !keep.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "fields"),
+                    kind: StepKind::Select {
+                        columns: keep,
+                        keep_unspecified: false,
+                    },
+                    note: None,
+                });
+            }
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "column names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
+                    url: db.url(conn, notes)?,
+                    table,
+                    min_rows: 0,
+                    work_table: None,
+                    truncate,
+                    mode,
+                    keys: Vec::new(),
+                    update: Vec::new(),
+                },
+                note: None,
+            });
+            Ok(out)
+        }
+        "InsertUpdate" | "Update" | "Delete" | "SynchronizeAfterMerge" => {
+            let sync = s.type_id == "SynchronizeAfterMerge";
+            if sync && yes(e, "tablename_in_field") == Some(true) {
+                return Err("the table name comes from a field; Hoppin writes to one table".into());
+            }
+            let flag = if sync {
+                Some(
+                    e.text_of("operation_order_field")
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                        .ok_or("no operation field is set")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let lookup = e.child("lookup").ok_or("no target table is set")?;
+            let table = lookup.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match lookup
+                .text_of("schema")
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+            {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            // (stream field, table column) pairs: keys, then values.
+            let mut keys = Vec::new();
+            for k in lookup.children_named("key") {
+                let stream = k.text_of("name").unwrap_or("").trim().to_string();
+                let column = k.text_of("field").unwrap_or("").trim().to_string();
+                let cond = k.text_of("condition").unwrap_or("=").trim();
+                if cond != "=" {
+                    return Err(format!(
+                        "key condition {cond:?} on {column}: only = keys are supported"
+                    ));
+                }
+                if stream.is_empty() || column.is_empty() {
+                    continue;
+                }
+                keys.push((stream, column));
+            }
+            if keys.is_empty() {
+                return Err("no key fields are set".into());
+            }
+            let mut values = Vec::new();
+            let mut update = Vec::new();
+            if s.type_id != "Delete" {
+                for v in lookup.children_named("value") {
+                    let column = v.text_of("name").unwrap_or("").trim().to_string();
+                    let stream = v
+                        .text_of("rename")
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or(&column)
+                        .to_string();
+                    if column.is_empty() {
+                        continue;
+                    }
+                    if s.type_id == "Update" || yes(v, "update") != Some(false) {
+                        update.push(column.clone());
+                    }
+                    values.push((stream, column));
+                }
+            }
+            let mode = match s.type_id.as_str() {
+                "SynchronizeAfterMerge" => MergeMode::Upsert,
+                "InsertUpdate" => {
+                    if yes(e, "update_bypassed") == Some(true) || update.is_empty() {
+                        // No updates: rows whose key exists are left alone.
+                        MergeMode::InsertNew
+                    } else {
+                        MergeMode::Upsert
+                    }
+                }
+                "Update" => {
+                    if yes(e, "error_ignored") == Some(true) {
+                        note(
+                            "Hop ignored rows with no matching key; Hoppin stops before \
+                              changing anything when a key is missing"
+                                .into(),
+                        );
+                    }
+                    if update.is_empty() {
+                        return Err("no fields to update are set".into());
+                    }
+                    MergeMode::Update
+                }
+                _ => MergeMode::Delete,
+            };
+            if sync {
+                note(
+                    "inserts, updates and deletes by key, each in its own transaction, committed \
+                     together at the end; a key that appears twice in the input stops the load"
+                        .into(),
+                );
+            } else {
+                note(format!(
+                    "{} by key in one transaction; a key that appears twice in the input stops \
+                     the load",
+                    mode.name()
+                ));
+            }
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for (stream, column) in keys.iter().chain(&values) {
+                if keep.contains(stream) {
+                    if rename
+                        .iter()
+                        .any(|(st, c): &(String, String)| st == stream && c != column)
+                    {
+                        return Err(format!(
+                            "field {stream} is written to two columns; Hoppin writes each field once"
+                        ));
+                    }
+                    continue;
+                }
+                if stream != column {
+                    rename.push((stream.clone(), column.clone()));
+                }
+                keep.push(stream.clone());
+            }
+            if let Some(f) = &flag
+                && !keep.contains(f)
+            {
+                keep.push(f.clone());
+            }
+            let mut out = vec![StepDef {
+                name: named(&s.name, "fields"),
+                kind: StepKind::Select {
+                    columns: keep,
+                    keep_unspecified: false,
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "column names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            let all_values_updated = values.iter().all(|(_, c)| update.contains(c));
+            if let Some(flag) = flag {
+                let when = |k: &str, d: &str| {
+                    e.text_of(k)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(d)
+                        .to_string()
+                };
+                out.push(StepDef {
+                    name: s.name.clone(),
+                    kind: StepKind::DbSync {
+                        url: db.url(conn, notes)?,
+                        table,
+                        keys: keys.into_iter().map(|(_, c)| c).collect(),
+                        update: if all_values_updated {
+                            Vec::new()
+                        } else {
+                            update
+                        },
+                        flag,
+                        insert_when: when("order_insert", "new"),
+                        update_when: when("order_update", "changed"),
+                        delete_when: when("order_delete", "deleted"),
+                    },
+                    note: None,
+                });
+                return Ok(out);
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
+                    url: db.url(conn, notes)?,
+                    table,
+                    min_rows: 0,
+                    work_table: None,
+                    truncate: false,
+                    mode: Some(mode),
+                    keys: keys.into_iter().map(|(_, c)| c).collect(),
+                    update: if mode == MergeMode::Delete || all_values_updated {
+                        Vec::new()
+                    } else {
+                        update
+                    },
+                },
+                note: None,
+            });
+            Ok(out)
+        }
+        other => unreachable!("`{other}` is imported elsewhere"),
+    }
+}
