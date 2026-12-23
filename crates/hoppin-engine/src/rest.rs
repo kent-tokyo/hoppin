@@ -129,9 +129,14 @@ fn encode(s: &str) -> String {
 }
 
 /// `next` (absolute, `/path`, or `?query`) resolved against `current`.
-fn resolve(current: &str, next: &str) -> String {
-    if next.starts_with("http://") || next.starts_with("https://") {
+pub(crate) fn resolve(current: &str, next: &str) -> String {
+    let lower = next.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
         return next.to_string();
+    }
+    if next.starts_with("//") {
+        let scheme = current.split("://").next().unwrap_or("https");
+        return format!("{scheme}:{next}");
     }
     let origin_end = current
         .find("://")
@@ -190,7 +195,7 @@ pub struct Pager {
 impl Pager {
     pub fn new(o: RestOptions) -> Result<Pager, String> {
         check(&o)?;
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::redirect::manual(ureq::Agent::config_builder())
             .timeout_global(Some(Duration::from_secs(120)))
             .http_status_as_error(false)
             .build()
@@ -223,28 +228,32 @@ impl Pager {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let result = if post {
-                let mut req = self
-                    .agent
-                    .post(url)
-                    .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")))
-                    .header("Accept", "application/json")
-                    .header("Content-Type", "application/json; charset=utf-8");
-                for (k, v) in &self.o.headers {
-                    req = req.header(k.as_str(), v.as_str());
+            let method = if post { "POST" } else { "GET" };
+            let result = crate::redirect::follow(url, method, |at, trusted, method| {
+                let own = trusted.then_some(&self.o.headers).into_iter().flatten();
+                if method == "POST" {
+                    let mut req = self
+                        .agent
+                        .post(at)
+                        .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")))
+                        .header("Accept", "application/json")
+                        .header("Content-Type", "application/json; charset=utf-8");
+                    for (k, v) in own {
+                        req = req.header(k.as_str(), v.as_str());
+                    }
+                    req.send(self.o.body.as_deref().unwrap_or(""))
+                } else {
+                    let mut req = self
+                        .agent
+                        .get(at)
+                        .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")))
+                        .header("Accept", "application/json");
+                    for (k, v) in own {
+                        req = req.header(k.as_str(), v.as_str());
+                    }
+                    req.call()
                 }
-                req.send(self.o.body.as_deref().unwrap_or(""))
-            } else {
-                let mut req = self
-                    .agent
-                    .get(url)
-                    .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")))
-                    .header("Accept", "application/json");
-                for (k, v) in &self.o.headers {
-                    req = req.header(k.as_str(), v.as_str());
-                }
-                req.call()
-            };
+            });
             let wait = |retry_after: Option<u64>| {
                 Duration::from_secs(retry_after.unwrap_or(1 << (attempt - 1)).min(60))
             };
@@ -354,6 +363,16 @@ impl Pager {
                 .and_then(link_next)
                 .map(|n| resolve(&url, &n))
         };
+        let sends_own = !self.o.headers.is_empty() || self.o.body.is_some();
+        if let Some(next) = &self.next_url
+            && sends_own
+            && !crate::redirect::same_origin(&self.o.url, next)
+        {
+            return Err(format!(
+                "{shown}: the next page is on another server ({}); `headers` and `body` are only sent to the server in `url`",
+                redact(next)
+            ));
+        }
         if self.next_url.as_deref() == Some(url.as_str()) {
             return Err(format!(
                 "{shown}: the next page is the same URL; check `next` / `cursor-param`"

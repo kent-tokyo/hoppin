@@ -741,12 +741,8 @@ pub fn run(
         .unwrap_or_else(|| PathBuf::from("."));
     let pipe_path = resolve(&base, &t.pipeline);
     let mut def = definition::read(&pipe_path)?;
-    let scratch = std::env::temp_dir().join(format!(
-        "hoppin-test-{}-{}",
-        std::process::id(),
-        SCRATCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let scratch = crate::private::dir("hoppin-test-")
+        .map_err(|e| format!("cannot create a temporary folder: {e}"))?;
     let result = (|| {
         let captures = prepare(&mut def, t, &base, &scratch)?;
         // Parameters the pipeline takes.
@@ -802,8 +798,6 @@ pub fn run(
     let _ = std::fs::remove_dir_all(&scratch);
     result
 }
-
-static SCRATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Feeds the `input` steps from their files and sends the rows of each
 /// `expect` step to a JSON Lines file; returns those files.

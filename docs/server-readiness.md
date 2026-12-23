@@ -9,4 +9,4 @@ Readiness returns `200 {"ready":true,"history":"ok"}` when the history store is 
 
 This is a bounded read check: it does **not** test whether the history DB is writable, whether an external database or file is reachable, whether a pipeline will succeed, or whether a scheduled run is currently active. Busy history operations can temporarily make the probe time out. Use `/api/health` to distinguish an unresponsive server from a history readiness failure. This does not implement graceful shutdown.
 
-The endpoint follows the same Host restrictions as the rest of the web API; by default it is available on the loopback interface. It has no separate authentication. Restrict access if the server is deliberately exposed beyond the local computer.
+The endpoint follows the same Host restrictions as the rest of the web API; by default it is available on the loopback interface. These two endpoints answer without the access token. Restrict access if the server is deliberately exposed beyond the local computer.

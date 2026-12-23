@@ -61,6 +61,7 @@
 //! another name that points here), and bodies with JSON need the JSON
 //! content type, so other web sites cannot use the API.
 
+pub mod auth;
 mod column_lineage;
 mod compare_csv;
 pub mod connections;
@@ -110,6 +111,8 @@ struct Ui;
 pub struct Options {
     pub planner: Option<replace::Planner>,
     pub any_host: bool,
+    /// Asked of every API request (see [`auth`]).
+    pub token: Option<String>,
 }
 
 pub fn router() -> Router {
@@ -122,6 +125,7 @@ pub fn router_with(options: Options) -> Router {
 
 fn router_with_history(options: Options, history_required: bool) -> Router {
     let any_host = options.any_host;
+    let token: Option<std::sync::Arc<str>> = options.token.as_deref().map(Into::into);
     let reject_sessions = std::sync::Arc::new(reject_sessions::Registry::default());
     Router::new()
         .route("/api/recovery/sessions", post(reject_sessions::open))
@@ -215,10 +219,12 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .fallback(static_file)
         .with_state(options)
         .layer(axum::Extension(reject_sessions))
+        .layer(axum::middleware::from_fn_with_state(token, auth::protect))
         .layer(axum::middleware::from_fn_with_state(
             any_host,
             local_host_only,
         ))
+        .layer(axum::middleware::from_fn(auth::security_headers))
         .layer(axum::middleware::from_fn_with_state(
             http_logging::config(),
             http_logging::middleware,
@@ -1307,6 +1313,7 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         let res = router_with(Options {
+            token: None,
             planner: None,
             any_host: true,
         })

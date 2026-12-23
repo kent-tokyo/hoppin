@@ -118,7 +118,8 @@ pub struct Http {
 impl Http {
     pub fn new(step: &str, o: HttpOptions) -> Result<Http, String> {
         check(&o)?;
-        let mut builder = ureq::Agent::config_builder().http_status_as_error(false);
+        let mut builder =
+            crate::redirect::manual(ureq::Agent::config_builder()).http_status_as_error(false);
         if let Some(ms) = o.connect_timeout_ms {
             builder = builder.timeout_connect((ms > 0).then(|| Duration::from_millis(ms)));
         }
@@ -163,23 +164,29 @@ impl Http {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let mut req = ureq::http::Request::builder()
-                .method(method)
-                .uri(url)
-                .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")));
-            if body.is_some() {
-                req = req.header(
-                    "Content-Type",
-                    self.o
-                        .content_type
-                        .as_deref()
-                        .unwrap_or("application/json; charset=utf-8"),
-                );
-            }
-            for (k, v) in self.o.headers.iter().chain(row_headers) {
-                req = req.header(k.as_str(), v.as_str());
-            }
-            let req = req.body(body.unwrap_or("").to_string()).map_err(|e| {
+            // Check the request once, so a bad URL or header is named.
+            let request = |at: &str, trusted: bool, method: &str| {
+                let mut req = ureq::http::Request::builder()
+                    .method(method)
+                    .uri(at)
+                    .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")));
+                if body.is_some() {
+                    req = req.header(
+                        "Content-Type",
+                        self.o
+                            .content_type
+                            .as_deref()
+                            .unwrap_or("application/json; charset=utf-8"),
+                    );
+                }
+                let own = self.o.headers.iter().chain(row_headers);
+                for (k, v) in trusted.then_some(own).into_iter().flatten() {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                let body = body.filter(|_| trusted).unwrap_or("");
+                req.body(body.to_string())
+            };
+            request(url, true, method).map_err(|e| {
                 if self.o.hide_endpoint {
                     "invalid HTTP request".into()
                 } else {
@@ -189,7 +196,10 @@ impl Http {
             let wait = |retry_after: Option<u64>| {
                 Duration::from_secs(retry_after.unwrap_or(1 << (attempt - 1)).min(60))
             };
-            match self.agent.run(req) {
+            let sent = crate::redirect::follow(url, method, |at, trusted, method| {
+                self.agent.run(request(at, trusted, method)?)
+            });
+            match sent {
                 Ok(mut r) => {
                     let status = r.status().as_u16();
                     let retry_after = r

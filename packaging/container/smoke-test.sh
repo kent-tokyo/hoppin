@@ -3,6 +3,7 @@ set -euo pipefail
 image=${1:?image name required}
 fixture=${2:?CP932 CSV fixture required}
 container=""
+token=smoke-test-token-0123456789
 tmpdir=$(mktemp -d)
 cleanup() {
   if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
@@ -18,6 +19,7 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,size=64m,mode=
 
 # Exercise the actual embedded web UI and health endpoint on loopback only.
 container=$(docker run -d --read-only --tmpfs /tmp:rw,nosuid,size=64m,mode=1777 -p 127.0.0.1:14580:4580 \
+  -e HOPPIN_SERVE_TOKEN="$token" \
   "$image" serve --host 0.0.0.0 --no-history --no-keychain)
 ready=0
 for _ in $(seq 1 30); do
@@ -26,4 +28,6 @@ for _ in $(seq 1 30); do
 done
 if [[ "$ready" != 1 ]]; then docker logs "$container"; exit 1; fi
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["name"] == "hoppin" and d["ui"] is True, d' "$tmpdir/health.json"
-curl -fsS http://127.0.0.1:14580/ | grep -qi '<!doctype html>'
+# Listening beyond loopback, the page asks for the token.
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:14580/)" == 401 ]]
+curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:14580/ | grep -qi '<!doctype html>'

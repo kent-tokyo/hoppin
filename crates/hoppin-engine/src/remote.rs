@@ -12,7 +12,6 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use object_store::aws::{AmazonS3, AmazonS3Builder, S3CopyIfNotExists};
 use object_store::path::Path as ObjectPath;
@@ -283,13 +282,8 @@ pub struct Staging {
 
 impl Staging {
     pub fn new() -> Result<Arc<Staging>, String> {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hoppin-remote-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = crate::private::dir("hoppin-remote-")
+            .map_err(|e| format!("cannot create a temporary folder: {e}"))?;
         Ok(Arc::new(Staging { dir }))
     }
 

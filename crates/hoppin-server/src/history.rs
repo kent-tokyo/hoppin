@@ -114,6 +114,7 @@ impl Store {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let what = |e: sqlx::Error| format!("run history {}: {e}", path.display());
+        keep_private(path).map_err(|e| format!("run history {}: {e}", path.display()))?;
         let opts = SqliteConnectOptions::from_str("sqlite:")
             .map_err(what)?
             .filename(path)
@@ -302,6 +303,61 @@ impl Store {
     }
 }
 
+/// The history holds pipelines and their problems, so only this user may
+/// read it: the file (and a `.hoppin` folder around it) are closed to
+/// others, including ones made by an earlier version.
+fn keep_private(path: &Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent()
+        && dir.file_name().is_some_and(|n| n == ".hoppin")
+    {
+        restrict(dir, 0o700)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?;
+    restrict(path, 0o600)
+}
+
+/// Sets the Unix permissions of `path`; nothing elsewhere.
+pub(crate) fn restrict(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+    Ok(())
+}
+
+/// Whether a parameter's name says its value is a secret. Narrower than
+/// [`crate::secret::is_password`]: `SORT_KEY` is an ordinary setting.
+fn holds_secret(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    n == "PASS"
+        || n == "PWD"
+        || [
+            "PASSWORD",
+            "PASSWD",
+            "_PASS",
+            "_PWD",
+            "SECRET",
+            "TOKEN",
+            "API_KEY",
+            "APIKEY",
+            "ACCESS_KEY",
+            "SECRET_KEY",
+            "PRIVATE_KEY",
+        ]
+        .iter()
+        .any(|end| n.ends_with(end))
+}
+
 /// Fingerprint of the definition `p` describes: FNV-1a over the TOML the
 /// editor would save, so runs of the same definition share it.
 pub fn version(p: &Pipeline) -> String {
@@ -314,11 +370,17 @@ pub fn version(p: &Pipeline) -> String {
     format!("{h:016x}")
 }
 
-/// `p` with every password written into a URL replaced by `***`.
+/// `p` as it may be kept: every password written into a URL replaced by
+/// `***`, and the value of a parameter that names a secret left out (run
+/// again, it is asked for like one that had no value).
 pub fn without_passwords(p: &Pipeline) -> Pipeline {
     let mut p = p.clone();
-    for (_, v) in &mut p.parameters {
-        *v = mask_urls(v);
+    for (k, v) in &mut p.parameters {
+        if holds_secret(k) && !v.starts_with("${") {
+            v.clear();
+        } else {
+            *v = mask_urls(v);
+        }
     }
     for s in &mut p.steps {
         for f in &mut s.fields {
@@ -390,6 +452,42 @@ mod tests {
             }],
             ..Pipeline::default()
         }
+    }
+
+    #[test]
+    fn secret_parameters_are_not_kept() {
+        let p = Pipeline {
+            parameters: [
+                ("API_TOKEN", "abc"),
+                ("DB_PASSWORD", "${OTHER_PASSWORD}"),
+                ("SORT_KEY", "name"),
+                ("TOKEN_URL", "https://a.test/token"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec(),
+            ..Pipeline::default()
+        };
+        let kept: Vec<String> = without_passwords(&p)
+            .parameters
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(
+            kept,
+            ["", "${OTHER_PASSWORD}", "name", "https://a.test/token"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn history_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_path(dir.path());
+        Store::open(&path, 0).await.unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 
     #[test]
