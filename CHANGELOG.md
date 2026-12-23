@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Split the MCP server (`mcp.rs`) into its tool table and the tools that answer in process; behavior is unchanged.
 - Split the Apache Hop pipeline import (`import.rs`) into modules by kind of step; imports are unchanged.
 - Split the rest of the Apache Hop import (`import_std.rs`, `import_wf.rs`) into modules; imports are unchanged.
+- The editor's Find, Tests, Schedules and History panels are components under `web/src/lib/editor/`; the screen is unchanged.
 
 ## [0.8.11] - 2026-12-22
 
