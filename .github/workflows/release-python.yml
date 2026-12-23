@@ -24,6 +24,10 @@ on:
         description: Publish to PyPI (the version must be tagged and not on PyPI yet)
         type: boolean
         default: false
+      tag:
+        description: Release tag to build instead of the chosen branch (for example v0.8.11)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -46,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || (inputs.tag && format('refs/tags/{0}', inputs.tag)) || github.sha }}
           fetch-depth: 0
       - id: v
         shell: bash
@@ -119,6 +123,8 @@ jobs:
           python-version: "3.12"
       - uses: PyO3/maturin-action@v1
         with:
+          # 1.17.0 packs its own output folder into the sdist until the disk is full.
+          maturin-version: v1.16.0
           working-directory: crates/hoppin-python
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
@@ -182,6 +188,8 @@ jobs:
           ref: ${{ needs.check.outputs.ref }}
       - uses: PyO3/maturin-action@v1
         with:
+          # 1.17.0 packs its own output folder into the sdist until the disk is full.
+          maturin-version: v1.16.0
           working-directory: crates/hoppin-python
           command: sdist
           args: --out dist
