@@ -349,7 +349,10 @@ impl Transform for Select {
                 .map(|&i| std::mem::replace(&mut row.values[i], Value::Null))
                 .collect()
         } else {
-            self.indices.iter().map(|&i| row.values[i].clone()).collect()
+            self.indices
+                .iter()
+                .map(|&i| row.values[i].clone())
+                .collect()
         };
         Ok(Outcome::Keep(Row {
             row: row.row,
