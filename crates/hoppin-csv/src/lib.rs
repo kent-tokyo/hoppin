@@ -378,11 +378,7 @@ fn prepare<R: Read, S: TextSource>(
             text.truncate(i + 1);
         }
     }
-    let quote = if options.separator_text.is_some() {
-        0
-    } else {
-        options.quote
-    };
+    let quote = options.quote;
     let delimiter = match (&options.separator_text, options.delimiter) {
         (Some(_), _) => lines::UNIT_SEPARATOR,
         (None, Some(delimiter)) => delimiter,

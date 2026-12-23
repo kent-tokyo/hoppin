@@ -213,8 +213,8 @@ fn invalid_separator_and_unresolved_field_definitions_do_not_import() {
             "fixed text",
         ),
         (
-            base.replacen("<separator>,</separator>", "<separator>||</separator>", 1),
-            "without an enclosure",
+            base.replacen("<separator>,</separator>", "<separator>|\"</separator>", 1),
+            "cannot contain the enclosure",
         ),
         (
             base.replacen("<separator>,</separator>", "<separator>\"</separator>", 1),
