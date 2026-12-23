@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Benchmarks of 0.8.11 with charts: the same `.hpl` files in Apache Hop 2.20 and in Hoppin, exports against Faucet 1.19.0, start-up, idle server memory and a 10 GB conversion, with the scripts to repeat them. [Benchmarks](benchmarks/README.md).
+
+### Fixed
+
+- The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.
+
 ### Security
 
 - `hoppin serve` asks for an access token when it listens beyond loopback (printed in the URL at start, or `HOPPIN_SERVE_TOKEN`; `--no-auth` turns it off). The container image needs it too, and so does a `/metrics` scraper.
@@ -16,10 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Temporary files are private with random names, and the run history is readable only by its owner and keeps no literal secret parameters.
 - Download errors no longer show passwords from URLs or proxies.
 - Updated rusqlite and tiberius for advisories in their dependencies; the header of an encrypted workbook is size-limited; CI runs `cargo audit`, gives write access only to the jobs that need it and pins third-party actions to commit SHAs.
-
-### Fixed
-
-- The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.
 
 ## [0.8.11] - 2026-12-22
 

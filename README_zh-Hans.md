@@ -15,7 +15,7 @@
 
 ## 为什么选择 Hoppin
 
-- **轻量、高速**：单一可执行文件，无需 JVM；在我们的[基准测试](benchmarks/README.md)中，读取和转换 1000 万行 CSV 比 Apache Hop 快 4–6 倍，内存约 9 MiB。
+- **轻量、高速**：单一可执行文件，无需 JVM；在我们的[基准测试](benchmarks/README.md)中，六个未经修改直接导入的 Apache Hop 管道在 100 万行（Excel 为 10 万行）时快 3.6–22 倍，1000 万行时快 1.7–3.6 倍；10 GB 的 CSV 只需 42 秒、14 MiB 内存即可完成转换。
 - **Apache Hop 的迁移目标**：`hoppin hop analyze` 报告迁移 Hop 项目所需的工作，`hoppin hop import` 把 `.hpl` / `.hwf` 转换为 Hoppin 的管道和工作流，`hoppin hop compare` 检查输出是否一致。
 - **从文件到数据库和数据仓库**：从 CSV、Excel（包括 Apache POI 无法打开的文件）、JSON、Parquet、REST API、S3 和 SFTP 加载到 Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle 和 SQLite，支持批量加载、upsert 和增量读取。
 - **安全的重新加载**：先检查新数据，再在一个事务中只替换指定的月份（或日期），并保留加载历史和 Webhook 通知。

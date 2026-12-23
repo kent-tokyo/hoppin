@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 224" width="760" height="224" role="img" aria-label="Export to JSON Lines, 1M rows: time. CSV to JSON Lines: Faucet 1.19.0 1.74 s, Hoppin 0.8.11 0.57 s; SQLite to JSON Lines: Faucet 1.19.0 14.26 s, Hoppin 0.8.11 1.21 s" font-family="system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Noto Sans CJK JP', 'Yu Gothic UI', sans-serif">
+<rect width="760" height="224" fill="#191919"/>
+<text x="16" y="30" fill="#efefef" font-size="18" font-weight="600" text-anchor="start">Export to JSON Lines, 1M rows: time</text>
+<text x="16" y="52" fill="#9c9c9c" font-size="13" font-weight="400" text-anchor="start">Median of five runs in seconds, start-up included. Shorter is better.</text>
+<rect x="16" y="70" width="12" height="12" rx="3" fill="#338ced"/>
+<text x="34" y="81" fill="#efefef" font-size="13" font-weight="400" text-anchor="start">Hoppin 0.8.11</text>
+<rect x="160" y="70" width="12" height="12" rx="3" fill="#7a7a7a"/>
+<text x="178" y="81" fill="#efefef" font-size="13" font-weight="400" text-anchor="start">Faucet 1.19.0</text>
+<text x="16" y="119" fill="#efefef" font-size="14" font-weight="400" text-anchor="start">CSV to JSON Lines</text>
+<text x="16" y="137" fill="#9c9c9c" font-size="13" font-weight="400" text-anchor="start">3.0× faster</text>
+<path d="M250 104h13.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-13.2z" fill="#338ced"/>
+<text x="273" y="117" fill="#efefef" font-size="13" font-weight="400" text-anchor="start">0.57 s</text>
+<path d="M250 122h48.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-48.1z" fill="#7a7a7a"/>
+<text x="308" y="135" fill="#efefef" font-size="13" font-weight="400" text-anchor="start">1.74 s</text>
+<text x="16" y="175" fill="#efefef" font-size="14" font-weight="400" text-anchor="start">SQLite to JSON Lines</text>
+<text x="16" y="193" fill="#9c9c9c" font-size="13" font-weight="400" text-anchor="start">12× faster</text>
+<path d="M250 160h32.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-32.1z" fill="#338ced"/>
+<text x="292" y="173" fill="#efefef" font-size="13" font-weight="400" text-anchor="start">1.21 s</text>
+<path d="M250 178h422.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-422.0z" fill="#7a7a7a"/>
+<text x="682" y="191" fill="#efefef" font-size="13" font-weight="400" text-anchor="start">14.26 s</text>
+<path d="M250 98V212" stroke="#474747"/>
+</svg>
