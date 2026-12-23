@@ -30,6 +30,10 @@
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
+  import HistoryPanel from './editor/HistoryPanel.svelte';
+  import SchedulesPanel from './editor/SchedulesPanel.svelte';
+  import TestsPanel from './editor/TestsPanel.svelte';
+  import FindPanel from './editor/FindPanel.svelte';
   import { failure } from './editor/failure';
   import { Finder } from './editor/finder.svelte';
   import { Schedules } from './editor/schedules.svelte';
@@ -1715,390 +1719,16 @@
       </div>
       {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
       {#if finder.show}
-        <section class="preview history find" aria-label={t('pe.find.title')}>
-          <header>
-            <h2>{t('pe.find.title')}</h2>
-            <input
-              class="input find-q"
-              type="search"
-              bind:value={finder.query}
-              oninput={() => finder.search()}
-              placeholder={t('pe.find.placeholder')}
-              aria-label={t('pe.find.placeholder')}
-            />
-            <span class="muted small mono" title={finder.found?.folder ?? ''}>{finder.found?.folder ?? ''}</span>
-            <span class="spacer"></span>
-            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (finder.show = false)}>
-              <X size={16} strokeWidth={1.5} />
-            </button>
-          </header>
-          <div class="rows">
-            {#if finder.error}<p class="note bad">{finder.error}</p>{/if}
-            {#if finder.found?.files.length}
-              <table class="data">
-                <thead>
-                  <tr>
-                    <th scope="col">{t('pe.find.name')}</th>
-                    <th scope="col">{t('pe.find.steps')}</th>
-                    <th scope="col">{t('pe.find.modified')}</th>
-                    <th scope="col"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each finder.found.files as f (f.path)}
-                    <tr>
-                      <td class="what" title={f.description}>
-                        {f.name}
-                        <span class="muted small mono">{f.path}</span>
-                        {#if f.problem}<span class="neg small mono">{f.problem}</span>{/if}
-                      </td>
-                      <td class="what">
-                        <span class="muted small">{t(f.kind === 'workflow' ? 'pe.find.actionsN' : 'pe.find.stepsN', { n: i18n.number(f.steps.length) })}{f.format === 'hop' ? ` · ${t('pe.find.hop')}` : ''}</span>
-                        <span class="small">{f.steps.join(' · ')}</span>
-                      </td>
-                      <td class="mono">{when(f.modified)}</td>
-                      <td class="acts">
-                        <button class="link" onclick={() => openFound(f)}>
-                          <FolderOpen size={14} strokeWidth={1.5} />{t('pe.history.open')}
-                        </button>
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-              {#if finder.found.more}<p class="note">{t('pe.find.more', { n: i18n.number(finder.found.files.length) })}</p>{/if}
-            {:else if finder.found}
-              <p class="note">{finder.query.trim() ? t('pe.find.none') : t('pe.find.empty')}</p>
-            {/if}
-          </div>
-        </section>
+        <FindPanel {finder} {openFound} {when} onclose={() => (finder.show = false)} />
       {/if}
       {#if unit.show}
-        <section class="preview history find tests" aria-label={t('pe.tests.title')}>
-          <header>
-            <h2>{t('pe.tests.title')}</h2>
-            <span class="muted small mono" title={unit.list?.folder ?? ''}>{unit.list?.folder ?? ''}</span>
-            {#if unit.done.length}
-              <span class="small" class:neg={unit.done.some((r) => !r.ok)}>
-                {t('pe.tests.summary', {
-                  ok: i18n.number(unit.done.filter((r) => r.ok).length),
-                  bad: i18n.number(unit.done.filter((r) => !r.ok).length),
-                })}
-              </span>
-            {/if}
-            <span class="spacer"></span>
-            <button class="btn" onclick={unit.runAll} disabled={unit.running || !unit.list?.tests.some((x) => !x.problem)}>
-              <Play size={16} strokeWidth={1.5} />{t('pe.tests.runAll')}
-            </button>
-            <button class="icon" title={t('pe.tests.reload')} aria-label={t('pe.tests.reload')} onclick={unit.load}>
-              <RefreshCw size={16} strokeWidth={1.5} />
-            </button>
-            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (unit.show = false)}>
-              <X size={16} strokeWidth={1.5} />
-            </button>
-          </header>
-          <div class="rows">
-            {#if unit.error}<p class="note bad">{unit.error}</p>{/if}
-            {#if unit.list?.tests.length}
-              <table class="data">
-                <thead>
-                  <tr>
-                    <th scope="col">{t('pe.tests.name')}</th>
-                    <th scope="col">{t('pe.tests.pipeline')}</th>
-                    <th scope="col">{t('pe.tests.result')}</th>
-                    <th scope="col"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each unit.list.tests as tf (tf.path)}
-                    {@const r = unit.results[tf.path]}
-                    <tr>
-                      <td class="what">
-                        {tf.name}
-                        <span class="muted small mono">{tf.path}</span>
-                        {#if tf.problem}<span class="neg small mono">{tf.problem}</span>{/if}
-                      </td>
-                      <td class="what">
-                        {#if tf.pipeline_path}
-                          <button class="link" onclick={() => openTested(tf)}>
-                            <FolderOpen size={14} strokeWidth={1.5} /><span class="mono">{tf.pipeline}</span>
-                          </button>
-                        {:else}<span class="mono">{tf.pipeline}</span>{/if}
-                      </td>
-                      <td class="what">
-                        {#if r === 'running'}
-                          <span class="muted">{t('pe.tests.running')}</span>
-                        {:else if r?.ok}
-                          <span class="pos test-mark"><CircleCheck size={14} strokeWidth={1.5} />{t('pe.tests.passed')}</span>
-                          <span class="muted small mono">{t('pe.tests.ms', { n: i18n.number(r.elapsed_ms) })}</span>
-                        {:else if r}
-                          <span class="neg test-mark"><TriangleAlert size={14} strokeWidth={1.5} />{t('pe.tests.failed', { n: i18n.number(r.failures.length) })}</span>
-                          <ul class="failures">
-                            {#each r.failures as f, i (i)}<li class="small mono">{f}</li>{/each}
-                          </ul>
-                          <span class="muted small mono">{t('pe.tests.ms', { n: i18n.number(r.elapsed_ms) })}</span>
-                        {/if}
-                      </td>
-                      <td class="acts">
-                        <button class="link" onclick={() => unit.runOne(tf.path)} disabled={!!tf.problem || r === 'running'}>
-                          <Play size={14} strokeWidth={1.5} />{t('pe.tests.run')}
-                        </button>
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            {:else if unit.list}
-              <p class="note">{t('pe.tests.empty')}</p>
-            {/if}
-          </div>
-        </section>
+        <TestsPanel {unit} {openTested} onclose={() => (unit.show = false)} />
       {/if}
       {#if sch.show}
-        <section class="preview history schedules" aria-label={t('sch.title')}>
-          <header>
-            <h2>{t('sch.title')}</h2>
-            <span class="muted small">{t('sch.hint')}</span>
-            <span class="spacer"></span>
-            {#if !sch.form}
-              <button class="link" onclick={sch.add} disabled={!answer || !!problem}>
-                <Plus size={14} strokeWidth={1.5} />{t('sch.add')}
-              </button>
-            {/if}
-            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (sch.show = false)}>
-              <X size={16} strokeWidth={1.5} />
-            </button>
-          </header>
-          <div class="rows">
-            {#if sch.error}<p class="note bad">{sch.error}</p>{/if}
-            {#if sch.form}
-              {@const f = sch.form}
-              <form
-                class="sch-form"
-                onsubmit={(e) => {
-                  e.preventDefault();
-                  sch.submit();
-                }}
-              >
-                <label class="field">
-                  <span>{t('sch.name')}</span>
-                  <input class="input" bind:value={f.name} required />
-                </label>
-                <label class="field">
-                  <span>{t('sch.every')}</span>
-                  <select
-                    class="select"
-                    value={f.when.every}
-                    onchange={(e) => sch.setEvery((e.currentTarget as HTMLSelectElement).value as Timetable['every'])}
-                  >
-                    <option value="minutes">{t('sch.kind.minutes')}</option>
-                    <option value="day">{t('sch.kind.day')}</option>
-                    <option value="week">{t('sch.kind.week')}</option>
-                    <option value="month">{t('sch.kind.month')}</option>
-                  </select>
-                </label>
-                {#if f.when.every === 'minutes'}
-                  <label class="field">
-                    <span>{t('sch.minutes')}</span>
-                    <input class="input mono" type="number" min="5" max="1440" bind:value={f.when.minutes} required />
-                  </label>
-                {:else}
-                  {#if f.when.every === 'week'}
-                    {@const w = f.when}
-                    <fieldset class="field days">
-                      <legend>{t('sch.days')}</legend>
-                      {#each sch.weekdays as name, i (i)}
-                        <label class="day">
-                          <input
-                            type="checkbox"
-                            checked={w.days.includes(i + 1)}
-                            onchange={(e) => {
-                              const on = (e.currentTarget as HTMLInputElement).checked;
-                              w.days = on ? [...w.days, i + 1].sort() : w.days.filter((d) => d !== i + 1);
-                            }}
-                          />{name}
-                        </label>
-                      {/each}
-                    </fieldset>
-                  {:else if f.when.every === 'month'}
-                    <label class="field">
-                      <span>{t('sch.day')}</span>
-                      <input class="input mono" type="number" min="1" max="31" bind:value={f.when.day} required />
-                    </label>
-                  {/if}
-                  <label class="field">
-                    <span>{t('sch.time')}</span>
-                    <input class="input mono" type="time" bind:value={f.when.time} required />
-                  </label>
-                {/if}
-                <label class="field">
-                  <span>{t('sch.catchUp')}</span>
-                  <select class="select" bind:value={f.catch_up}>
-                    <option value="once">{t('sch.catchUp.once')}</option>
-                    <option value="skip">{t('sch.catchUp.skip')}</option>
-                  </select>
-                </label>
-                {#if f.id !== null}
-                  <label class="check">
-                    <input type="checkbox" bind:checked={f.replace} disabled={!answer || !!problem} />{t('sch.replace')}
-                  </label>
-                {:else}
-                  <p class="muted small">{t('sch.what', { name: p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled') })}</p>
-                {/if}
-                <div class="sch-acts">
-                  <button class="btn" type="button" onclick={() => (sch.form = null)}>{t('sch.cancel')}</button>
-                  <button class="btn" type="submit"><CalendarClock size={16} strokeWidth={1.5} />{t('sch.save')}</button>
-                </div>
-              </form>
-            {/if}
-            {#if sch.list.length}
-              <table class="data">
-                <thead>
-                  <tr>
-                    <th scope="col">{t('sch.on')}</th>
-                    <th scope="col">{t('sch.name')}</th>
-                    <th scope="col">{t('sch.every')}</th>
-                    <th scope="col">{t('sch.next')}</th>
-                    <th scope="col"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each sch.list as x (x.id)}
-                    <tr>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={x.enabled}
-                          aria-label={t('sch.onFor', { name: x.name })}
-                          onchange={(e) => sch.toggle(x, (e.currentTarget as HTMLInputElement).checked)}
-                        />
-                      </td>
-                      <td class="what">
-                        {x.name}
-                        <span class="muted small">{x.pipeline || t(x.kind === 'workflow' ? 'pe.untitledWf' : 'pe.untitled')}</span>
-                        {#if x.needs_env.length}
-                          <span class="caution small">{t('sch.needsEnv', { names: x.needs_env.join(', ') })}</span>
-                        {/if}
-                        {#if x.missed}
-                          <span class="caution small missed">
-                            {t('sch.missed', { n: i18n.number(x.missed.count), from: when(x.missed.first_at), to: when(x.missed.last_at) })}
-                            {x.missed.run ? t('sch.caughtUp', { id: x.missed.run }) : t('sch.notCaughtUp')}
-                          </span>
-                        {/if}
-                      </td>
-                      <td>{sch.describe(x.when)}</td>
-                      <td class="mono">{x.enabled && x.next_at ? sch.nextAt(x.next_at) : t('sch.off')}</td>
-                      <td class="acts">
-                        <button class="link" onclick={() => openSchedule(x)}>{t('pe.history.open')}</button>
-                        <button class="link" onclick={() => sch.edit(x)}>{t('sch.edit')}</button>
-                        <button class="link" onclick={() => sch.remove(x)}>
-                          <Trash2 size={14} strokeWidth={1.5} />{t('sch.delete')}
-                        </button>
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            {:else if !sch.form && !sch.error}
-              <p class="note">{t('sch.empty')}</p>
-            {/if}
-          </div>
-        </section>
+        <SchedulesPanel {sch} {answer} {problem} {p} {isWf} {openSchedule} {when} onclose={() => (sch.show = false)} />
       {/if}
       {#if showHistory}
-        <section class="preview history" aria-label={t('pe.history.title')}>
-          <header>
-            <h2>{t('pe.history.title')}</h2>
-            <span class="muted small" title={runStore?.path ?? ''}>
-              {#if !runStore}{t('pe.history.hint')}{:else if runStore.keep_days}{t('pe.history.kept', {
-                  days: i18n.number(runStore.keep_days),
-                  path: runStore.path,
-                })}{:else}{t('pe.history.keptAll', { path: runStore.path })}{/if}
-            </span>
-            <span class="spacer"></span>
-            {#if runs.length}
-              <a class="link" href={runsExportUrl('csv')} download title={t('pe.history.exportHint')}>
-                <FileDown size={14} strokeWidth={1.5} />{t('pe.history.exportCsv')}
-              </a>
-              <a class="link" href={runsExportUrl('json')} download title={t('pe.history.exportHint')}>
-                <FileDown size={14} strokeWidth={1.5} />JSON
-              </a>
-            {/if}
-            <button class="icon" title={t('pe.preview.refresh')} aria-label={t('pe.preview.refresh')} onclick={loadRuns}>
-              <RefreshCw size={16} strokeWidth={1.5} />
-            </button>
-            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showHistory = false)}>
-              <X size={16} strokeWidth={1.5} />
-            </button>
-          </header>
-          <div class="rows">
-            {#if runs.length}
-              <table class="data">
-                <thead>
-                  <tr>
-                    <th scope="col">{t('pe.history.state')}</th>
-                    <th scope="col">{t('pe.history.started')}</th>
-                    <th scope="col">{t('pe.history.pipeline')}</th>
-                    <th scope="col" class="num">{t('pe.history.read')}</th>
-                    <th scope="col" class="num">{t('pe.history.written')}</th>
-                    <th scope="col" class="num">{t('pe.history.rejected')}</th>
-                    <th scope="col" class="num">{t('pe.history.time')}</th>
-                    <th scope="col"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each runs as e (e.id)}
-                    <tr>
-                      <td>
-                        <span class="state" data-state={!e.done ? 'running' : e.ok ? 'ok' : e.state === 'cancelled' ? 'cancelled' : 'bad'}>
-                          {#if !e.done}{t('pe.running')}{:else if e.ok}<CircleCheck size={14} strokeWidth={1.5} />{t(
-                              'pe.history.ok',
-                            )}{:else if e.state === 'cancelled'}<Square size={14} strokeWidth={1.5} />{t('pe.state.cancelled')}{:else if e.state === 'partial'}<TriangleAlert
-                              size={14}
-                              strokeWidth={1.5}
-                            />{t('pe.state.partial')}{:else if e.state === 'rolled-back'}<TriangleAlert size={14} strokeWidth={1.5} />{t(
-                              'pe.state.rolledBack',
-                            )}{:else}<TriangleAlert size={14} strokeWidth={1.5} />{t('pe.history.failed')}{/if}
-                        </span>
-                        {#if e.recovered_by}<span class="muted small recovered">{t('pe.state.recovered', { id: e.recovered_by })}</span>{/if}
-                      </td>
-                      <td class="mono">{when(e.started_at)}</td>
-                      <td class="what" title={e.problem?.message ?? ''}>
-                        {e.name || t(e.kind === 'workflow' ? 'pe.untitledWf' : 'pe.untitled')}
-                        <span class="muted small mono" title={e.version}>{t('pe.history.version', { v: e.version.slice(0, 7) })}</span>
-                        {#if e.again_of}<span class="muted small">{t('pe.history.againOf', { id: e.again_of })}</span>{/if}
-                        {#if e.trigger}<span class="muted small">{t('pe.history.scheduled', { name: e.trigger })}</span>{/if}
-                        {#if e.problem}<span class="neg small mono">{e.problem.message}</span>{/if}
-                        {#if e.state === 'partial' && e.output_states.length}
-                          <span class="small out-line">
-                            {#each e.output_states as o, i (o.name)}{i ? ' · ' : ''}{o.name}: <span data-state={o.state}>{t(`pe.out.${o.state}`)}</span>{/each}
-                          </span>
-                        {/if}
-                      </td>
-                      <td class="num mono">{e.done && e.ok ? i18n.number(e.read) : ''}</td>
-                      <td class="num mono">{e.done && e.ok ? i18n.number(e.written) : ''}</td>
-                      <td class="num mono" class:neg={e.rejected > 0}>{e.done && e.rejected ? i18n.number(e.rejected) : ''}</td>
-                      <td class="num mono">{seconds(e.millis)} s</td>
-                      <td class="acts">
-                        <button class="link" onclick={() => openRun(e)}>{t('pe.history.open')}</button>
-                        {#if e.rejected > 0}
-                          <a class="link" href={rejectedUrl(e.id)} download="rejected-{e.id}.csv" title={t('pe.rejectedDownload')}>
-                            <FileDown size={14} strokeWidth={1.5} />{t('pe.history.rejectedFile')}
-                          </a>
-                        {/if}
-                        <button class="link" onclick={() => again(e)} disabled={running || !e.done}>
-                          <RotateCcw size={14} strokeWidth={1.5} />{t('pe.history.again')}
-                        </button>
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            {:else}
-              <p class="note">{t('pe.history.empty')}</p>
-            {/if}
-          </div>
-        </section>
+        <HistoryPanel {runs} {runStore} {running} {loadRuns} {openRun} {again} {when} {seconds} onclose={() => (showHistory = false)} />
       {/if}
       {#if preview}
         {@const pv = preview}
@@ -2781,17 +2411,20 @@
     gap: 8px;
     flex-wrap: wrap;
   }
-  .btn.icon-only {
+  .btn.icon-only,
+  .stage > :global(.history .btn.icon-only) {
     width: 36px;
     padding: 0;
     justify-content: center;
   }
 
-  .btn[disabled] {
+  .btn[disabled],
+  .stage > :global(.history .btn[disabled]) {
     opacity: 0.5;
     cursor: default;
   }
-  .btn[aria-pressed='true'] {
+  .btn[aria-pressed='true'],
+  .stage > :global(.history .btn[aria-pressed='true']) {
     background: var(--raised);
     border-color: var(--line-strong);
   }
@@ -3002,7 +2635,8 @@
     stroke: var(--accent);
     stroke-width: 2.5;
   }
-  .edge.bad .line {
+  .edge.bad .line,
+  .stage > :global(.history .edge.bad .line) {
     stroke: var(--negative);
   }
 
@@ -3055,7 +2689,8 @@
     border-color: var(--accent);
     outline: 2px solid var(--accent-soft);
   }
-  .node.bad {
+  .node.bad,
+  .stage > :global(.history .node.bad) {
     border-color: var(--negative);
     background: color-mix(in srgb, var(--negative) 6%, var(--card));
   }
@@ -3085,10 +2720,11 @@
     line-height: 1.4;
     color: var(--text-2);
   }
-  .neg {
+  .neg,
+  .stage > :global(.history .neg) {
     color: var(--negative);
   }
-  .pos {
+  .stage > :global(.history .pos) {
     color: var(--positive);
   }
   .run-state {
@@ -3115,25 +2751,28 @@
     list-style: none;
   }
   .out-states [data-state='written'] .small,
-  .out-line [data-state='written'] {
+  .stage > :global(.history .out-states [data-state='written'] .small),
+  .stage > :global(.history .out-line [data-state='written']) {
     color: var(--positive);
   }
-  .out-states [data-state='rolled-back'] .small {
+  .out-states [data-state='rolled-back'] .small,
+  .stage > :global(.history .out-states [data-state='rolled-back'] .small) {
     color: var(--muted);
   }
   .out-states [data-state='not-uploaded'] .small,
-  .out-line [data-state='not-uploaded'] {
+  .stage > :global(.history .out-states [data-state='not-uploaded'] .small),
+  .stage > :global(.history .out-line [data-state='not-uploaded']) {
     color: var(--negative);
   }
-  .recovered {
+  .stage > :global(.history .recovered) {
     display: block;
   }
-  .test-mark {
+  .stage > :global(.history .test-mark) {
     display: inline-flex;
     align-items: center;
     gap: 4px;
   }
-  .failures {
+  .stage > :global(.history .failures) {
     margin: 4px 0;
     padding-left: 16px;
     word-break: break-word;
@@ -3196,7 +2835,8 @@
     max-width: 32rem;
   }
 
-  .preview {
+  .preview,
+  .stage > :global(.history.preview) {
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -3206,26 +2846,31 @@
     background: var(--card);
   }
   .preview header,
+  .stage > :global(.history.preview header),
   .tabs,
   .foot {
     flex-shrink: 0;
   }
-  .preview header {
+  .preview header,
+  .stage > :global(.history.preview header) {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 8px 8px 8px 16px;
     border-bottom: 1px solid var(--line);
   }
-  .preview h2 {
+  .preview h2,
+  .stage > :global(.history.preview h2) {
     font-size: 14px;
     font-weight: 600;
   }
-  .preview .stale {
+  .preview .stale,
+  .stage > :global(.history.preview .stale) {
     font-size: 12px;
     color: var(--caution);
   }
-  .preview .spacer {
+  .preview .spacer,
+  .stage > :global(.history.preview .spacer) {
     flex: 1;
   }
   .tabs {
@@ -3255,15 +2900,18 @@
   .tabs button[data-when='error'] {
     color: var(--negative);
   }
-  .rows {
+  .rows,
+  .stage > :global(.history .rows) {
     overflow: auto;
     min-height: 0;
   }
-  .note {
+  .note,
+  .stage > :global(.history .note) {
     padding: 16px;
     color: var(--text-2);
   }
-  .note.bad {
+  .note.bad,
+  .stage > :global(.history .note.bad) {
     color: var(--negative);
   }
   .foot {
@@ -3272,14 +2920,17 @@
     font-size: 12px;
     color: var(--muted);
   }
-  .data {
+  .data,
+  .stage > :global(.history .data) {
     border-collapse: separate;
     border-spacing: 0;
     min-width: 100%;
     font-size: 13px;
   }
   .data th,
-  .data td {
+  .stage > :global(.history .data th),
+  .data td,
+  .stage > :global(.history .data td) {
     padding: 0 12px;
     height: 32px;
     border-bottom: 1px solid var(--line);
@@ -3289,7 +2940,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .data thead th {
+  .data thead th,
+  .stage > :global(.history .data thead th) {
     position: sticky;
     top: 0;
     z-index: 1;
@@ -3298,7 +2950,8 @@
     font-weight: 500;
     border-bottom: 1px solid var(--line-strong);
   }
-  .data .ln {
+  .data .ln,
+  .stage > :global(.history .data .ln) {
     position: sticky;
     left: 0;
     width: 1%;
@@ -3308,11 +2961,13 @@
     background: var(--card);
     border-right: 1px solid var(--line);
   }
-  .data thead .ln {
+  .data thead .ln,
+  .stage > :global(.history .data thead .ln) {
     z-index: 2;
     background: var(--raised);
   }
-  .data td.null {
+  .data td.null,
+  .stage > :global(.history .data td.null) {
     background: color-mix(in srgb, var(--muted) 6%, transparent);
   }
 
@@ -3325,7 +2980,8 @@
     flex: 1;
     color: var(--text);
   }
-  .banner .icon {
+  .banner .icon,
+  .stage > :global(.history .banner .icon) {
     color: var(--text-2);
   }
   .outputs {
@@ -3415,40 +3071,40 @@
     gap: 12px;
     margin-top: -8px;
   }
-  .history .what {
+  .stage > :global(.history.history .what) {
     max-width: 240px;
   }
-  .history .data th,
-  .history .data td {
+  .stage > :global(.history.history .data th),
+  .stage > :global(.history.history .data td) {
     padding: 0 10px;
   }
-  .history .what span {
+  .stage > :global(.history.history .what span) {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .history .num {
+  .stage > :global(.history.history .num) {
     text-align: right;
   }
-  .state {
+  .stage > :global(.history .state) {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     font-size: 12px;
   }
-  .state[data-state='ok'] {
+  .stage > :global(.history .state[data-state='ok']) {
     color: var(--positive);
   }
-  .state[data-state='bad'] {
+  .stage > :global(.history .state[data-state='bad']) {
     color: var(--negative);
   }
-  .state[data-state='running'] {
+  .stage > :global(.history .state[data-state='running']) {
     color: var(--accent);
   }
-  .acts {
+  .stage > :global(.history .acts) {
     white-space: nowrap;
   }
-  .sch-form {
+  .stage > :global(.history .sch-form) {
     display: flex;
     flex-wrap: wrap;
     align-items: end;
@@ -3456,10 +3112,10 @@
     padding: 12px 16px;
     border-bottom: 1px solid var(--line);
   }
-  .sch-form .field {
+  .stage > :global(.history .sch-form .field) {
     min-width: 120px;
   }
-  .sch-form .days {
+  .stage > :global(.history .sch-form .days) {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 12px;
@@ -3467,24 +3123,25 @@
     padding: 0;
     border: 0;
   }
-  .days legend {
+  .stage > :global(.history .days legend) {
     padding: 0;
     margin-bottom: 4px;
   }
-  .day,
-  .check {
+  .stage > :global(.history .day),
+  .check,
+  .stage > :global(.history .check) {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     font-size: 13px;
     color: var(--text);
   }
-  .sch-acts {
+  .stage > :global(.history .sch-acts) {
     display: flex;
     gap: 8px;
     margin-left: auto;
   }
-  .caution {
+  .stage > :global(.history .caution) {
     color: var(--caution);
   }
   .pair {
@@ -3496,7 +3153,7 @@
     width: 100%;
     color: var(--text-2);
   }
-  .acts .link + .link {
+  .stage > :global(.history .acts .link + .link) {
     margin-left: 12px;
   }
 
@@ -3546,15 +3203,15 @@
     height: 32px;
     margin-bottom: 4px;
   }
-  .find h2 {
+  .stage > :global(.history.find h2) {
     white-space: nowrap;
   }
-  .find-q {
+  .stage > :global(.history .find-q) {
     flex: 0 1 280px;
     min-width: 120px;
     height: 32px;
   }
-  .find header .mono {
+  .stage > :global(.history.find header .mono) {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3641,7 +3298,8 @@
     font-weight: 600;
   }
 
-  .icon {
+  .icon,
+  .stage > :global(.history .icon) {
     display: inline-grid;
     place-items: center;
     width: 32px;
@@ -3653,23 +3311,28 @@
     color: var(--text-2);
     cursor: pointer;
   }
-  .icon:hover {
+  .icon:hover,
+  .stage > :global(.history .icon:hover) {
     background: var(--raised);
     color: var(--negative);
   }
 
-  .field {
+  .field,
+  .stage > :global(.history .field) {
     display: grid;
     gap: 4px;
     font-size: 13px;
     color: var(--text-2);
   }
   .field.bad .input,
-  .field.bad .select {
+  .stage > :global(.history .field.bad .input),
+  .field.bad .select,
+  .stage > :global(.history .field.bad .select) {
     border-color: var(--negative);
   }
 
-  .input {
+  .input,
+  .stage > :global(.history .input) {
     width: 100%;
     min-width: 0;
     height: 36px;
@@ -3679,7 +3342,8 @@
     background: var(--card);
     color: var(--text);
   }
-  textarea.input {
+  textarea.input,
+  .stage > :global(.history textarea.input) {
     height: auto;
     padding: 8px 12px;
     resize: vertical;
@@ -3687,7 +3351,8 @@
   .raw {
     font-size: 12px;
   }
-  .field .select {
+  .field .select,
+  .stage > :global(.history .field .select) {
     width: 100%;
     color: var(--text);
   }
@@ -3704,7 +3369,8 @@
   }
 
   /* shadcn ghost button, small. */
-  .link {
+  .link,
+  .stage > :global(.history .link) {
     justify-self: start;
     display: inline-flex;
     align-items: center;
@@ -3721,7 +3387,8 @@
     cursor: pointer;
     transition: background-color var(--fast) var(--ease);
   }
-  .link:hover {
+  .link:hover,
+  .stage > :global(.history .link:hover) {
     background: var(--raised);
   }
 
@@ -3730,10 +3397,12 @@
     overflow-wrap: anywhere;
   }
 
-  .muted {
+  .muted,
+  .stage > :global(.history .muted) {
     color: var(--muted);
   }
-  .small {
+  .small,
+  .stage > :global(.history .small) {
     font-size: 12px;
     font-weight: 400;
   }
