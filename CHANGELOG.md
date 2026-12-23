@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin mcp --root` checks more of the files and databases a definition names.
 - Temporary files are private with random names, and the run history is readable only by its owner and keeps no literal secret parameters.
 - Download errors no longer show passwords from URLs or proxies.
-- Updated rusqlite and tiberius for advisories in their dependencies; the header of an encrypted workbook is size-limited; CI runs `cargo audit` and gives write access only to the jobs that need it.
+- Updated rusqlite and tiberius for advisories in their dependencies; the header of an encrypted workbook is size-limited; CI runs `cargo audit`, gives write access only to the jobs that need it and pins third-party actions to commit SHAs.
 
 ### Fixed
 
