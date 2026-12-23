@@ -368,3 +368,25 @@ when = "error"
     assert_eq!(seen.len(), 4, "the 503 is tried again");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn http_sends_form_columns_as_an_encoded_body() {
+    let (base, seen) = serve(|_, _| (200, vec![], "ok".into()));
+    let dir = temp("form");
+    let job = dir.join("job.hoppin.toml");
+    std::fs::write(
+        &job,
+        format!(
+            "[[steps]]\nname = \"in\"\ntype = \"data-grid\"\ncolumns = [\"q\", \"empty\"]\nrows = [[\"a b&c\", \"\"]]\n\n[[steps]]\nname = \"post\"\ntype = \"http\"\nurl = \"{base}/p\"\nmethod = \"POST\"\nform-columns = {{ \"商品\" = \"q\" }}\n"
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", job.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].2, "%E5%95%86%E5%93%81=a%20b%26c");
+    assert_eq!(
+        header(&seen[0], "content-type"),
+        Some("application/x-www-form-urlencoded; charset=utf-8")
+    );
+}

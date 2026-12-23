@@ -333,6 +333,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             map(o, "header-columns", &h.header_columns);
             map(o, "params", &h.params);
             opt(o, "body-column", &h.body_column);
+            map(o, "form-columns", &h.form_columns);
             opt(o, "content-type", &h.content_type);
             opt(o, "result", &h.result);
             opt(o, "status", &h.status);

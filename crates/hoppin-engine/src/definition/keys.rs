@@ -230,6 +230,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "header-columns",
             "params",
             "body-column",
+            "form-columns",
             "content-type",
             "result",
             "status",
