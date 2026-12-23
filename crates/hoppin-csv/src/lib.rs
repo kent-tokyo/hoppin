@@ -97,7 +97,14 @@ impl Default for CsvOptions {
 impl CsvOptions {
     pub fn is_null(&self, value: &str) -> bool {
         // Keep in step with `ColumnInference::add_at`.
-        let v = value.trim();
+        // Most values have nothing to trim: they start and end with a
+        // printable ASCII byte.
+        let printable = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_graphic());
+        let v = if printable(value.as_bytes().first()) && printable(value.as_bytes().last()) {
+            value
+        } else {
+            value.trim()
+        };
         self.null_values.iter().any(|n| n == v)
     }
 }
