@@ -408,11 +408,26 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                         .into(),
                 );
             }
-            let file = file_name(e).ok_or("no file name")?;
+            let mut file = file_name(e).ok_or("no file name")?;
             let f = e.child("file").expect("file_name found it");
+            // "Include transform number in file name": a single copy is number 0.
+            if yes(f, "split") == Some(true) {
+                if e.text_of("copies").is_some_and(|n| n.trim() != "1") {
+                    return Err("one file per transform copy is not supported yet".into());
+                }
+                if yes(f, "add_date") == Some(true)
+                    || yes(f, "add_time") == Some(true)
+                    || yes(f, "haspartno") == Some(true)
+                {
+                    return Err(
+                        "a transform number with other name parts is not supported yet".into(),
+                    );
+                }
+                let name = f.text_of("name").expect("file_name found it");
+                file.insert_str(name.len(), "_0");
+            }
             for (flag, what) in [
                 ("append", "appending"),
-                ("split", "splitting"),
                 ("add_date", "a date in the file name"),
                 ("add_time", "a time in the file name"),
                 ("haspartno", "part numbers"),

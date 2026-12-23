@@ -30,6 +30,8 @@ pub struct Rule {
     /// Regular expression the whole value must match.
     pub pattern: Option<String>,
     /// Reject values beginning or ending with these literal strings.
+    /// Regular expression the whole value must not match.
+    pub not_pattern: Option<String>,
     pub not_starts_with: Option<String>,
     pub not_ends_with: Option<String>,
     /// The value must be one of these.
@@ -51,6 +53,7 @@ struct Checked {
     min: Option<Bound>,
     max: Option<Bound>,
     pattern: Option<Regex>,
+    not_pattern: Option<Regex>,
 }
 
 pub struct Validate {
@@ -187,6 +190,14 @@ impl Checked {
                 r.pattern.as_deref().unwrap_or("")
             ));
         }
+        if let Some(p) = &self.not_pattern
+            && p.is_match(&text)
+        {
+            why.push(format!(
+                "`{text}` matches the forbidden pattern {}",
+                r.not_pattern.as_deref().unwrap_or("")
+            ));
+        }
         if !r.allowed.is_empty() && !r.allowed.contains(&text) {
             why.push(format!("`{text}` is not one of: {}", r.allowed.join(", ")));
         }
@@ -215,19 +226,23 @@ impl Transform for Validate {
                         ))
                     })
             };
-            let pattern = match &r.pattern {
-                Some(p) => Some(
-                    Regex::new(&format!("^(?:{p})$"))
-                        .map_err(|e| err(format!("rule for `{}`: pattern `{p}`: {e}", r.column)))?,
-                ),
-                None => None,
+            let regex = |p: &Option<String>, k: &str| -> Result<Option<Regex>, DataError> {
+                p.as_ref()
+                    .map(|p| {
+                        Regex::new(&format!("^(?:{p})$"))
+                            .map_err(|e| err(format!("rule for `{}`: {k} `{p}`: {e}", r.column)))
+                    })
+                    .transpose()
             };
+            let pattern = regex(&r.pattern, "pattern")?;
+            let not_pattern = regex(&r.not_pattern, "not-pattern")?;
             self.checked.push(Checked {
                 min: b(&r.min, "min")?,
                 max: b(&r.max, "max")?,
                 rule: r.clone(),
                 index,
                 pattern,
+                not_pattern,
             });
         }
         Ok(input.clone())

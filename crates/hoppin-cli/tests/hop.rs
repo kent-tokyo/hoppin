@@ -3107,3 +3107,23 @@ fn a_long_separator_keeps_enclosed_values_together() {
     assert!(written.contains("\"x||y\""), "{written}");
     assert!(written.contains("\"two \"\"quotes\"\"\""), "{written}");
 }
+
+#[test]
+fn a_transform_number_in_an_output_name_is_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"<pipeline><info><name>split</name></info><order>
+      <hop><from>grid</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>grid</name><type>DataGrid</type><fields><field><name>code</name><type>String</type></field></fields><data><line><item>A</item></line></data></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>out</name><extention>csv</extention><split>Y</split></file><fields/></transform></pipeline>"#;
+    let input = dir.path().join("split.hpl");
+    std::fs::write(&input, source).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&[
+        "run",
+        dir.path().join("split.hoppin.toml").to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    assert!(dir.path().join("out_0.csv").exists());
+}
