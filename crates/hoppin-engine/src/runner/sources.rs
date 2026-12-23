@@ -384,19 +384,13 @@ pub(super) fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSou
                 quote,
                 encoding: encoding(enc, step)?,
                 delimiter: match del.as_deref() {
-                    Some(s)
-                        if quote == 0
-                            && s.chars().count() > 1
-                            && !matches!(s, "\\t" | "tab" | "auto") =>
-                    {
+                    Some(s) if s.chars().count() > 1 && !matches!(s, "\\t" | "tab" | "auto") => {
                         None
                     }
                     _ => delimiter(del, step)?,
                 },
                 separator_text: del.clone().filter(|s| {
-                    quote == 0
-                        && s.chars().count() > 1
-                        && !matches!(s.as_str(), "\\t" | "tab" | "auto")
+                    s.chars().count() > 1 && !matches!(s.as_str(), "\\t" | "tab" | "auto")
                 }),
                 blank_row_fields: blank_row_columns.map(|n| n as usize),
                 quoted_empty: quoted_empty.clone(),

@@ -7,7 +7,7 @@ pub(crate) const UNIT_SEPARATOR: u8 = 0x1F;
 
 pub(crate) struct Lines<R: Read> {
     inner: BufReader<R>,
-    /// Replaced by [`UNIT_SEPARATOR`]; such files have no quoting.
+    /// Replaced by [`UNIT_SEPARATOR`] outside quoted fields.
     separator: Option<String>,
     /// What an empty line outside quotes becomes.
     blank: Option<Vec<u8>>,
@@ -73,7 +73,22 @@ impl<R: Read> Lines<R> {
             // `read_until` returns whole lines.
             let text = std::str::from_utf8(&self.line)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            self.line = text.replace(separator, "\u{1f}").into_bytes();
+            if self.quote == 0 {
+                self.line = text.replace(separator, "\u{1f}").into_bytes();
+            } else {
+                let starts_quoted = self.quoted;
+                let (line, quoted) = split_quoted(text, separator, self.quote, starts_quoted);
+                self.line = line;
+                self.quoted = quoted;
+                if !starts_quoted
+                    && matches!(self.line.as_slice(), b"\n" | b"\r\n")
+                    && let Some(blank) = &self.blank
+                {
+                    self.line.splice(0..0, blank.iter().copied());
+                }
+                self.finish_line(starts_quoted);
+                return Ok(());
+            }
         }
         if !self.quoted
             && matches!(self.line.as_slice(), b"\n" | b"\r\n")
@@ -85,6 +100,11 @@ impl<R: Read> Lines<R> {
         if self.quote != 0 && self.line.iter().filter(|&&b| b == self.quote).count() % 2 == 1 {
             self.quoted = !self.quoted;
         }
+        self.finish_line(starts_quoted);
+        Ok(())
+    }
+
+    fn finish_line(&mut self, starts_quoted: bool) {
         if let Some(marked) = &self.quoted_empty
             && self.quote != 0
         {
@@ -96,8 +116,40 @@ impl<R: Read> Lines<R> {
                 starts_quoted,
             );
         }
-        Ok(())
     }
+}
+
+/// `text` with each `separator` outside quoted fields replaced by
+/// [`UNIT_SEPARATOR`], and whether a quoted field is still open at its end.
+/// A quote opens a field only at its start, as the CSV parser reads it.
+fn split_quoted(text: &str, separator: &str, quote: u8, mut quoted: bool) -> (Vec<u8>, bool) {
+    let (bytes, separator) = (text.as_bytes(), separator.as_bytes());
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut field_start = !quoted;
+    let mut at = 0;
+    while at < bytes.len() {
+        if !quoted && bytes[at..].starts_with(separator) {
+            out.push(UNIT_SEPARATOR);
+            at += separator.len();
+            field_start = true;
+            continue;
+        }
+        let byte = bytes[at];
+        if byte == quote {
+            if quoted && bytes.get(at + 1) == Some(&quote) {
+                out.push(byte);
+                at += 1;
+            } else if quoted {
+                quoted = false;
+            } else if field_start {
+                quoted = true;
+            }
+        }
+        field_start = false;
+        out.push(byte);
+        at += 1;
+    }
+    (out, quoted)
 }
 
 /// `line` with each field that is exactly two quotes replaced by `marked`.
@@ -145,5 +197,26 @@ impl<R: Read> Read for Lines<R> {
         out[..n].copy_from_slice(&self.line[self.at..self.at + n]);
         self.at += n;
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_separator_is_not_split_inside_quotes() {
+        let read = |input: &str| {
+            let mut out = String::new();
+            Lines::new(input.as_bytes(), Some("||".into()), None, None, b',', b'"')
+                .read_to_string(&mut out)
+                .unwrap();
+            out.replace('\u{1f}', "^")
+        };
+        assert_eq!(read("a||\"b||c\"||d\n"), "a^\"b||c\"^d\n");
+        // Doubled quotes, a value over two lines, and a quote inside a value.
+        assert_eq!(read("\"x\"\"||\"||y\n"), "\"x\"\"||\"^y\n");
+        assert_eq!(read("\"a\n||\"||b\n"), "\"a\n||\"^b\n");
+        assert_eq!(read("5\" pipe||1\n"), "5\" pipe^1\n");
     }
 }
