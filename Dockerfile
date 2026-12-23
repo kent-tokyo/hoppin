@@ -9,12 +9,15 @@ RUN npm run build
 FROM rust:1-bookworm AS build
 WORKDIR /src
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsqlite3-dev libssl-dev pkg-config \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends libsqlite3-dev libssl-dev pkg-config python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup component add llvm-tools
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
+COPY scripts/pgo_build.py ./scripts/
 COPY --from=web /src/crates/hoppin-server/ui-dist/ ./crates/hoppin-server/ui-dist/
-RUN cargo build --release --locked -p hoppin
+# Profile-guided build: instrumented build, training run, rebuild.
+RUN python3 scripts/pgo_build.py build
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \

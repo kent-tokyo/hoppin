@@ -2,7 +2,7 @@
 //! isolated rows written to a reject file instead of being dropped.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::io::{self, Write};
 use std::rc::Rc;
 
@@ -59,6 +59,24 @@ impl Write for SharedBuf {
     }
 }
 
+/// The delimiter, enclosure and line breaks as written by
+/// [`LineEncoder::write_hop_line`], in the target encoding.
+struct HopPieces {
+    delimiter: Vec<u8>,
+    quote: Vec<u8>,
+    cr: Vec<u8>,
+    lf: Vec<u8>,
+    ending: Vec<u8>,
+}
+
+fn contains(data: &[u8], pattern: &[u8]) -> bool {
+    match pattern {
+        [] => false,
+        [byte] => memchr::memchr(*byte, data).is_some(),
+        _ => memchr::memmem::find(data, pattern).is_some(),
+    }
+}
+
 /// Serializes one record as a CSV line in the target encoding.
 pub struct LineEncoder {
     writer: csv::Writer<SharedBuf>,
@@ -70,6 +88,7 @@ pub struct LineEncoder {
     quote: u8,
     quote_all: bool,
     ending: String,
+    hop: OnceCell<HopPieces>,
 }
 
 impl LineEncoder {
@@ -118,23 +137,51 @@ impl LineEncoder {
                 _ => "\n",
             }
             .into(),
+            hop: OnceCell::new(),
         }
     }
 
-    fn encode_piece(&self, text: &str) -> Result<Vec<u8>, String> {
+    fn encode_piece<'a>(&self, text: &'a str) -> Result<Cow<'a, [u8]>, String> {
+        // UTF-8 is written as it is.
+        if !self.compat && matches!(self.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom) {
+            return Ok(Cow::Borrowed(text.as_bytes()));
+        }
         let text = if self.compat {
             cp932_compat(text)
         } else {
             Cow::Borrowed(text)
         };
         encode_strict(&text, self.encoding)
-            .map(|bytes| bytes[self.encoding.bom().len()..].to_vec())
+            .map(|mut bytes| {
+                bytes.drain(..self.encoding.bom().len());
+                Cow::Owned(bytes)
+            })
             .map_err(|e| {
                 format!(
                     "character U+{:04X} cannot be written in {}",
                     e.ch as u32, self.encoding
                 )
             })
+    }
+
+    fn hop_pieces(&self) -> Result<&HopPieces, String> {
+        if let Some(pieces) = self.hop.get() {
+            return Ok(pieces);
+        }
+        let byte = |b: u8| -> Result<Vec<u8>, String> {
+            if b == 0 {
+                return Ok(Vec::new());
+            }
+            Ok(self.encode_piece(&(b as char).to_string())?.into_owned())
+        };
+        let pieces = HopPieces {
+            delimiter: byte(self.delimiter)?,
+            quote: byte(self.quote)?,
+            cr: self.encode_piece("\r")?.into_owned(),
+            lf: self.encode_piece("\n")?.into_owned(),
+            ending: self.encode_piece(&self.ending)?.into_owned(),
+        };
+        Ok(self.hop.get_or_init(|| pieces))
     }
 
     /// Emit a Hop TextFileOutput record, using field types and encoded bytes.
@@ -168,35 +215,27 @@ impl LineEncoder {
             {
                 return Err("Hop output cannot safely validate these delimiter or enclosure bytes in a multibyte encoding".into());
             }
-            let delimiter = if self.delimiter == 0 {
-                Vec::new()
-            } else {
-                self.encode_piece(&(self.delimiter as char).to_string())?
-            };
-            let quote = if self.quote == 0 {
-                Vec::new()
-            } else {
-                self.encode_piece(&(self.quote as char).to_string())?
-            };
-            let cr = self.encode_piece("\r")?;
-            let lf = self.encode_piece("\n")?;
-            let ending = self.encode_piece(&self.ending)?;
+            let HopPieces {
+                delimiter,
+                quote,
+                cr,
+                lf,
+                ending,
+            } = self.hop_pieces()?;
             if safe_csv && delimiter.is_empty() && fields.len() > 1 {
                 return Err(
                     "Hop output without a separator cannot safely represent multiple columns"
                         .into(),
                 );
             }
-            let mut line = Vec::new();
-            let contains = |data: &[u8], pattern: &[u8]| {
-                !pattern.is_empty() && data.windows(pattern.len()).any(|window| window == pattern)
-            };
+            let size = fields.iter().map(|f| f.len() + 3).sum::<usize>() + ending.len();
+            let mut line = Vec::with_capacity(size);
             for (index, (text, string_type)) in fields.iter().zip(is_string).enumerate() {
                 if index > 0 {
-                    line.extend_from_slice(&delimiter);
+                    line.extend_from_slice(delimiter);
                 }
                 let value = self.encode_piece(text)?;
-                let special = contains(&value, &delimiter) || contains(&value, &quote);
+                let special = contains(&value, delimiter) || contains(&value, quote);
                 let quoted = !quote.is_empty()
                     && if header {
                         (self.quote_all && *string_type) || (!fix_disabled && special)
@@ -206,20 +245,20 @@ impl LineEncoder {
                             && (self.quote_all || (!fix_disabled && special))
                     };
                 if safe_csv
-                    && ((!quoted && (special || contains(&value, &cr) || contains(&value, &lf)))
-                        || (header && quoted && contains(&value, &quote))
+                    && ((!quoted && (special || contains(&value, cr) || contains(&value, lf)))
+                        || (header && quoted && contains(&value, quote))
                         || (fields.len() == 1 && value.is_empty()))
                 {
                     return Err("Hop output cannot be safely read as one CSV record".into());
                 }
                 if quoted {
-                    line.extend_from_slice(&quote);
+                    line.extend_from_slice(quote);
                 }
-                if quoted && !header {
+                if quoted && !header && contains(&value, quote) {
                     let mut pos = 0;
                     while pos < value.len() {
-                        if value[pos..].starts_with(&quote) {
-                            line.extend_from_slice(&quote);
+                        if value[pos..].starts_with(quote) {
+                            line.extend_from_slice(quote);
                         }
                         line.push(value[pos]);
                         pos += 1;
@@ -228,10 +267,10 @@ impl LineEncoder {
                     line.extend_from_slice(&value);
                 }
                 if quoted {
-                    line.extend_from_slice(&quote);
+                    line.extend_from_slice(quote);
                 }
             }
-            line.extend_from_slice(&ending);
+            line.extend_from_slice(ending);
             Ok(line)
         };
         match prepare() {

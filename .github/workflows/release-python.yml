@@ -16,6 +16,7 @@ on:
     paths:
       - .github/workflows/release-python.yml
       - crates/hoppin-python/**
+      - scripts/pgo_build.py
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
@@ -32,10 +33,11 @@ on:
 permissions:
   contents: read
 
-# Releases wait for each other; a pull request's build has a group of its
-# own, so it never replaces a pending release.
+# Releases wait for each other; a build that publishes nothing (a pull
+# request, or a run by hand without `publish`) has a group of its own, so it
+# never replaces a pending release.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('release-python-pr-{0}', github.ref) || 'release-python' }}
+  group: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.publish)) && format('release-python-build-{0}', github.ref) || 'release-python' }}
   cancel-in-progress: false
 
 jobs:
@@ -104,7 +106,7 @@ jobs:
     name: wheel (${{ matrix.os }} ${{ matrix.target }})
     needs: check
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +130,14 @@ jobs:
           working-directory: crates/hoppin-python
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
-          args: --release --locked --out dist
+          rustup-components: llvm-tools
+          # Releases and runs by hand are profile-guided (pgo-command in
+          # pyproject.toml); this builds twice, so pull requests skip it.
+          # The Intel macOS wheel is cross-compiled and cannot be trained.
+          args: >-
+            --release --locked --out dist
+            ${{ (needs.check.outputs.publish == 'true' || github.event_name == 'workflow_dispatch')
+            && !(matrix.os == 'macos-latest' && matrix.target == 'x86_64') && '--pgo' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}

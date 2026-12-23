@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - "packaging/windows/**"
+      - scripts/pgo_build.py
       - ".github/workflows/windows-package.yml"
   workflow_call:
     inputs:
@@ -32,7 +33,7 @@ jobs:
   zip:
     name: Windows zip
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,8 +48,11 @@ jobs:
         working-directory: web
         run: npm ci --no-audit --no-fund && npm run build
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p hoppin
+      # Profile-guided build: instrumented build, training run, rebuild.
+      - run: python scripts/pgo_build.py build
       - name: Package
         id: pkg
         shell: pwsh
