@@ -470,7 +470,9 @@ fn build(
             } else if f.kind == Kind::Workflow || !matches!(support, Support::Equivalent { .. }) {
                 // JavaScript made of plain assignments is translated on
                 // import; the trial import below tells whether this one is.
-                let after = if s.type_id == "ScriptValueMod" {
+                let after = if s.type_id == "ScriptValueMod"
+                    || (s.type_id == "MetaInject" && crate::import::can_inject(f, project, folder))
+                {
                     Some(1)
                 } else {
                     support.ready_after()

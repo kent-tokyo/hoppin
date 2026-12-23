@@ -24,6 +24,7 @@ mod database;
 mod files;
 mod finish;
 mod guards;
+mod inject;
 mod mapping;
 mod other;
 mod services;
@@ -108,6 +109,11 @@ pub(crate) fn environment_values(path: &Path) -> Result<Vec<(String, String)>, S
 
 /// Converts a parsed pipeline. `folder`: the `.hpl` file's folder (for the
 /// current-folder variables).
+/// Whether the Metadata Injection of `file` can be filled in while importing.
+pub(crate) fn can_inject(file: &HopFile, project: &Project, folder: &Path) -> bool {
+    inject::expand(file, project, folder).is_ok()
+}
+
 pub fn convert(
     file: &HopFile,
     project: &Project,
@@ -125,6 +131,25 @@ fn convert_with_year_guards(
     guards: &[YearGuardOverride],
 ) -> Result<Imported, String> {
     let mut notes = Vec::new();
+    let expanded;
+    let file = if inject::injects(file) {
+        expanded = inject::expand(file, project, folder)?;
+        notes.push(
+            "Metadata Injection: the template was filled in from the Data Grid rows while importing; import again after changing them".into(),
+        );
+        if file.steps.iter().any(|s| {
+            s.element
+                .text_of("target_file")
+                .is_some_and(|t| !t.trim().is_empty())
+        }) {
+            notes.push(
+                "Metadata Injection: the filled template is not written to the target file".into(),
+            );
+        }
+        &expanded
+    } else {
+        file
+    };
     let folded = fold_file_names(file, &mut notes);
     let file = &folded;
     let mut problems = Vec::new();

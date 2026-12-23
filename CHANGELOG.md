@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Apache Hop Metadata Injection is imported when the injected settings come from Data Grid rows and the template runs in place (Select values, Calculator, Add sequence, Generate rows, Abort and Sorted merge settings).
 - Apache Hop Generate Rows with a variable as the row limit (`${COUNT}`); the value is read when the pipeline runs.
 - `validate` rules gain `not-pattern`. Apache Hop Data Validator "regular expression not allowed" is imported into it.
 - Apache Hop Text File Output with the transform number in the file name (one copy: `name_0.csv`).

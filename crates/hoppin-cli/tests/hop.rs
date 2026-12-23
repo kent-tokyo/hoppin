@@ -3149,3 +3149,47 @@ fn a_variable_row_limit_is_read_when_the_pipeline_runs() {
         assert_eq!(written.matches('A').count(), count, "{written}");
     }
 }
+
+#[test]
+fn metadata_injection_from_a_data_grid_is_filled_in_while_importing() {
+    let dir = tempfile::tempdir().unwrap();
+    let grid = |name: &str, field: &str, values: &[&str]| {
+        let lines: String = values
+            .iter()
+            .map(|v| format!("<line><item>{v}</item></line>"))
+            .collect();
+        format!(
+            "<transform><name>{name}</name><type>DataGrid</type><fields><field><name>{field}</name><type>String</type></field></fields><data>{lines}</data></transform>"
+        )
+    };
+    let mapping = |key: &str, grid: &str, field: &str| {
+        format!(
+            "<mapping><target_transform_name>pick</target_transform_name><target_attribute_key>{key}</target_attribute_key><target_detail>Y</target_detail><source_transform>{grid}</source_transform><source_field>{field}</source_field></mapping>"
+        )
+    };
+    let child = r#"<pipeline><info><name>template</name></info><order>
+      <hop><from>in</from><to>pick</to><enabled>Y</enabled></hop><hop><from>pick</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>in</name><type>DataGrid</type><fields><field><name>a</name><type>String</type></field><field><name>b</name><type>String</type></field></fields><data><line><item>1</item><item>2</item></line></data></transform>
+      <transform><name>pick</name><type>SelectValues</type><fields/></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>out</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    std::fs::write(dir.path().join("template.hpl"), child).unwrap();
+    let parent = format!(
+        "<pipeline><info><name>parent</name></info><order><hop><from>names</from><to>inject</to><enabled>Y</enabled></hop><hop><from>renames</from><to>inject</to><enabled>Y</enabled></hop></order>{}{}<transform><name>inject</name><type>MetaInject</type><filename>${{Internal.Entry.Current.Folder}}/template.hpl</filename><no_execution>N</no_execution><mappings>{}{}</mappings></transform></pipeline>",
+        grid("names", "name", &["b", "a"]),
+        grid("renames", "to", &["second", "first"]),
+        mapping("FIELD_NAME", "names", "name"),
+        mapping("FIELD_RENAME", "renames", "to"),
+    );
+    let input = dir.path().join("parent.hpl");
+    std::fs::write(&input, parent).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&[
+        "run",
+        dir.path().join("parent.hoppin.toml").to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    let written = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+    assert_eq!(written, "second;first\n2;1\n");
+}
