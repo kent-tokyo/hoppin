@@ -48,3 +48,59 @@ fn equal_row_counts_with_different_values_fail_the_verification() {
     );
     assert_eq!(run("none.toml").status.code(), Some(1));
 }
+
+#[test]
+fn database_outputs_are_compared_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let sql = |statement: &str| {
+        rt.block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.query_text(statement).await.unwrap();
+        })
+    };
+    sql("CREATE TABLE old (id INTEGER, city TEXT)");
+    sql("CREATE TABLE new (id INTEGER, city TEXT)");
+    sql("INSERT INTO old VALUES (1, '東京'), (2, NULL)");
+    sql("INSERT INTO new VALUES (2, NULL), (1, '東京')");
+    let record = json!({"exit_code": 0, "report": {
+        "ok": true, "kind": "pipeline", "status": "success",
+        "rows_read": 2, "rows_written": 2, "rows_left_out": 0, "rows_rejected": 0, "steps": []
+    }})
+    .to_string();
+    std::fs::write(dir.path().join("run.json"), record).unwrap();
+    std::fs::write(
+        dir.path().join("checks.toml"),
+        "[runs]\nbefore = \"run.json\"\nafter = \"run.json\"\n\
+         [[db]]\nkey = [\"id\"]\n\
+         before = { url = \"sqlite://t.db\", table = \"old\" }\n\
+         after = { url = \"sqlite://t.db\", query = \"SELECT id, city FROM new\" }\n",
+    )
+    .unwrap();
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(["verify-migration", "--json"])
+            .arg(dir.path().join("checks.toml"))
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, out, err) = run();
+    assert_eq!(code, Some(0), "{out}{err}");
+    // NULL and an empty string are different values.
+    sql("UPDATE new SET city = '' WHERE id = 2");
+    let (code, out, err) = run();
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(!out.contains("東京"), "{out}");
+    sql("DROP TABLE new");
+    let (code, out, err) = run();
+    assert_eq!(code, Some(1), "{out}{err}");
+}

@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 const HELP: &str = "\
 hoppin verify-migration [--json] CHECKS.toml\n\
-Compare the saved run reports and every listed CSV output of a migration and give one verdict.\n\
-Nothing in the pipelines or workflows is run again. Paths are relative to CHECKS.toml.\n\
+Compare the saved run reports and every listed CSV file or database table of a migration\n\
+and give one verdict. Nothing in the pipelines or workflows is run again; database checks\n\
+only read. Paths are relative to CHECKS.toml.\n\
 Exit status: 0 passed, 2 different, 3 incomplete, 1 invalid input or I/O error.";
 
 #[derive(Deserialize)]
@@ -19,6 +20,8 @@ struct Checks {
     runs: Runs,
     #[serde(default)]
     csv: Vec<Csv>,
+    #[serde(default)]
+    db: Vec<Db>,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +40,29 @@ struct Csv {
     #[serde(default)]
     options: Vec<String>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Db {
+    before: Side,
+    after: Side,
+    /// Columns that identify a row; the database returns rows in no fixed order.
+    key: Vec<String>,
+    /// Extra `compare-csv` options, such as `["--numeric", "amount"]`.
+    #[serde(default)]
+    options: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Side {
+    url: String,
+    query: Option<String>,
+    table: Option<String>,
+}
+
+/// Stands for NULL in the exported rows, so it never equals an empty string.
+const NULL: &str = "\u{1e}NULL";
 
 pub fn run(args: &[String]) -> Result<u8, String> {
     let mut json_output = false;
@@ -59,8 +85,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let checks: Checks =
         toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", file.display()))?;
     // Equal row counts say nothing about values, so at least one output is required.
-    if checks.csv.is_empty() {
-        return Err("list at least one [[csv]] output to compare".into());
+    if checks.csv.is_empty() && checks.db.is_empty() {
+        return Err("list at least one [[csv]] or [[db]] output to compare".into());
     }
     let base = file.parent().unwrap_or(Path::new("."));
     let path = |p: &Path| base.join(p).display().to_string();
@@ -85,6 +111,10 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             &path(&csv.before),
             &path(&csv.after),
         )?);
+    }
+
+    for (i, db) in checks.db.iter().enumerate() {
+        results.push(check_db(&format!("db[{i}]"), db, base)?);
     }
 
     // An error outranks a difference, which outranks a missing record.
@@ -123,6 +153,89 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         println!("Verdict: {}", verdict(code));
     }
     Ok(code)
+}
+
+/// Reads both sides into temporary CSV files and compares them by key.
+fn check_db(name: &str, db: &Db, base: &Path) -> Result<Outcome, String> {
+    if db.key.is_empty() {
+        return Err(format!("{name}: `key` names at least one column"));
+    }
+    // The rows may be private: the folder is removed when the check ends.
+    let dir = tempfile::tempdir().map_err(|e| format!("cannot make a temporary folder: {e}"))?;
+    let mut files = Vec::new();
+    for (side, source) in [("before", &db.before), ("after", &db.after)] {
+        let file = dir.path().join(format!("{side}.csv"));
+        if let Err(error) = export(source, &file, dir.path(), base, &format!("{name}.{side}"))? {
+            return Ok(Outcome {
+                name: name.into(),
+                command: "compare-csv",
+                code: 1,
+                report: Value::Null,
+                error: Some(format!("{side}: {error}")),
+            });
+        }
+        files.push(file.display().to_string());
+    }
+    let mut options = db.options.clone();
+    for key in &db.key {
+        options.extend(["--key".into(), key.clone()]);
+    }
+    options.extend(["--null-token".into(), NULL.into()]);
+    if !options.iter().any(|o| o == "--max-details") {
+        options.push("--summary-only".into());
+    }
+    check(name, "compare-csv", &options, &files[0], &files[1])
+}
+
+/// Writes one side's rows to `file`. The inner error is the failed read.
+fn export(
+    side: &Side,
+    file: &Path,
+    dir: &Path,
+    base: &Path,
+    what: &str,
+) -> Result<Result<(), String>, String> {
+    let text = |s: &str| toml::Value::String(s.into()).to_string();
+    let source = match (&side.query, &side.table) {
+        (Some(query), None) => {
+            let word = query.split_whitespace().next().unwrap_or("");
+            if !word.eq_ignore_ascii_case("select") && !word.eq_ignore_ascii_case("with") {
+                return Err(format!("{what}: `query` must be a SELECT"));
+            }
+            format!("query = {}", text(query))
+        }
+        (None, Some(table)) => format!("table = {}", text(table)),
+        _ => return Err(format!("{what} needs either `query` or `table`")),
+    };
+    // A relative SQLite path means relative to the checks file.
+    let url = match side.url.strip_prefix("sqlite://") {
+        Some(path) if !path.starts_with("${") => {
+            let base = std::path::absolute(base).map_err(|e| e.to_string())?;
+            format!("sqlite://{}", base.join(path).display())
+        }
+        _ => side.url.clone(),
+    };
+    let pipeline = dir.join("export.toml");
+    let definition = format!(
+        "[parameters]\nSOURCE_URL = {}\n\n\
+         [[steps]]\nname = \"read\"\ntype = \"db-input\"\nurl = \"${{SOURCE_URL}}\"\n{source}\n\n\
+         [[steps]]\nname = \"write\"\ntype = \"csv-output\"\nfile = {}\nnull-token = {}\n",
+        text(&url),
+        text(&file.display().to_string()),
+        text(NULL),
+    );
+    std::fs::write(&pipeline, definition).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find hoppin: {e}"))?;
+    let out = Command::new(exe)
+        .arg("run")
+        .arg(&pipeline)
+        .output()
+        .map_err(|e| format!("cannot run the read: {e}"))?;
+    Ok(if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    })
 }
 
 struct Outcome {

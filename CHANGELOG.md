@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin verify-migration` compares database tables or queries by key (`[[db]]`), treating NULL and an empty string as different.
+
 ## [0.8.11] - 2026-12-22
 
 ### Added

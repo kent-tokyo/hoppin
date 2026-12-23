@@ -16,6 +16,18 @@ after = "hoppin/sales.csv"
 options = ["--key", "id", "--numeric", "amount"]   # compare-csv のオプション
 ```
 
+DB のテーブルはキーで突き合わせます。
+
+```toml
+[[db]]
+key = ["id"]                       # 必須（行の順序は決まっていないため）
+before = { url = "${HOP_DB_URL}", table = "dwh.sales" }
+after = { url = "${HOPPIN_DB_URL}", query = "SELECT id, amount, city FROM dwh.sales" }
+options = ["--numeric", "amount"]  # compare-csv のオプション
+```
+
+`url` の書き方は [`db-input`](pipelines.ja.md) と同じです。パスワードは環境変数から渡してください。`table` か `SELECT` の `query` を指定します。列名は両側で一致させ、選択や改名は `query` で行います。NULL と空文字は別の値として扱います。行は比較用の一時フォルダーに書き出し、終了後に削除します。
+
 ```sh
 hoppin verify-migration --json checks.toml
 ```
