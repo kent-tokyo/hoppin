@@ -394,6 +394,8 @@ fn year_policy_and_fallback_policy_import_together_and_stop_when_both_fail() {
         loop {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // Windows: an accepted socket is non-blocking like its listener.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                         .unwrap();
@@ -1773,6 +1775,8 @@ rows = 2
                     Err(error) => panic!("notification mock: {error}"),
                 }
             };
+            // Windows: an accepted socket is non-blocking like its listener.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();

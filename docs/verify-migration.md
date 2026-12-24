@@ -41,6 +41,10 @@ hoppin verify-migration --json checks.toml
 
 CSV values are left out of the report unless a check passes `--max-details`. See [execution report comparison](compare-runs.md) and [CSV comparison](compare-csv.md).
 
+## In the web UI
+
+`hoppin serve` runs the same checks on the **Compare outputs** page: give the path of the checks file relative to the folder `serve` was started in. The verdict of each check is shown, with its report under **Details**.
+
 ## Excel outputs
 
 ```toml

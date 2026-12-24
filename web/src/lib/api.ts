@@ -225,3 +225,19 @@ export function findFiles(folder: string, pattern: string) {
 export function planReplace(form: ReplaceForm) {
   return postJson<PlanAnswer>('/api/replace/plan', form);
 }
+
+/** The report of `hoppin verify-migration --json`. */
+export interface MigrationReport {
+  verdict: 'passed' | 'different' | 'incomplete' | 'error';
+  checks: {
+    name: string;
+    command: string;
+    verdict: MigrationReport['verdict'];
+    report: unknown;
+    error: string | null;
+  }[];
+}
+
+export function verifyMigration(path: string) {
+  return postJson<MigrationReport>('/api/verify-migration', { path });
+}

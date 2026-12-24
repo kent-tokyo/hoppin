@@ -9,6 +9,8 @@
 //!
 //! - `POST /api/compare-csv`: stream two CSV files for field or key comparison
 //! - `GET  /api/health`: version
+//! - `POST /api/verify-migration` (`{path}`): run a `verify-migration`
+//!   checks file in the folder `hoppin serve` was started in
 //! - `GET  /metrics`: process-local Prometheus run metrics
 //! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
 //!   with the file as the request body: what `hoppin inspect` reports,
@@ -81,6 +83,7 @@ pub mod schedule;
 mod schedule_notify;
 pub mod secret;
 pub mod unit_tests;
+mod verify;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -113,7 +116,13 @@ pub struct Options {
     pub any_host: bool,
     /// Asked of every API request (see [`auth`]).
     pub token: Option<String>,
+    /// Runs a `verify-migration` checks file (the CLI provides it).
+    pub verifier: Option<Verifier>,
 }
+
+/// Runs the checks file at a path and returns its report.
+pub type Verifier =
+    std::sync::Arc<dyn Fn(&Path) -> Result<serde_json::Value, String> + Send + Sync>;
 
 pub fn router() -> Router {
     router_with(Options::default())
@@ -127,6 +136,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
     let any_host = options.any_host;
     let token: Option<std::sync::Arc<str>> = options.token.as_deref().map(Into::into);
     let reject_sessions = std::sync::Arc::new(reject_sessions::Registry::default());
+    let verifier = options.verifier.clone();
     Router::new()
         .route("/api/recovery/sessions", post(reject_sessions::open))
         .route(
@@ -152,6 +162,12 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route(
             "/api/compare-csv",
             post(compare_csv::compare).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/verify-migration",
+            post(move |Json(request): Json<verify::Request>| {
+                verify::run(verifier.clone(), request)
+            }),
         )
         .route("/api/inspect", post(inspect))
         .route("/api/excel", post(excel_preview))
@@ -1316,6 +1332,7 @@ mod tests {
             token: None,
             planner: None,
             any_host: true,
+            verifier: None,
         })
         .oneshot(
             Request::get("/api/health")
