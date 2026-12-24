@@ -26,6 +26,16 @@ The fixture directories and temporary HOME directories are separate, but externa
 
 Cases with different expected exits, missing outputs, malformed data or differences are `failed`; a launch error, timeout or invalid case is `not_run`. Both statuses make the process return nonzero. The report distinguishes these from `matched`; it does not silently treat two matching failures as success unless that exit code is explicitly expected.
 
+## Saved Hop output (runs in CI)
+
+`fixtures/hop/parity/` holds small pipelines (calculations, rounding, filters with NULL values, date comparisons, sorting, type changes) and the CSV that Apache Hop 2.20 wrote for each. `cargo test -p hoppin --test hop_parity` imports and runs them with Hoppin and compares the output, without Java or Hop. When a pipeline is added, create its `.csv` by running it in Apache Hop; never copy Hoppin's output.
+
+Intended differences, not covered by these files:
+
+- Apache Hop 2.20 rounds `BigNumber` multiplication and division to the precision of the inputs (`7.0 × 2.0` is `10.0`). Hoppin keeps the exact result (`14`).
+- Hoppin rejects a row whose result needs more than 28 digits, where Hop rounds or wraps around.
+- Text with leading zeros (`007`) is not turned into a number.
+
 ## Known difference: missing CSV field metadata
 
 `fixtures/hop/differential/known-differences.json` is separate from the passing tutorial manifest. It records the existing `売上計算.hpl` fixture with no CSV field declarations. On Hop 2.20.0 the Calculator cannot find its first input field and the pipeline exits 1; Hoppin's importer warns that it keeps the input columns, and its run exits 0 with three rows. At Hoppin revision `4bf5c75`, the analyzer reports this as `Ready with warnings`; the two executions are not equivalent. Reproduce it by changing `--manifest` above to `fixtures/hop/differential/known-differences.json`; a nonzero runner exit is expected until the difference is addressed. The fixture and input are copies of the similarly named files in `fixtures/hop/convert`.

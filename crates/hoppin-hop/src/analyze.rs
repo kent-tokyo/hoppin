@@ -806,7 +806,7 @@ fn build(
         .filter(|f| matches!(f.status, Status::Ready | Status::ReadyWithWarnings))
         .count();
     let warning_free = files.iter().filter(|f| f.status == Status::Ready).count();
-    let fraction = |n: usize, d: usize| (d != 0).then(|| n as f64 / d as f64);
+    let fraction = |n: usize, d: usize| (d != 0).then_some(n as f64 / d as f64);
     let coverage = Coverage {
         total,
         parsed: parsed_count,

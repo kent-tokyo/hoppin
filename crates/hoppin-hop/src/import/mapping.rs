@@ -115,6 +115,31 @@ pub(super) fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
                     ));
                     continue;
                 }
+                // A date written as text in the mask's pattern (numbers keep
+                // their text).
+                if t == "String"
+                    && let Some(mask) = m.text_of("conversion_mask")
+                    && mask.contains(['y', 'M', 'd', 'H', 'm', 's'])
+                    && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
+                {
+                    dates.push((
+                        name.to_string(),
+                        format!(
+                            "hop_to_string({}, '{}')",
+                            column(name),
+                            mask.replace('\'', "''")
+                        ),
+                    ));
+                    continue;
+                }
+                // Hop rounds a Number to an Integer and cuts a BigNumber.
+                if t == "Integer" && m.text_of("conversion_mask").is_none() {
+                    dates.push((
+                        name.to_string(),
+                        format!("hop_to_integer({})", column(name)),
+                    ));
+                    continue;
+                }
                 if m.text_of("conversion_mask").is_some() {
                     notes.push(format!(
                         "{}: format masks of type changes are not applied ({name})",

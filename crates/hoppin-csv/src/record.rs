@@ -162,6 +162,52 @@ fn push_int(out: &mut String, v: i64) {
     out.extend(digits[start..].iter().map(|&b| char::from(b)));
 }
 
+/// A floating-point number as Apache Hop writes a Number without a format
+/// mask (`####0.0#########`): the shortest digits that read back as the
+/// number, rounded half-even to one to ten decimals. So `7` is `7.0` and
+/// `0.1 + 0.2` is `0.3`.
+fn push_hop_number(out: &mut String, x: f64) {
+    let shortest = x.to_string();
+    let (negative, digits) = match shortest.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, shortest.as_str()),
+    };
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let mut number: Vec<u8> = int.bytes().chain(frac.bytes().take(10)).collect();
+    let rest = frac.get(10..).unwrap_or("").as_bytes();
+    let half = rest.first() == Some(&b'5') && rest[1..].iter().all(|&d| d == b'0');
+    let odd = number.last().is_some_and(|d| (d - b'0') % 2 == 1);
+    if (rest.first() >= Some(&b'5') && !half) || (half && odd) {
+        let mut i = number.len();
+        loop {
+            if i == 0 {
+                number.insert(0, b'1');
+                break;
+            }
+            i -= 1;
+            if number[i] == b'9' {
+                number[i] = b'0';
+            } else {
+                number[i] += 1;
+                break;
+            }
+        }
+    }
+    let decimals = frac.len().min(10);
+    let point = number.len() - decimals;
+    let (int, frac) = number.split_at(point);
+    let frac_end = frac.iter().rposition(|&d| d != b'0').map_or(0, |i| i + 1);
+    if negative {
+        out.push('-');
+    }
+    out.extend(int.iter().map(|&d| char::from(d)));
+    out.push('.');
+    if frac_end == 0 {
+        out.push('0');
+    }
+    out.extend(frac[..frac_end].iter().map(|&d| char::from(d)));
+}
+
 impl<W: Write> CsvSink<W> {
     pub fn new(out: W, options: &ConvertOptions, name: impl Into<String>) -> CsvSink<W> {
         CsvSink {
@@ -336,6 +382,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
                     f.push_str(trimmed);
                 }
                 // The common types skip a level of formatting.
+                Value::Float(x) if self.hop_format && x.is_finite() => push_hop_number(f, *x),
                 Value::Decimal(d) => f.push_str(d),
                 Value::Int(i) => push_int(f, *i),
                 v => {
@@ -448,6 +495,28 @@ fn hop_space(c: char) -> bool {
 mod tests {
     use super::*;
     use hoppin_encoding::TextEncoding;
+
+    #[test]
+    fn hop_numbers_as_hop_writes_them() {
+        // Written by Apache Hop 2.20 for these values.
+        for (x, want) in [
+            (7.0, "7.0"),
+            (0.1 + 0.2, "0.3"),
+            (1.0 / 3.0, "0.3333333333"),
+            (100.0 / 3.0, "33.3333333333"),
+            (1234567.891, "1234567.891"),
+            (12345678901234.56, "12345678901234.56"),
+            (0.000001 / 1000.0, "0.000000001"),
+            (0.000001 * 0.000001, "0.0"),
+            (-0.995000000000001, "-0.995"),
+            (999999.99999999999, "1000000.0"),
+            (1e15, "1000000000000000.0"),
+        ] {
+            let mut out = String::new();
+            push_hop_number(&mut out, x);
+            assert_eq!(out, want, "{x}");
+        }
+    }
     use std::io::Cursor;
 
     #[test]

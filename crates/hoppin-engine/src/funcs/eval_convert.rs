@@ -83,8 +83,7 @@ impl Func {
                 let d = match n {
                     Num::Int(i) => Decimal::from(i),
                     Num::Dec(d) => d,
-                    Num::Float(f) => Decimal::try_from(f)
-                        .map_err(|_| "to_text(): the number is out of range".to_string())?,
+                    Num::Float(f) => float_dec(f).ok_or("to_text(): the number is out of range")?,
                 };
                 let d =
                     d.round_dp_with_strategy(places as u32, RoundingStrategy::MidpointNearestEven);
@@ -109,6 +108,37 @@ impl Func {
             }
             F::ToBoolean => crate::transform::cast(&c.arg(0)?, DataType::Boolean)?,
             F::ToFloat => crate::transform::cast(&c.arg(0)?, DataType::Float)?,
+            F::HopDivide => {
+                let (x, y) = (c.arg(0)?, c.arg(1)?);
+                if let (Value::Int(x), Value::Int(y)) = (&x, &y) {
+                    // Hop divides two Integers in whole numbers, towards zero.
+                    let zero = || "division by zero".to_string();
+                    return x.checked_div(*y).map(Value::Int).ok_or_else(zero);
+                }
+                crate::expr::Expr::Arith(
+                    Box::new(args[0].clone()),
+                    crate::expr::Arith::Div,
+                    Box::new(args[1].clone()),
+                )
+                .value(row)?
+                .into_owned()
+            }
+            // Hop converts a Number to an Integer by rounding a half upwards
+            // and cuts the fraction off a BigNumber.
+            F::HopToInteger => match c.arg(0)? {
+                Value::Float(f) if f.is_finite() => Value::Int((f + 0.5).floor() as i64),
+                v @ Value::Decimal(_) => match num(&args[0], &v)? {
+                    Some(Num::Dec(d)) => d
+                        .trunc()
+                        .to_string()
+                        .parse()
+                        .map(Value::Int)
+                        .map_err(|_| "the number is too large for an integer".to_string())?,
+                    Some(n) => n.value(),
+                    None => Value::Null,
+                },
+                v => crate::transform::cast(&v, DataType::Integer)?,
+            },
             F::ToInteger => match c.int(0)? {
                 Some(i) => Value::Int(i),
                 None => Value::Null,

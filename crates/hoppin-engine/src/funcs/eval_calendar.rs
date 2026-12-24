@@ -214,6 +214,32 @@ impl Func {
                 };
                 Value::Int(days(b.date) - days(a.date))
             }
+            // Hop's DATE_WORKING_DIFF (A - B): the weekdays of the days from
+            // the earlier moment, one day at a time, up to the later one.
+            F::HopWorkingDiff => {
+                let (Some(a), Some(b)) = (c.date(0)?, c.date(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let (from, to, sign) = if a < b { (a, b, -1) } else { (b, a, 1) };
+                let clock = |t: Timestamp| (t.hour, t.minute, t.second, t.nanos);
+                let last = days(to.date) - i64::from(clock(from) > clock(to));
+                Value::Int(sign * workdays(days(from.date), last))
+            }
+            F::HopToString => {
+                let v = c.arg(0)?;
+                match &v {
+                    Value::Null => Value::Null,
+                    Value::Date(_) | Value::Timestamp(_) => {
+                        let Some(t) =
+                            to_ts(&v).map_err(|_| "hop_to_string(): not a date".to_string())?
+                        else {
+                            return Ok(Value::Null);
+                        };
+                        Value::Text(format_with(self.pattern.as_deref().unwrap_or(&[]), t))
+                    }
+                    v => Value::Text(v.to_string()),
+                }
+            }
             F::WorkdaysBetween => {
                 let (Some(a), Some(b)) = (c.date(0)?, c.date(1)?) else {
                     return Ok(Value::Null);

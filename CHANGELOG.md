@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Results checked against Apache Hop 2.20, now with its output saved as tests:
+  - Dates, timestamps and booleans compare by value, not by their text.
+  - Imported Hop Filter Rows keep rows with NULL values the way Hop does.
+  - Imported Hop Calculator divides integers without a fraction, rounds a half up in ROUND, and counts working days as Hop does.
+  - Imported Hop type changes to Integer and to a formatted date string follow Hop.
+  - Hop-compatible CSV output writes `Number` values as Hop does (`7.0`, `0.3`).
+- Decimals are no longer silently rounded: a result beyond 28 digits is an error.
+- `/` and `avg` keep the digits of small results, and `percentile_nearest` picks the correct rank.
+
 ### Changed
 
 - Faster `cast` of text values, and faster writing of integers to CSV (pipelines with typed columns about 1.1-1.6x as fast on a 200k-row test).

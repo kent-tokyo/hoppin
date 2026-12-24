@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use rust_decimal::Decimal;
 
-use crate::expr::{DIV_SCALE, Expr, Num, dec_value, num, numeric};
+use crate::expr::{DIV_SCALE, Expr, Num, dec_value, exact_add, num, numeric, round_quotient};
 use crate::spill::{
     DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, row_size, sort_rows, value_size,
 };
@@ -623,8 +623,8 @@ fn add(a: Option<Num>, b: Num) -> Result<Option<Num>, String> {
         (x, y) => Num::Dec(
             x.dec()
                 .zip(y.dec())
-                .and_then(|(p, q)| p.checked_add(q))
-                .ok_or("the sum is too large (28 digits at most)")?,
+                .and_then(|(p, q)| exact_add(p, q))
+                .ok_or("the sum has more digits than can be kept (28 at most)")?,
         ),
     }))
 }
@@ -816,14 +816,7 @@ impl State {
                 None => Value::Null,
                 Some(Num::Float(f)) => Value::Float(f / c as f64),
                 Some(n) => match n.dec() {
-                    Some(d) => dec_value(
-                        (d / Decimal::from(c))
-                            .round_dp_with_strategy(
-                                DIV_SCALE,
-                                rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-                            )
-                            .normalize(),
-                    ),
+                    Some(d) => dec_value(round_quotient(d / Decimal::from(c))),
                     None => Value::Null,
                 },
             },
@@ -842,7 +835,8 @@ impl State {
                 list.sort_by(|a, b| cmp_values(&a.value(), &b.value()));
                 let len = list.len();
                 if let AggFn::NearestRank(h) = f {
-                    let rank = (h as f64 / 10000.0 * len as f64).ceil() as usize;
+                    // In whole numbers: 28% of 100 is row 28, not 29.
+                    let rank = (h as u64 * len as u64).div_ceil(10000) as usize;
                     return list[rank.clamp(1, len) - 1].value();
                 }
                 if let AggFn::Percentile(h) = f {

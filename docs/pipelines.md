@@ -272,7 +272,7 @@ Outputs commit one after the other at the end of the run. Before the first commi
 not (`売上 日` < '2026-11-01') or 区分 starts with '返'
 ```
 
-`=`, `!=` (`<>`), `<`, `<=`, `>`, `>=`, `is null`, `is not null`, `in (...)`, `contains`, `starts with`, `ends with`, `and`, `or`, `not`, parentheses. Column names with spaces go in backticks. Numbers compare as exact decimals, and business formats in the data (`12,000`, `▲300`, `(500)`) count as numbers; other values compare as text, dates in ISO order. A comparison with an empty value (NULL) is false. A row whose value is not a number where the condition expects one is rejected and reported, not dropped.
+`=`, `!=` (`<>`), `<`, `<=`, `>`, `>=`, `is null`, `is not null`, `in (...)`, `contains`, `starts with`, `ends with`, `and`, `or`, `not`, parentheses. Column names with spaces go in backticks. Numbers compare as exact decimals, and business formats in the data (`12,000`, `▲300`, `(500)`) count as numbers; other values compare as text. When one side is a date, timestamp or boolean, the other side is read as one too (text such as `2026/1/5`; `true`/`false`, `Y`/`N`, `yes`/`no`, `1`/`0`), so dates compare by time, not by spelling; a value that cannot be read that way rejects the row. A comparison with an empty value (NULL) is false. A row whose value is not a number where the condition expects one is rejected and reported, not dropped.
 
 ## Expressions
 
@@ -289,9 +289,11 @@ add_months(first_day(売上日), 1)
 regex_replace(電話, '[^0-9]', '')
 ```
 
+Imported Hop steps also use functions that follow Hop where it differs from the ones below: `hop_divide(a, b)` (two integers divide without a fraction), `hop_round(x[, places])` (Calculator ROUND: a half goes up, so `-2.5` is `-2`), `hop_to_integer(x)` (a floating-point value is rounded half up, a decimal is cut), `hop_to_string(x, mask)` (a date in a Java-style pattern) and `hop_working_diff(a, b)` (Calculator working days).
+
 Imported Hop String Operations use `hop_escape_xml10(s)` for XML 1.0 escaping and `hop_xml_cdata(s)` for CDATA wrapping. Like Hop, CDATA wrapping leaves an embedded `]]>` unchanged, and empty values stay empty. Other escaping modes are not yet imported.
 
-Operators: `+`, `-`, `*`, `/`, `%`, `||` (joins text; an empty value joins as nothing), comparisons and `and` / `or` / `not` as in [conditions](#conditions), `case when ... then ... else ... end`. Put spaces around operators between names: `数量/箱` is one column name, `数量 / 箱` divides. Arithmetic is exact (decimals, not floating point); `/` keeps 10 decimal places; text columns with business formats (`1,234`, `▲500`) count as numbers. Arithmetic with an empty value gives an empty value. A row where a value cannot be used (text where a number or date is needed, division by zero) is rejected and reported with the column, not changed silently.
+Operators: `+`, `-`, `*`, `/`, `%`, `||` (joins text; an empty value joins as nothing), comparisons and `and` / `or` / `not` as in [conditions](#conditions), `case when ... then ... else ... end`. Put spaces around operators between names: `数量/箱` is one column name, `数量 / 箱` divides. Arithmetic is exact (decimals, not floating point) with up to 28 digits: a result that would need more rejects the row instead of being silently rounded. `/` keeps 10 decimal places, more for a result below 0.1 so that small values keep their digits (`1 / 3000000` is not cut short); text columns with business formats (`1,234`, `▲500`) count as numbers. Arithmetic with an empty value gives an empty value. A row where a value cannot be used (text where a number or date is needed, division by zero) is rejected and reported with the column, not changed silently.
 
 | Group | Functions |
 |---|---|
@@ -320,7 +322,7 @@ aggregates = { "売上" = "sum(金額)", "件数" = "count()", "顧客数" = "co
 memory = "512MB"
 ```
 
-Aggregates: `sum(column)`, `avg(column)`, `min`, `max`, `count(column)` (rows where the column is not empty), `count()` (all rows), `count_distinct(column)`, `first(column)`, `last(column)` (the first / last non-empty value), `first_value(column)`, `last_value(column)` (empty values included), `concat(column[, separator])` (`, ` if left out), `median(column)`, `percentile(column, 90)` (interpolated between neighbours, as Apache Hop), `percentile_nearest(column, 90)` (nearest rank: a value of the group), `stddev(column)` (population) and `stddev_sample(column)` (n − 1; empty for a group of one row). `sum` and `avg` are exact decimals; a value that is not a number (business formats such as `1,234` count) rejects the row. `min` and `max` compare numbers by value, dates in order, text by code point.
+Aggregates: `sum(column)`, `avg(column)`, `min`, `max`, `count(column)` (rows where the column is not empty), `count()` (all rows), `count_distinct(column)`, `first(column)`, `last(column)` (the first / last non-empty value), `first_value(column)`, `last_value(column)` (empty values included), `concat(column[, separator])` (`, ` if left out), `median(column)`, `percentile(column, 90)` (interpolated between neighbours, as Apache Hop), `percentile_nearest(column, 90)` (nearest rank: a value of the group), `stddev(column)` (population) and `stddev_sample(column)` (n − 1; empty for a group of one row). `sum` and `avg` are exact decimals (`avg` rounds like `/`; a sum beyond 28 digits stops the run); a value that is not a number (business formats such as `1,234` count) rejects the row. `min` and `max` compare numbers by value, dates in order, text by code point.
 
 Hop `STD_DEV_SAMPLE` imports as `stddev_sample_hop(column)`. For one non-null value it produces floating-point `NaN`, while an empty group produces NULL. The regular `stddev_sample` retains its NULL result for a single value. `round` preserves NaN and `to_text(value, places)` formats it as `NaN`. JSON output still writes non-finite numbers as `null`.
 

@@ -49,16 +49,16 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
         "ADD" => format!("{} + {}", a()?, b()?),
         "SUBTRACT" => format!("{} - {}", a()?, b()?),
         "MULTIPLY" => format!("{} * {}", a()?, b()?),
-        "DIVIDE" => format!("{} / {}", a()?, b()?),
+        "DIVIDE" => format!("hop_divide({}, {})", a()?, b()?),
         "SQUARE" => format!("{} * {}", a()?, a()?),
         "SQUARE_ROOT" => format!("power({}, 0.5)", a()?),
-        "PERCENT_1" => format!("100 * {} / {}", a()?, b()?),
-        "PERCENT_2" => format!("{a} - {a} * {} / 100", b()?, a = a()?),
-        "PERCENT_3" => format!("{a} + {a} * {} / 100", b()?, a = a()?),
+        "PERCENT_1" => format!("hop_divide(100 * {}, {})", a()?, b()?),
+        "PERCENT_2" => format!("{a} - hop_divide({a} * {}, 100)", b()?, a = a()?),
+        "PERCENT_3" => format!("{a} + hop_divide({a} * {}, 100)", b()?, a = a()?),
         "COMBINATION_1" => format!("{} + {} * {}", a()?, b()?, cc()?),
         "ADD3" => format!("{} + {} + {}", a()?, b()?, cc()?),
-        "ROUND_1" => f1("round_half_even")?,
-        "ROUND_2" => f2("round_half_even")?,
+        "ROUND_1" => f1("hop_round")?,
+        "ROUND_2" => f2("hop_round")?,
         "ROUND_STD_1" => f1("round")?,
         "ROUND_STD_2" => f2("round")?,
         "CEIL" => f1("ceil")?,
@@ -104,7 +104,7 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
             format!("hop_date_diff({}, {}, '{unit}')", a()?, b()?)
         }
         // Hop: Monday to Friday from B to A, both counted.
-        "DATE_WORKING_DIFF" => format!("workdays_between({}, {})", b()?, a()?),
+        "DATE_WORKING_DIFF" => format!("hop_working_diff({}, {})", a()?, b()?),
         "BASE64_ENCODE" => format!("regex_replace(base64_encode({}), '=+$', '')", a()?),
         "BASE64_ENCODE_PADDED" => f1("base64_encode")?,
         "BASE64_DECODE" => {

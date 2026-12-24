@@ -572,7 +572,7 @@ mod tests {
             e(
                 "<field_name>n</field_name><calc_type>DATE_WORKING_DIFF</calc_type><field_a>to</field_a><field_b>from</field_b>"
             ),
-            "workdays_between(from, to)"
+            "hop_working_diff(to, from)"
         );
         assert_eq!(
             e("<field_name>n</field_name><calc_type>BASE64_ENCODE</calc_type><field_a>x</field_a>"),
