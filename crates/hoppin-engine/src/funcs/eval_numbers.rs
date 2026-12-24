@@ -7,7 +7,7 @@ impl Func {
         let args = c.args;
         let row = c.row;
         Ok(match self.f {
-            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => {
+            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown | F::HopRound => {
                 let v = c.arg(0)?;
                 let Some(n) = num(&args[0], &v)? else {
                     return Ok(Value::Null);
@@ -23,6 +23,20 @@ impl Func {
                     F::Round => RoundingStrategy::MidpointAwayFromZero,
                     F::RoundUp => RoundingStrategy::AwayFromZero,
                     F::RoundDown => RoundingStrategy::ToZero,
+                    // Hop's ROUND_1 / ROUND_2 round a half upwards: 2.5 is 3
+                    // and -2.5 is -2.
+                    F::HopRound => {
+                        let negative = match n {
+                            Num::Int(i) => i < 0,
+                            Num::Float(f) => f < 0.0,
+                            Num::Dec(d) => d.is_sign_negative(),
+                        };
+                        if negative {
+                            RoundingStrategy::MidpointTowardZero
+                        } else {
+                            RoundingStrategy::MidpointAwayFromZero
+                        }
+                    }
                     _ => RoundingStrategy::MidpointNearestEven,
                 };
                 round(n, places, strategy)?

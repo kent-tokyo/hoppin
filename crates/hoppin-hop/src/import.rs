@@ -960,8 +960,17 @@ pub fn condition(c: &Element) -> Result<String, String> {
             }
         };
         let l = column(left);
+        // Hop orders NULL below every value, and two NULLs are equal.
+        let by_field = c.text_of("rightvalue").is_some();
         match func {
-            "=" | "<>" | "<" | "<=" | ">" | ">=" => format!("{l} {func} {right}"),
+            "<>" if by_field => format!(
+                "({l} <> {right} or ({l} is null and {right} is not null) or ({l} is not null and {right} is null))"
+            ),
+            "<>" => format!("({l} is null or {l} <> {right})"),
+            "=" if by_field => format!("({l} = {right} or ({l} is null and {right} is null))"),
+            ">" if by_field => format!("({l} > {right} or ({l} is not null and {right} is null))"),
+            ">=" if by_field => format!("({l} >= {right} or {right} is null)"),
+            "=" | "<" | "<=" | ">" | ">=" => format!("{l} {func} {right}"),
             "IS NULL" => format!("{l} is null"),
             "IS NOT NULL" => format!("{l} is not null"),
             "CONTAINS" => format!("{l} contains {right}"),
@@ -1639,7 +1648,10 @@ mod tests {
         let toml = d.to_toml();
         assert!(toml.contains(r#"how = "cross""#), "{toml}");
         assert!(toml.contains(r#"left = "b (types)""#), "{toml}");
-        assert!(toml.contains(r#"condition = "x > lo""#), "{toml}");
+        assert!(
+            toml.contains(r#"condition = "(x > lo or (x is not null and lo is null))""#),
+            "{toml}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2657,7 +2669,7 @@ mod tests {
         let text = condition(&c).unwrap();
         assert_eq!(
             text,
-            r#"(((count <> 1) or (not (`status code` in ("200", "201")))) and (備考 is not null))"#
+            r#"((((count is null or count <> 1)) or (not (`status code` in ("200", "201")))) and (備考 is not null))"#
         );
         hoppin_engine::expr::parse(&text).unwrap();
         let bad = xml::parse(

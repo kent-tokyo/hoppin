@@ -36,6 +36,7 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 
 use hoppin_core::data::{DataType, Schema, Value};
+use hoppin_core::date::{Timestamp, parse_date, parse_timestamp};
 use hoppin_core::number::{parse_number, parse_number_cow};
 use rust_decimal::Decimal;
 
@@ -752,7 +753,7 @@ impl Num {
         match self {
             Num::Int(i) => Some(Decimal::from(i)),
             Num::Dec(d) => Some(d),
-            Num::Float(f) => Decimal::try_from(f).ok(),
+            Num::Float(f) => float_dec(f),
         }
     }
 
@@ -770,8 +771,78 @@ pub(crate) fn dec_value(d: Decimal) -> Value {
     Value::Decimal(d.to_string())
 }
 
+/// A float as the decimal it is written as (`1234567890.1234567` keeps all
+/// its digits).
+pub(crate) fn float_dec(f: f64) -> Option<Decimal> {
+    Decimal::from_str_exact(&format!("{f}"))
+        .ok()
+        .or_else(|| Decimal::try_from(f).ok())
+}
+
+/// A plain decimal, never rounded: `None` when it has more digits than can
+/// be kept.
 fn parse_dec(s: &str) -> Option<Decimal> {
-    s.parse::<Decimal>().ok()
+    Decimal::from_str_exact(s).ok().or_else(|| {
+        // Trailing zeros are not digits that would be lost.
+        s.contains('.')
+            .then(|| s.trim_end_matches('0').trim_end_matches('.'))
+            .and_then(|t| Decimal::from_str_exact(t).ok())
+    })
+}
+
+/// `mantissa / 10^scale`, dropping only zeros to make it fit.
+fn fit(mut mantissa: i128, mut scale: u32) -> Option<Decimal> {
+    loop {
+        if let Ok(d) = Decimal::try_from_i128_with_scale(mantissa, scale) {
+            return Some(d);
+        }
+        if scale == 0 || mantissa % 10 != 0 {
+            return None;
+        }
+        mantissa /= 10;
+        scale -= 1;
+    }
+}
+
+/// `a + b` with every digit kept, or `None`.
+pub(crate) fn exact_add(a: Decimal, b: Decimal) -> Option<Decimal> {
+    let add = |a: Decimal, b: Decimal| {
+        let scale = a.scale().max(b.scale());
+        let at = |d: Decimal| {
+            d.mantissa()
+                .checked_mul(10i128.checked_pow(scale - d.scale())?)
+        };
+        fit(at(a)?.checked_add(at(b)?)?, scale)
+    };
+    add(a, b).or_else(|| add(a.normalize(), b.normalize()))
+}
+
+/// `a * b` with every digit kept, or `None`.
+pub(crate) fn exact_mul(a: Decimal, b: Decimal) -> Option<Decimal> {
+    if a.is_zero() || b.is_zero() {
+        return Some(Decimal::ZERO);
+    }
+    let mul = |a: Decimal, b: Decimal| {
+        fit(
+            a.mantissa().checked_mul(b.mantissa())?,
+            a.scale() + b.scale(),
+        )
+    };
+    mul(a, b).or_else(|| mul(a.normalize(), b.normalize()))
+}
+
+/// A quotient kept to [`DIV_SCALE`] places, or to more when it is small, so
+/// that it keeps its leading digits instead of becoming 0.
+pub(crate) fn round_quotient(q: Decimal) -> Decimal {
+    let tenth = Decimal::new(1, 1);
+    let mut places = DIV_SCALE;
+    let mut x = q.abs();
+    while !x.is_zero() && x < tenth && places < 28 {
+        x *= Decimal::TEN;
+        places += 1;
+    }
+    q.round_dp_with_strategy(places, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+        .normalize()
 }
 
 /// The value as a number; `Ok(None)` for NULL; `Err` names the expression.
@@ -785,22 +856,24 @@ pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
         }
         parse_dec(&n).map(Num::Dec)
     };
+    let too_long = |s: &str| {
+        format!(
+            "{} is `{s}`, too many digits to calculate with (28 at most)",
+            e.describe()
+        )
+    };
     Ok(Some(match v {
         Value::Null => return Ok(None),
         Value::Int(i) => Num::Int(*i),
         Value::Float(f) => Num::Float(*f),
         Value::Decimal(s) => match parse_dec(s) {
             Some(d) => Num::Dec(d),
-            None => {
-                return Err(format!(
-                    "{} is `{s}`, too many digits to calculate with (28 at most)",
-                    e.describe()
-                ));
-            }
+            None => return Err(too_long(s)),
         },
         Value::Text(t) => match text(t) {
             Some(n) => n,
             None if t.trim().is_empty() => return Ok(None),
+            None if parse_number_cow(t.trim()).is_some() => return Err(too_long(t)),
             None => return Err(format!("{} is `{t}`, not a number", e.describe())),
         },
         other => return Err(format!("{} is `{other}`, not a number", e.describe())),
@@ -854,22 +927,16 @@ fn arith(a: &Expr, x: &Value, op: Arith, b: &Expr, y: &Value) -> Result<Value, S
         return Err("number out of range".into());
     };
     let r = match op {
-        Arith::Add => x.checked_add(y),
-        Arith::Sub => x.checked_sub(y),
-        Arith::Mul => x.checked_mul(y),
+        Arith::Add => exact_add(x, y),
+        Arith::Sub => exact_add(x, -y),
+        Arith::Mul => exact_mul(x, y),
         Arith::Div if y.is_zero() => return Err(zero()),
-        Arith::Div => x.checked_div(y).map(|d| {
-            d.round_dp_with_strategy(
-                DIV_SCALE,
-                rust_decimal::RoundingStrategy::MidpointAwayFromZero,
-            )
-            .normalize()
-        }),
+        Arith::Div => x.checked_div(y).map(round_quotient),
         Arith::Rem if y.is_zero() => return Err(zero()),
         Arith::Rem => x.checked_rem(y),
     };
     r.map(dec_value)
-        .ok_or_else(|| "the result is too large (28 digits at most)".into())
+        .ok_or_else(|| "the result has more digits than can be kept (28 at most)".into())
 }
 
 /// Decimal places kept by `/`.
@@ -979,7 +1046,6 @@ pub fn conform_into(v: Value, ty: DataType) -> Value {
 /// The value converted to `ty`, when it can be without losing anything
 /// (`None` otherwise). NULL stays NULL.
 pub fn conform(v: &Value, ty: DataType) -> Option<Value> {
-    use hoppin_core::date::{parse_date, parse_timestamp};
     if v.is_null() {
         return Some(Value::Null);
     }
@@ -1005,7 +1071,7 @@ pub fn conform(v: &Value, ty: DataType) -> Option<Value> {
         },
         DataType::Decimal { .. } => match v {
             Value::Int(i) => Value::Decimal(i.to_string()),
-            Value::Float(f) => dec_value(Decimal::try_from(*f).ok()?),
+            Value::Float(f) => dec_value(float_dec(*f)?),
             Value::Text(t) => Value::Decimal(parse_number(t.trim())?),
             _ => return None,
         },
@@ -1057,6 +1123,24 @@ fn compare(a: &Expr, x: &Value, b: &Expr, y: &Value) -> Result<Option<Ordering>,
     if x.is_null() || y.is_null() {
         return Ok(None);
     }
+    // A date, time or boolean column is compared as one, however the other
+    // side is written (`'2026/1/5'`, `'Y'`). Empty text stays text.
+    let dated = |v: &Value| matches!(v, Value::Date(_) | Value::Timestamp(_));
+    let empty = |v: &Value| matches!(v, Value::Text(t) if t.is_empty());
+    if (dated(x) || dated(y)) && !empty(x) && !empty(y) {
+        return match (instant(x), instant(y)) {
+            (Some(p), Some(q)) => Ok(Some(p.cmp(&q))),
+            (None, _) => Err(mismatch(a, x, b, "date")),
+            (_, None) => Err(mismatch(b, y, a, "date")),
+        };
+    }
+    if (matches!(x, Value::Bool(_)) || matches!(y, Value::Bool(_))) && !empty(x) && !empty(y) {
+        return match (boolean(x), boolean(y)) {
+            (Some(p), Some(q)) => Ok(Some(p.cmp(&q))),
+            (None, _) => Err(mismatch(a, x, b, "true or false value")),
+            (_, None) => Err(mismatch(b, y, a, "true or false value")),
+        };
+    }
     if is_number(x) || is_number(y) {
         return match (number(x), number(y)) {
             (Some(p), Some(q)) => Ok(Some(decimal_cmp(&p, &q))),
@@ -1072,10 +1156,38 @@ fn compare(a: &Expr, x: &Value, b: &Expr, y: &Value) -> Result<Option<Ordering>,
             )),
         };
     }
-    if let (Value::Bool(p), Value::Bool(q)) = (x, y) {
-        return Ok(Some(p.cmp(q)));
-    }
     Ok(Some(x.to_string().cmp(&y.to_string())))
+}
+
+fn mismatch(at: &Expr, v: &Value, other: &Expr, kind: &str) -> String {
+    format!(
+        "{} is `{v}`, not a {kind} (compared with {})",
+        at.describe(),
+        other.describe()
+    )
+}
+
+fn instant(v: &Value) -> Option<Timestamp> {
+    match v {
+        Value::Date(d) => Some(funcs::midnight(*d)),
+        Value::Timestamp(t) => Some(*t),
+        Value::Text(t) => parse_timestamp(t).or_else(|| parse_date(t).map(funcs::midnight)),
+        _ => None,
+    }
+}
+
+fn boolean(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::Int(0) => Some(false),
+        Value::Int(1) => Some(true),
+        Value::Text(t) => match t.trim().to_ascii_lowercase().as_str() {
+            "true" | "y" | "yes" | "1" => Some(true),
+            "false" | "n" | "no" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Compares two plain decimals (`-12.50`, `3`) exactly.

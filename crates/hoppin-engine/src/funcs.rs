@@ -33,7 +33,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 
 use std::borrow::Cow;
 
-use crate::expr::{Expr, Num, conform_into, dec_value, num, numeric, truth, unify};
+use crate::expr::{Expr, Num, conform_into, dec_value, float_dec, num, numeric, truth, unify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum F {
@@ -50,6 +50,11 @@ enum F {
     Base64Encode,
     Base64Decode,
     WorkdaysBetween,
+    HopWorkingDiff,
+    HopDivide,
+    HopRound,
+    HopToInteger,
+    HopToString,
     Coalesce,
     HopEmptyToNull,
     HopTextInputString,
@@ -309,6 +314,11 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("to_number", &["to_decimal", "number"], F::ToNumber, 1, 1),
     ("to_integer", &["to_int", "integer"], F::ToInteger, 1, 1),
     ("to_boolean", &["to_bool"], F::ToBoolean, 1, 1),
+    ("hop_working_diff", &[], F::HopWorkingDiff, 2, 2),
+    ("hop_divide", &[], F::HopDivide, 2, 2),
+    ("hop_round", &[], F::HopRound, 1, 2),
+    ("hop_to_integer", &[], F::HopToInteger, 1, 1),
+    ("hop_to_string", &[], F::HopToString, 2, 2),
     ("to_float", &[], F::ToFloat, 1, 1),
 ];
 
@@ -407,7 +417,9 @@ impl Func {
                 func.re =
                     Some(Regex::new(&p).map_err(|e| format!("{canon}(): bad pattern `{p}`: {e}"))?);
             }
-            F::FormatDate => func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?),
+            F::FormatDate | F::HopToString => {
+                func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?)
+            }
             F::ToDate | F::ToTimestamp | F::ToTimestampHop if args.len() == 2 => {
                 func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?)
             }
@@ -520,18 +532,32 @@ impl Func {
             | F::DaysBetween
             | F::HopDateDiff
             | F::WorkdaysBetween
+            | F::HopWorkingDiff
+            | F::HopToInteger
             | F::ToInteger => DataType::Integer,
-            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => match numeric(a()) {
-                DataType::Decimal { .. } => DataType::Decimal {
+            F::HopToString => DataType::String,
+            // Hop divides two Integers into an Integer.
+            F::HopDivide => match (numeric(a()), numeric(args[1].data_type())) {
+                (DataType::Integer, DataType::Integer) => DataType::Integer,
+                (DataType::Float, _) | (_, DataType::Float) => DataType::Float,
+                _ => DataType::Decimal {
                     precision: 38,
-                    scale: match args.get(1) {
-                        Some(Expr::Lit(Value::Int(n))) => (*n).clamp(0, 28) as u8,
-                        None => 0,
-                        _ => crate::expr::DIV_SCALE as u8,
-                    },
+                    scale: crate::expr::DIV_SCALE as u8,
                 },
-                t => t,
             },
+            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown | F::HopRound => {
+                match numeric(a()) {
+                    DataType::Decimal { .. } => DataType::Decimal {
+                        precision: 38,
+                        scale: match args.get(1) {
+                            Some(Expr::Lit(Value::Int(n))) => (*n).clamp(0, 28) as u8,
+                            None => 0,
+                            _ => crate::expr::DIV_SCALE as u8,
+                        },
+                    },
+                    t => t,
+                }
+            }
             F::Floor | F::Ceil => match numeric(a()) {
                 DataType::Decimal { .. } => DataType::Decimal {
                     precision: 38,
@@ -622,7 +648,9 @@ impl Func {
             | F::ToNumber
             | F::ToBoolean
             | F::ToFloat
-            | F::ToInteger => self.eval_convert(&c),
+            | F::ToInteger
+            | F::HopDivide
+            | F::HopToInteger => self.eval_convert(&c),
             F::Replace
             | F::RegexReplace
             | F::RegexMatch
@@ -651,6 +679,7 @@ impl Func {
             | F::VectorText
             | F::HexBytes => self.eval_encoding(&c),
             F::Round
+            | F::HopRound
             | F::RoundHalfEven
             | F::RoundUp
             | F::RoundDown
@@ -689,6 +718,8 @@ impl Func {
             | F::HopDateDiff
             | F::DaysBetween
             | F::WorkdaysBetween
+            | F::HopWorkingDiff
+            | F::HopToString
             | F::FirstDay
             | F::LastDay
             | F::ToDate
@@ -719,7 +750,9 @@ fn usage(f: F) -> Option<&'static str> {
         F::PadRight => "pad_right(名前, 10)",
         F::SplitPart => "split_part(氏名, ' ', 1)",
         F::JsonValue => "json_value(応答, '$.data.items[0].name')",
-        F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => "round(金額 * 1.1, 0)",
+        F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown | F::HopRound => {
+            "round(金額 * 1.1, 0)"
+        }
         F::Mod => "mod(番号, 2)",
         F::Power => "power(金額, 2)",
         F::MakeDate => "make_date(年, 月, 1)",
@@ -748,7 +781,7 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
         }
         Num::Float(f) if f.is_nan() => Value::Float(f),
         Num::Float(f) => {
-            let d = Decimal::try_from(f).map_err(|_| "round(): the number is out of range")?;
+            let d = float_dec(f).ok_or("round(): the number is out of range")?;
             let r = shift(d, places).ok_or("round(): too many places")?;
             Value::Float(r.to_string().parse().unwrap_or(f))
         }
