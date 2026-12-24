@@ -428,7 +428,7 @@ pub(super) fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSou
             };
             match file_row_number {
                 Some(column) => {
-                    Box::new(crate::multi::NumberedSource::new(source, column).map_err(&err)?)
+                    Box::new(crate::multi::NumberedSource::new(source, column).map_err(err)?)
                 }
                 None => source,
             }
