@@ -1,5 +1,9 @@
 //! Steps that change values.
 
+use std::borrow::Cow;
+
+use hoppin_core::number::parse_number_cow;
+
 use super::*;
 
 /// Full-width ASCII → half-width, half-width katakana → full-width, in
@@ -121,11 +125,15 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
     if v.is_null() {
         return Ok(Value::Null);
     }
-    let text = v.to_string();
+    // Text is read as it is, without a copy (most values are text).
+    let text: Cow<str> = match v {
+        Value::Text(s) | Value::Decimal(s) => Cow::Borrowed(s),
+        _ => Cow::Owned(v.to_string()),
+    };
     let t = text.trim();
     let fail = || format!("`{text}` is not a valid {ty}");
     Ok(match ty {
-        DataType::String => Value::Text(text.clone()),
+        DataType::String => Value::Text(text.into_owned()),
         // Y / N as Apache Hop writes booleans.
         DataType::Boolean => match t {
             "true" | "TRUE" | "True" | "1" | "Y" | "y" => Value::Bool(true),
@@ -135,16 +143,16 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
         DataType::Integer => match v {
             Value::Int(i) => Value::Int(*i),
             _ => {
-                let n = parse_number(t)
-                    .or_else(|| parse_scientific(t))
+                let n = parse_number_cow(t)
+                    .or_else(|| parse_scientific(t).map(Cow::Owned))
                     .ok_or_else(fail)?;
                 Value::Int(n.parse().map_err(|_| fail())?)
             }
         },
         DataType::Decimal { precision, scale } => {
             // Business formats (1,234 / (1,234) / ▲1,234 / ¥1,234) are exact.
-            let n = parse_number(t)
-                .or_else(|| parse_scientific(t))
+            let n = parse_number_cow(t)
+                .or_else(|| parse_scientific(t).map(Cow::Owned))
                 .ok_or_else(fail)?;
             let Some(Value::Decimal(d)) = Value::decimal(&n) else {
                 return Err(fail());
