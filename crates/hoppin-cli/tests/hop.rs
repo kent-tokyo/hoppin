@@ -2810,6 +2810,8 @@ file = "copied.csv"
                     Err(error) => panic!("notification mock did not receive a request: {error}"),
                 }
             };
+            // Windows and macOS: an accepted socket is non-blocking like its listener.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
