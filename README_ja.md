@@ -11,7 +11,7 @@
 
 **シングルバイナリで動く、軽量・高速な ETL ツール。** Hoppin は Rust 製の ETL ツールで、Apache Hop からの乗り換え先として設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
 
-> Hoppin は開発中（0.x、現在のリリースは 0.8.11）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.8.12）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## Hoppin の特長
 
