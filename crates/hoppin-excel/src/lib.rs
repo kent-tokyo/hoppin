@@ -322,11 +322,26 @@ pub struct ExcelReader {
     range: Option<CellRange>,
 }
 
+/// Refuses an oversized `EncryptionInfo` stream before it is parsed as XML
+/// (RUSTSEC-2026-0194 and -0195 in the parser that `office-crypto` uses).
+/// Real ones are a few KiB.
+fn check_encryption_info(path: &Path) -> Result<(), ExcelError> {
+    const LIMIT: u64 = 64 * 1024;
+    let file = cfb::open(path)?;
+    match file.entry("/EncryptionInfo") {
+        Ok(entry) if entry.len() > LIMIT => Err(ExcelError::Unsupported(
+            "this workbook's encryption header (too large)".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Decrypts an encrypted OOXML workbook in memory and tells what it holds.
 fn decrypt(path: &Path, password: Option<&Password>) -> Result<(FileFormat, Vec<u8>), ExcelError> {
     let Some(Password(password)) = password else {
         return Err(ExcelError::Encrypted);
     };
+    check_encryption_info(path)?;
     let bytes = office_crypto::decrypt_from_file(path, password).map_err(|e| match e {
         office_crypto::DecryptError::IoError(e) => ExcelError::Io(e),
         office_crypto::DecryptError::Unimplemented(what) => {
@@ -752,5 +767,24 @@ mod tests {
         assert_eq!("3".parse::<HeaderRow>(), Ok(HeaderRow::Row(3)));
         assert_eq!("none".parse::<HeaderRow>(), Ok(HeaderRow::None));
         assert!("0".parse::<HeaderRow>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod encryption_info_tests {
+    use std::io::Write as _;
+
+    #[test]
+    fn an_oversized_encryption_header_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for (size, ok) in [(2 * 1024, true), (100 * 1024, false)] {
+            let path = dir.path().join(format!("{size}.xlsx"));
+            let mut file = cfb::create(&path).unwrap();
+            let mut stream = file.create_stream("/EncryptionInfo").unwrap();
+            stream.write_all(&vec![0; size]).unwrap();
+            drop(stream);
+            file.flush().unwrap();
+            assert_eq!(super::check_encryption_info(&path).is_ok(), ok);
+        }
     }
 }

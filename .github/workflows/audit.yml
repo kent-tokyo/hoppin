@@ -1,0 +1,33 @@
+name: Audit
+
+# Known vulnerabilities in the Rust dependencies. Ignored advisories and the
+# reason for each are in .cargo/audit.toml.
+
+on:
+  push:
+    branches: [main]
+    paths: ["**/Cargo.toml", "Cargo.lock", ".cargo/audit.toml"]
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/audit.toml"
+      - ".github/workflows/audit.yml"
+  schedule:
+    - cron: "0 19 * * 0" # Monday 04:00 JST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit

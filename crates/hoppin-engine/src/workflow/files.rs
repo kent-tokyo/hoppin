@@ -235,11 +235,13 @@ pub(super) fn download(
     proxy: Option<&str>,
     insecure: bool,
 ) -> Result<String, String> {
-    let mut cfg = ureq::Agent::config_builder()
+    let shown = crate::rest::redact(url);
+    let mut cfg = crate::redirect::manual(ureq::Agent::config_builder())
         .timeout_global(Some(Duration::from_secs(300)))
         .http_status_as_error(true);
     if let Some(p) = proxy.filter(|p| !p.trim().is_empty()) {
-        let p = ureq::Proxy::new(p).map_err(|e| format!("proxy `{p}`: {e}"))?;
+        let p = ureq::Proxy::new(p)
+            .map_err(|e| format!("proxy `{}`: {e}", hoppin_db::redact_url(p)))?;
         cfg = cfg.proxy(Some(p));
     }
     if insecure {
@@ -250,25 +252,28 @@ pub(super) fn download(
         );
     }
     let agent: ureq::Agent = cfg.build().into();
-    let mut req = agent
-        .get(url)
-        .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")));
-    for (k, v) in headers {
-        req = req.header(k.as_str(), v.as_str());
-    }
-    let mut res = match req.call() {
+    let sent = crate::redirect::follow(url, "GET", |at, trusted, _| {
+        let mut req = agent
+            .get(at)
+            .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")));
+        for (k, v) in trusted.then_some(headers).into_iter().flatten() {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        req.call()
+    });
+    let mut res = match sent {
         Ok(r) => r,
         Err(ureq::Error::StatusCode(code)) => {
-            return Err(format!("{url} answered HTTP {code}"));
+            return Err(format!("{shown} answered HTTP {code}"));
         }
         Err(e) => {
             return Err(format!(
-                "{url} could not be reached ({})",
+                "{shown} could not be reached ({})",
                 match e {
                     ureq::Error::Timeout(_) => "timed out".to_string(),
                     ureq::Error::HostNotFound => "host not found".to_string(),
                     ureq::Error::Io(e) => e.kind().to_string(),
-                    other => other.to_string(),
+                    other => crate::rest::redact(&other.to_string()),
                 }
             ));
         }
@@ -285,7 +290,7 @@ pub(super) fn download(
         .open(file)
         .map_err(|e| format!("cannot open {}: {e}", file.display()))?;
     let n = std::io::copy(&mut res.body_mut().as_reader(), &mut f)
-        .map_err(|e| format!("cannot save {url} to {}: {e}", file.display()))?;
+        .map_err(|e| format!("cannot save {shown} to {}: {e}", file.display()))?;
     Ok(format!("{n} bytes saved to {}", file.display()))
 }
 

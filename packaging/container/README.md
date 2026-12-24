@@ -24,9 +24,13 @@ docker run --rm -p 127.0.0.1:4580:4580 \
   -v "$PWD/work:/work" hoppin:local serve --host 0.0.0.0 --no-keychain
 ```
 
-The server has no built-in authentication. Publishing to loopback restricts
-host access, but other containers on the same network can still reach it;
-use an isolated network and do not expose it to untrusted users. Ensure the
+Open the URL with `?token=…` that the server prints (`docker logs` shows it
+again). Set `-e HOPPIN_SERVE_TOKEN=…` to keep the same token between runs.
+
+The token is the only access control and the connection is plain HTTP.
+Publishing to loopback restricts host access, but other containers on the same
+network can still reach the port; use an isolated network and do not expose it
+to untrusted users. Ensure the
 mounted work directory is writable by UID 65532 if run history is enabled;
 `--no-history` disables persistent history and schedules.
 

@@ -14,7 +14,6 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write # Codecov upload via OIDC (no token secret)
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,10 +26,13 @@ jobs:
   # web/ did not change; the job still reports success.
   ci:
     name: CI (Linux)
+    permissions:
+      contents: read
+      id-token: write # Codecov upload via OIDC (no token secret)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Migration report script tests
@@ -84,7 +86,7 @@ jobs:
       - name: Snowflake comparison fixture tests
         run: python3 -m unittest discover -s benchmarks/snowflake -p test_merge_fixture.py -v
       - if: steps.changes.outputs.web == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -100,17 +102,17 @@ jobs:
       - name: CSV benchmark script tests
         run: python3 -m unittest discover -s benchmarks/tests -p test_csv_roundtrip_10m.py -v
       - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy, llvm-tools-preview
       - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
       - if: steps.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked
       - if: steps.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-llvm-cov
       # Runs the test suite once, with coverage instrumentation.
@@ -119,7 +121,7 @@ jobs:
       # The Python package (crates/hoppin-python): clippy with the binding
       # code on, then a build with maturin and its tests.
       - if: steps.changes.outputs.rust == 'true'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - if: steps.changes.outputs.rust == 'true'
@@ -132,7 +134,7 @@ jobs:
           # pandas, Polars and Arrow each have their own tests; none is skipped here.
           .venv/bin/python -m pytest -q -rs crates/hoppin-python/tests
       - if: steps.changes.outputs.rust == 'true' && !github.event.pull_request.head.repo.fork
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           files: lcov.info
           use_oidc: true
@@ -159,11 +161,11 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --workspace --locked --no-fail-fast
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Python package

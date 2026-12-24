@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use hoppin_core::data::{DataError, Location, Row, Schema, Value};
 use hoppin_core::date::{Date, Timestamp};
@@ -242,8 +241,6 @@ fn prefix(keys: &[Key], ranks: &[Option<HashMap<&str, u16>>], values: &[Value]) 
     ((all >> 64) as u64, all as u64)
 }
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
 /// A temporary file, deleted when dropped.
 pub struct TempFile {
     path: PathBuf,
@@ -251,9 +248,8 @@ pub struct TempFile {
 
 impl TempFile {
     fn create(dir: &std::path::Path, what: &str) -> Result<(TempFile, File), DataError> {
-        let n = NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-        let path = dir.join(format!("hoppin-{what}-{}-{n}.tmp", std::process::id()));
-        let f = File::create(&path).map_err(|e| io(&path, e))?;
+        let (f, path) =
+            crate::private::file(dir, &format!("hoppin-{what}-")).map_err(|e| io(dir, e))?;
         Ok((TempFile { path }, f))
     }
 }

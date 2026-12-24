@@ -30,7 +30,7 @@ jobs:
       run: ${{ steps.select.outputs.run }}
       ref: ${{ steps.select.outputs.ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.event.release.tag_name || github.sha }}
       - id: select
@@ -62,11 +62,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.select-release.outputs.ref }}
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build Hoppin
         run: cargo build --locked -p hoppin --bin hoppin
       - name: Download pinned Apache Hop corpus
@@ -118,7 +118,7 @@ jobs:
             mkdir -p hop-coverage
             printf '# Fixed Hop output comparison\n\nUnavailable: no results were produced; inspect the output-comparison step.\n' > hop-coverage/fixed-output-summary.md
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: hop-coverage-${{ github.sha }}

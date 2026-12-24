@@ -11,11 +11,15 @@ hoppin serve: open the Hoppin web UI in a browser
 Usage:
   hoppin serve [--port N] [--host ADDR] [--open] [--folder DIR]
                [--history FILE] [--keep-days N] [--no-history] [--no-keychain]
+               [--no-auth]
 
 Options:
   --port N          port to listen on (default 4580)
   --host ADDR       address to listen on (default 127.0.0.1, this computer
-                    only; 0.0.0.0 makes the UI reachable from other computers)
+                    only; 0.0.0.0 makes the UI reachable from other computers,
+                    and then a token is asked for: open the printed address)
+  --no-auth         ask for no token, whoever can reach the port can run
+                    pipelines and shell commands as you
   --open            open the UI in the default browser
   --folder DIR      work in DIR instead of the current folder (relative
                     paths, pipeline files, the run history)
@@ -28,6 +32,9 @@ Options:
   --no-keychain     never read or keep database passwords in this
                     computer's credential store (Keychain, Credential
                     Manager, Secret Service)
+
+Set HOPPIN_SERVE_TOKEN (16 or more letters, digits, - or _) to choose the
+token, which is then asked for on 127.0.0.1 too.
 
 Set HOPPIN_HTTP_LOG=json for best-effort JSON request logs on stderr.
 The logs contain route templates and status, not URLs or request data.
@@ -46,6 +53,7 @@ pub struct Args {
     pub no_history: bool,
     pub keep_days: u32,
     pub no_keychain: bool,
+    pub no_auth: bool,
     pub folder: Option<PathBuf>,
 }
 
@@ -58,6 +66,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         no_history: false,
         keep_days: hoppin_server::history::DEFAULT_KEEP_DAYS,
         no_keychain: false,
+        no_auth: false,
         folder: None,
     };
     let mut it = args.iter();
@@ -81,6 +90,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             "--history" => a.history = Some(PathBuf::from(value(arg)?)),
             "--no-history" => a.no_history = true,
             "--no-keychain" => a.no_keychain = true,
+            "--no-auth" => a.no_auth = true,
             "--folder" => a.folder = Some(PathBuf::from(value(arg)?)),
             "--keep-days" => {
                 let v = value(arg)?;
@@ -103,6 +113,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if let Some(dir) = &a.folder {
         std::env::set_current_dir(dir).map_err(|e| format!("--folder {}: {e}", dir.display()))?;
     }
+    let token = token(&a, std::env::var("HOPPIN_SERVE_TOKEN").ok())?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -126,7 +137,16 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         } else {
             format!("http://{addr}/")
         };
+        let shown = match &token {
+            Some(t) => format!("{shown}?token={t}"),
+            None => shown,
+        };
         println!("Hoppin {} web UI: {shown}", hoppin_core::VERSION);
+        if token.is_some() && !a.host.is_loopback() {
+            println!("From another computer, put this computer's name or address in that URL.");
+        } else if !a.host.is_loopback() {
+            eprintln!("warning: --no-auth: anyone who can reach this port can run commands as you");
+        }
         if !hoppin_server::has_ui() {
             println!("(this build has no web UI, only the API; see web/README.md)");
         }
@@ -154,12 +174,29 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         let options = hoppin_server::Options {
             planner: Some(std::sync::Arc::new(plan_view)),
             any_host: !a.host.is_loopback(),
+            token,
         };
         hoppin_server::serve_with_history(listener, options, !a.no_history)
             .await
             .map_err(|e| e.to_string())?;
         Ok(0)
     })
+}
+
+/// The token to ask for: the one set in `HOPPIN_SERVE_TOKEN`, else a new
+/// one when other computers can connect.
+fn token(a: &Args, set: Option<String>) -> Result<Option<String>, String> {
+    if a.no_auth {
+        return Ok(None);
+    }
+    match set.filter(|t| !t.is_empty()) {
+        Some(t) => {
+            hoppin_server::auth::check_token(&t).map_err(|e| format!("HOPPIN_SERVE_TOKEN: {e}"))?;
+            Ok(Some(t))
+        }
+        None if a.host.is_loopback() => Ok(None),
+        None => hoppin_server::auth::new_token().map(Some),
+    }
 }
 
 /// The replace dry run for the web UI's confirmation screen.
@@ -215,6 +252,21 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_token_is_asked_for_from_other_computers() {
+        let local = parse(&s(&[])).unwrap().unwrap();
+        let open = parse(&s(&["--host", "0.0.0.0"])).unwrap().unwrap();
+        let off = parse(&s(&["--host", "0.0.0.0", "--no-auth"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(token(&local, None).unwrap(), None);
+        assert_eq!(token(&open, None).unwrap().unwrap().len(), 48);
+        assert_eq!(token(&off, None).unwrap(), None);
+        let set = Some("abcdefgh12345678".to_string());
+        assert_eq!(token(&local, set.clone()).unwrap(), set);
+        assert!(token(&local, Some("short".into())).is_err());
     }
 
     #[test]

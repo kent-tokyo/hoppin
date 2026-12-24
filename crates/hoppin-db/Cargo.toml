@@ -22,14 +22,14 @@ futures-util = { version = "0.3", default-features = false }
 hoppin-core.workspace = true
 serde_json.workspace = true
 oracledb = "=26.0.0-beta.6"
-tiberius = { version = "0.12", default-features = false, features = [
+tiberius = { version = "0.13", default-features = false, features = [
     "tds73",
     "rustls",
     "chrono",
 ] }
 tokio = { version = "1", features = ["net", "time"] }
 # Same libsqlite3-sys as sqlx (one SQLite in the binary).
-rusqlite = { version = "0.40", default-features = false }
+rusqlite = { version = "0.41", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
 sqlx = { version = "0.9", default-features = false, features = [
     "postgres",

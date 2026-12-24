@@ -166,33 +166,176 @@ impl Refs {
             defaults: def.parameters.clone(),
         };
         for s in &def.steps {
-            match &s.kind {
-                StepKind::CsvInput { file: f, .. }
-                | StepKind::ExcelInput { file: f, .. }
-                | StepKind::CsvOutput { file: f, .. }
-                | StepKind::ExcelOutput { file: f }
-                | StepKind::JsonInput { file: f, .. }
-                | StepKind::JsonOutput { file: f, .. }
-                | StepKind::XmlOutput { file: f, .. }
-                | StepKind::ParquetInput { file: f, .. }
-                | StepKind::XmlInput { file: f, .. }
-                | StepKind::ParquetOutput { file: f, .. } => {
-                    self.path(f, &base, &scope, file);
-                }
-                StepKind::FileList { folder, .. } => {
-                    self.path(folder, &base, &scope, file);
-                }
-                StepKind::PropertiesInput { file: f, .. } => {
-                    self.path(f, &base, &scope, file);
-                }
-                StepKind::RunEach(o) => {
-                    if let Some(child) = self.path(&o.file, &base, &scope, file) {
-                        let given = self.child_given(&o.values, &scope);
-                        self.definition(&child, given, env_file, depth + 1);
-                    }
-                }
-                _ => {}
+            self.step(&s.name, &s.kind, &base, &scope, file, env_file, depth);
+        }
+    }
+
+    /// Every kind of step is listed, so a new one cannot be forgotten here.
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        name: &str,
+        kind: &StepKind,
+        base: &Path,
+        scope: &Scope,
+        file: &Path,
+        env_file: &[(String, String)],
+        depth: usize,
+    ) {
+        match kind {
+            StepKind::CsvInput { file: f, .. }
+            | StepKind::ExcelInput { file: f, .. }
+            | StepKind::CsvOutput { file: f, .. }
+            | StepKind::ExcelOutput { file: f }
+            | StepKind::JsonInput { file: f, .. }
+            | StepKind::JsonOutput { file: f, .. }
+            | StepKind::JsonGroupFile { file: f, .. }
+            | StepKind::XmlOutput { file: f, .. }
+            | StepKind::ParquetInput { file: f, .. }
+            | StepKind::XmlInput { file: f, .. }
+            | StepKind::ParquetOutput { file: f, .. }
+            | StepKind::PropertiesInput { file: f, .. } => {
+                self.path(f, base, scope, file);
             }
+            StepKind::FileList { folder, .. } => {
+                self.path(folder, base, scope, file);
+            }
+            StepKind::RunEach(o) => {
+                if let Some(column) = &o.file_column {
+                    self.unknown(file, name, &format!("runs the file in column `{column}`"));
+                } else if let Some(child) = self.path(&o.file, base, scope, file) {
+                    let given = self.child_given(&o.values, scope);
+                    self.definition(&child, given, env_file, depth + 1);
+                }
+            }
+            StepKind::FileExists { column, .. } => {
+                self.unknown(
+                    file,
+                    name,
+                    &format!("looks for the paths in column `{column}`"),
+                );
+            }
+            StepKind::DbInput { url, query, .. } => {
+                self.database(url, query.as_deref(), scope, file);
+            }
+            StepKind::DbLookup { url, query, .. } => {
+                self.database(url, query.as_deref(), scope, file);
+            }
+            StepKind::DbOutput { url, .. } | StepKind::DbSync { url, .. } => {
+                self.database(url, None, scope, file);
+            }
+            StepKind::DbQuery(q) => {
+                if let Some(column) = &q.query_column
+                    && is_sqlite(&q.url, scope)
+                {
+                    self.unknown(file, name, &format!("runs the SQL in column `{column}`"));
+                }
+                self.database(&q.url, Some(&q.query), scope, file);
+            }
+            StepKind::Dimension(d) => self.database(&d.url, None, scope, file),
+            // No local files: the network, or rows already read.
+            StepKind::RestInput { .. }
+            | StepKind::Http(_)
+            | StepKind::KafkaInput(_)
+            | StepKind::KafkaOutput(_)
+            | StepKind::Select { .. }
+            | StepKind::Remove { .. }
+            | StepKind::CopyField { .. }
+            | StepKind::SetConstant { .. }
+            | StepKind::Rename { .. }
+            | StepKind::Constant { .. }
+            | StepKind::Cast { .. }
+            | StepKind::Filter { .. }
+            | StepKind::HopRowStatus { .. }
+            | StepKind::HopYearGuard { .. }
+            | StepKind::Calc { .. }
+            | StepKind::Map { .. }
+            | StepKind::IfNull { .. }
+            | StepKind::Sort { .. }
+            | StepKind::GroupBy { .. }
+            | StepKind::GroupByAll { .. }
+            | StepKind::Unique { .. }
+            | StepKind::UniqueConsecutive { .. }
+            | StepKind::Join { .. }
+            | StepKind::Lookup { .. }
+            | StepKind::Switch { .. }
+            | StepKind::Append { .. }
+            | StepKind::Validate { .. }
+            | StepKind::Mask(_)
+            | StepKind::Sequence { .. }
+            | StepKind::Split { .. }
+            | StepKind::Flatten { .. }
+            | StepKind::SplitRows { .. }
+            | StepKind::DetectLastRow { .. }
+            | StepKind::CloneRows { .. }
+            | StepKind::JsonExplode { .. }
+            | StepKind::YamlFields { .. }
+            | StepKind::HopFieldSplit { .. }
+            | StepKind::CsvFields { .. }
+            | StepKind::JsonGroup(_)
+            | StepKind::Pivot { .. }
+            | StepKind::HopPivot { .. }
+            | StepKind::Unpivot { .. }
+            | StepKind::Window { .. }
+            | StepKind::IfNullType { .. }
+            | StepKind::Repeat { .. }
+            | StepKind::Diff { .. }
+            | StepKind::Delay { .. }
+            | StepKind::DynamicDelay { .. }
+            | StepKind::Pass
+            | StepKind::DataGrid { .. }
+            | StepKind::Abort { .. }
+            | StepKind::Log { .. }
+            | StepKind::DetectEmpty
+            | StepKind::SetVariables { .. }
+            | StepKind::ToResult
+            | StepKind::FromResult { .. } => {}
+        }
+    }
+
+    fn unknown(&mut self, file: &Path, step: &str, why: &str) {
+        self.unresolved.push(format!(
+            "{}: `{step}` {why}, not known before the run",
+            file.display()
+        ));
+    }
+
+    /// A SQLite URL names a local file (relative to the working folder),
+    /// and its SQL can open others.
+    fn database(&mut self, url: &str, sql: Option<&str>, scope: &Scope, file: &Path) {
+        let filled = match scope.fill(url) {
+            Ok(u) => u,
+            // A server's URL with a password not set yet names no file.
+            Err(_)
+                if url.contains("://") && !url.starts_with("${") && !url.starts_with("sqlite") =>
+            {
+                return;
+            }
+            Err(missing) => {
+                self.unresolved.push(format!(
+                    "{}: `{}` ({} has no value before the run)",
+                    file.display(),
+                    hoppin_db::redact_url(url),
+                    missing.join(", ")
+                ));
+                return;
+            }
+        };
+        let Some(path) = sqlite_path(&filled) else {
+            return;
+        };
+        if let Some(sql) = sql {
+            let filled = scope.fill(sql).unwrap_or_else(|_| sql.to_string());
+            if opens_files(&filled) {
+                self.unresolved.push(format!(
+                    "{}: SQL with ATTACH or VACUUM can open any file",
+                    file.display()
+                ));
+            }
+        }
+        if !path.is_empty() {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            self.paths.push(resolve_path(&path, &cwd));
         }
     }
 
@@ -237,8 +380,41 @@ impl Refs {
                         self.definition(&child, given, env_file, depth + 1);
                     }
                 }
-                ActionKind::Sql { file: Some(f), .. }
-                | ActionKind::SnowflakeReplaceStaged { file: f, .. } => {
+                ActionKind::Sql {
+                    url,
+                    sql,
+                    file: script,
+                    ..
+                } => {
+                    let mut sql = sql.clone();
+                    if let Some(f) = script
+                        && let Some(p) = self.path(f, &base, &scope, file)
+                    {
+                        sql = std::fs::read_to_string(p).unwrap_or_default();
+                    }
+                    self.database(url, Some(&sql), &scope, file);
+                }
+                ActionKind::RowCount { url, query, .. } => {
+                    self.database(url, query.as_deref(), &scope, file);
+                }
+                ActionKind::CheckDb { urls } => {
+                    for url in urls {
+                        self.database(url, None, &scope, file);
+                    }
+                }
+                ActionKind::Download(d) => {
+                    self.path(&d.file, &base, &scope, file);
+                }
+                ActionKind::SftpGet(a) | ActionKind::SftpPut(a) => {
+                    self.path(&a.local, &base, &scope, file);
+                }
+                ActionKind::FolderEmpty { folder, .. } => {
+                    self.path(folder, &base, &scope, file);
+                }
+                ActionKind::FileMetrics { source, .. } => {
+                    self.path(source, &base, &scope, file);
+                }
+                ActionKind::SnowflakeReplaceStaged { file: f, .. } => {
                     self.path(f, &base, &scope, file);
                 }
                 ActionKind::PublishS3 { file: f, .. }
@@ -277,7 +453,17 @@ impl Refs {
                     self.shell
                         .push(format!("{}: action `{}`", file.display(), a.name));
                 }
-                _ => {}
+                // No local files.
+                ActionKind::SnowflakeWarehouse { .. }
+                | ActionKind::Log { .. }
+                | ActionKind::Wait { .. }
+                | ActionKind::Notify { .. }
+                | ActionKind::Success
+                | ActionKind::Join
+                | ActionKind::Fail { .. }
+                | ActionKind::EndRepeat
+                | ActionKind::SetVariables { .. }
+                | ActionKind::Check { .. } => {}
             }
         }
     }
@@ -308,6 +494,37 @@ impl Refs {
     }
 }
 
+/// The file a `sqlite:` URL opens (`""`: none, in memory); `None` for
+/// another database.
+fn sqlite_path(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("sqlite:") {
+        return None;
+    }
+    let rest = &url["sqlite:".len()..];
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if path == ":memory:" || query.contains("mode=memory") {
+        return Some(String::new());
+    }
+    Some(
+        percent_encoding::percent_decode_str(path)
+            .decode_utf8_lossy()
+            .into_owned(),
+    )
+}
+
+fn is_sqlite(url: &str, scope: &Scope) -> bool {
+    scope.fill(url).is_ok_and(|u| sqlite_path(&u).is_some())
+}
+
+/// Whether SQLite would open another file for this text. A word of that
+/// name anywhere counts: refusing too much is the safe side.
+fn opens_files(sql: &str) -> bool {
+    sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| w.eq_ignore_ascii_case("attach") || w.eq_ignore_ascii_case("vacuum"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +534,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         hoppin_core::paths::canonicalize(&d).unwrap()
+    }
+
+    #[test]
+    fn databases_and_transfers_are_listed() {
+        let d = tmpdir("kinds");
+        let outside = d.join("elsewhere").to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            d.join("wf.hoppin.toml"),
+            format!(
+                r#"name = "wf"
+[[actions]]
+name = "get"
+type = "download"
+url = "https://a.test/x"
+file = "{outside}/got.csv"
+[[actions]]
+name = "look"
+type = "folder-empty"
+folder = "{outside}/look"
+[[actions]]
+name = "q"
+type = "sql"
+url = "sqlite://{outside}/db.sqlite"
+sql = "ATTACH DATABASE 'other.db' AS o"
+[[hops]]
+from = "get"
+to = "look"
+[[hops]]
+from = "look"
+to = "q"
+"#
+            ),
+        )
+        .unwrap();
+        let r = walk(&d.join("wf.hoppin.toml"), &[], &[]);
+        for name in ["got.csv", "look", "db.sqlite"] {
+            assert!(
+                r.paths
+                    .iter()
+                    .any(|p| p.ends_with(format!("elsewhere/{name}"))),
+                "{name}: {:?}",
+                r.paths
+            );
+        }
+        assert_eq!(r.unresolved.len(), 1, "{:?}", r.unresolved);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

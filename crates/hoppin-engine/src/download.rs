@@ -68,7 +68,7 @@ impl WebFile {
     /// Saves the response body to `to`.
     pub fn download(&self, to: &Path) -> Result<(), String> {
         let shown = redact(&self.url);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::redirect::manual(ureq::Agent::config_builder())
             .timeout_connect(Some(Duration::from_secs(30)))
             .timeout_recv_response(Some(Duration::from_secs(120)))
             .timeout_recv_body(Some(Duration::from_secs(3600)))
@@ -81,13 +81,16 @@ impl WebFile {
             let wait = |retry_after: Option<u64>| {
                 Duration::from_secs(retry_after.unwrap_or(1 << (attempt - 1)).min(60))
             };
-            let mut req = agent
-                .get(&self.url)
-                .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")));
-            for (k, v) in &self.headers {
-                req = req.header(k.as_str(), v.as_str());
-            }
-            match req.call() {
+            let sent = crate::redirect::follow(&self.url, "GET", |at, trusted, _| {
+                let mut req = agent
+                    .get(at)
+                    .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")));
+                for (k, v) in trusted.then_some(&self.headers).into_iter().flatten() {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.call()
+            });
+            match sent {
                 Ok(mut r) => {
                     let status = r.status().as_u16();
                     if (200..300).contains(&status) {
@@ -290,5 +293,32 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("HTTP 401") && e.contains("headers"), "{e}");
         assert!(!e.contains("SECRET") && !e.contains("HIDDEN"), "{e}");
+    }
+
+    #[test]
+    fn a_redirect_elsewhere_does_not_take_the_headers() {
+        let (other, seen_other) = serve(vec![ok("id\n1\n")]);
+        let (base, seen) = serve(vec![format!(
+            "HTTP/1.1 302 Found\r\nLocation: {other}/b.csv\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )]);
+        let dir = crate::remote::Staging::new().unwrap();
+        let to = dir.path(
+            1,
+            &crate::remote::Remote::Web(WebFile::parse("https://h/a.csv").unwrap().unwrap()),
+        );
+        crate::remote::prepare_parent(&to).unwrap();
+        let f = WebFile {
+            url: format!("{base}/a.csv"),
+            headers: vec![("X-API-Key".into(), "SECRET".into())],
+        };
+        f.download(&to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "id\n1\n");
+        assert!(
+            seen.lock().unwrap()[0]
+                .to_ascii_lowercase()
+                .contains("x-api-key")
+        );
+        let elsewhere = seen_other.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(!elsewhere.contains("x-api-key"), "{elsewhere}");
     }
 }

@@ -751,11 +751,21 @@ pub fn cancel(id: u64) -> bool {
 /// Where run `id` writes the rows its steps reject: next to the history
 /// file (`rejected/<id>.csv`), or in a temporary folder without one.
 pub fn rejected_file(id: u64) -> Option<PathBuf> {
+    static SCRATCH: OnceLock<Option<PathBuf>> = OnceLock::new();
     let dir = match history::store() {
         Some(s) => s.rejected_dir(),
-        None => std::env::temp_dir().join(format!("hoppin-rejected-{}", std::process::id())),
+        // Unpredictable and for this user only, kept while serving.
+        None => SCRATCH
+            .get_or_init(|| {
+                let dir = tempfile::Builder::new()
+                    .prefix("hoppin-rejected-")
+                    .tempdir();
+                dir.ok().map(tempfile::TempDir::keep)
+            })
+            .clone()?,
     };
     std::fs::create_dir_all(&dir).ok()?;
+    history::restrict(&dir, 0o700).ok()?;
     Some(dir.join(format!("{id}.csv")))
 }
 
