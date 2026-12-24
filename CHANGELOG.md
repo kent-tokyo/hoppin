@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Faster `cast` of text values, and faster writing of integers to CSV (pipelines with typed columns about 1.1-1.6x as fast on a 200k-row test).
+- Faster layout scan of `.xlsx` sheets (merged cells, hidden rows), so `inspect` on large workbooks is about 1.25x as fast on a 200k-row test. Output is unchanged.
+
 ## [0.8.12] - 2026-12-24
 
 ### Added

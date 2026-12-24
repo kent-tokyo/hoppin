@@ -25,6 +25,7 @@ mod source;
 pub mod ssml;
 
 mod layout;
+mod layout_fast;
 mod produce;
 mod sink;
 mod xlsbfix;

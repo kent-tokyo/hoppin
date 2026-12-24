@@ -166,7 +166,7 @@ fn parse_ref(s: &str) -> Option<(u32, u32)> {
     Some((row.checked_sub(1)?, col.checked_sub(1)?))
 }
 
-fn parse_range(s: &str) -> Option<Merge> {
+pub(crate) fn parse_range(s: &str) -> Option<Merge> {
     let (a, b) = s.split_once(':').unwrap_or((s, s));
     let (r0, c0) = parse_ref(a)?;
     let (r1, c1) = parse_ref(b)?;
@@ -286,7 +286,14 @@ pub(crate) fn xlsx_layout<R: Read + Seek>(reader: R, sheet: &str) -> Option<Layo
     let mut zip = ZipArchive::new(reader).ok()?;
     let part = sheet_part(&mut zip, sheet)?;
     let name = find_entry(&zip, &part)?;
-    let entry = zip.by_name(&name).ok()?;
+    // Most sheets are plain XML; the others are read again in full.
+    if let Some(layout) = crate::layout_fast::scan(zip.by_name(&name).ok()?) {
+        return Some(layout);
+    }
+    parse_sheet(zip.by_name(&name).ok()?)
+}
+
+fn parse_sheet<R: Read>(entry: R) -> Option<Layout> {
     let mut r = quick_xml::Reader::from_reader(BufReader::new(entry));
     let mut layout = Layout::default();
     let mut hidden_cols = Vec::new();
@@ -349,6 +356,126 @@ pub(crate) fn xlsx_layout<R: Read + Seek>(reader: R, sheet: &str) -> Option<Layo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SHEET: &str = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n",
+        "<worksheet xmlns=\"urn:x\" xmlns:x14ac=\"urn:y\"><cols>",
+        "<col min=\"2\" max=\"3\" hidden=\"1\"/></cols><sheetData>",
+        "<row r=\"1\" x14ac:dyDescent=\"0.2\"><c r=\"A1\" t=\"s\"><v>0</v></c>",
+        "<c r=\"B1\"><f>A1&amp;\"x\"</f></c><c r=\"C1\"><f>1</f><v></v></c></row>",
+        "<row r='3' hidden='true'><c r=\"A3\" t=\"inlineStr\"><is><t>売上 &lt; 1</t></is></c>",
+        "<c r=\"B3\"/></row><x:row hidden=\"1\"></x:row></sheetData>",
+        "<mergeCells count=\"1\"><mergeCell ref=\"A1:B2\"/></mergeCells></worksheet>"
+    );
+
+    /// Reads a few bytes at a time, so tokens are split between reads.
+    struct Slow<'a>(&'a [u8], usize);
+
+    impl Read for Slow<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.1.min(buf.len()).min(self.0.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    /// Whether the fast scan answered; it must then agree with the parser.
+    fn agrees(xml: &[u8], step: usize) -> bool {
+        let Some(fast) = crate::layout_fast::scan(Slow(xml, step)) else {
+            return false;
+        };
+        let full = parse_sheet(xml);
+        // The hidden rows are a set, so their order says nothing.
+        let parts = |l: Layout| {
+            let mut rows: Vec<u32> = l.hidden_rows.into_iter().collect();
+            rows.sort_unstable();
+            (
+                format!("{:?}", l.merged),
+                rows,
+                l.hidden_cols,
+                l.formulas_without_value,
+            )
+        };
+        assert_eq!(
+            Some(parts(fast)),
+            full.map(parts),
+            "{}",
+            String::from_utf8_lossy(xml)
+        );
+        true
+    }
+
+    #[test]
+    fn fast_scan_reads_a_plain_sheet() {
+        for step in [1, 2, 3, 7, 4096] {
+            assert!(agrees(SHEET.as_bytes(), step));
+        }
+        let layout = crate::layout_fast::scan(SHEET.as_bytes()).unwrap();
+        assert_eq!(layout.formulas_without_value, 2);
+        assert_eq!(layout.hidden_cols, [1, 2]);
+        assert_eq!(layout.merged.len(), 1);
+    }
+
+    #[test]
+    fn fast_scan_never_disagrees_on_damaged_sheets() {
+        const PIECES: [&[u8]; 24] = [
+            b"<",
+            b">",
+            b"/",
+            b"&",
+            b";",
+            b"\"",
+            b"'",
+            b"=",
+            b" ",
+            b"\t",
+            b"!",
+            b"?",
+            b":",
+            b"a",
+            b"1",
+            b"<!--",
+            b"-->",
+            b"<![CDATA[",
+            b"</c>",
+            b"<v>",
+            b"</v>",
+            b"<f/>",
+            b"&amp;",
+            b"\xff",
+        ];
+        // A fixed pseudo-random sequence, the same on every run.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut answered = 0;
+        for _ in 0..60_000 {
+            let mut xml = SHEET.as_bytes().to_vec();
+            for _ in 0..1 + next(4) {
+                let at = next(xml.len());
+                match next(3) {
+                    0 => {
+                        xml.remove(at);
+                    }
+                    1 => {
+                        let piece = PIECES[next(PIECES.len())];
+                        xml.splice(at..at, piece.iter().copied());
+                    }
+                    _ => {
+                        let piece = PIECES[next(PIECES.len())];
+                        xml.splice(at..at + 1, piece.iter().copied());
+                    }
+                }
+            }
+            answered += usize::from(agrees(&xml, 1 + next(64)));
+        }
+        assert!(answered > 1_000, "{answered}");
+    }
 
     #[test]
     fn refs() {

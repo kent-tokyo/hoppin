@@ -143,6 +143,25 @@ pub struct CsvSink<W: Write> {
     fields: Vec<String>,
 }
 
+/// Appends `v` in decimal, as `{v}` formats it, without the formatter.
+fn push_int(out: &mut String, v: i64) {
+    let mut digits = [0u8; 20];
+    let mut n = v.unsigned_abs();
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if v < 0 {
+        out.push('-');
+    }
+    out.extend(digits[start..].iter().map(|&b| char::from(b)));
+}
+
 impl<W: Write> CsvSink<W> {
     pub fn new(out: W, options: &ConvertOptions, name: impl Into<String>) -> CsvSink<W> {
         CsvSink {
@@ -318,9 +337,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
                 }
                 // The common types skip a level of formatting.
                 Value::Decimal(d) => f.push_str(d),
-                Value::Int(i) => {
-                    let _ = write!(f, "{i}");
-                }
+                Value::Int(i) => push_int(f, *i),
                 v => {
                     let _ = write!(f, "{v}");
                 }
@@ -818,5 +835,19 @@ mod tests {
             hoppin_encoding::decode_strict(&out, TextEncoding::ShiftJis).unwrap(),
             "商品\n寿司\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod push_int_tests {
+    use super::push_int;
+
+    #[test]
+    fn matches_display() {
+        for v in [0, 1, -1, 9, 10, -10, 12345, i64::MAX, i64::MIN] {
+            let mut s = String::new();
+            push_int(&mut s, v);
+            assert_eq!(s, v.to_string());
+        }
     }
 }

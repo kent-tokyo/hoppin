@@ -2,7 +2,6 @@
 
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use hoppin_core::date::{parse_date, parse_timestamp};
-use hoppin_core::number::parse_number;
 use hoppin_encoding::normalize::normalize_width;
 
 mod columns;
