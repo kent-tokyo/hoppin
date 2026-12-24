@@ -10,6 +10,7 @@
   import HopReport from './lib/HopReport.svelte';
   import Recovery from './lib/Recovery.svelte';
   import OutputCompare from './lib/OutputCompare.svelte';
+  import VerifyMigration from './lib/VerifyMigration.svelte';
   import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
 
   const t = i18n.t;
@@ -155,6 +156,7 @@
       <Recovery />
     {:else if view === 'output-compare'}
       <OutputCompare />
+      <VerifyMigration />
     {:else if view === 'hop-report'}
       <HopReport />
     {:else if view === 'replace'}

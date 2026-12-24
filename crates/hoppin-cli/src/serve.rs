@@ -172,6 +172,9 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             open_browser(&shown);
         }
         let options = hoppin_server::Options {
+            verifier: Some(std::sync::Arc::new(|file: &std::path::Path| {
+                crate::verify_migration::verify(file).map(|(_, report)| report)
+            })),
             planner: Some(std::sync::Arc::new(plan_view)),
             any_host: !a.host.is_loopback(),
             token,

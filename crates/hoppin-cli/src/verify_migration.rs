@@ -92,7 +92,37 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         }
     }
     let file = file.ok_or("give a checks file; see hoppin verify-migration --help")?;
-    let text = std::fs::read_to_string(&file)
+    let (code, report) = verify(&file)?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        for r in report["checks"].as_array().into_iter().flatten() {
+            let text = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+            println!(
+                "{}: {} ({})",
+                text("name"),
+                text("verdict"),
+                text("command")
+            );
+            if let Some(error) = r["error"].as_str() {
+                println!("  {error}");
+            }
+        }
+        println!(
+            "Verdict: {}",
+            report["verdict"].as_str().unwrap_or_default()
+        );
+    }
+    Ok(code)
+}
+
+/// Runs the checks in `file`: the exit code and the report that `--json`
+/// prints.
+pub fn verify(file: &Path) -> Result<(u8, Value), String> {
+    let text = std::fs::read_to_string(file)
         .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let checks: Checks =
         toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", file.display()))?;
@@ -159,31 +189,17 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         3 => "incomplete",
         _ => "error",
     };
-    if json_output {
-        let report = json!({
-            "verdict": verdict(code),
-            "checks": results.iter().map(|r| json!({
-                "name": r.name,
-                "command": r.command,
-                "verdict": verdict(r.code),
-                "report": r.report,
-                "error": r.error,
-            })).collect::<Vec<_>>(),
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
-        );
-    } else {
-        for r in &results {
-            println!("{}: {} ({})", r.name, verdict(r.code), r.command);
-            if let Some(error) = &r.error {
-                println!("  {error}");
-            }
-        }
-        println!("Verdict: {}", verdict(code));
-    }
-    Ok(code)
+    let report = json!({
+        "verdict": verdict(code),
+        "checks": results.iter().map(|r| json!({
+            "name": r.name,
+            "command": r.command,
+            "verdict": verdict(r.code),
+            "report": r.report,
+            "error": r.error,
+        })).collect::<Vec<_>>(),
+    });
+    Ok((code, report))
 }
 
 /// Reads both sides into temporary CSV files and compares them by key.
