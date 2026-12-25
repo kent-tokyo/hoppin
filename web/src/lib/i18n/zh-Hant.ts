@@ -500,6 +500,7 @@ const zhHant: Dict = {
   'lib.run.confirmWf': "要執行此工作流程嗎？",
   'lib.run.fix': "開啟並修改",
   'lib.run.rows': "已讀取 {n} 列",
+  'pe.detail': "詳細資訊",
   'pe.save': '下載',
   'pe.toml': 'TOML',
   'pe.valid': '可以執行',

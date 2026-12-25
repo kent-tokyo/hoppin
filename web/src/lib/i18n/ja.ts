@@ -500,6 +500,7 @@ const ja: Dict = {
   'lib.run.confirmWf': "このワークフローを実行しますか？",
   'lib.run.fix': "開いて直す",
   'lib.run.rows': "{n} 行を読み込み",
+  'pe.detail': "詳細",
   'pe.save': 'ダウンロード',
   'pe.toml': 'TOML',
   'pe.valid': '実行できます',

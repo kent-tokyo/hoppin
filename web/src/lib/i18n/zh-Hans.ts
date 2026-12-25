@@ -500,6 +500,7 @@ const zhHans: Dict = {
   'lib.run.confirmWf': "要运行此工作流吗？",
   'lib.run.fix': "打开并修改",
   'lib.run.rows': "已读取 {n} 行",
+  'pe.detail': "详细信息",
   'pe.save': '下载',
   'pe.toml': 'TOML',
   'pe.valid': '可以运行',

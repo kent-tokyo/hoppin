@@ -1967,6 +1967,9 @@
     </div>
   {:else if runResult?.problem}
     {@const rp = runResult.problem}
+    {@const repair = columnRepair(rp.step, rp.message)}
+    {@const from = failedAction(runResult)}
+    <div class="failure">
     <button
       type="button"
       class="banner bad"
@@ -1976,10 +1979,12 @@
       }}
     >
       <TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong>
-        <span class="mono">{rp.message}</span></span>
+        {#if repair}<span>{t('pe.col.missing', { step: repair.step, name: repair.name })}</span>{:else}<span class="mono">{rp.message}</span>{/if}</span>
     </button>
-    {@render columnProblem(rp.step, rp.message)}
-    {@const from = failedAction(runResult)}
+    {#if repair}
+      {@render columnProblem(rp.step, rp.message, true)}
+      <details class="raw"><summary>{t('pe.detail')}</summary><p class="mono small">{rp.message}</p></details>
+    {/if}
     <div class="retry">
       {#if from && runId !== null}
         {@const failedRun = runId}
@@ -2007,6 +2012,7 @@
         {/if}
       </div>
     {/if}
+    </div>
   {:else if runResult}
     <div class="banner ok" role="status">
       <CircleCheck size={16} strokeWidth={1.5} />
@@ -3022,11 +3028,11 @@
     <ShortcutsHelp onclose={() => (help = false)} />
   {/if}
 
-  {#snippet columnProblem(step: string | null, message: string)}
+  {#snippet columnProblem(step: string | null, message: string, said = false)}
     {@const c = columnRepair(step, message)}
     {#if c}
       <div class="column-problem">
-        <span>{t('pe.col.missing', { step: c.step, name: c.name })}</span>
+        {#if !said}<span>{t('pe.col.missing', { step: c.step, name: c.name })}</span>{/if}
         {#if c.fields}
           <button type="button" class="btn sm" onclick={() => applyRepair(c.step, c.fields!)}>{t('pe.col.fix', { to: c.meant! })}</button>
         {/if}
@@ -3895,9 +3901,39 @@
 
   .retry {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
-    margin-top: -8px;
+  }
+  /* Everything about a failed run in one box. */
+  .failure {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: var(--r-card);
+    background: var(--negative-soft);
+  }
+  .failure .banner {
+    padding: 0;
+    background: none;
+  }
+  .failure .column-problem {
+    padding: 0;
+  }
+  .failure .run-state {
+    justify-self: stretch;
+    padding: 0;
+    border: 0;
+  }
+  .raw summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .raw p {
+    margin: 4px 0 0;
+    overflow-wrap: anywhere;
   }
   .stage > :global(.history.history .what) {
     max-width: 240px;
