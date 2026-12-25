@@ -713,6 +713,7 @@ const ko: Dict = {
   'pe.param.value': '기본값',
   'pe.param.remove': '매개변수 {name} 삭제',
   'pe.stepName': '단계 이름',
+  'pe.moreSettings': '추가 설정({n}개)',
   'pe.settings': '설정',
   'pe.raw': 'TOML',
   'pe.delete': '삭제',

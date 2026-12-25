@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import {
     FilePlus,
     FolderOpen,
@@ -27,11 +27,14 @@
     FlaskConical,
     ListFilter,
     Sparkles,
+    MessageSquareText,
   } from '@lucide/svelte';
   import AiChat from './AiChat.svelte';
   import DesignCheck from './DesignCheck.svelte';
   import { checkDesign } from './designCheck';
   import { readTags } from './library';
+  import { settingLabel } from './editor/settingLabels';
+  import { choices, isMain, SUGGESTIONS } from './editor/settings';
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
@@ -307,6 +310,14 @@
     const s = sel;
     return s?.kind === 'step' ? (p.steps.find((x) => x.name === s.name) ?? null) : null;
   });
+  // Which settings are shown first is decided when a step is picked, so that a
+  // field does not jump elsewhere while it is being filled in.
+  const selectedName = $derived(selectedStep?.name ?? '');
+  const filledAtPick = $derived.by(() => {
+    const name = selectedName;
+    return untrack(() => new Set(p.steps.find((x) => x.name === name)?.fields.map((f) => f.key) ?? []));
+  });
+  let moreSettings = $state(false);
   const selectedHop = $derived(sel?.kind === 'hop' ? p.hops[sel.index] ?? null : null);
   const problem = $derived(answer?.problem ?? null);
   /** The step a run or a preview stopped at. */
@@ -526,6 +537,7 @@
 
   function focusSettingNote(step: string, key: string) {
     sel = { kind: 'step', name: step };
+    moreSettings = true;
     requestAnimationFrame(() => {
       const panel = document.querySelector<HTMLElement>('.inspector');
       const detail = [...(panel?.querySelectorAll<HTMLDetailsElement>('.setting-note') ?? [])].find((d) => d.dataset.settingKey === key);
@@ -2136,18 +2148,57 @@
             onchange={(v) => setField(s.name, 'columns', v)}
           />
         {/if}
-        {#each [...new Set([...(ty?.keys ?? []), ...s.fields.map((f) => f.key), ...(p.setting_notes ?? []).filter((note) => note.step === s.name).map((note) => note.key)])] as k (k)}
+        {#if s.type}
+        {@const keys = [...new Set([...(ty?.keys ?? []), ...s.fields.map((f) => f.key), ...(p.setting_notes ?? []).filter((note) => note.step === s.name).map((note) => note.key)])]}
+        {@const first = (k: string) => isMain(s.type, k) || filledAtPick.has(k) || (problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``)))}
+        {@const main = keys.filter((k) => k !== 'note' && first(k))}
+        {@const rest = keys.filter((k) => k !== 'note' && !first(k))}
+        {#snippet setting(k: string)}
           {@const v = fieldValue(s.name, k)}
           {@const kind = fieldKind(s.type, k)}
           {@const plain = plainString(v)}
           {@const bad = problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``))}
+          <div class="setting">
           <label class="field" class:bad class:step-description={k === 'note'}>
-            <span class:mono={k !== 'note'}>{k === 'note' ? t('pe.description') : k}</span>
+            <span class="setting-name">
+              {#if k === 'note'}{t('pe.description')}{:else}
+                {settingLabel(s.type, k, i18n.locale)}
+                {#if settingLabel(s.type, k, i18n.locale) !== k}<span class="key mono">{k}</span>{/if}
+              {/if}
+            </span>
             {#if k === 'note' && (plain !== null || !v.trim())}
               <textarea class="input" rows="3" value={plain ?? ''} onchange={(e) => {
                 const text = e.currentTarget.value;
                 setField(s.name, k, text ? tomlString(text) : '');
               }}></textarea>
+            {:else if choices(s.type, k) && (plain !== null || !v.trim())}
+              {@const options = choices(s.type, k)!}
+              <select
+                class="select mono"
+                value={plain ?? ''}
+                onchange={(e) => {
+                  const x = e.currentTarget.value;
+                  setField(s.name, k, x ? tomlString(x) : '');
+                }}
+              >
+                <option value="">{t('pe.unset')}</option>
+                {#each plain && !options.includes(plain) ? [plain, ...options] : options as o (o)}
+                  <option value={o}>{o}</option>
+                {/each}
+              </select>
+            {:else if SUGGESTIONS[k] && (plain !== null || !v.trim())}
+              <input
+                class="input mono"
+                list="suggest-{k}"
+                value={plain ?? ''}
+                onchange={(e) => {
+                  const x = e.currentTarget.value;
+                  setField(s.name, k, x ? tomlString(x) : '');
+                }}
+              />
+              <datalist id="suggest-{k}">
+                {#each SUGGESTIONS[k] as o (o)}<option value={o}></option>{/each}
+              </datalist>
             {:else if k === 'url' && DB_STEPS.has(s.type)}
               {@const isRef = conns.some((c) => connectionRef(c.name) === v.trim())}
               <select
@@ -2188,19 +2239,6 @@
               <datalist id="tables-list">
                 {#each tables[url] ?? [] as name (name)}<option value={name}></option>{/each}
               </datalist>
-            {:else if k === 'send'}
-              <select
-                class="select mono"
-                value={plain ?? ''}
-                onchange={(e) => {
-                  const x = (e.currentTarget as HTMLSelectElement).value;
-                  setField(s.name, k, x ? tomlString(x) : '');
-                }}
-              >
-                <option value="">{t('pe.unset')}</option>
-                <option value="copy">copy</option>
-                <option value="distribute">distribute</option>
-              </select>
             {:else if kind === 'bool'}
               <select
                 class="select"
@@ -2241,11 +2279,26 @@
           </label>
           {#if k !== 'note'}
             <details class="setting-note" data-setting-key={k} open={!!settingNote(s.name, k)}>
-              <summary>{t('pe.settingDescription', { key: k })}{settingNote(s.name, k) ? ' •' : ''}</summary>
+              <summary title={t('pe.settingDescription', { key: k })}>
+                <MessageSquareText size={13} strokeWidth={1.5} />
+                <span class="visually-hidden">{t('pe.settingDescription', { key: k })}</span>
+              </summary>
               <textarea class="input" rows="2" aria-label={t('pe.settingDescription', { key: k })} value={settingNote(s.name, k)} onchange={(e) => setSettingNote(s.name, k, e.currentTarget.value)}></textarea>
             </details>
           {/if}
-        {/each}
+          </div>
+        {/snippet}
+        {#each main as k (k)}{@render setting(k)}{/each}
+        {#if keys.includes('note')}{@render setting('note')}{/if}
+        {#if rest.length}
+          <details class="more-settings" bind:open={moreSettings}>
+            <summary>{t('pe.moreSettings', { n: i18n.number(rest.length) })}</summary>
+            <div class="more-body">
+              {#each rest as k (k)}{@render setting(k)}{/each}
+            </div>
+          </details>
+        {/if}
+        {/if}
         </fieldset>
       {:else if sel?.kind === 'conn' && draft}
         <div class="insp-head">
@@ -2722,8 +2775,16 @@
   .source-comments { margin-top: 8px; font-size: 12px; color: var(--text-2); }
   .source-comments summary { cursor: pointer; }
   .source-comments pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
-  .setting-note { margin: -4px 0 10px; font-size: 12px; color: var(--text-2); }
-  .setting-note summary { cursor: pointer; }
+  .setting { position: relative; }
+  .setting-name { padding-right: 24px; }
+  .setting .key { margin-left: 4px; font-size: 11px; color: var(--muted); }
+  .setting-note { font-size: 12px; color: var(--text-2); }
+  .setting-note summary { position: absolute; top: 0; right: 0; display: inline-flex; padding: 2px 4px; border-radius: var(--r-control); color: var(--muted); cursor: pointer; list-style: none; }
+  .setting-note summary::-webkit-details-marker { display: none; }
+  .setting-note summary:hover, .setting-note[open] summary { color: var(--text); background: var(--raised); }
+  .more-settings { border-top: 1px solid var(--line); padding-top: 8px; }
+  .more-settings > summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+  .more-body { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
   .setting-note textarea { width: 100%; margin-top: 4px; }
   .canvas-note-list { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
   .canvas-note-list .note-add { display: flex; align-items: center; gap: 4px; }
