@@ -69,10 +69,27 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
             // `var x;` alone: declared, assigned later (or never).
             continue;
         }
+        // `x += y` and the like, for a variable the script set before.
+        let compound = ["+", "-", "*", "/"].into_iter().find(|op| {
+            !declared
+                && p.peek() == Some(&Tok::Op((*op).into()))
+                && p.t
+                    .get(p.i + 1)
+                    .is_some_and(|(t, _)| *t == Tok::Op("=".into()))
+        });
+        if compound.is_some() {
+            if !p.vars.iter().any(|(n, _)| *n == name) {
+                return Err(unsupported(line));
+            }
+            p.i += 1;
+        }
         if !p.eat(&Tok::Op("=".into())) {
             return Err(unsupported(line));
         }
-        let e = p.expr().map_err(|_| unsupported(line))?;
+        let mut e = p.expr().map_err(|_| unsupported(line))?;
+        if let Some(op) = compound {
+            e = E::Bin(op.into(), Box::new(E::Word(name.clone())), Box::new(e));
+        }
         if !p.at_separator() && p.peek().is_some() {
             return Err(unsupported(line));
         }
@@ -233,6 +250,19 @@ ym = fmt.format(new java.util.Date());"#;
     fn one(s: &str) -> String {
         let (a, _) = translate(s).unwrap();
         a.last().unwrap().expr.clone()
+    }
+
+    #[test]
+    fn brackets_and_compound_assignments_keep_their_meaning() {
+        assert_eq!(one("x = (a + b) * 2;"), "(a + b) * 2");
+        assert_eq!(one("x = a - (b - c);"), "a - (b - c)");
+        assert_eq!(one("x = a * b + c;"), "a * b + c");
+        assert_eq!(
+            one("var s = 'n' + a;\ns += ' rows';"),
+            "('n' || a) || ' rows'"
+        );
+        assert_eq!(one("var t = a;\nt *= b + 1;"), "(a) * (b + 1)");
+        assert!(translate("t += 1;").is_err());
     }
 
     #[test]

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop import: brackets in a JavaScript step's arithmetic were dropped, so `(a + b) * 2` was imported as `a + b * 2`. Pipelines with bracketed scripts should be imported again. `+=`, `-=`, `*=` and `/=` on a variable the script set are now translated.
 - Hop import: a connection with a manual PostgreSQL, MySQL or MariaDB JDBC URL takes its host, port and database from the URL, as Hop does; a "Generic database" connection with such a URL is imported.
 
 ## [0.8.16] - 2026-12-26
