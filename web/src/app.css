@@ -304,3 +304,36 @@ input {
     animation-duration: 0ms !important;
   }
 }
+
+/* A screen made of one form and its results. */
+.panel {
+  width: 100%;
+  max-width: 1100px;
+  margin: 28px auto;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--card);
+}
+.panel h1,
+.panel h2.title {
+  margin: 0 0 8px;
+  font-size: 1.3rem;
+}
+@media (max-width: 600px) {
+  .panel {
+    margin: 12px 0;
+    padding: 14px;
+  }
+}
+input[type='file']::file-selector-button {
+  height: 32px;
+  margin-right: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}

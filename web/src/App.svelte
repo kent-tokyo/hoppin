@@ -376,9 +376,9 @@
     flex-direction: column;
   }
 
-  @media (max-width: 720px) {
+  /* Seven tabs do not fit beside the menus below this: they get their own row. */
+  @media (max-width: 1100px) {
     .bar {
-      padding: 0 16px;
       gap: 8px 16px;
       height: auto;
       min-height: 56px;
@@ -387,7 +387,14 @@
       padding-bottom: 10px;
     }
     .crumbs { order: 3; width: 100%; overflow-x: auto; flex-shrink: 0; }
-    .crumbs a { white-space: nowrap; }
+  }
+  .crumbs a { white-space: nowrap; }
+
+  @media (max-width: 720px) {
+    .bar {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
     .version { display: none; }
     main {
       padding: 16px;
