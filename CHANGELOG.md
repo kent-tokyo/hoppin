@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A decimal division or average whose result is too small for 28 decimal places is now an error (a rejected row where rows can be rejected) instead of a silent 0.
+
 ### Added
 
 - Design check: rows added by a single `INSERT ... VALUES` in a `sql` action are reported as a note when a retry or a rerun would add them again.
