@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.

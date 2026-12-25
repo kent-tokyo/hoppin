@@ -68,6 +68,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
 | `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size` | Snowflake ウェアハウスの状態確認・操作を行います。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
+| `file-fresh` | `file`、`max-age`。`allow-missing` | ファイルの更新から `max-age` 未満なら成功します。`"90s"`、`"30m"`、`"24h"`、`"2d"`、`"1d12h"` のように書きます。ファイル名に `*` や `?` を使うか、フォルダーを指定すると、最も新しいファイルで判断します。ファイルがなければ失敗します。`allow-missing = true` なら、代わりに `when = "missing"` のホップへ進みます。ローカルファイルだけに対応します。[古いファイルを通知する](#古いファイルを通知する)を参照してください。 |
 | `folder-empty` | `folder`、`regex`（省略可）、`subfolders`（既定 `false`） | 名前全体が正規表現に一致するファイルがなければ成功します。空のサブフォルダーはファイルとして数えません。シンボリックリンクとリモートフォルダーは未対応です。 |
 | `file-metrics` | `source`、`metric`（`count` または `size`）、`is`、`value`、省略可能な `regex`、`subfolders`、`scale`（`bytes`、`kbytes`、`mbytes`、`gbytes`） | 一致するローカルファイルの件数または合計サイズを比較します。ファイルを直接指定すると `regex` は使われません。存在しないファイルとシンボリックリンクは失敗します。 |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
@@ -95,6 +96,33 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
 
 `files` には、最後の部分に `*` と `?` を含められるパス（例: `inbox/売上_*.csv`）か、フォルダー（中のファイルが対象）を指定します。
+
+## 古いファイルを通知する
+
+`file-fresh` は、ファイルが `max-age` 以上更新されていないと失敗します。そこから `failure` のホップで `notify` へ進むと、Webhook を送ります。
+
+```toml
+name = "sales.csv の監視"
+
+[[actions]]
+name = "更新の確認"
+type = "file-fresh"
+file = "/data/inbox/sales.csv"
+max-age = "24h"
+
+[[actions]]
+name = "通知"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "sales.csv がないか、24 時間以上更新されていません"
+
+[[hops]]
+from = "更新の確認"
+to = "通知"
+when = "failure"
+```
+
+Web UI のスケジュールや cron で定期的に実行します。ファイルが古い間は、確認のたびに通知します。
 
 ## パラメーター
 

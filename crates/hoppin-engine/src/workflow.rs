@@ -37,6 +37,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "snowflake-replace-staged",
     "publish-s3",
     "file-exists",
+    "file-fresh",
     "folder-empty",
     "file-metrics",
     "copy-files",
@@ -338,6 +339,13 @@ pub enum ActionKind {
         nonempty: bool,
         allow_missing: bool,
     },
+    /// Succeeds when the newest file `file` names was changed less than
+    /// `max_age` ago (`90s`, `30m`, `24h`, `2d`, `1d12h`).
+    FileFresh {
+        file: String,
+        max_age: String,
+        allow_missing: bool,
+    },
     /// Succeeds if the folder contains no matching regular files.
     FolderEmpty {
         folder: String,
@@ -486,6 +494,7 @@ impl ActionKind {
             ActionKind::SnowflakeReplaceStaged { .. } => "snowflake-replace-staged",
             ActionKind::SnowflakeWarehouse { .. } => "snowflake-warehouse",
             ActionKind::FileExists { .. } => "file-exists",
+            ActionKind::FileFresh { .. } => "file-fresh",
             ActionKind::FolderEmpty { .. } => "folder-empty",
             ActionKind::FileMetrics { .. } => "file-metrics",
             ActionKind::SftpGet(_) => "sftp-get",
