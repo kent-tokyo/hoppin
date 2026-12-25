@@ -246,6 +246,19 @@ pub(crate) fn fingerprint(text: &str) -> String {
 
 /// Replaces the file `path` with `text`: written next to it first, so a
 /// stop in the middle leaves the old one.
+/// Writes a file that was not there, never over one.
+pub(crate) fn create_text(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    let what = |e: std::io::Error| e.to_string();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(what)?;
+    file.write_all(text.as_bytes()).map_err(what)?;
+    file.sync_all().map_err(what)
+}
+
 pub(crate) fn save_text(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write as _;
     let what = |e: std::io::Error| format!("{}: {e}", path.display());

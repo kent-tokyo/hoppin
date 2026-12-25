@@ -1,7 +1,7 @@
 // The library: every pipeline and workflow in the folder hoppin serve was
 // started in, narrowed by folder, tags, kind, last result and words.
 
-import { ApiError } from './api';
+import { ApiError, waits } from './api';
 import { matchesAll, type FoundFile, type Kind } from './pipeline';
 import { sortRows, type SortState } from './table';
 
@@ -141,6 +141,7 @@ async function call<T>(url: string, body?: unknown): Promise<T> {
   }
   const answer = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(answer?.error ?? `HTTP ${res.status}`, false, answer?.code, answer?.params ?? {});
+  waits(res.status, answer);
   return answer as T;
 }
 

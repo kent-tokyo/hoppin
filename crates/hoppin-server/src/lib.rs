@@ -42,6 +42,8 @@
 //!   definition file (see [`versions`])
 //! - `POST /api/promote/export` (`{paths}`), `/check` and `/apply`: move
 //!   definitions to another environment (see [`promote`])
+//! - `GET /api/approvals`, `/folders`, `/{id}`, `/{id}/approve` and
+//!   `/reject`: changes waiting for a second person (see [`approval`])
 //! - `GET /api/map`: the tables and files the definitions read and write,
 //!   what runs what, and the schedules; `POST /api/map/column`
 //!   (`{path, step, column}`): a column followed back through the files
@@ -129,6 +131,7 @@ use schedule_api::{
 
 pub mod ai;
 mod allowed;
+mod approval;
 mod audit;
 pub mod auth;
 mod column_lineage;
@@ -314,6 +317,11 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/promote/export", post(promote::export_files))
         .route("/api/promote/check", post(promote::check))
         .route("/api/promote/apply", post(promote::apply))
+        .route("/api/approvals", get(approval::list))
+        .route("/api/approvals/folders", post(approval::set_folders))
+        .route("/api/approvals/{id}", get(approval::show))
+        .route("/api/approvals/{id}/approve", post(approval::approve))
+        .route("/api/approvals/{id}/reject", post(approval::reject))
         .route("/api/map", get(map::map))
         .route("/api/map/column", post(map::column))
         .route("/api/browse", get(browse_folder))

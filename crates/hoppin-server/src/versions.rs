@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
 use crate::ai::mask::secrets;
+use crate::approval;
 use crate::auth::Who;
 use crate::history::{self, Store};
 use crate::pipeline::{self, Pipeline};
@@ -49,7 +50,7 @@ pub struct Version {
 
 /// `text` as it is stored: `None` when it cannot be read, so its
 /// passwords cannot be told.
-fn hidden(text: &str) -> Option<String> {
+pub(crate) fn hidden(text: &str) -> Option<String> {
     if text.len() > MAX_BYTES {
         return None;
     }
@@ -367,7 +368,7 @@ pub(crate) struct Restore {
 
 /// The text to write for the stored `old` over `now`: hidden passwords are
 /// taken from `now`.
-fn restored_text(old: &str, now: &str) -> Result<String, String> {
+pub(crate) fn restored_text(old: &str, now: &str) -> Result<String, String> {
     if !old.contains(edits::HIDDEN) {
         return Ok(old.to_string());
     }
@@ -398,6 +399,11 @@ pub(crate) async fn restore(
         Ok(None) => return gone(format!("no version {id}")),
         Err(e) => return server_error(e),
     };
+    let rules = match approval::rules(&who).await {
+        Ok(r) => r,
+        Err(e) => return server_error(e),
+    };
+    let waits = rules.covers(&path);
     let rel = path.clone();
     let done = tokio::task::spawn_blocking(move || {
         let _changing = files::changing();
@@ -411,11 +417,22 @@ pub(crate) async fn restore(
         }
         let text = restored_text(&old, &now).map_err(bad)?;
         let file = crate::library::definition_path(&base_dir(), &rel).map_err(bad)?;
-        files::save_text(&file, &text).map_err(bad)?;
+        if !waits {
+            files::save_text(&file, &text).map_err(bad)?;
+        }
         Ok((now, text))
     })
     .await;
     match done {
+        Ok(Ok((before, after))) if waits => {
+            let change = approval::Change {
+                path,
+                before: Some(before),
+                after,
+                how: "restored",
+            };
+            approval::proposed(&change, &who).await
+        }
         Ok(Ok((before, after))) => {
             let by = who.0.as_ref().map(|u| u.name.as_str());
             saved(&path, Some(&before), &after, by, "restored").await;

@@ -19,6 +19,7 @@ use hoppin_engine::runner::RunOptions;
 use serde::{Deserialize, Serialize};
 
 use crate::ai::mask::secrets;
+use crate::approval;
 use crate::auth::Who;
 use crate::pipeline::{self, Pipeline};
 use crate::{ApiError, bad_request, base_dir, edits, files, library, server_error, versions};
@@ -327,19 +328,6 @@ fn hidden(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Writes a file that was not there, never over one.
-fn create(path: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write as _;
-    let what = |e: std::io::Error| e.to_string();
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(what)?;
-    file.write_all(text.as_bytes()).map_err(what)?;
-    file.sync_all().map_err(what)
-}
-
 /// Why an apply did not happen.
 #[derive(Debug)]
 enum Refused {
@@ -354,7 +342,8 @@ fn write(
     bundle: &Bundle,
     keep: bool,
     seen: &BTreeMap<String, String>,
-) -> Result<Vec<Ready>, Refused> {
+    rules: &approval::Rules,
+) -> Result<(Vec<Ready>, Vec<Ready>), Refused> {
     let _changing = files::changing();
     let mut ready = Vec::new();
     for p in plan(base, bundle, keep).map_err(Refused::Bad)? {
@@ -375,15 +364,18 @@ fn write(
             });
         }
     }
+    // Those that wait for approval are not written here.
+    let (waiting, ready): (Vec<Ready>, Vec<Ready>) =
+        ready.into_iter().partition(|r| rules.covers(&r.path));
     for r in &ready {
         let path = library::make_folders(base, &r.path).map_err(Refused::Bad)?;
         match &r.before {
             Some(_) => files::save_text(&path, &r.after),
-            None => create(&path, &r.after),
+            None => files::create_text(&path, &r.after),
         }
         .map_err(|e| Refused::Bad(format!("{}: {e}", r.path)))?;
     }
-    Ok(ready)
+    Ok((ready, waiting))
 }
 
 #[derive(Deserialize)]
@@ -432,19 +424,36 @@ pub(crate) struct Apply {
 
 /// `POST /api/promote/apply`
 pub(crate) async fn apply(Extension(who): Extension<Who>, Json(r): Json<Apply>) -> Response {
+    let rules = match approval::rules(&who).await {
+        Ok(r) => r,
+        Err(e) => return server_error(e),
+    };
     let done = tokio::task::spawn_blocking(move || {
-        write(&base_dir(), &r.bundle, r.keep_parameters, &r.base)
+        write(&base_dir(), &r.bundle, r.keep_parameters, &r.base, &rules)
     })
     .await;
     match done {
-        Ok(Ok(written)) => {
+        Ok(Ok((written, waiting))) => {
+            let mut proposed = Vec::new();
+            for r in waiting {
+                let change = approval::Change {
+                    path: r.path,
+                    before: r.before,
+                    after: r.after,
+                    how: "promoted",
+                };
+                match approval::propose(&change, &who).await {
+                    Ok(_) => proposed.push(change.path),
+                    Err(e) => return bad_request(e),
+                }
+            }
             let by = who.0.as_ref().map(|u| u.name.as_str());
             let mut paths = Vec::new();
             for r in written {
                 versions::saved(&r.path, r.before.as_deref(), &r.after, by, "promoted").await;
                 paths.push(r.path);
             }
-            Json(serde_json::json!({ "written": paths })).into_response()
+            Json(serde_json::json!({ "written": paths, "proposed": proposed })).into_response()
         }
         Ok(Err(Refused::Bad(e))) => bad_request(e),
         Ok(Err(Refused::Changed(path))) => (

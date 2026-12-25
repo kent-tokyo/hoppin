@@ -1,6 +1,6 @@
 // Earlier versions of a definition file (`GET /api/versions`).
 
-import { ApiError } from './api';
+import { ApiError, waits } from './api';
 
 export interface Version {
   id: number;
@@ -44,6 +44,7 @@ async function call<T>(url: string, body?: unknown): Promise<T> {
   }
   const answer = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(answer?.error ?? `HTTP ${res.status}`, false, answer?.code, answer?.params ?? {});
+  waits(res.status, answer);
   return answer as T;
 }
 

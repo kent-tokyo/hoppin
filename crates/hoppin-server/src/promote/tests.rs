@@ -46,13 +46,15 @@ fn a_bundle_brings_the_called_files_and_keeps_the_values_of_the_target() {
         .iter()
         .map(|p| (p.path.clone(), p.base.clone()))
         .collect();
-    let written = write(prod.path(), &out.bundle, true, &seen).unwrap();
+    let written = write(prod.path(), &out.bundle, true, &seen, &Default::default())
+        .unwrap()
+        .0;
     assert_eq!(written.len(), 2);
     let now = std::fs::read_to_string(prod.path().join("child.hoppin.toml")).unwrap();
     assert!(now.contains("name = \"child\"") && now.contains("\"prod\""));
     // What was looked at is no longer what is there.
     assert!(matches!(
-        write(prod.path(), &out.bundle, false, &seen),
+        write(prod.path(), &out.bundle, false, &seen, &Default::default()),
         Err(Refused::Changed(_))
     ));
 }
@@ -79,7 +81,10 @@ fn nothing_outside_the_folder_or_with_an_unknown_password_is_written() {
         let planned = plan(to.path(), &bundle, true).unwrap();
         assert!(planned[0].problem.is_some(), "{path}");
         let seen = BTreeMap::from([(path.to_string(), String::new())]);
-        assert!(write(to.path(), &bundle, true, &seen).is_err(), "{path}");
+        assert!(
+            write(to.path(), &bundle, true, &seen, &Default::default()).is_err(),
+            "{path}"
+        );
     }
     assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 0);
 }

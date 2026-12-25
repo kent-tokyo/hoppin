@@ -1,6 +1,6 @@
 // The pipeline editor's model and API (`/api/pipeline/*`).
 
-import { ApiError, postJson } from './api';
+import { ApiError, waits, postJson } from './api';
 
 export type Role = 'input' | 'transform' | 'output' | 'action';
 /** Pipelines: rows, true, false, error. Workflows: success, failure, always. */
@@ -149,6 +149,7 @@ export async function call<T>(url: string, init: RequestInit): Promise<T> {
   }
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, false, body?.code, body?.params ?? {});
+  waits(res.status, body);
   return body as T;
 }
 

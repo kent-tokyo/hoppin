@@ -21,6 +21,7 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 
 use crate::ai::mask::secrets;
+use crate::approval;
 use crate::auth::{self, Who};
 use crate::history::mask_urls;
 use crate::library::LastRun;
@@ -607,6 +608,10 @@ async fn save_file(
         Ok(s) => s,
         Err(e) => return *e,
     };
+    let rules = match approval::rules(&who).await {
+        Ok(r) => r,
+        Err(e) => return server_error(e),
+    };
     // One at a time, so the version compared is the one replaced.
     let saved = blocking(move || {
         let _changing = files::changing();
@@ -620,18 +625,33 @@ async fn save_file(
         }
         let file = base_dir().join(&s.path);
         let before = std::fs::read_to_string(&file).ok();
-        files::save_text(&file, &answer.toml).map_err(No::Bad)?;
+        let waits = rules.covers(&s.path);
+        if !waits {
+            files::save_text(&file, &answer.toml).map_err(No::Bad)?;
+        }
         Ok((
+            waits,
             files::fingerprint(&answer.toml),
-            s.path,
-            before,
-            answer.toml,
+            approval::Change {
+                path: s.path,
+                before,
+                after: answer.toml,
+                how: "saved",
+            },
         ))
     });
     match saved.await {
-        Ok((version, path, before, after)) => {
+        Ok((true, _, change)) => approval::proposed(&change, &who).await,
+        Ok((false, version, change)) => {
             let by = who.0.as_ref().map(|u| u.name.as_str());
-            versions::saved(&path, before.as_deref(), &after, by, "saved").await;
+            versions::saved(
+                &change.path,
+                change.before.as_deref(),
+                &change.after,
+                by,
+                change.how,
+            )
+            .await;
             Json(serde_json::json!({ "version": version })).into_response()
         }
         Err(e) => *e,

@@ -16,6 +16,7 @@
   let plan = $state<Planned[] | null>(null);
   let confirming = $state(false);
   let written = $state<string[] | null>(null);
+  let waiting = $state<string[]>([]);
   let problem = $state('');
   let busy = $state(false);
   let asked = 0;
@@ -50,6 +51,7 @@
     plan = null;
     confirming = false;
     written = null;
+    waiting = [];
     problem = '';
     try {
       const { files } = await checkBundle($state.snapshot(bundle), keep);
@@ -84,6 +86,7 @@
       const base = Object.fromEntries(plan.map((p) => [p.path, p.base]));
       const done = await applyBundle($state.snapshot(bundle), keep, base);
       written = done.written;
+      waiting = done.proposed;
       plan = null;
       bundle = null;
     } catch (e) {
@@ -133,6 +136,7 @@
     </label>
     <label class="check"><input type="checkbox" bind:checked={keep} onchange={check} /> {t('promote.keep')}</label>
     {#if written}<p role="status">{t('promote.done', { n: i18n.number(written.length) })}</p>{/if}
+    {#if waiting.length}<p class="caution" role="status">{t('promote.waiting', { names: waiting.join(', ') })}</p>{/if}
     {#if plan}
       {#each plan as p (p.path)}
         <div class="planned" role="group" aria-label={p.path}>

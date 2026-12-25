@@ -35,7 +35,7 @@ export const exportBundle = (paths: string[]) => call<{ bundle: Bundle; left_out
 export const checkBundle = (bundle: Bundle, keep_parameters: boolean) =>
   call<{ files: Planned[] }>('/api/promote/check', { bundle, keep_parameters });
 export const applyBundle = (bundle: Bundle, keep_parameters: boolean, base: Record<string, string>) =>
-  call<{ written: string[] }>('/api/promote/apply', { bundle, keep_parameters, base });
+  call<{ written: string[]; proposed: string[] }>('/api/promote/apply', { bundle, keep_parameters, base });
 
 /** A chosen file's text as a bundle; throws when it is not one. */
 export function readBundle(text: string): Bundle {

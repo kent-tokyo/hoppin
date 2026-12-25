@@ -1,7 +1,7 @@
 // Who is signed in, and the calls for users, roles and the files a user's
 // roles let them see, run and change.
 
-import { ApiError, postJson } from './api';
+import { ApiError, waits, postJson } from './api';
 import { i18n } from './i18n.svelte';
 import type { LastRun } from './library';
 import type { Pipeline, PreviewAnswer, Problem } from './pipeline';
@@ -93,6 +93,7 @@ async function call<T>(url: string, method = 'GET'): Promise<T> {
   }
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, false, body?.code, body?.params ?? {});
+  waits(res.status, body);
   return body as T;
 }
 

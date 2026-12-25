@@ -19,6 +19,7 @@ use hoppin_engine::definition::{parse_tags, write_tags};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use crate::approval;
 use crate::auth::Who;
 use crate::files::{self, Found, MAX_DEPTH, SKIP, find_upto, is_hop};
 use crate::pipeline::{self, Pipeline};
@@ -260,9 +261,14 @@ struct TagsAnswer {
 }
 
 /// The tags as saved, and the text before and after.
-type Tagged = (Vec<String>, String, String);
+type Tagged = (Vec<String>, String, String, bool);
 
-fn set_tags(base: &Path, rel: &str, tags: &[String]) -> Result<Tagged, String> {
+fn set_tags(
+    base: &Path,
+    rel: &str,
+    tags: &[String],
+    rules: &approval::Rules,
+) -> Result<Tagged, String> {
     if is_hop(rel) {
         return Err(format!(
             "{rel}: Apache Hop files cannot have tags; open it in the editor and save it as a Hoppin file first"
@@ -274,17 +280,32 @@ fn set_tags(base: &Path, rel: &str, tags: &[String]) -> Result<Tagged, String> {
     let path = definition_path(base, rel)?;
     let src = read(&path, rel)?;
     let out = with_tags(&src, &tags).map_err(|e| format!("{rel}: {e}"))?;
-    if out != src {
+    let waits = out != src && rules.covers(rel);
+    if out != src && !waits {
         files::save_text(&path, &out)?;
     }
-    Ok((tags, src, out))
+    Ok((tags, src, out, waits))
 }
 
 /// `POST /api/pipeline/files/tags`
 pub(crate) async fn tags(Extension(who): Extension<Who>, Json(r): Json<SetTags>) -> Response {
     let path = r.path.clone();
-    match tokio::task::spawn_blocking(move || set_tags(&base_dir(), &r.path, &r.tags)).await {
-        Ok(Ok((tags, before, after))) => {
+    let rules = match approval::rules(&who).await {
+        Ok(r) => r,
+        Err(e) => return server_error(e),
+    };
+    match tokio::task::spawn_blocking(move || set_tags(&base_dir(), &r.path, &r.tags, &rules)).await
+    {
+        Ok(Ok((_, before, after, true))) => {
+            let change = approval::Change {
+                path,
+                before: Some(before),
+                after,
+                how: "tags",
+            };
+            approval::proposed(&change, &who).await
+        }
+        Ok(Ok((tags, before, after, false))) => {
             let by = who.0.as_ref().map(|u| u.name.as_str());
             versions::saved(&path, Some(&before), &after, by, "tags").await;
             Json(TagsAnswer { tags }).into_response()
@@ -316,7 +337,7 @@ struct Moved {
 }
 
 /// The folder `text` names, as `a/b` (empty: the top).
-fn folder_name(text: &str) -> Result<String, String> {
+pub(crate) fn folder_name(text: &str) -> Result<String, String> {
     let mut parts = Vec::new();
     for part in text.trim().trim_matches('/').split('/') {
         let part = part.trim();
@@ -421,7 +442,7 @@ fn users_of(base: &Path, path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn move_file(base: &Path, r: &Move) -> Result<Moved, String> {
+fn move_file(base: &Path, r: &Move, rules: &approval::Rules) -> Result<Moved, String> {
     let rel = r.path.as_str();
     let _changing = files::changing();
     let path = definition_path(base, rel)?;
@@ -436,6 +457,12 @@ fn move_file(base: &Path, r: &Move) -> Result<Moved, String> {
     } else {
         format!("{folder}/{name}")
     };
+    if rules.covers(rel) || rules.covers(&new_rel) {
+        return Err(format!(
+            "{rel}: files in a folder that needs approval are not moved; \
+             take the folder off the list first"
+        ));
+    }
     if new_rel == rel {
         return Err(format!("{rel}: already in this folder"));
     }
@@ -514,6 +541,8 @@ pub(crate) struct Created {
 /// Why a new file was not written.
 #[derive(Debug)]
 pub(crate) enum NotCreated {
+    /// Not written: it waits for approval.
+    Waits(approval::Change),
     Exists(String),
     Bad(String),
 }
@@ -574,7 +603,7 @@ pub(crate) fn make_folders(base: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
+fn create_file(base: &Path, new: &New, rules: &approval::Rules) -> Result<Created, NotCreated> {
     use std::io::Write as _;
     let rel = new_file_name(&new.path).map_err(NotCreated::Bad)?;
     let answer = pipeline::compose(&new.pipeline);
@@ -583,6 +612,17 @@ fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
     }
     let what = |e: std::io::Error| NotCreated::Bad(format!("{rel}: {e}"));
     let _changing = files::changing();
+    if rules.covers(&rel) {
+        if std::fs::symlink_metadata(base.join(&rel)).is_ok() {
+            return Err(NotCreated::Exists(rel));
+        }
+        return Err(NotCreated::Waits(approval::Change {
+            path: rel,
+            before: None,
+            after: answer.toml,
+            how: "created",
+        }));
+    }
     let path = make_folders(base, &rel).map_err(NotCreated::Bad)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -601,7 +641,11 @@ fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
 }
 
 pub(crate) async fn create(Extension(who): Extension<Who>, Json(r): Json<New>) -> Response {
-    match tokio::task::spawn_blocking(move || create_file(&base_dir(), &r)).await {
+    let rules = match approval::rules(&who).await {
+        Ok(r) => r,
+        Err(e) => return server_error(e),
+    };
+    match tokio::task::spawn_blocking(move || create_file(&base_dir(), &r, &rules)).await {
         Ok(Ok(c)) => {
             let written = std::fs::read_to_string(base_dir().join(&c.path));
             if let Ok(text) = written {
@@ -611,6 +655,7 @@ pub(crate) async fn create(Extension(who): Extension<Who>, Json(r): Json<New>) -
             Json(c).into_response()
         }
         Ok(Err(NotCreated::Bad(e))) => bad_request(e),
+        Ok(Err(NotCreated::Waits(change))) => approval::proposed(&change, &who).await,
         Ok(Err(NotCreated::Exists(path))) => {
             let mut e = ApiError::new(format!("{path}: a file of this name is there already"));
             e.code = Some("exists");
@@ -621,9 +666,13 @@ pub(crate) async fn create(Extension(who): Extension<Who>, Json(r): Json<New>) -
 }
 
 /// `POST /api/pipeline/files/move`
-pub(crate) async fn move_to(Json(r): Json<Move>) -> Response {
+pub(crate) async fn move_to(Extension(who): Extension<Who>, Json(r): Json<Move>) -> Response {
     let from = r.path.clone();
-    match tokio::task::spawn_blocking(move || move_file(&base_dir(), &r)).await {
+    let rules = match approval::rules(&who).await {
+        Ok(r) => r,
+        Err(e) => return server_error(e),
+    };
+    match tokio::task::spawn_blocking(move || move_file(&base_dir(), &r, &rules)).await {
         Ok(Ok(m)) => {
             if let (Some(to), Some(store)) = (&m.path, history::store()) {
                 let _ = store.move_versions(&from, to).await;
@@ -657,6 +706,7 @@ mod tests {
                     path: path.into(),
                     pipeline: pipeline.clone(),
                 },
+                &Default::default(),
             )
         };
         let made = new("月次/売上").unwrap();
@@ -717,20 +767,25 @@ mod tests {
         std::fs::write(base.join("a.hoppin.toml"), DEF).unwrap();
         std::fs::write(base.join("settings.toml"), "tags = [\"x\"]\n").unwrap();
         std::fs::write(base.join("b.hpl"), "<pipeline/>").unwrap();
-        let got = set_tags(base, "a.hoppin.toml", &tags(&[" 月次 ", "月次"]))
-            .unwrap()
-            .0;
+        let got = set_tags(
+            base,
+            "a.hoppin.toml",
+            &tags(&[" 月次 ", "月次"]),
+            &Default::default(),
+        )
+        .unwrap()
+        .0;
         assert_eq!(got, ["月次"]);
         let f = files::find(base, "").files;
         let a = f.iter().find(|f| f.path == "a.hoppin.toml").unwrap();
         assert_eq!(a.tags, ["月次"]);
         assert_eq!(a.problem, None);
         assert_eq!(files::find(base, "月次").files.len(), 1);
-        assert!(set_tags(base, "a.hoppin.toml", &tags(&["a\nb"])).is_err());
-        assert!(set_tags(base, "a.hoppin.toml", &tags(&[""])).is_err());
-        assert!(set_tags(base, "settings.toml", &tags(&["y"])).is_err());
-        assert!(set_tags(base, "../a.toml", &tags(&["y"])).is_err());
-        let hop = set_tags(base, "b.hpl", &tags(&["y"])).unwrap_err();
+        assert!(set_tags(base, "a.hoppin.toml", &tags(&["a\nb"]), &Default::default()).is_err());
+        assert!(set_tags(base, "a.hoppin.toml", &tags(&[""]), &Default::default()).is_err());
+        assert!(set_tags(base, "settings.toml", &tags(&["y"]), &Default::default()).is_err());
+        assert!(set_tags(base, "../a.toml", &tags(&["y"]), &Default::default()).is_err());
+        let hop = set_tags(base, "b.hpl", &tags(&["y"]), &Default::default()).unwrap_err();
         assert!(hop.contains("Apache Hop"), "{hop}");
     }
 
@@ -740,7 +795,7 @@ mod tests {
             folder: folder.into(),
             confirm,
         };
-        move_file(base, &r)
+        move_file(base, &r, &Default::default())
     }
 
     #[test]
@@ -810,7 +865,7 @@ mod tests {
         std::fs::write(out.path().join("a.toml"), DEF).unwrap();
         std::os::unix::fs::symlink(out.path(), base.join("link")).unwrap();
         std::fs::write(base.join("b.toml"), DEF).unwrap();
-        assert!(set_tags(base, "link/a.toml", &tags(&["x"])).is_err());
+        assert!(set_tags(base, "link/a.toml", &tags(&["x"]), &Default::default()).is_err());
         assert!(mv(base, "link/a.toml", "", true).is_err());
         assert!(mv(base, "b.toml", "link", true).is_err());
         assert!(mv(base, "b.toml", "link/new", true).is_err());
