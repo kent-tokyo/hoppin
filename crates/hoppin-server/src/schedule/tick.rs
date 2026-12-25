@@ -59,6 +59,22 @@ pub(super) fn missed_starts(when: &When, first: u64, now: u64) -> (u32, u64) {
     (count, last)
 }
 
+/// Moves schedule `id` from the start at `at` on to `next`. False when
+/// someone else has moved it: another `hoppin serve` took this start, or the
+/// schedule was changed.
+pub(super) async fn claim(s: &Store, id: u64, at: u64, next: Option<u64>) -> Result<bool, String> {
+    let done = sqlx::query(
+        "UPDATE schedules SET next_at = ? WHERE id = ? AND next_at = ? AND enabled = 1",
+    )
+    .bind(next.map(|x| x as i64))
+    .bind(id as i64)
+    .bind(at as i64)
+    .execute(&s.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// [`tick`] with the schedules in `s`.
 pub async fn tick_in(s: &Store, now: u64, base_dir: &std::path::Path) -> Result<Vec<u64>, String> {
     let webhook = std::env::var(crate::schedule_notify::ENV_NAME)
@@ -81,9 +97,13 @@ pub(super) async fn tick_with_webhook(
         let busy = sch.last_run.is_some_and(run::is_running);
         let next = next_millis(&sch.when, now.max(at));
         let late = now.saturating_sub(at) > GRACE_MS;
-        let mut last = sch.last_run;
         let mut ran = None;
         let catch_up = sch.catch_up == CatchUp::Once && open_at_millis(&sch.when, now);
+        // Take the turn before starting the run, so that a stop or a failed
+        // write here cannot start it twice (formal/tla/Scheduler.tla).
+        if !claim(s, sch.id, at, next).await? {
+            continue;
+        }
         if !busy && (!late || catch_up) {
             let id = if let Some(url) = webhook.clone() {
                 let (id, completion) =
@@ -94,16 +114,14 @@ pub(super) async fn tick_with_webhook(
                 run::start_triggered(p, base_dir.to_path_buf(), sch.name.clone()).await
             };
             started.push(id);
-            last = Some(id);
             ran = Some(id);
+            sqlx::query("UPDATE schedules SET last_run = ? WHERE id = ?")
+                .bind(id as i64)
+                .bind(sch.id as i64)
+                .execute(&s.pool)
+                .await
+                .map_err(|e| e.to_string())?;
         }
-        sqlx::query("UPDATE schedules SET next_at = ?, last_run = ? WHERE id = ?")
-            .bind(next.map(|x| x as i64))
-            .bind(last.map(|x| x as i64))
-            .bind(sch.id as i64)
-            .execute(&s.pool)
-            .await
-            .map_err(|e| e.to_string())?;
         if late {
             let (count, last_at) = missed_starts(&sch.when, at, now);
             sqlx::query(

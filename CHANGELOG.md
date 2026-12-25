@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- TLA+ models of incremental loads, recovery, schedules, the step graph and Snowflake staged replacement in `formal/tla/`, checked in CI together with deliberately broken designs.
+
 ### Changed
 
 - Faster: CSV output in a non-UTF-8 encoding such as CP932 (about 1.1x), and `group-by` and join pipelines (up to about 1.05x). Outputs are unchanged.
+
+### Fixed
+
+- `hoppin serve` no longer starts the same scheduled turn twice when it cannot save the schedule, stops right after starting the run, or two servers share one history file.
 
 ### Internal
 

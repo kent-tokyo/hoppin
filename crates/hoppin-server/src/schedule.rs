@@ -32,6 +32,8 @@ mod timing;
 pub use tick::{CatchUp, Missed, spawn, tick, tick_in};
 
 #[cfg(test)]
+use tick::claim;
+#[cfg(test)]
 use tick::tick_with_webhook;
 pub use timing::{At, MonthOn, When, preview};
 use timing::{next_millis, open_at_millis};
@@ -298,6 +300,53 @@ mod tests {
         let on_time = by("定刻");
         assert_eq!(on_time.missed, None);
         assert_eq!(on_time.last_run, Some(started[1]));
+    }
+
+    fn csv_pipeline() -> Pipeline {
+        crate::pipeline::parse_text(
+            "name = \"一回\"\n[[steps]]\nname = \"行\"\ntype = \"data-grid\"\ncolumns = [\"a\"]\nrows = [[\"1\"]]\n\
+             [[steps]]\nname = \"出力\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n\
+             [[hops]]\nfrom = \"行\"\nto = \"出力\"\n",
+        )
+        .pipeline
+        .unwrap()
+    }
+
+    async fn due_schedule(st: &Store, next_at: u64) {
+        sqlx::query("INSERT INTO schedules (name, enabled, spec, pipeline, next_at, created_at, catch_up) VALUES ('s', 1, ?, ?, ?, 0, 'once')")
+            .bind(serde_json::to_string(&When::Minutes { minutes: 60 }).unwrap())
+            .bind(serde_json::to_string(&csv_pipeline()).unwrap())
+            .bind(next_at as i64)
+            .execute(&st.pool)
+            .await
+            .unwrap();
+    }
+
+    /// A turn that cannot be saved as taken is not started: it would start
+    /// again at every tick.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_that_cannot_be_saved_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("h.sqlite"), 30).await.unwrap();
+        let now = 1_800_000_000_000u64;
+        due_schedule(&st, now).await;
+        sqlx::query("CREATE TRIGGER full BEFORE UPDATE ON schedules BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            .execute(&st.pool)
+            .await
+            .unwrap();
+        assert!(tick_in(&st, now, dir.path()).await.is_err());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!dir.path().join("out.csv").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_one_taker_gets_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("h.sqlite"), 30).await.unwrap();
+        due_schedule(&st, 1000).await;
+        let id = all(&st).await.unwrap()[0].0.id;
+        assert!(claim(&st, id, 1000, Some(2000)).await.unwrap());
+        assert!(!claim(&st, id, 1000, Some(2000)).await.unwrap());
     }
 
     #[tokio::test(flavor = "multi_thread")]
