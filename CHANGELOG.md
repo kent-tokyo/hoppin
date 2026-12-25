@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `shell` actions take a `timeout` in seconds: the program or batch file is stopped with everything it started, and the action fails. Cancelling a run now stops a running `shell` action too.
+
+### Fixed
+
+- Output of `shell` actions that is not UTF-8, such as the CP932 output of batch files on Japanese Windows, is no longer garbled. `encoding` sets the encoding when it is not recognized.
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.

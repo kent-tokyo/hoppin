@@ -107,7 +107,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `row-count` | `url`, `table` or `query`; `is`, `to` | Counts the rows and compares the count with `to` (default 0) as `is` says (default `greater`: succeeds when there are rows). |
 | `check-db` | `url` or `urls` | Succeeds when every connection opens. |
 | `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
-| `shell` | `command`; `folder` | Runs the command with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
+| `shell` | `command`, or `program` and `arguments`; `folder`, `timeout` (seconds), `encoding` | Runs a command, program or batch file; see [Running programs](#running-programs). `command` runs with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
 | `success` | | Ends the workflow successfully. |
 | `download` | `url`, `file`; `headers` (`{ Accept = "text/csv" }`), `append`, `proxy` (`http://host:port`; otherwise `HTTP_PROXY` / `HTTPS_PROXY`), `insecure` (accept any certificate, for test servers) | Saves what the URL answers (HTTP GET) to the file. An answer other than 2xx fails. |
 | `repeat` | `file`, `params`; `until`, `until-value`, `wait` (seconds between runs), `max` (default 10,000) | Runs a pipeline or workflow again and again. It stops, as a success, after a run in which an `end-repeat` action ran or in which `until` got a value (equal to `until-value` when given); a failed run fails it, and so does reaching `max`. |
@@ -116,6 +116,26 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `fail` | `message` | Ends the workflow with a failure and the message. |
 
 `files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`, or a folder (the files in it).
+
+## Running programs
+
+A `shell` action runs a program or a Windows batch file, on a schedule too when the workflow has one:
+
+```toml
+[[actions]]
+name = "nightly"
+type = "shell"
+program = 'C:\jobs\nightly.bat'
+arguments = ["202612"]
+folder = 'C:\jobs'
+timeout = 1800
+```
+
+`timeout` is a number of seconds (or a parameter, `"${LIMIT}"`). When it passes, Hoppin stops the program and every program it started, the action fails, and the message shows the last lines of its output. Without `timeout` there is no limit. Cancelling the run stops the program in the same way. A program left running in the background after `program` itself has ended is not stopped; the exit code of `program` decides. On Linux and macOS, a program that has detached itself from the one that started it is not stopped either.
+
+Output is read as UTF-8 where it is UTF-8. Other lines are read in the code page of the Windows console (CP932 on Japanese Windows) or, on Linux and macOS, in the encoding they look like. Set `encoding` (`"cp932"`, `"utf-16le"`, ...) when that guess is wrong; it then applies to all of the output.
+
+Programs get no keyboard input. One that shows a window or waits for a click can wait forever, so give it a `timeout`.
 
 ## Parameters
 

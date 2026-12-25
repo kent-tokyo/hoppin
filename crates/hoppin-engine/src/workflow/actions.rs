@@ -282,7 +282,9 @@ impl Ctx<'_> {
                 program,
                 arguments,
                 folder,
-            } => self.shell_action(command, program, arguments, folder),
+                timeout,
+                encoding,
+            } => self.shell_action(command, program, arguments, folder, timeout, *encoding),
         }
     }
 
@@ -901,7 +903,13 @@ impl Ctx<'_> {
         program: &Option<String>,
         arguments: &[String],
         folder: &Option<String>,
+        timeout: &Option<String>,
+        encoding: Option<hoppin_encoding::TextEncoding>,
     ) -> Result<String, String> {
+        let timeout = match timeout {
+            Some(t) => Some(parse::shell_timeout(&self.sub(t)?)?),
+            None => None,
+        };
         let dir = match folder {
             Some(f) => self.path(f)?,
             None => self.base.to_path_buf(),
@@ -941,31 +949,50 @@ impl Ctx<'_> {
         for (k, v) in &self.values {
             cmd.env(k, v);
         }
-        let out = cmd
-            .current_dir(&dir)
-            .output()
-            .map_err(|e| format!("cannot run the command: {e}"))?;
-        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
-        let (so, se) = (text(&out.stdout), text(&out.stderr));
+        cmd.current_dir(&dir);
+        let out = shell::run(cmd, timeout, self.opts.cancel.as_deref())?;
         // The last lines say what went wrong.
-        let lines: Vec<&str> = se.lines().collect();
-        let se = lines[lines.len().saturating_sub(20)..].join("\n");
-        if out.status.success() {
-            Ok(so)
-        } else {
-            let code = out
-                .status
-                .code()
-                .map(|c| format!("exit code {c}"))
-                .unwrap_or_else(|| "stopped by a signal".into());
-            Err(format!(
-                "the command failed ({code}){}",
-                if se.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {se}")
+        let last_lines = |b: &[u8]| {
+            let text = shell::text(b, encoding);
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(20)..].join("\n")
+        };
+        let with = |message: String, lines: String| {
+            if lines.is_empty() {
+                message
+            } else {
+                format!("{message}: {lines}")
+            }
+        };
+        match out.end {
+            shell::End::Exited(status) if status.success() => {
+                Ok(shell::text(&out.stdout, encoding))
+            }
+            shell::End::Exited(status) => {
+                let code = status
+                    .code()
+                    .map(|c| format!("exit code {c}"))
+                    .unwrap_or_else(|| "stopped by a signal".into());
+                Err(with(
+                    format!("the command failed ({code})"),
+                    last_lines(&out.stderr),
+                ))
+            }
+            shell::End::Cancelled => Err("the command was stopped: the run was cancelled".into()),
+            shell::End::TimedOut => {
+                // Where it got to; a prompt it waited at is on standard output.
+                let mut lines = last_lines(&out.stderr);
+                if lines.is_empty() {
+                    lines = last_lines(&out.stdout);
                 }
-            ))
+                Err(with(
+                    format!(
+                        "the command was stopped: it did not finish within {} seconds (`timeout`)",
+                        timeout.unwrap_or_default().as_secs()
+                    ),
+                    lines,
+                ))
+            }
         }
     }
 }

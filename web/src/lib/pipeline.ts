@@ -540,6 +540,7 @@ export const RAW_KEYS = new Set([
   'update-all',
   'params',
   'headers',
+  'arguments',
 ]);
 
 /** Examples shown in empty TOML settings. */
@@ -552,6 +553,7 @@ export const EXAMPLES: Record<string, string> = {
   rules: '[{ column = "金額", required = true }]',
   cases: '{ "東京" = "東日本" }',
   params: '{ YM = "${YM}" }',
+  arguments: '["202612"]',
   headers: '{ Authorization = "Bearer ${API_TOKEN}" }',
 };
 

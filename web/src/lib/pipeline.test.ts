@@ -238,5 +238,7 @@ describe('child workflow wait settings', () => {
     expect(fieldKind('workflow', 'wait')).toBe('bool');
     expect(fieldKind('repeat', 'wait')).not.toBe('bool');
     expect(fieldKind('pipeline', 'timeout-ms')).toBe('text');
+    expect(fieldKind('shell', 'timeout')).toBe('text');
+    expect(fieldKind('shell', 'arguments')).toBe('raw');
   });
 });

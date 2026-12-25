@@ -464,6 +464,11 @@ pub enum ActionKind {
         arguments: Vec<String>,
         /// Working folder (default: the workflow's folder).
         folder: Option<String>,
+        /// Seconds after which it is stopped, with every program it started
+        /// (a number or `${NAME}`; none: no limit).
+        timeout: Option<String>,
+        /// What the output is written in (none: found out from the output).
+        encoding: Option<hoppin_encoding::TextEncoding>,
     },
     /// Ends the workflow with success.
     Success,
@@ -729,6 +734,7 @@ mod actions;
 mod files;
 mod parse;
 mod run;
+mod shell;
 mod write;
 
 pub(crate) use files::wildcard;
