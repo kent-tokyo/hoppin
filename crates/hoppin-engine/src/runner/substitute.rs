@@ -857,6 +857,15 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             columns: columns.clone(),
             defaults: defaults.iter().map(|(k, v)| (k.clone(), f(v))).collect(),
         },
+        StepKind::SftpUpload(u) => {
+            StepKind::SftpUpload(Box::new(crate::sftp_upload::SftpUploadOptions {
+                host: f(&u.host),
+                port: f(&u.port),
+                user: f(&u.user),
+                password: u.password.as_deref().map(&mut *f),
+                ..(**u).clone()
+            }))
+        }
         StepKind::RunEach(r) => StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
             file: f(&r.file),
             values: r.values.iter().map(|(a, b)| (a.clone(), f(b))).collect(),

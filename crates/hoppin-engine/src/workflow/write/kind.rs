@@ -62,6 +62,21 @@ pub(super) fn write_kind(
                 }
             }
         }
+        ActionKind::PipelineEachRow {
+            file,
+            params: p,
+            row_params,
+        } => {
+            let _ = writeln!(o, "file = {}", q(file));
+            params(o, p);
+            if !row_params.is_empty() {
+                let items: Vec<String> = row_params
+                    .iter()
+                    .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                    .collect();
+                let _ = writeln!(o, "row-params = {{ {} }}", items.join(", "));
+            }
+        }
         ActionKind::PublishS3 {
             file,
             to,

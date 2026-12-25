@@ -287,6 +287,27 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 }
             }
         }
+        StepKind::SftpUpload(u) => {
+            let _ = writeln!(
+                o,
+                "host = {}\nport = {}\nuser = {}",
+                q(&u.host),
+                q(&u.port),
+                q(&u.user)
+            );
+            opt(o, "password", &u.password);
+            let _ = writeln!(o, "source = {}\nfolder = {}", q(&u.source), q(&u.folder));
+            opt(o, "name-column", &u.name);
+            match &u.after {
+                crate::sftp_upload::After::Keep => {}
+                crate::sftp_upload::After::Delete => {
+                    let _ = writeln!(o, "delete-source = true");
+                }
+                crate::sftp_upload::After::MoveTo(c) => {
+                    let _ = writeln!(o, "move-to = {}", q(c));
+                }
+            }
+        }
         StepKind::RunEach(r) => {
             match &r.file_column {
                 Some(c) => {

@@ -21,7 +21,13 @@ impl Ctx<'_> {
                 fail_on_rejected,
                 output_count_variable,
                 fallback_check,
+                &[],
             ),
+            ActionKind::PipelineEachRow {
+                file,
+                params,
+                row_params,
+            } => self.each_row_action(file, params, row_params),
             ActionKind::Workflow { file, params, wait } => self.workflow_action(file, params, wait),
             ActionKind::Sql {
                 url,
@@ -295,6 +301,63 @@ impl Ctx<'_> {
         }
     }
 
+    fn each_row_action(
+        &mut self,
+        file: &str,
+        params: &[(String, String)],
+        row_params: &[(String, String)],
+    ) -> Result<String, String> {
+        let (columns, rows) = self.rows.clone().unwrap_or_default();
+        let mut handed: Option<crate::flow::ResultRows> = None;
+        let mut total = PipelineCounts::default();
+        for (n, row) in rows.iter().enumerate() {
+            if self
+                .opts
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                return Err("cancelled".into());
+            }
+            let mut values = Vec::new();
+            for (param, column) in row_params {
+                let value = columns
+                    .iter()
+                    .position(|c| c == column)
+                    .and_then(|i| row.get(i))
+                    .ok_or_else(|| format!("the result rows have no column `{column}`"))?;
+                values.push((param.clone(), value.clone()));
+            }
+            self.rows = Some((columns.clone(), vec![row.clone()]));
+            self.pipeline_action(
+                file,
+                params,
+                &ChildWait::UntilFinished,
+                &false,
+                &None,
+                &None,
+                &values,
+            )
+            .map_err(|e| format!("row {}: {e}", n + 1))?;
+            if let Some((c, r)) = self.rows.take() {
+                handed.get_or_insert_with(|| (c, Vec::new())).1.extend(r);
+            }
+            if let Some(counts) = self.counts.take() {
+                total.read += counts.read;
+                total.output_rows += counts.output_rows;
+                total.excluded += counts.excluded;
+                total.rejected += counts.rejected;
+            }
+        }
+        self.rows = handed;
+        self.counts = Some(total);
+        Ok(format!(
+            "ran {} times, once for each result row",
+            rows.len()
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)] // the settings of one action
     fn pipeline_action(
         &mut self,
         file: &str,
@@ -303,6 +366,8 @@ impl Ctx<'_> {
         fail_on_rejected: &bool,
         output_count_variable: &Option<String>,
         fallback_check: &Option<String>,
+        // Parameter values that are data: no `${NAME}` is filled in.
+        values: &[(String, String)],
     ) -> Result<String, String> {
         let path = self.path(file)?;
         let mut def = definition::read(&path)?;
@@ -324,6 +389,10 @@ impl Ctx<'_> {
         }
         let mut opts = self.child_opts(&path, params, &wanted)?;
         opts.fail_on_rejected |= *fail_on_rejected;
+        for (name, value) in values {
+            opts.params.retain(|(k, _)| k != name);
+            opts.params.push((name.clone(), value.clone()));
+        }
         let progress = std::sync::Arc::new(runner::Progress::new());
         opts.progress = Some(progress.clone());
         let wait = self.child_wait(wait)?;

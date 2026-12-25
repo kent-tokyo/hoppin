@@ -158,6 +158,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
             "output-count-variable",
             "fallback-check",
         ],
+        "pipeline-each-row" => &["file", "params", "row-params"],
         "workflow" => &["file", "params", "wait", "timeout-ms"],
         "sql" => &["url", "sql", "file", "variables"],
         "publish-s3" => &["file", "to", "result-variable"],
