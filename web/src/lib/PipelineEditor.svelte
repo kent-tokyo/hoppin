@@ -234,14 +234,16 @@
   interface Question {
     message: string;
     choices: { id: string; label: string }[];
+    items?: string[];
     answer: (id: string | null) => void;
   }
   let question = $state<Question | null>(null);
-  function ask(message: string, choices: Question['choices']): Promise<string | null> {
+  function ask(message: string, choices: Question['choices'], items?: string[]): Promise<string | null> {
     return new Promise((done) => {
       question = {
         message,
         choices,
+        items,
         answer: (id) => {
           question = null;
           done(id);
@@ -1395,8 +1397,25 @@
     }
   }
 
+  /** The files, tables and topics the output steps write to. */
+  function writeTargets(): string[] {
+    const outputs = new Set(types.filter((x) => x.role === 'output' && x.kind === 'pipeline').map((x) => x.type));
+    return p.steps.filter((s) => outputs.has(s.type)).map((s) => {
+      const value = (key: string) => {
+        const v = s.fields.find((f) => f.key === key)?.value ?? '';
+        return plainString(v) ?? v.trim();
+      };
+      const to = value('file') || value('table') || value('topic');
+      return to ? `${s.name} → ${to}` : s.name;
+    });
+  }
+
+  async function confirmRun(message: string): Promise<boolean> {
+    return (await ask(message, [{ id: 'run', label: t('pe.runNow') }], isWf ? [] : writeTargets())) === 'run';
+  }
+
   async function runNow() {
-    if (!confirm(t('pe.runConfirm'))) return;
+    if (!(await confirmRun(t('pe.runConfirm')))) return;
     await follow(() => startRun($state.snapshot(p), runtimeSecrets(), profileSteps));
   }
 
@@ -1412,7 +1431,7 @@
         sel = null;
         preview = null;
       }
-      if (!confirm(t('pe.runConfirm'))) return;
+      if (!(await confirmRun(t('pe.runConfirm')))) return;
       await follow(() => runAgain(e.id, secretList()));
     } catch (err) {
       loadError = failure(err);
@@ -1426,7 +1445,7 @@
 
   /** Runs a failed workflow again from the action that failed. */
   async function resume(id: number) {
-    if (!confirm(t('pe.resumeConfirm'))) return;
+    if ((await ask(t('pe.resumeConfirm'), [{ id: 'run', label: t('pe.runNow') }])) !== 'run') return;
     await follow(() => resumeRun(id, secretList()));
   }
 
@@ -3010,7 +3029,7 @@
   {/if}
 
   {#if question}
-    <ConfirmDialog message={question.message} choices={question.choices} onpick={question.answer} />
+    <ConfirmDialog message={question.message} items={question.items} choices={question.choices} onpick={question.answer} />
   {/if}
 
   {#if picking}
