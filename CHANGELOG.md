@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Imported lazy-conversion CSV inputs are typed again when any step reads their fields, so sorting, filtering, calculations, aggregates and lookups no longer compare numbers as text.
+- Imported JSON and XML inputs convert the declared types, date formats and trimming, and JSON, XML and Excel inputs pass their number and date formats on to outputs.
+- Imported Concat Fields steps write each value with the format it was read with, and Booleans as `Y`/`N`.
+- Dates with a one-digit month, day or time part are read where a separator keeps them unambiguous.
+- BigNumber values without a format are written like Hop writes them (`7.0`, `2.5`).
+- A Row Denormaliser count with no matching rows is 0, not empty.
 - Excel output writes whole numbers longer than 15 digits as text, so Excel does not round them.
 - The last instant of 9999-12-31 is read back from Excel as a date, not a serial number.
 - SQLite `NUMERIC` values with an exponent (`1e-08`) are read as numbers, not text.
