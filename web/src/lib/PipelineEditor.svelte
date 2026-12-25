@@ -26,7 +26,9 @@
     Search,
     FlaskConical,
     ListFilter,
+    Sparkles,
   } from '@lucide/svelte';
+  import AiChat from './AiChat.svelte';
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
@@ -154,6 +156,9 @@
   let notes = $state<string[]>([]);
   let noteQuery = $state('');
   let showToml = $state(false);
+  // Stays open across views of the page.
+  let showAi = $state(sessionStorage.getItem('hoppin.ai.open') === '1');
+  $effect(() => sessionStorage.setItem('hoppin.ai.open', showAi ? '1' : ''));
   let showDiff = $state(false);
   let diffBaseline = $state<string | null>(null);
   let diffResult = $state<DiffLine[] | null>(null);
@@ -1247,7 +1252,7 @@
   const ROLES = $derived<Role[]>(isWf ? ['action'] : ['input', 'transform', 'output']);
 </script>
 
-<section class="editor" aria-label={t('nav.pipeline')}>
+<section class="editor" class:with-ai={showAi} aria-label={t('nav.pipeline')}>
   <header class="toolbar">
     <div class="title">
       <h1>{p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled')}</h1>
@@ -1328,6 +1333,9 @@
         }}
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
+      </button>
+      <button class="btn" aria-pressed={showAi} onclick={() => (showAi = !showAi)}>
+        <Sparkles size={16} strokeWidth={1.5} />{t('ai.button')}
       </button>
       <button class="btn" aria-pressed={showDiff} onclick={() => (showDiff = !showDiff)}>
         {t('pe.diff.button')}
@@ -2351,9 +2359,29 @@
       {/if}
     </aside>
   </div>
+
+  {#if showAi}
+    <AiChat
+      pipeline={() => $state.snapshot(p)}
+      selected={selectedStep?.name ?? null}
+      onapply={(next) => {
+        update(next);
+        sel = null;
+        preview = null;
+      }}
+      onclose={() => (showAi = false)}
+    />
+  {/if}
 </section>
 
 <style>
+  /* Keep the canvas and toolbar clear of the chat drawer where there is room. */
+  @media (min-width: 1100px) {
+    .editor.with-ai {
+      padding-right: 428px;
+    }
+  }
+
   .editor {
     display: flex;
     flex-direction: column;

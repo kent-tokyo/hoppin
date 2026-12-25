@@ -198,6 +198,8 @@ hoppin serve --open        # http://localhost:4580/
 
 界面开发方法见 [web/README.md](web/README.md)（英文）。
 
+流程页面还提供 [AI 对话](docs/ai-chat.md)（文档为英文）：由 Claude 或 OpenAI 解释当前流程并提出修改，查看差异后再应用。API 密钥在 **设置** 页面登记。
+
 ## AI 客户端（MCP）
 
 `hoppin mcp` 是一个通过标准输入 / 输出运行的 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器，Claude 等 AI 客户端可以借助 Hoppin 检查文件、转换文件、规划导入、检查和运行管道与工作流，以及分析和导入 Apache Hop 项目。Claude Desktop 配置（`claude_desktop_config.json`）：

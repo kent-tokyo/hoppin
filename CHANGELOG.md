@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web UI's "every few minutes" interval can also be given in hours.
 - `shell` actions take a `timeout` in seconds: the program or batch file is stopped with everything it started, and the action fails. Cancelling a run now stops a running `shell` action too.
 - Workflow action `check-system`: fails when the CPU, memory or disk use of the computer running Hoppin reaches a limit, so a `failure` hop to `notify` can report it with the measured numbers. [Notify when the computer is overloaded](docs/workflows.md#notify-when-the-computer-is-overloaded).
+- AI chat on the pipeline page of the Web UI: Claude or OpenAI explains the open pipeline or workflow and proposes changes, shown as a diff to apply or discard. The model is chosen in the chat; API keys are set on the new Settings page and kept in the credential store. Data rows are not sent, and secrets written into the definition are hidden. `hoppin serve --no-ai` turns it off. See [AI chat](docs/ai-chat.md).
 
 ### Changed
 
