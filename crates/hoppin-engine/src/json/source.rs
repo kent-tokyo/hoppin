@@ -2,6 +2,9 @@
 
 use super::*;
 
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, Visitor};
+use std::borrow::Cow;
+
 /// Rows looked at to choose the columns and their types.
 pub(super) const SAMPLE: usize = 1000;
 
@@ -169,6 +172,9 @@ pub struct JsonSource {
     /// Rows read for the sample, handed out first.
     pub(super) buffered: std::collections::VecDeque<Record>,
     pub(super) records: Reader,
+    /// JSON Lines rows after the sample can be read straight into the
+    /// columns (nothing to explode, and no column name twice).
+    pub(super) direct: bool,
 }
 
 impl JsonSource {
@@ -293,7 +299,14 @@ impl JsonSource {
         }
         records.check_names()?;
         let schema = infer(&buffered, columns);
+        let direct = records.explode.is_empty()
+            && schema
+                .fields
+                .iter()
+                .enumerate()
+                .all(|(i, f)| schema.fields[..i].iter().all(|g| g.name != f.name));
         Ok(JsonSource {
+            direct,
             name,
             schema,
             buffered,
@@ -302,31 +315,104 @@ impl JsonSource {
     }
 }
 
+/// The next line that is not blank, without surrounding space; `line` counts
+/// every line read.
+fn next_line<'a>(
+    reader: &mut Box<dyn BufRead + Send>,
+    line: &mut u64,
+    buf: &'a mut Vec<u8>,
+) -> Result<Option<&'a str>, String> {
+    loop {
+        buf.clear();
+        let read = reader
+            .read_until(b'\n', buf)
+            .map_err(|e| format!("line {}: {e}", *line + 1))?;
+        if read == 0 {
+            return Ok(None);
+        }
+        // Checked with SIMD: `read_line`'s check is a large share of the
+        // parsing time.
+        let text = simdutf8::basic::from_utf8(buf)
+            .map_err(|_| format!("line {}: stream did not contain valid UTF-8", *line + 1))?;
+        *line += 1;
+        if !text.trim().trim_start_matches('\u{feff}').is_empty() {
+            break;
+        }
+    }
+    let text = simdutf8::basic::from_utf8(buf).expect("checked above");
+    Ok(Some(text.trim().trim_start_matches('\u{feff}')))
+}
+
+/// An object's values by column, parsed without building a map for the row.
+struct Columns<'s>(&'s [Field]);
+
+impl<'de> DeserializeSeed<'de> for Columns<'_> {
+    /// `None`: the object has to be read the general way.
+    type Value = Option<Vec<Option<J>>>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Columns<'_> {
+    type Value = Option<Vec<Option<J>>>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let fields = self.0;
+        let mut slots: Vec<Option<J>> =
+            std::iter::repeat_with(|| None).take(fields.len()).collect();
+        let mut general = false;
+        // Records mostly list their keys in the columns' order.
+        let mut next = 0;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            // Every value is read in full, so that what is not valid JSON is
+            // rejected also in a key that is not a column.
+            let value: J = map.next_value()?;
+            // Nested objects are flattened, and serde_json gives some keys a
+            // meaning of their own.
+            general |=
+                matches!(&value, J::Object(o) if !o.is_empty()) || key.starts_with("$serde_json::");
+            let at = match fields.get(next) {
+                Some(f) if f.name == key => Some(next),
+                _ => fields.iter().position(|f| f.name == key),
+            };
+            if let Some(at) = at {
+                slots[at] = Some(value);
+                next = at + 1;
+            }
+        }
+        Ok((!general).then_some(slots))
+    }
+}
+
+/// `t` read into the columns; `None` when it is not a flat, valid object.
+fn columns_of(t: &str, fields: &[Field]) -> Option<Vec<Option<J>>> {
+    if !t.starts_with('{') {
+        return None;
+    }
+    let mut de = serde_json::Deserializer::from_str(t);
+    let slots = Columns(fields).deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    slots
+}
+
 /// The next object (flattened) or the reason a record is not one.
 pub(super) fn next_record(records: &mut Records) -> Result<Option<Record>, String> {
     let (n, v) = match records {
-        Records::Lines { reader, line, buf } => loop {
-            buf.clear();
-            let read = reader
-                .read_until(b'\n', buf)
-                .map_err(|e| format!("line {}: {e}", *line + 1))?;
-            // Checked with SIMD: `read_line`'s check is a large share of
-            // the parsing time.
-            let s = simdutf8::basic::from_utf8(buf)
-                .map_err(|_| format!("line {}: stream did not contain valid UTF-8", *line + 1))?;
-            if read == 0 {
+        Records::Lines { reader, line, buf } => {
+            let Some(t) = next_line(reader, line, buf)? else {
                 return Ok(None);
-            }
-            *line += 1;
-            let t = s.trim().trim_start_matches('\u{feff}');
-            if t.is_empty() {
-                continue;
-            }
+            };
             match serde_json::from_str::<J>(t) {
-                Ok(v) => break (*line, v),
+                Ok(v) => (*line, v),
                 Err(e) => return Ok(Some((*line, Err(format!("not valid JSON: {e}"))))),
             }
-        },
+        }
         Records::Array(it) => match it.next() {
             Some(x) => x,
             None => return Ok(None),
@@ -342,25 +428,27 @@ pub(super) fn next_record(records: &mut Records) -> Result<Option<Record>, Strin
             }
         },
     };
-    Ok(Some((
-        n,
-        match v {
-            // Nothing nested: the map is already what flattening makes.
-            J::Object(m)
-                if !m
-                    .values()
-                    .any(|v| matches!(v, J::Object(o) if !o.is_empty())) =>
-            {
-                Ok(m)
-            }
-            J::Object(m) => {
-                let mut flat = Map::new();
-                flatten("", m, &mut flat);
-                Ok(flat)
-            }
-            other => Err(format!("not an object (got {})", kind_name(&other))),
-        },
-    )))
+    Ok(Some((n, flat_record(v))))
+}
+
+/// A record with its nested objects flattened, or why it is not one.
+fn flat_record(v: J) -> Result<Map<String, J>, String> {
+    match v {
+        // Nothing nested: the map is already what flattening makes.
+        J::Object(m)
+            if !m
+                .values()
+                .any(|v| matches!(v, J::Object(o) if !o.is_empty())) =>
+        {
+            Ok(m)
+        }
+        J::Object(m) => {
+            let mut flat = Map::new();
+            flatten("", m, &mut flat);
+            Ok(flat)
+        }
+        other => Err(format!("not an object (got {})", kind_name(&other))),
+    }
 }
 
 pub(super) fn flatten(prefix: &str, m: Map<String, J>, out: &mut Map<String, J>) {
@@ -495,12 +583,92 @@ pub(super) fn fit(v: &J, ty: DataType) -> Result<Value, String> {
     })
 }
 
+/// A record's values, in the columns' order, as a row, or why one does not
+/// fit its column.
+fn row_of(schema: &Schema, name: &str, n: u64, slots: impl IntoIterator<Item = Option<J>>) -> Item {
+    let mut values = Vec::with_capacity(schema.len());
+    for (f, v) in schema.fields.iter().zip(slots) {
+        let x = match v {
+            None => Value::Null,
+            Some(J::String(s)) if f.ty == DataType::String => Value::Text(s),
+            Some(v) => match fit(&v, f.ty) {
+                Ok(x) => x,
+                Err(e) => {
+                    return Item::Rejected(Rejected {
+                        location: Location::file(name).with_row(n).with_column(&f.name),
+                        reason: format!(
+                            "{e} (the type comes from the first {SAMPLE} rows; set it with a cast step after converting to text)"
+                        ),
+                        raw: vec![v.to_string()],
+                    });
+                }
+            },
+        };
+        values.push(x);
+    }
+    Item::Row(Row { row: n, values })
+}
+
+impl JsonSource {
+    fn item(&self, n: u64, rec: Result<Map<String, J>, String>) -> Item {
+        let mut m = match rec {
+            Ok(m) => m,
+            Err(reason) => {
+                return Item::Rejected(Rejected {
+                    location: Location::file(&self.name).with_row(n),
+                    reason,
+                    raw: vec![String::new()],
+                });
+            }
+        };
+        // Column names are not repeated here unless `columns` repeats one,
+        // so a value can be moved out of the record.
+        if !self.direct {
+            let slots = self.schema.fields.iter().map(|f| m.get(&f.name).cloned());
+            return row_of(&self.schema, &self.name, n, slots);
+        }
+        let slots = self
+            .schema
+            .fields
+            .iter()
+            .map(|f| m.get_mut(&f.name).map(std::mem::take));
+        row_of(&self.schema, &self.name, n, slots)
+    }
+}
+
 impl RecordSource for JsonSource {
     fn schema(&self) -> &Schema {
         &self.schema
     }
 
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        if self.direct
+            && self.buffered.is_empty()
+            && self.records.pending.is_empty()
+            && let Records::Lines { reader, line, buf } = &mut self.records.records
+        {
+            let text = next_line(reader, line, buf)
+                .map_err(|e| DataError::new(Location::file(&self.name), e))?;
+            let Some(text) = text else {
+                return Ok(None);
+            };
+            if let Some(slots) = columns_of(text, &self.schema.fields) {
+                return Ok(Some(row_of(&self.schema, &self.name, *line, slots)));
+            }
+            // Read the general way: nested, or the reason it is rejected.
+            let n = *line;
+            let rec = match serde_json::from_str::<J>(text) {
+                Ok(v) => {
+                    // Nested records would each be parsed twice.
+                    if matches!(&v, J::Object(m) if m.values().any(J::is_object)) {
+                        self.direct = false;
+                    }
+                    flat_record(v)
+                }
+                Err(e) => Err(format!("not valid JSON: {e}")),
+            };
+            return Ok(Some(self.item(n, rec)));
+        }
         let next = match self.buffered.pop_front() {
             Some(r) => Some(r),
             None => self
@@ -508,47 +676,7 @@ impl RecordSource for JsonSource {
                 .next()
                 .map_err(|e| DataError::new(Location::file(&self.name), e))?,
         };
-        let Some((n, rec)) = next else {
-            return Ok(None);
-        };
-        let loc = Location::file(&self.name).with_row(n);
-        let reject = |loc: Location, reason: String, raw: String| {
-            Ok(Some(Item::Rejected(Rejected {
-                location: loc,
-                reason,
-                raw: vec![raw],
-            })))
-        };
-        let m = match rec {
-            Ok(m) => m,
-            Err(e) => return reject(loc, e, String::new()),
-        };
-        let mut values = Vec::with_capacity(self.schema.len());
-        // Records mostly list their keys in the columns' order: try the
-        // next key before hashing the name.
-        let mut in_order = m.iter();
-        for f in &self.schema.fields {
-            let v = match in_order.next() {
-                Some((k, v)) if *k == f.name => Some(v),
-                _ => m.get(&f.name),
-            };
-            match v {
-                None => values.push(Value::Null),
-                Some(v) => match fit(v, f.ty) {
-                    Ok(x) => values.push(x),
-                    Err(e) => {
-                        return reject(
-                            loc.with_column(&f.name),
-                            format!(
-                                "{e} (the type comes from the first {SAMPLE} rows; set it with a cast step after converting to text)"
-                            ),
-                            v.to_string(),
-                        );
-                    }
-                },
-            }
-        }
-        Ok(Some(Item::Row(Row { row: n, values })))
+        Ok(next.map(|(n, rec)| self.item(n, rec)))
     }
 
     fn name(&self) -> String {

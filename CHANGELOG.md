@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Faster database loads (about 1.2x into SQLite for 200k rows): the next batch of rows is prepared while the database inserts the current one.
+- Faster JSON Lines input (about 1.3-1.5x) for flat records, and XML input (about 1.2-1.4x) for rows of like elements.
+
 ## [0.8.16] - 2026-12-26
 
 ### Added
