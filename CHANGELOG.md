@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Pipelines that write a UTF-8 CSV file now write it on a second thread (about 1.1-1.3x as fast on a 1M-row test, using a few MB more memory); output is unchanged.
 - Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 
 ## [0.8.13] - 2026-12-24

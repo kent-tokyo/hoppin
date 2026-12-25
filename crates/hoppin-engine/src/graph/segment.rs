@@ -61,9 +61,9 @@ impl Sink {
             Sink::Outs(o) => o.send(row),
             Sink::File { sink, rep, step } => {
                 rep.rows_in += 1;
-                match timed(&mut rep.processing_ns, || sink.write(&row))? {
+                match timed(&mut rep.processing_ns, || sink.write_owned(row))? {
                     None => rep.rows_out += 1,
-                    Some(reason) => {
+                    Some((row, reason)) => {
                         rep.rejected += 1;
                         shared.reject(
                             step,
@@ -297,16 +297,43 @@ impl Segment {
                     )));
                 }
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                let mut sink = CsvSink::new(CsvTarget::new(file), &options, path.to_string_lossy())
-                    .with_footer(*footer)
-                    .with_trailer(ending_line.clone())
-                    .with_trim_columns(trim_columns.clone())
-                    .with_null_tokens(null_tokens.clone())
-                    .with_hop_format(*hop_compat, *hop_enclosure_fix_disabled, *validate_csv);
-                if !header {
-                    sink = sink.without_header();
+                // A row can only be rejected for these, so without them the
+                // writing can go on its own thread.
+                let separate = null_token.is_none()
+                    && null_tokens.is_empty()
+                    && trim_columns.is_empty()
+                    && !*validate_csv
+                    && (*hop_compat || options.line_ending.as_deref() != Some("none"))
+                    && matches!(options.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom)
+                    && !self.shared.profile_steps
+                    && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+                let name = path.to_string_lossy().into_owned();
+                let (footer, header) = (*footer, *header);
+                let trailer = ending_line.clone();
+                let trim = trim_columns.clone();
+                let nulls = null_tokens.clone();
+                let (hop, fix, validate) =
+                    (*hop_compat, *hop_enclosure_fix_disabled, *validate_csv);
+                let make = move || {
+                    let sink = CsvSink::new(CsvTarget::new(file), &options, name)
+                        .with_footer(footer)
+                        .with_trailer(trailer)
+                        .with_trim_columns(trim)
+                        .with_null_tokens(nulls)
+                        .with_hop_format(hop, fix, validate);
+                    if header { sink } else { sink.without_header() }
+                };
+                if separate {
+                    Box::new(ThreadedCsvOut::start(make, &spec.schema)?)
+                } else {
+                    let mut sink = CsvOut(Some(make()));
+                    sink.begin(&spec.schema)?;
+                    return Ok(Sink::File {
+                        sink: Box::new(sink),
+                        rep,
+                        step: step.name.clone(),
+                    });
                 }
-                Box::new(CsvOut(Some(sink)))
             }
             StepKind::ExcelOutput { .. } => Box::new(XlsxOut {
                 sink: XlsxSink::create(temp_name(&path)).map_err(|e| werr(e.message))?,

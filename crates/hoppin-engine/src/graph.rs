@@ -32,6 +32,7 @@ mod build;
 mod outputs;
 mod reject_log;
 mod segment;
+mod threaded;
 pub(crate) use build::{Built, build_cached};
 use build::{InputThread, step_report};
 use outputs::{
@@ -40,6 +41,7 @@ use outputs::{
 };
 use reject_log::RejectLog;
 use segment::{OutputSpec, Segment, Tail, Unit, run_segment, spawn_input};
+use threaded::ThreadedCsvOut;
 
 /// Rows per batch sent between steps.
 const BATCH: usize = 1024;
