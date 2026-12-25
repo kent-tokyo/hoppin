@@ -25,7 +25,7 @@ Up to 20 tags of up to 50 characters. They do not change what runs. Set them in 
 
 ## Folders
 
-Folders are the real folders on disk. The move button puts a file in another folder, making it when needed. It never overwrites a file, and moves the state file of incremental inputs (`<name>.state.json`) along.
+Folders are the real folders on disk. The move button puts a file in another folder, making it when needed. It never overwrites a file, and moves the state file of incremental inputs (`<name>.state.json`) along. When the folder already has a state file with that name, the file is not moved.
 
 [Roles](users.md) name files and folders by path, so a moved file follows the permissions of the folder it is now in. Only administrators can move files.
 

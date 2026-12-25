@@ -434,9 +434,12 @@ fn move_file(base: &Path, r: &Move) -> Result<Moved, String> {
     if taken(&to) {
         return Err(format!("{new_rel}: a file with this name is already there"));
     }
-    if taken(&state) && taken(&new_state) {
+    // Also when this file has no state of its own: it would go on from where
+    // the other definition stopped and miss rows.
+    if taken(&new_state) {
         return Err(format!(
-            "{new_rel}: the state file of another definition is already there ({})",
+            "{new_rel}: the state file of another definition is already there ({}); \
+             move or delete it first",
             new_state.display()
         ));
     }
@@ -584,6 +587,14 @@ mod tests {
         std::fs::remove_file(base.join("a.hoppin.toml")).unwrap();
         let m = mv(base, "経理/月次/a.hoppin.toml", "/", false).unwrap();
         assert_eq!(m.path.as_deref(), Some("a.hoppin.toml"));
+
+        // A state file left by another definition is not taken over.
+        std::fs::write(base.join("b.hoppin.toml"), DEF).unwrap();
+        std::fs::write(base.join("経理/b.hoppin.state.json"), "{}").unwrap();
+        let e = mv(base, "b.hoppin.toml", "経理", true).err().unwrap();
+        assert!(e.contains("b.hoppin.state.json"), "{e}");
+        assert!(base.join("b.hoppin.toml").exists());
+        assert!(!base.join("経理/b.hoppin.toml").exists());
     }
 
     #[test]
