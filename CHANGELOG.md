@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 
+- Split workflow parsing and TOML writing by task; behavior is unchanged.
 - Move option parsing for `run` and `compare-csv` into their own functions; behavior is unchanged.
 - Split the web server's request handlers and schedules into modules; behavior is unchanged.
 - Split the engine's aggregation, JSON, join, per-row query and unit test code into modules; behavior is unchanged.
