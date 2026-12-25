@@ -6,7 +6,7 @@ export interface Version {
   id: number;
   at: number;
   by: string | null;
-  how: 'saved' | 'created' | 'restored' | 'tags' | 'outside';
+  how: 'saved' | 'created' | 'restored' | 'tags' | 'outside' | 'promoted';
 }
 export interface Versions {
   kept: boolean;

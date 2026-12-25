@@ -69,6 +69,8 @@ fn only_looks(method: &Method, path: &str) -> bool {
             | "/api/pipeline/cache"
             | "/api/schedules/preview"
             | "/api/map/column"
+            | "/api/promote/export"
+            | "/api/promote/check"
             | "/api/replace/files"
             | "/api/replace/plan"
             | "/api/db/test"

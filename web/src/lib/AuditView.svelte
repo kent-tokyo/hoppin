@@ -33,6 +33,7 @@
     [/^POST \/api\/pipeline\/files\/tags$/, 'tags'],
     [/^POST \/api\/pipeline\/files\/move$/, 'move'],
     [/^POST \/api\/versions\/\d+\/restore$/, 'restore'],
+    [/^POST \/api\/promote\/apply$/, 'promote'],
     [/^POST \/api\/schedules$/, 'schedule'],
     [/^DELETE \/api\/schedules\//, 'scheduleDelete'],
     [/^POST \/api\/users(\/.*)?$/, 'user'],

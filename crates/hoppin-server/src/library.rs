@@ -520,7 +520,7 @@ pub(crate) enum NotCreated {
 
 /// The file `text` names: its folders as [`folder_name`] takes them, then a
 /// name ending in `.toml` (added when it does not).
-fn new_file_name(text: &str) -> Result<String, String> {
+pub(crate) fn new_file_name(text: &str) -> Result<String, String> {
     let text = text.trim();
     let (folder, name) = text.rsplit_once('/').unwrap_or(("", text));
     let name = name.trim();
@@ -548,20 +548,15 @@ fn new_file_name(text: &str) -> Result<String, String> {
 }
 
 /// Writes `new` to a file that does not exist; nothing is ever written over.
-fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
-    use std::io::Write as _;
-    let rel = new_file_name(&new.path).map_err(NotCreated::Bad)?;
-    let answer = pipeline::compose(&new.pipeline);
-    if let Some(problem) = answer.problem {
-        return Err(NotCreated::Bad(problem.message));
-    }
-    let what = |e: std::io::Error| NotCreated::Bad(format!("{rel}: {e}"));
-    let _changing = files::changing();
+/// Where the new file `rel` (checked by [`new_file_name`]) goes under
+/// `base`, with its folders made.
+pub(crate) fn make_folders(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    let what = |e: std::io::Error| format!("{rel}: {e}");
     let root = base.canonicalize().map_err(what)?;
-    let path = root.join(&rel);
+    let path = root.join(rel);
     // A link in the folders may lead elsewhere: check where each really is.
     let mut dir = root.clone();
-    for part in Path::new(&rel)
+    for part in Path::new(rel)
         .parent()
         .into_iter()
         .flat_map(Path::components)
@@ -571,11 +566,24 @@ fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
             std::fs::create_dir(&dir).map_err(what)?;
         }
         if !dir.canonicalize().map_err(what)?.starts_with(&root) {
-            return Err(NotCreated::Bad(format!(
+            return Err(format!(
                 "{rel}: the folder leads outside the folder hoppin serve was started in"
-            )));
+            ));
         }
     }
+    Ok(path)
+}
+
+fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
+    use std::io::Write as _;
+    let rel = new_file_name(&new.path).map_err(NotCreated::Bad)?;
+    let answer = pipeline::compose(&new.pipeline);
+    if let Some(problem) = answer.problem {
+        return Err(NotCreated::Bad(problem.message));
+    }
+    let what = |e: std::io::Error| NotCreated::Bad(format!("{rel}: {e}"));
+    let _changing = files::changing();
+    let path = make_folders(base, &rel).map_err(NotCreated::Bad)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

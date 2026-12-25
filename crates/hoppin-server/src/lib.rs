@@ -40,6 +40,8 @@
 //! - `GET /api/versions?path=REL`, `GET /api/versions/{id}`,
 //!   `POST /api/versions/{id}/restore` (`{current}`): earlier versions of a
 //!   definition file (see [`versions`])
+//! - `POST /api/promote/export` (`{paths}`), `/check` and `/apply`: move
+//!   definitions to another environment (see [`promote`])
 //! - `GET /api/map`: the tables and files the definitions read and write,
 //!   what runs what, and the schedules; `POST /api/map/column`
 //!   (`{path, step, column}`): a column followed back through the files
@@ -146,6 +148,7 @@ pub mod messages;
 mod metrics;
 mod outputs;
 pub mod pipeline;
+mod promote;
 mod readiness;
 mod reject_sessions;
 pub mod replace;
@@ -308,6 +311,9 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/versions", get(versions::list))
         .route("/api/versions/{id}", get(versions::show))
         .route("/api/versions/{id}/restore", post(versions::restore))
+        .route("/api/promote/export", post(promote::export_files))
+        .route("/api/promote/check", post(promote::check))
+        .route("/api/promote/apply", post(promote::apply))
         .route("/api/map", get(map::map))
         .route("/api/map/column", post(map::column))
         .route("/api/browse", get(browse_folder))
