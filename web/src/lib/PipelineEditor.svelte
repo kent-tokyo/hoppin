@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, untrack } from 'svelte';
+  import { onMount, onDestroy, untrack, tick } from 'svelte';
   import {
     FilePlus,
     FolderOpen,
@@ -458,7 +458,9 @@
   let profileValues = $state(emptyProfiles());
   const profileNames: Profile[] = ['default', 'development', 'test', 'production'];
   /** Also lets go of the file: what comes next is not it. */
-  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); linked = null; savedNote = false; }
+  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); linked = null; savedNote = false; fitSoon(); }
+  /** Once another definition is drawn: shrink until all of it shows. */
+  function fitSoon() { void tick().then(() => { if (canvas && p.steps.length) fit(); }); }
   function setProfileValue(name: string, value: string) {
     if (profile === 'default') return;
     const selected = profile as NamedProfile;
@@ -528,6 +530,7 @@
   });
 
   onMount(() => {
+    fitSoon();
     if (!file) loadLibrary();
     if (openPath) {
       openFound({ path: openPath } as FoundFile).finally(onopened);
