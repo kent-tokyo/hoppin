@@ -219,11 +219,228 @@ pub(super) fn cypher(
         })),
         note: None,
     };
-    // Without input rows Hop runs the statement once.
-    if db.fed.contains(&s.name) {
-        return Ok(vec![step]);
+    Ok(fed_or_once(s, db, step))
+}
+
+/// Texts of the `name` elements of `e`.
+fn texts<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a str> {
+    e.children_named(name)
+        .map(|c| c.text.trim())
+        .filter(|t| !t.is_empty())
+}
+
+/// The statement Hop's Cypher Builder writes from its operations, and the
+/// columns its RETURN gives with their Hop types. `rows` is the unwind
+/// alias (empty: one statement per row).
+fn built_cypher(e: &Element, rows: &str) -> Result<(String, Vec<(String, String)>), String> {
+    let value = |parameter: &str| {
+        if rows.is_empty() {
+            format!("${parameter}")
+        } else {
+            format!("{rows}.{parameter}")
+        }
+    };
+    let mut lines = Vec::new();
+    if !rows.is_empty() {
+        lines.push(format!("UNWIND $rows AS {rows}"));
     }
-    Ok(vec![
+    let mut returns = Vec::new();
+    for op in list(e, "operations", "operation") {
+        let kind = txt(op, "operationType").ok_or("an operation without a type")?;
+        let need =
+            |k: &str| txt(op, k).ok_or_else(|| format!("a {kind} operation without its {k}"));
+        let node = || -> Result<String, String> {
+            let mut out = need("alias")?.to_string();
+            for label in texts(op, "labels") {
+                out = format!("{out}:{label}");
+            }
+            let mut keys = Vec::new();
+            for key in op.children_named("keys") {
+                let name = txt(key, "name").ok_or("a key without a name")?;
+                let parameter = txt(key, "parameter").ok_or("a key without a parameter")?;
+                keys.push(format!("{name}:{}", value(parameter)));
+            }
+            if !keys.is_empty() {
+                out = format!("{out} {{{}}}", keys.join(", "));
+            }
+            Ok(format!("({out})"))
+        };
+        // `alias.name=value` of each property; `alias` when the property
+        // names none.
+        let assignments = |alias: Option<&str>| -> Result<String, String> {
+            let mut out = Vec::new();
+            for p in op.children_named("properties") {
+                let name = txt(p, "name").ok_or("a property without a name")?;
+                let alias = match alias {
+                    Some(a) => a,
+                    None => txt(p, "alias").ok_or("a property without an alias")?,
+                };
+                let v = match txt(p, "expression") {
+                    Some(x) => x.to_string(),
+                    None => value(txt(p, "parameter").ok_or("a property without a value")?),
+                };
+                out.push(format!("{alias}.{name}={v}"));
+            }
+            Ok(out.join(", "))
+        };
+        match kind {
+            "MATCH" => lines.push(format!("MATCH {}", node()?)),
+            "MERGE" | "CREATE" => {
+                let set = assignments(Some(need("alias")?))?;
+                let set = if set.is_empty() {
+                    String::new()
+                } else {
+                    format!(" SET {set}")
+                };
+                lines.push(format!("{kind} {}{set}", node()?));
+            }
+            "SET" => lines.push(format!("SET {}", assignments(None)?)),
+            "DELETE" => {
+                let detach = if yes(op, "detach") { "DETACH " } else { "" };
+                let what = need("alias")?;
+                lines.push(format!("{detach}DELETE {what}"));
+            }
+            "EDGE_MATCH" | "EDGE_MERGE" | "EDGE_CREATE" => {
+                let word = kind.trim_start_matches("EDGE_");
+                lines.push(format!(
+                    "{word} ({})-[{}:{}]->({})",
+                    need("sourceAlias")?,
+                    need("edgeAlias")?,
+                    need("edgeLabel")?,
+                    need("targetAlias")?
+                ));
+            }
+            "ORDER_BY" => {
+                let mut by = Vec::new();
+                for p in op.children_named("properties") {
+                    let mut x = match txt(p, "expression") {
+                        Some(x) => x.to_string(),
+                        None => format!(
+                            "{}.{}",
+                            txt(p, "alias").ok_or("an ORDER BY without an alias")?,
+                            txt(p, "name").ok_or("an ORDER BY without a property")?
+                        ),
+                    };
+                    if yes(p, "descending") {
+                        x.push_str(" DESC");
+                    }
+                    by.push(x);
+                }
+                lines.push(format!("ORDER BY {}", by.join(", ")));
+            }
+            "RETURN" => {
+                let mut out = Vec::new();
+                for r in op.children_named("returnValues") {
+                    let property = txt(r, "property");
+                    let x = match (txt(r, "expression"), txt(r, "parameter")) {
+                        (Some(_), Some(parameter)) => format!("${parameter}"),
+                        (Some(x), None) => x.to_string(),
+                        (None, _) => format!(
+                            "{}.{}",
+                            txt(r, "alias").ok_or("a returned value without an alias")?,
+                            property.ok_or("a returned value without a property")?
+                        ),
+                    };
+                    let name = txt(r, "rename")
+                        .or(property)
+                        .ok_or("name the returned expression (rename)")?;
+                    out.push(format!("{x} AS {name}"));
+                    returns.push((
+                        name.to_string(),
+                        txt(r, "hopType").unwrap_or("String").to_string(),
+                    ));
+                }
+                lines.push(format!("RETURN {}", out.join(", ")));
+            }
+            other => return Err(format!("the {other} operation is not supported yet")),
+        }
+    }
+    if lines.is_empty() {
+        return Err("no operations are listed".into());
+    }
+    Ok((lines.join("\n"), returns))
+}
+
+/// Hop's Neo4j Cypher Builder: the statement it would write, as a
+/// `neo4j-cypher` step.
+pub(super) fn builder(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut note = |m: String| notes.push(format!("{}: {m}", s.name));
+    let connection = txt(e, "connectionName").ok_or("no Neo4j connection is set")?;
+    let rows = txt(e, "unwindAlias").unwrap_or("");
+    let (query, returned) = built_cypher(e, rows)?;
+    let (mut params, mut param_types) = (Vec::new(), Vec::new());
+    for p in list(e, "parameters", "parameter") {
+        let name = txt(p, "name").ok_or("a parameter without a name")?;
+        let field = txt(p, "inputFieldName").ok_or("a parameter without a field")?;
+        params.push((name.to_string(), field.to_string()));
+        let hop = txt(p, "neoType").unwrap_or("String");
+        match hop {
+            "String" | "Integer" | "Float" | "Number" | "Boolean" => {
+                param_types.push((name.to_string(), value_type(hop).0.to_string()));
+            }
+            _ => note(format!(
+                "parameter {name} is a {hop} in Hop and is sent as text or number; wrap it in the statement"
+            )),
+        }
+    }
+    let mut returns = Vec::new();
+    for (name, hop) in returned {
+        let (ty, differs) = value_type(&hop);
+        if differs {
+            note(format!(
+                "{name} is returned as {ty}; its text can differ from Hop's"
+            ));
+        }
+        returns.push((name, ty.to_string()));
+    }
+    let unwind = (!rows.is_empty()).then(|| "rows".to_string());
+    if unwind.is_some() && !returns.is_empty() {
+        note("with unwind, only the returned values are passed on".into());
+    }
+    let batch_size = match txt(e, "batchSize") {
+        Some(n) if unwind.is_some() => n
+            .parse::<usize>()
+            .map_err(|_| format!("batch size `{n}` is not a number"))?
+            .max(1),
+        _ => {
+            if unwind.is_none() {
+                note("each row's statement is committed on its own".into());
+            }
+            1
+        }
+    };
+    let url = db.neo4j_url(connection, notes)?;
+    Ok(fed_or_once(
+        s,
+        db,
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Cypher(Box::new(CypherOptions {
+                url,
+                query,
+                query_column: None,
+                params,
+                param_types,
+                returns,
+                unwind,
+                batch_size,
+            })),
+            note: None,
+        },
+    ))
+}
+
+/// Without input rows Hop runs the statement once.
+fn fed_or_once(s: &Step, db: &DbCtx, step: StepDef) -> Vec<StepDef> {
+    if db.fed.contains(&s.name) {
+        return vec![step];
+    }
+    vec![
         StepDef {
             name: crate::import::named(&s.name, "start"),
             kind: StepKind::DataGrid {
@@ -234,7 +451,7 @@ pub(super) fn cypher(
             note: None,
         },
         step,
-    ])
+    ]
 }
 
 fn quote(name: &str) -> String {
@@ -339,6 +556,20 @@ pub(crate) fn schema_script(e: &Element, constraint: bool) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_operations_become_cypher() {
+        let e = crate::xml::parse(
+            "<transform><operations><operation><operationType>MERGE</operationType><labels>P</labels><alias>n</alias><keys><name>id</name><parameter>pId</parameter></keys><properties><name>name</name><parameter>pName</parameter></properties></operation><operation><operationType>EDGE_CREATE</operationType><sourceAlias>a</sourceAlias><edgeAlias>r</edgeAlias><edgeLabel>NEXT</edgeLabel><targetAlias>b</targetAlias></operation><operation><operationType>RETURN</operationType><returnValues><alias>n</alias><property>id</property><hopType>Integer</hopType></returnValues></operation></operations></transform>".as_bytes(),
+        )
+        .unwrap();
+        let (cypher, returns) = built_cypher(&e, "row").unwrap();
+        assert_eq!(
+            cypher,
+            "UNWIND $rows AS row\nMERGE (n:P {id:row.pId}) SET n.name=row.pName\nCREATE (a)-[r:NEXT]->(b)\nRETURN n.id AS id"
+        );
+        assert_eq!(returns, [("id".to_string(), "Integer".to_string())]);
+    }
 
     #[test]
     fn indexes_and_constraints_become_cypher() {

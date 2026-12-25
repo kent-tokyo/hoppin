@@ -894,6 +894,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "XMLOutput" => crate::import_xml::plain(s, notes),
         "Neo4jCypherOutput" => graph::cypher(s, notes, db),
+        "Neo4jCypherBuilder" => graph::builder(s, notes, db),
         "LoadFileInput" => load_file_input(s, notes),
         "PropertyInput" => property_input(s),
         "FilterRows" => {
