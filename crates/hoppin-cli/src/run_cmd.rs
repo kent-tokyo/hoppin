@@ -78,7 +78,27 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     }
 }
 
-fn execute(args: &[String], json: bool) -> Result<u8, String> {
+/// The options of `hoppin run`.
+struct RunArgs<'a> {
+    params: Vec<(String, String)>,
+    env_file: Vec<(String, String)>,
+    check: bool,
+    full: bool,
+    recoverable: Option<PathBuf>,
+    atomic_incremental: Option<&'a String>,
+    batch_size: Option<usize>,
+    reconcile: bool,
+    reconcile_from: Option<String>,
+    reconcile_until: Option<String>,
+    missing_keys: Option<PathBuf>,
+    resume: Option<PathBuf>,
+    resume_from: Option<String>,
+    connections: std::collections::HashMap<String, String>,
+    file: Option<PathBuf>,
+}
+
+/// `None` after printing the help.
+fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String> {
     let mut params = Vec::new();
     let mut env_file = Vec::new();
     let mut check = false;
@@ -99,7 +119,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         match a.as_str() {
             "-h" | "--help" => {
                 print!("{HELP}");
-                return Ok(0);
+                return Ok(None);
             }
             "--check" => check = true,
             "--full" => full = true,
@@ -201,6 +221,46 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
     {
         return Err("reconciliation bounds and --missing-keys require --reconcile".into());
     }
+    Ok(Some(RunArgs {
+        params,
+        env_file,
+        check,
+        full,
+        recoverable,
+        atomic_incremental,
+        batch_size,
+        reconcile,
+        reconcile_from,
+        reconcile_until,
+        missing_keys,
+        resume,
+        resume_from,
+        connections,
+        file,
+    }))
+}
+
+fn execute(args: &[String], json: bool) -> Result<u8, String> {
+    let Some(RunArgs {
+        params,
+        env_file,
+        check,
+        full,
+        recoverable,
+        atomic_incremental,
+        batch_size,
+        reconcile,
+        reconcile_from,
+        reconcile_until,
+        missing_keys,
+        resume,
+        resume_from,
+        connections,
+        file,
+    }) = parse_run_args(args)?
+    else {
+        return Ok(0);
+    };
     if let Some(dir) = resume {
         if file.is_some()
             || recoverable.is_some()
