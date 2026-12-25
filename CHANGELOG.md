@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.14] - 2026-12-25
+
 ### Added
 
 - `check-site` workflow action: checks that web sites answer with the expected HTTP status and that their TLS certificates are not about to expire. With a failure hop to `notify`, a webhook is told what is wrong.
@@ -1056,7 +1058,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...HEAD
+[0.8.14]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/kent-tokyo/hoppin/compare/v0.8.12...v0.8.13
 [0.8.12]: https://github.com/kent-tokyo/hoppin/compare/v0.8.11...v0.8.12
 [0.8.11]: https://github.com/kent-tokyo/hoppin/compare/v0.8.10...v0.8.11
