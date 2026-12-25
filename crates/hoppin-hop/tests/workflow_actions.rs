@@ -45,7 +45,8 @@ fn project(tag: &str) -> PathBuf {
     conn("root", r#"{"userDirIsRoot":true}"#);
     conn("enc", r#"{"fileNameEncoding":"Shift_JIS"}"#);
     conn("bad", "not json");
-    conn("key", r#"{"usePrivateKey":true}"#);
+    conn("key", r#"{"useKeyFile":true}"#);
+    conn("kex", r#"{"keyExchangeAlgorithm":"x"}"#);
     conn("proxy", r#"{"proxyType":"HTTP"}"#);
     conn("zip", r#"{"compression":"zlib"}"#);
     conn(
