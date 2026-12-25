@@ -15,8 +15,9 @@ use super::sql::{self, Does};
 /// Children this deep are not looked at.
 const MAX_DEPTH: usize = 6;
 
+/// A table, files in a folder, or a folder with everything below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Target {
+pub enum Target {
     Table {
         url: String,
         table: String,
@@ -40,7 +41,7 @@ impl Target {
     }
 
     /// Whether the two can be the same thing.
-    pub(super) fn meets(&self, other: &Target) -> bool {
+    pub fn meets(&self, other: &Target) -> bool {
         let below = |tree: &str, folder: &str| {
             folder
                 .strip_prefix(tree)
@@ -67,7 +68,7 @@ impl Target {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Act {
+pub enum Act {
     /// Reads a table or file.
     Read,
     /// Adds rows whatever is there already.
@@ -85,13 +86,23 @@ pub(super) enum Act {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Effect {
+pub struct Effect {
     pub act: Act,
     pub target: Target,
     /// The table or file as written in the definition, for messages.
     pub shown: String,
     /// The pipeline step.
     pub step: Option<String>,
+    /// The child definition it is in; `None`: the definition looked at.
+    pub file: Option<PathBuf>,
+}
+
+/// A child definition that is run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    /// The caller, when itself a child.
+    pub from: Option<PathBuf>,
+    pub to: PathBuf,
 }
 
 /// An output that adds the same rows again when it runs again.
@@ -108,6 +119,9 @@ pub(super) struct Append {
 pub(super) struct Effects {
     pub all: Vec<Effect>,
     pub appends: Vec<Append>,
+    pub calls: Vec<Call>,
+    /// Names, as written, that are only known while running.
+    pub unknown: Vec<(Option<PathBuf>, String)>,
     /// The table of an append that can be in place although the whole
     /// (a script, a child workflow) failed.
     pub half_done: Option<String>,
@@ -115,19 +129,30 @@ pub(super) struct Effects {
 
 impl Effects {
     fn push(&mut self, act: Act, target: Option<Target>, shown: &str, step: Option<&str>) {
-        if let Some(target) = target {
-            self.all.push(Effect {
-                act,
-                target,
-                shown: shown.to_string(),
-                step: step.map(str::to_string),
-            });
+        let Some(target) = target else {
+            self.unknown(shown);
+            return;
+        };
+        self.all.push(Effect {
+            act,
+            target,
+            shown: shown.to_string(),
+            step: step.map(str::to_string),
+            file: None,
+        });
+    }
+
+    fn unknown(&mut self, shown: &str) {
+        if !shown.is_empty() {
+            self.unknown.push((None, shown.to_string()));
         }
     }
 
     pub(super) fn take(&mut self, other: Effects) {
         self.all.extend(other.all);
         self.appends.extend(other.appends);
+        self.calls.extend(other.calls);
+        self.unknown.extend(other.unknown);
     }
 
     /// Whether running it first makes room for the rows of `append` again.
@@ -353,7 +378,11 @@ enum Child {
     Workflow(WorkflowDef),
 }
 
-fn child<'a>(env: &Env<'a>, file: &str, params: &[(String, String)]) -> Option<(Child, Env<'a>)> {
+fn child<'a>(
+    env: &Env<'a>,
+    file: &str,
+    params: &[(String, String)],
+) -> Option<(Child, Env<'a>, PathBuf)> {
     if env.depth >= MAX_DEPTH {
         return None;
     }
@@ -364,18 +393,18 @@ fn child<'a>(env: &Env<'a>, file: &str, params: &[(String, String)]) -> Option<(
         let declared: Vec<String> = def.parameters.iter().map(|(k, _)| k.clone()).collect();
         let mut inner = env.child(&path, params, Some(&declared));
         inner.declare(&def.parameters);
-        Some((Child::Workflow(def), inner))
+        Some((Child::Workflow(def), inner, path))
     } else {
         let def = definition::parse(&src).ok()?;
         let mut inner = env.child(&path, params, None);
         inner.declare(&def.parameters);
-        Some((Child::Pipeline(def), inner))
+        Some((Child::Pipeline(def), inner, path))
     }
 }
 
 /// The variables a child pipeline sets.
 fn set_by_pipeline(env: &Env, file: &str, params: &[(String, String)]) -> Vec<String> {
-    let Some((Child::Pipeline(def), _)) = child(env, file, params) else {
+    let Some((Child::Pipeline(def), _, _)) = child(env, file, params) else {
         return Vec::new();
     };
     let mut names = Vec::new();
@@ -516,14 +545,27 @@ pub(super) fn of_action(kind: &ActionKind, env: &Env) -> Effects {
 }
 
 fn of_child(env: &Env, file: &str, params: &[(String, String)]) -> Effects {
-    match child(env, file, params) {
-        Some((Child::Pipeline(def), env)) => of_pipeline(&def, &env),
-        Some((Child::Workflow(def), mut env)) => {
-            note_changing(&def, &mut env);
+    let Some((found, mut inner, path)) = child(env, file, params) else {
+        let mut e = Effects::default();
+        match env.text(file) {
+            // Named, but not there or not readable: still a dependency.
+            Some(f) if env.depth < MAX_DEPTH => e.calls.push(Call {
+                from: None,
+                to: definition::resolve_path(&f, &env.base),
+            }),
+            _ => e.unknown(file),
+        }
+        return e;
+    };
+    let mut e = match found {
+        Child::Pipeline(def) => of_pipeline(&def, &inner),
+        Child::Workflow(def) => {
+            let env = &mut inner;
+            note_changing(&def, env);
             let each: Vec<Effects> = def
                 .actions
                 .iter()
-                .map(|a| of_action(&a.kind, &env))
+                .map(|a| of_action(&a.kind, env))
                 .collect();
             let mut e = Effects {
                 half_done: super::half_done(&def, &each),
@@ -537,8 +579,19 @@ fn of_child(env: &Env, file: &str, params: &[(String, String)]) -> Effects {
             e.appends = appends.into_iter().filter(|a| !e.clears(a)).collect();
             e
         }
-        None => Effects::default(),
-    }
+    };
+    // Filled in from the inside out: what has no owner yet is this child's.
+    let own = |f: &mut Option<PathBuf>| {
+        f.get_or_insert_with(|| path.clone());
+    };
+    e.all.iter_mut().for_each(|x| own(&mut x.file));
+    e.calls.iter_mut().for_each(|x| own(&mut x.from));
+    e.unknown.iter_mut().for_each(|x| own(&mut x.0));
+    e.calls.push(Call {
+        from: None,
+        to: path,
+    });
+    e
 }
 
 pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
@@ -570,6 +623,9 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                 };
                 e.push(act, env.table(url, table), table, step);
             }
+            StepKind::Dimension(d) => {
+                e.push(Act::Change, env.table(&d.url, &d.table), &d.table, step);
+            }
             StepKind::DbSync { url, table, .. } => {
                 e.push(Act::Change, env.table(url, table), table, step);
             }
@@ -587,6 +643,12 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                 {
                     e.sql(&url, &q, step, false);
                 }
+            }
+            StepKind::DbQuery(q) if q.query_column.is_some() => {
+                e.unknown(&format!("{}: SQL from the rows", s.name));
+            }
+            StepKind::RunEach(r) if r.file_column.is_some() => {
+                e.unknown(&format!("{}: file names from the rows", s.name));
             }
             StepKind::DbQuery(q) if q.query_column.is_none() => {
                 if let (Some(url), Some(text)) = (env.text(&q.url), env.text(&q.query)) {

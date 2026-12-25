@@ -35,6 +35,10 @@
 //!   name), `POST /api/pipeline/files/tags` (`{path, tags}`) and
 //!   `POST /api/pipeline/files/move` (`{path, folder, confirm}`) organize
 //!   them (see [`library`])
+//! - `GET /api/map`: the tables and files the definitions read and write,
+//!   what runs what, and the schedules; `POST /api/map/column`
+//!   (`{path, step, column}`): a column followed back through the files
+//!   that feed it (see [`map`])
 //! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
 //!   `POST /api/pipeline/run` (`{pipeline, secrets}`; answers `{id}`, then
 //!   `GET /api/pipeline/run/{id}` gives the counts so far and, once
@@ -131,6 +135,7 @@ pub mod files;
 pub mod history;
 mod http_logging;
 mod library;
+pub mod map;
 pub mod messages;
 mod metrics;
 mod outputs;
@@ -292,6 +297,8 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/files/tags", post(library::tags))
         .route("/api/pipeline/files/move", post(library::move_to))
         .route("/api/library", get(library::list))
+        .route("/api/map", get(map::map))
+        .route("/api/map/column", post(map::column))
         .route("/api/browse", get(browse_folder))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
         .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))

@@ -130,6 +130,14 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
     ))
 }
 
+/// The schedules with what each runs; none when there is no history file.
+pub(crate) async fn saved() -> Vec<(Schedule, Pipeline)> {
+    match history::store() {
+        Some(s) => all(s).await.unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
 async fn all(s: &Store) -> Result<Vec<(Schedule, Pipeline)>, String> {
     let rows = sqlx::query("SELECT * FROM schedules ORDER BY id")
         .fetch_all(&s.pool)

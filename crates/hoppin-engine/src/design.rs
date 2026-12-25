@@ -17,7 +17,8 @@ mod effects;
 mod explore;
 mod sql;
 
-use effects::{Act, Append, Effects, Env, Target};
+pub use effects::{Act, Call, Effect, Target};
+use effects::{Append, Effects, Env};
 use explore::{Class, Graph, Outcome, Ran, Run, class};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -691,6 +692,15 @@ impl Footprint {
     }
 }
 
+/// See [`Definition::usage`].
+pub struct Usage {
+    pub effects: Vec<Effect>,
+    pub calls: Vec<Call>,
+    /// The child definition (`None`: this one) and a name only known while
+    /// running.
+    pub unknown: Vec<(Option<std::path::PathBuf>, String)>,
+}
+
 /// A pipeline or a workflow.
 pub enum Definition {
     Pipeline(PipelineDef),
@@ -710,6 +720,17 @@ impl Definition {
         match self {
             Definition::Pipeline(d) => check_pipeline(d, opts),
             Definition::Workflow(d) => check_workflow(d, opts),
+        }
+    }
+
+    /// What it reads, writes and runs, its child definitions included,
+    /// found without running anything.
+    pub fn usage(&self, opts: &RunOptions) -> Usage {
+        let Footprint(e) = self.footprint(opts);
+        Usage {
+            effects: e.all,
+            calls: e.calls,
+            unknown: e.unknown,
         }
     }
 

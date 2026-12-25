@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Map page in the Web UI and `hoppin lineage`: the tables and files each pipeline and workflow reads and writes, what runs what, and the schedules, with what a change would affect and a column followed back across files. Nothing is run to find this. [Lineage and dependencies](docs/lineage.md)
 - Web pipeline editor: step settings are named in the UI language, with the less used ones under "More settings"; the toolbar fits on one row; files for a step can be picked from the folder `hoppin serve` runs in; a checked CSV or Excel file can start a pipeline.
 - Web pipeline editor: the canvas can be zoomed and panned, several steps can be selected, copied, pasted and duplicated, a step dropped on a connection goes into it, and `?` lists the keys.
 - Web pipeline editor: a `.toml` file opened from the folder can be saved back (Ctrl+S), with a mark for unsaved changes and a question before they would be lost. A file changed by someone else in the meantime is not overwritten.
