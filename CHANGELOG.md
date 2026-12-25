@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Screenshots of the Web UI in the READMEs, and `npm run screenshots` in `web/` to take them again.
+
 ## [0.8.14] - 2026-12-25
 
 ### Added
