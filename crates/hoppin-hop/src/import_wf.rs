@@ -683,6 +683,10 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
         ActionKind::FileExists { file, .. } | ActionKind::SnowflakeReplaceStaged { file, .. } => {
             g(file)
         }
+        ActionKind::FileFresh { file, max_age, .. } => {
+            g(file);
+            g(max_age);
+        }
         ActionKind::FileMetrics {
             source,
             regex,

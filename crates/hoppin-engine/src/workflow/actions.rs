@@ -49,6 +49,11 @@ impl Ctx<'_> {
                 nonempty,
                 allow_missing,
             } => self.file_exists_action(file, nonempty, allow_missing),
+            ActionKind::FileFresh {
+                file,
+                max_age,
+                allow_missing,
+            } => self.file_fresh_action(file, max_age, *allow_missing),
             ActionKind::FolderEmpty {
                 folder,
                 regex,
@@ -582,6 +587,42 @@ impl Ctx<'_> {
             Ok(format!("{} did not arrive", path.display()))
         } else {
             Err(format!("{} does not exist", path.display()))
+        }
+    }
+
+    fn file_fresh_action(
+        &mut self,
+        file: &str,
+        max_age: &str,
+        allow_missing: bool,
+    ) -> Result<String, String> {
+        let file = self.sub(file)?;
+        if file.contains("://") {
+            return Err("file-fresh supports local files only".into());
+        }
+        let limit = parse_age(&self.sub(max_age)?)?;
+        let path = definition::resolve_path(&file, self.base);
+        let Some((newest, changed)) = newest_file(&path)? else {
+            return if allow_missing {
+                self.missing = true;
+                Ok(format!("{} did not arrive", path.display()))
+            } else {
+                Err(format!("{} does not exist", path.display()))
+            };
+        };
+        // A time in the future (another machine's clock) counts as new.
+        let age = std::time::SystemTime::now()
+            .duration_since(changed)
+            .unwrap_or_default();
+        let said = format!(
+            "{} was last changed {} ago",
+            newest.display(),
+            age_text(age)
+        );
+        if age < limit {
+            Ok(said)
+        } else {
+            Err(format!("{said} (max-age {})", age_text(limit)))
         }
     }
 

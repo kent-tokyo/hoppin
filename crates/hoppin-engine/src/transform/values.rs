@@ -246,6 +246,9 @@ impl Transform for Calc {
     }
 
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        // Room for the appended columns at once, not one growth each.
+        let appended = self.exprs.iter().filter(|e| e.0.is_none()).count();
+        row.values.reserve_exact(appended);
         for (at, e, ty, name) in &self.exprs {
             let v = match e.value(&row.values) {
                 Ok(v) => crate::expr::conform_into(v.into_owned(), *ty),

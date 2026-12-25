@@ -69,9 +69,15 @@ struct HopPieces {
     ending: Vec<u8>,
 }
 
+/// Values shorter than this are searched byte by byte.
+const SHORT: usize = 32;
+
 fn contains(data: &[u8], pattern: &[u8]) -> bool {
     match pattern {
         [] => false,
+        // Most values are a few bytes, where a plain loop beats the set-up
+        // of a vectorised search.
+        [byte] if data.len() < SHORT => data.contains(byte),
         [byte] => memchr::memchr(*byte, data).is_some(),
         _ => memchr::memmem::find(data, pattern).is_some(),
     }
@@ -81,6 +87,7 @@ fn contains(data: &[u8], pattern: &[u8]) -> bool {
 /// bytes (the usual case).
 fn contains_either(data: &[u8], a: &[u8], b: &[u8]) -> bool {
     match (a, b) {
+        ([a], [b]) if data.len() < SHORT => data.iter().any(|c| c == a || c == b),
         ([a], [b]) => memchr::memchr2(*a, *b, data).is_some(),
         _ => contains(data, a) || contains(data, b),
     }
@@ -204,91 +211,101 @@ impl LineEncoder {
         safe_csv: bool,
         out: &mut dyn Write,
     ) -> io::Result<Result<(), String>> {
-        if fields.len() != is_string.len() {
-            return Ok(Err("field types do not match output schema".into()));
-        }
-        let prepare = || -> Result<Vec<u8>, String> {
-            if safe_csv && self.ending.is_empty() {
-                return Err(
-                    "Hop output without record terminators cannot be validated as CSV".into(),
-                );
-            }
-            if safe_csv && matches!(self.encoding, TextEncoding::Utf16Le | TextEncoding::Utf16Be) {
-                return Err(
-                    "Hop CSV validation does not support byte-level quoting with UTF-16".into(),
-                );
-            }
-            if safe_csv
-                && !matches!(self.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom)
-                && (self.delimiter >= 0x30 || self.quote >= 0x30)
-            {
-                return Err("Hop output cannot safely validate these delimiter or enclosure bytes in a multibyte encoding".into());
-            }
-            let HopPieces {
-                delimiter,
-                quote,
-                cr,
-                lf,
-                ending,
-            } = self.hop_pieces()?;
-            if safe_csv && delimiter.is_empty() && fields.len() > 1 {
-                return Err(
-                    "Hop output without a separator cannot safely represent multiple columns"
-                        .into(),
-                );
-            }
-            let size = fields.iter().map(|f| f.len() + 3).sum::<usize>() + ending.len();
-            let mut line = Vec::with_capacity(size);
-            for (index, (text, string_type)) in fields.iter().zip(is_string).enumerate() {
-                if index > 0 {
-                    line.extend_from_slice(delimiter);
-                }
-                let value = self.encode_piece(text)?;
-                let special = contains_either(&value, delimiter, quote);
-                let quoted = !quote.is_empty()
-                    && if header {
-                        (self.quote_all && *string_type) || (!fix_disabled && special)
-                    } else {
-                        !value.is_empty()
-                            && *string_type
-                            && (self.quote_all || (!fix_disabled && special))
-                    };
-                if safe_csv
-                    && ((!quoted && (special || contains(&value, cr) || contains(&value, lf)))
-                        || (header && quoted && contains(&value, quote))
-                        || (fields.len() == 1 && value.is_empty()))
-                {
-                    return Err("Hop output cannot be safely read as one CSV record".into());
-                }
-                if quoted {
-                    line.extend_from_slice(quote);
-                }
-                if quoted && !header && contains(&value, quote) {
-                    let mut pos = 0;
-                    while pos < value.len() {
-                        if value[pos..].starts_with(quote) {
-                            line.extend_from_slice(quote);
-                        }
-                        line.push(value[pos]);
-                        pos += 1;
-                    }
-                } else {
-                    line.extend_from_slice(&value);
-                }
-                if quoted {
-                    line.extend_from_slice(quote);
-                }
-            }
-            line.extend_from_slice(ending);
-            Ok(line)
-        };
-        match prepare() {
-            Ok(line) => {
+        let mut line = Vec::new();
+        match self.encode_hop_line(fields, is_string, header, fix_disabled, safe_csv, &mut line) {
+            Ok(()) => {
                 out.write_all(&line)?;
                 Ok(Ok(()))
             }
             Err(reason) => Ok(Err(reason)),
         }
+    }
+
+    /// Like [`LineEncoder::write_hop_line`], but replaces `line` with the
+    /// encoded line, so that one buffer serves every row.
+    pub(crate) fn encode_hop_line(
+        &self,
+        fields: &[String],
+        is_string: &[bool],
+        header: bool,
+        fix_disabled: bool,
+        safe_csv: bool,
+        line: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        line.clear();
+        if fields.len() != is_string.len() {
+            return Err("field types do not match output schema".into());
+        }
+        if safe_csv && self.ending.is_empty() {
+            return Err("Hop output without record terminators cannot be validated as CSV".into());
+        }
+        if safe_csv && matches!(self.encoding, TextEncoding::Utf16Le | TextEncoding::Utf16Be) {
+            return Err(
+                "Hop CSV validation does not support byte-level quoting with UTF-16".into(),
+            );
+        }
+        if safe_csv
+            && !matches!(self.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom)
+            && (self.delimiter >= 0x30 || self.quote >= 0x30)
+        {
+            return Err("Hop output cannot safely validate these delimiter or enclosure bytes in a multibyte encoding".into());
+        }
+        let HopPieces {
+            delimiter,
+            quote,
+            cr,
+            lf,
+            ending,
+        } = self.hop_pieces()?;
+        if safe_csv && delimiter.is_empty() && fields.len() > 1 {
+            return Err(
+                "Hop output without a separator cannot safely represent multiple columns".into(),
+            );
+        }
+        let size = fields.iter().map(|f| f.len() + 3).sum::<usize>() + ending.len();
+        line.reserve(size);
+        for (index, (text, string_type)) in fields.iter().zip(is_string).enumerate() {
+            if index > 0 {
+                line.extend_from_slice(delimiter);
+            }
+            let value = self.encode_piece(text)?;
+            let special = contains_either(&value, delimiter, quote);
+            let quoted = !quote.is_empty()
+                && if header {
+                    (self.quote_all && *string_type) || (!fix_disabled && special)
+                } else {
+                    !value.is_empty()
+                        && *string_type
+                        && (self.quote_all || (!fix_disabled && special))
+                };
+            if safe_csv
+                && ((!quoted && (special || contains(&value, cr) || contains(&value, lf)))
+                    || (header && quoted && contains(&value, quote))
+                    || (fields.len() == 1 && value.is_empty()))
+            {
+                return Err("Hop output cannot be safely read as one CSV record".into());
+            }
+            if quoted {
+                line.extend_from_slice(quote);
+            }
+            if quoted && !header && contains(&value, quote) {
+                let mut pos = 0;
+                while pos < value.len() {
+                    if value[pos..].starts_with(quote) {
+                        line.extend_from_slice(quote);
+                    }
+                    line.push(value[pos]);
+                    pos += 1;
+                }
+            } else {
+                line.extend_from_slice(&value);
+            }
+            if quoted {
+                line.extend_from_slice(quote);
+            }
+        }
+        line.extend_from_slice(ending);
+        Ok(())
     }
 
     /// Write a literal trailer without adding CSV quoting or a record terminator.

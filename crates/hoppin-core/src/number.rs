@@ -71,8 +71,10 @@ pub fn parse_number_cow(s: &str) -> Option<Cow<'_, str>> {
 /// [`parse_number`] returns unchanged.
 fn is_plain_number(s: &str) -> bool {
     let digits = s.strip_prefix('-').unwrap_or(s);
-    let (int, frac) = match digits.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
+    // A plain loop: `str::split_once` costs more to set up than to run on
+    // a number's few bytes.
+    let (int, frac) = match digits.bytes().position(|b| b == b'.') {
+        Some(at) => (&digits[..at], Some(&digits[at + 1..])),
         None => (digits, None),
     };
     let all = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());

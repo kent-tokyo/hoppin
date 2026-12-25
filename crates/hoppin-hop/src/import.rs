@@ -2188,8 +2188,8 @@ mod tests {
         let result = hoppin_engine::runner::run(&definition, &options).unwrap();
         assert_eq!(result.report.rejected, 0);
         let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
-        assert!(csv.contains("東京,false"), "{csv}");
-        assert!(csv.contains("大阪,true"), "{csv}");
+        assert!(csv.contains("東京,N"), "{csv}");
+        assert!(csv.contains("大阪,Y"), "{csv}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2221,7 +2221,7 @@ mod tests {
         let result = hoppin_engine::runner::run(&definition, &options).unwrap();
         assert_eq!(result.report.rejected, 0);
         let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
-        assert!(csv.contains("false,123,12.34,246"), "{csv}");
+        assert!(csv.contains("N,123,12.34,246"), "{csv}");
         let xml = std::fs::read_to_string(&hpl).unwrap().replace(
             "<value_type>Boolean</value_type>",
             "<value_type>Binary</value_type>",
@@ -2261,9 +2261,9 @@ mod tests {
         let result = hoppin_engine::runner::run(&definition, &options).unwrap();
         assert_eq!(result.report.rejected, 0);
         let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
-        assert!(csv.contains("東京,false,0"), "{csv}");
-        assert!(csv.contains("東京,true,1"), "{csv}");
-        assert!(csv.contains("東京,true,2"), "{csv}");
+        assert!(csv.contains("東京,N,0"), "{csv}");
+        assert!(csv.contains("東京,Y,1"), "{csv}");
+        assert!(csv.contains("東京,Y,2"), "{csv}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2296,10 +2296,10 @@ mod tests {
         let result = hoppin_engine::runner::run(&definition, &options).unwrap();
         assert_eq!(result.report.rejected, 0);
         let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
-        assert!(csv.contains("日本語.txt,true,file"), "{csv}");
-        assert!(csv.contains("folder,true,folder"), "{csv}");
-        assert!(csv.contains("missing,false,"), "{csv}");
-        assert!(csv.contains(",false,"), "{csv}");
+        assert!(csv.contains("日本語.txt,Y,file"), "{csv}");
+        assert!(csv.contains("folder,Y,folder"), "{csv}");
+        assert!(csv.contains("missing,N,"), "{csv}");
+        assert!(csv.contains(",N,"), "{csv}");
         let unsupported = std::fs::read_to_string(&hpl)
             .unwrap()
             .replace("<addresultfilenames>N", "<addresultfilenames>Y");

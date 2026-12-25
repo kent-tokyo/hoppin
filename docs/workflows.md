@@ -89,6 +89,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
 | `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize | Shows status or manages a Snowflake warehouse. |
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
+| `file-fresh` | `file`, `max-age`; `allow-missing` | Succeeds if the file was changed less than `max-age` ago: `"90s"`, `"30m"`, `"24h"`, `"2d"` or `"1d12h"`. With `*` or `?` in the file name, or a folder, the newest file counts. A missing file fails; with `allow-missing = true` it follows `when = "missing"` hops instead. Local files only. See [Notify when a file is old](#notify-when-a-file-is-old). |
 | `folder-empty` | `folder`, `regex` (optional), `subfolders` (default `false`) | Succeeds if no regular file matches the whole-name regex. Empty subfolders do not count; symbolic links and remote folders are unsupported. |
 | `file-metrics` | `source`, `metric` (`count` or `size`), `is`, `value`, optional `regex`, `subfolders`, `scale` (`bytes`, `kbytes`, `mbytes`, `gbytes`) | Compares the number or total bytes of matching local files. A direct file ignores `regex`; folders are searched optionally recursively. Missing files and symbolic links fail. |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
@@ -136,6 +137,33 @@ timeout = 1800
 Output is read as UTF-8 where it is UTF-8. Other lines are read in the code page of the Windows console (CP932 on Japanese Windows) or, on Linux and macOS, in the encoding they look like. Set `encoding` (`"cp932"`, `"utf-16le"`, ...) when that guess is wrong; it then applies to all of the output.
 
 Programs get no keyboard input. One that shows a window or waits for a click can wait forever, so give it a `timeout`.
+
+## Notify when a file is old
+
+`file-fresh` fails when a file has not been changed for `max-age` or longer. A `failure` hop from it to `notify` sends a webhook:
+
+```toml
+name = "watch sales.csv"
+
+[[actions]]
+name = "updated?"
+type = "file-fresh"
+file = "/data/inbox/sales.csv"
+max-age = "24h"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "sales.csv is missing or has not been updated for 24 hours"
+
+[[hops]]
+from = "updated?"
+to = "tell"
+when = "failure"
+```
+
+Run it on a schedule from the web UI or with cron. Every check that finds the file old sends a notification.
 
 ## Parameters
 

@@ -11,6 +11,7 @@ import {
   type Schedule,
   type Timetable,
 } from '../pipeline';
+import { atOf, timeForm, toInterval, toMinutes, type TimeForm } from '../scheduleTime';
 import { failure } from './failure';
 
 const t = i18n.t;
@@ -20,9 +21,27 @@ export interface ScheduleForm {
   id: number | null;
   name: string;
   enabled: boolean;
-  when: Timetable;
+  every: Timetable['every'];
+  /** Days of the week (1 Monday … 7 Sunday). */
+  days: number[];
+  /** Day of the month. */
+  day: number;
+  at: TimeForm;
   catch_up: CatchUp;
   replace: boolean;
+}
+
+function timetable(f: ScheduleForm): Timetable {
+  switch (f.every) {
+    case 'minutes':
+      return { every: f.every, minutes: toMinutes(f.at.interval) };
+    case 'day':
+      return { every: f.every, ...atOf(f.at) };
+    case 'week':
+      return { every: f.every, days: f.days, ...atOf(f.at) };
+    case 'month':
+      return { every: f.every, day: f.day, ...atOf(f.at) };
+  }
 }
 
 export class Schedules {
@@ -57,7 +76,10 @@ export class Schedules {
       id: null,
       name: this.#pipeline().name || t(this.#isWorkflow() ? 'pe.untitledWf' : 'pe.untitled'),
       enabled: true,
-      when: { every: 'day', time: '07:00' },
+      every: 'day',
+      days: [1, 2, 3, 4, 5],
+      day: 1,
+      at: timeForm(),
       catch_up: 'once',
       replace: true,
     };
@@ -69,24 +91,13 @@ export class Schedules {
       id: x.id,
       name: x.name,
       enabled: x.enabled,
-      when: structuredClone($state.snapshot(x.when)),
+      every: x.when.every,
+      days: x.when.every === 'week' ? [...x.when.days] : [1, 2, 3, 4, 5],
+      day: x.when.every === 'month' ? x.when.day : 1,
+      at: timeForm($state.snapshot(x.when)),
       catch_up: x.catch_up,
       replace: false,
     };
-  };
-
-  /** Switches the form to another kind of timetable, keeping the time. */
-  setEvery = (every: Timetable['every']) => {
-    if (!this.form) return;
-    const time = 'time' in this.form.when ? this.form.when.time : '07:00';
-    this.form.when =
-      every === 'minutes'
-        ? { every, minutes: 60 }
-        : every === 'day'
-          ? { every, time }
-          : every === 'week'
-            ? { every, days: [1, 2, 3, 4, 5], time }
-            : { every, day: 1, time };
   };
 
   submit = async () => {
@@ -97,7 +108,7 @@ export class Schedules {
         id: f.id ?? undefined,
         name: f.name,
         enabled: f.enabled,
-        when: f.when,
+        when: timetable(f),
         catch_up: f.catch_up,
         pipeline: f.id === null || f.replace ? $state.snapshot(this.#pipeline()) : undefined,
       });
@@ -139,15 +150,29 @@ export class Schedules {
   }
 
   describe(w: Timetable): string {
+    if (w.every === 'minutes') return this.#every(w.minutes);
+    const time =
+      'from' in w
+        ? t('sch.desc.between', {
+            from: w.from,
+            to: w.to < w.from ? t('sch.desc.nextDay', { time: w.to }) : w.to,
+            every: this.#every(w.minutes),
+          })
+        : 'times' in w
+          ? w.times.join(', ')
+          : w.time;
     switch (w.every) {
-      case 'minutes':
-        return t('sch.desc.minutes', { n: i18n.number(w.minutes) });
       case 'day':
-        return t('sch.desc.day', { time: w.time });
+        return t('sch.desc.day', { time });
       case 'week':
-        return t('sch.desc.week', { days: w.days.map((d) => this.weekdays[d - 1]).join(' '), time: w.time });
+        return t('sch.desc.week', { days: w.days.map((d) => this.weekdays[d - 1]).join(' '), time });
       case 'month':
-        return t('sch.desc.month', { day: i18n.number(w.day), time: w.time });
+        return t('sch.desc.month', { day: i18n.number(w.day), time });
     }
+  }
+
+  #every(minutes: number): string {
+    const { n, unit } = toInterval(minutes);
+    return t(unit === 'hours' ? 'sch.desc.hours' : 'sch.desc.minutes', { n: i18n.number(n) });
   }
 }

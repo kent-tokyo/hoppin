@@ -149,6 +149,9 @@ enum F {
     ToDate,
     ToTimestamp,
     ToTimestampHop,
+    HopToDate,
+    HopToDatetime,
+    HopInitCap,
     FormatDate,
     ToText,
     ToNumber,
@@ -309,6 +312,9 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("to_date", &["date"], F::ToDate, 1, 2),
     ("to_timestamp", &["timestamp"], F::ToTimestamp, 1, 2),
     ("hop_to_timestamp", &[], F::ToTimestampHop, 2, 2),
+    ("hop_to_date", &[], F::HopToDate, 2, 2),
+    ("hop_to_datetime", &[], F::HopToDatetime, 2, 2),
+    ("hop_init_cap", &[], F::HopInitCap, 1, 1),
     ("format_date", &["date_format"], F::FormatDate, 2, 2),
     ("to_text", &["to_string", "text", "string"], F::ToText, 1, 2),
     ("to_number", &["to_decimal", "number"], F::ToNumber, 1, 1),
@@ -423,6 +429,9 @@ impl Func {
             F::ToDate | F::ToTimestamp | F::ToTimestampHop if args.len() == 2 => {
                 func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?)
             }
+            F::HopToDate | F::HopToDatetime => {
+                func.pattern = Some(any_width(date_pattern(&lit(1, "date pattern")?)?))
+            }
             _ => {}
         }
         Ok(func)
@@ -465,6 +474,7 @@ impl Func {
             | F::Upper
             | F::Lower
             | F::InitCap
+            | F::HopInitCap
             | F::Left
             | F::Right
             | F::Substr
@@ -587,10 +597,13 @@ impl Func {
                 DataType::Timestamp => DataType::Timestamp,
                 _ => DataType::Date,
             },
-            F::AddHours | F::AddMinutes | F::AddSeconds | F::ToTimestamp | F::ToTimestampHop => {
-                DataType::Timestamp
-            }
-            F::ToDate | F::JdeJulianToDate => DataType::Date,
+            F::AddHours
+            | F::AddMinutes
+            | F::AddSeconds
+            | F::ToTimestamp
+            | F::ToTimestampHop
+            | F::HopToDatetime => DataType::Timestamp,
+            F::ToDate | F::HopToDate | F::JdeJulianToDate => DataType::Date,
             F::ToNumber => match a() {
                 t @ (DataType::Decimal { .. } | DataType::Integer | DataType::Float) => t,
                 _ => numeric(DataType::String),
@@ -623,6 +636,7 @@ impl Func {
             | F::Upper
             | F::Lower
             | F::InitCap
+            | F::HopInitCap
             | F::Length
             | F::Left
             | F::Right
@@ -725,6 +739,8 @@ impl Func {
             | F::ToDate
             | F::ToTimestamp
             | F::ToTimestampHop
+            | F::HopToDate
+            | F::HopToDatetime
             | F::FormatDate => self.eval_calendar(&c),
         }
     }
@@ -800,3 +816,22 @@ fn exact_exponent(args: &[Expr]) -> Option<u32> {
 
 #[cfg(test)]
 mod tests;
+
+/// Java's parser reads `2026/1/5` with `yyyy/MM/dd`: a two-letter field
+/// followed by text, or ending the pattern, takes one or two digits.
+fn any_width(mut p: Vec<Pat>) -> Vec<Pat> {
+    for i in 0..p.len() {
+        if !matches!(p.get(i + 1), None | Some(Pat::Lit(_))) {
+            continue;
+        }
+        p[i] = match p[i].clone() {
+            Pat::Month(_) => Pat::Month(false),
+            Pat::Day(_) => Pat::Day(false),
+            Pat::Hour(_) => Pat::Hour(false),
+            Pat::Minute(_) => Pat::Minute(false),
+            Pat::Second(_) => Pat::Second(false),
+            other => other,
+        };
+    }
+    p
+}

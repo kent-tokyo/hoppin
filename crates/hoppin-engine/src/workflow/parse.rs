@@ -1,5 +1,6 @@
 //! Reading a workflow definition from TOML.
 
+use super::files::parse_age;
 use super::*;
 
 pub(super) fn text(v: &Value, what: &str) -> Result<String, String> {
@@ -160,6 +161,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "snowflake-replace-staged" => &["file", "retain-failure", "manifest-sha256"],
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file", "nonempty", "allow-missing"],
+        "file-fresh" => &["file", "max-age", "allow-missing"],
         "folder-empty" => &["folder", "regex", "subfolders"],
         "file-metrics" => &[
             "source",
@@ -410,6 +412,17 @@ pub(super) fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             nonempty: flag("nonempty")?,
             allow_missing: flag("allow-missing")?,
         },
+        "file-fresh" => {
+            let max_age = req("max-age")?;
+            if !max_age.contains("${") {
+                parse_age(&max_age).map_err(|e| format!("{what}: {e}"))?;
+            }
+            ActionKind::FileFresh {
+                file: req("file")?,
+                max_age,
+                allow_missing: flag("allow-missing")?,
+            }
+        }
         "folder-empty" => {
             let regex = opt("regex")?;
             if let Some(pattern) = &regex
