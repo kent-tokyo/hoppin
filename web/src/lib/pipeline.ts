@@ -323,6 +323,13 @@ export interface FoundFile {
 
 export const findFiles = (q: string) =>
   call<{ folder: string; files: FoundFile[]; more: boolean }>(`/api/pipeline/files?q=${encodeURIComponent(q)}`, {});
+/** One folder under the folder hoppin serve was started in. */
+export interface Listing {
+  dir: string;
+  entries: { name: string; path: string; dir: boolean; size: number }[];
+  more: boolean;
+}
+export const browse = (dir: string) => call<Listing>(`/api/browse?dir=${encodeURIComponent(dir)}`, {});
 export const openFile = (path: string) => call<Answer>(`/api/pipeline/file?path=${encodeURIComponent(path)}`, {});
 
 /** A pipeline unit test (`*.test.toml`) in the folder hoppin serve was started in. */
