@@ -10,6 +10,7 @@
     type TimeMode,
     type Unit,
   } from '../scheduleTime';
+  import { findingText } from '../designCheck';
   import { i18n } from '../i18n.svelte';
 
   let {
@@ -353,6 +354,9 @@
                 {#if x.needs_env.length}
                   <span class="caution small">{t('sch.needsEnv', { names: x.needs_env.join(', ') })}</span>
                 {/if}
+                {#each x.findings as f (f.code + f.message)}
+                  <span class="caution small">{findingText(f)}</span>
+                {/each}
                 {#if x.missed}
                   <span class="caution small missed">
                     {t('sch.missed', { n: i18n.number(x.missed.count), from: when(x.missed.first_at), to: when(x.missed.last_at) })}

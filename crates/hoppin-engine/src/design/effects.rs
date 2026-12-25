@@ -1,0 +1,665 @@
+//! What actions and pipelines write, read and delete, without running
+//! them. Names that cannot be known before the run (a variable set on the
+//! way, a column with the file name) are left out rather than guessed.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+
+use crate::definition::{self, PipelineDef, StepKind, substitute};
+use crate::runner::RunOptions;
+use crate::workflow::{self, ActionKind, WorkflowDef};
+
+use super::sql::{self, Does};
+
+/// Children this deep are not looked at.
+const MAX_DEPTH: usize = 6;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Target {
+    Table {
+        url: String,
+        table: String,
+    },
+    /// Files in one folder; the name may hold `*` and `?`.
+    Files {
+        folder: String,
+        name: String,
+    },
+    /// A folder and everything below it.
+    Tree(String),
+}
+
+impl Target {
+    fn table(url: String, table: &str) -> Target {
+        let table: String = table.chars().filter(|c| !"\"`[]".contains(*c)).collect();
+        Target::Table {
+            url,
+            table: table.to_lowercase(),
+        }
+    }
+
+    /// Whether the two can be the same thing.
+    pub(super) fn meets(&self, other: &Target) -> bool {
+        let below = |tree: &str, folder: &str| {
+            folder
+                .strip_prefix(tree)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        match (self, other) {
+            (Target::Table { .. }, Target::Table { .. }) => self == other,
+            (
+                Target::Files { folder, name },
+                Target::Files {
+                    folder: f2,
+                    name: n2,
+                },
+            ) => {
+                folder == f2
+                    && (name == n2 || workflow::wildcard(name, n2) || workflow::wildcard(n2, name))
+            }
+            (Target::Tree(t), Target::Files { folder, .. })
+            | (Target::Files { folder, .. }, Target::Tree(t)) => below(t, folder),
+            (Target::Tree(a), Target::Tree(b)) => below(a, b) || below(b, a),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Act {
+    /// Reads a table or file.
+    Read,
+    /// Adds rows whatever is there already.
+    Append,
+    /// Changes rows, or adds only the ones not there yet.
+    Change,
+    /// Deletes some rows.
+    Delete,
+    /// Replaces or deletes every row.
+    Wipe,
+    /// Writes a file.
+    Write,
+    /// Deletes a file or moves it away.
+    Remove,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Effect {
+    pub act: Act,
+    pub target: Target,
+    /// The table or file as written in the definition, for messages.
+    pub shown: String,
+    /// The pipeline step.
+    pub step: Option<String>,
+}
+
+/// An output that adds the same rows again when it runs again.
+#[derive(Debug, Clone)]
+pub(super) struct Append {
+    pub table: Target,
+    pub shown: String,
+    pub step: Option<String>,
+    /// The files its rows come from.
+    pub files: Vec<Target>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct Effects {
+    pub all: Vec<Effect>,
+    pub appends: Vec<Append>,
+    /// The table of an append that can be in place although the whole
+    /// (a script, a child workflow) failed.
+    pub half_done: Option<String>,
+}
+
+impl Effects {
+    fn push(&mut self, act: Act, target: Option<Target>, shown: &str, step: Option<&str>) {
+        if let Some(target) = target {
+            self.all.push(Effect {
+                act,
+                target,
+                shown: shown.to_string(),
+                step: step.map(str::to_string),
+            });
+        }
+    }
+
+    pub(super) fn take(&mut self, other: Effects) {
+        self.all.extend(other.all);
+        self.appends.extend(other.appends);
+    }
+
+    /// Whether running it first makes room for the rows of `append` again.
+    pub(super) fn clears(&self, append: &Append) -> bool {
+        self.all.iter().any(|e| match e.act {
+            Act::Wipe | Act::Delete => e.target.meets(&append.table),
+            Act::Remove => append.files.iter().any(|f| f.meets(&e.target)),
+            _ => false,
+        })
+    }
+
+    /// SQL run at `url`. `values_too`: rows written in the statement count
+    /// as an append too.
+    fn sql(&mut self, url: &str, text: &str, step: Option<&str>, values_too: bool) {
+        let statements: Vec<_> = sql::tables(text);
+        let count = statements.iter().filter(|s| !s.is_empty()).count();
+        let mut seen = 0;
+        for s in statements {
+            seen += usize::from(!s.is_empty());
+            let reads: Vec<String> = s
+                .iter()
+                .filter(|(d, ..)| *d == Does::Read)
+                .map(|(_, t, _)| t.to_lowercase())
+                .collect();
+            for (does, name, queried) in s {
+                let table = Target::table(url.to_string(), &name);
+                let act = match does {
+                    Does::Read => Act::Read,
+                    Does::Append => Act::Append,
+                    Does::Change => Act::Change,
+                    Does::Delete => Act::Delete,
+                    Does::Wipe => Act::Wipe,
+                };
+                // Rows compared with the table itself, and single rows
+                // (usually a log), are added on purpose.
+                if does == Does::Append
+                    && (queried || values_too)
+                    && !reads.contains(&name.to_lowercase())
+                {
+                    let append = Append {
+                        table: table.clone(),
+                        shown: name.clone(),
+                        step: step.map(str::to_string),
+                        files: Vec::new(),
+                    };
+                    if !self.clears(&append) {
+                        if seen < count {
+                            self.half_done.get_or_insert(name.clone());
+                        }
+                        self.appends.push(append);
+                    }
+                }
+                self.push(act, Some(table), &name, step);
+            }
+        }
+    }
+}
+
+/// The values known before the run.
+#[derive(Clone)]
+pub(super) struct Env<'a> {
+    opts: &'a RunOptions,
+    base: PathBuf,
+    values: Vec<(String, String)>,
+    /// Names whose value is set on the way.
+    changing: BTreeSet<String>,
+    depth: usize,
+}
+
+impl<'a> Env<'a> {
+    pub(super) fn top(opts: &'a RunOptions, parameters: &[(String, String)]) -> Env<'a> {
+        let mut env = Env {
+            opts,
+            base: opts.base_dir.clone(),
+            values: Vec::new(),
+            changing: BTreeSet::new(),
+            depth: 0,
+        };
+        env.declare(parameters);
+        env
+    }
+
+    fn declare(&mut self, parameters: &[(String, String)]) {
+        for (k, default) in parameters {
+            if self.values.iter().any(|(n, _)| n == k) || self.changing.contains(k) {
+                continue;
+            }
+            let v = self
+                .opts
+                .given(k)
+                .map_or_else(|| default.clone(), |(v, _)| v);
+            self.values.push((k.clone(), v));
+        }
+        // Defaults may name other parameters.
+        for i in 0..self.values.len() {
+            if self.values[i].1.contains("${") {
+                match self.text(&self.values[i].1.clone()) {
+                    Some(v) => self.values[i].1 = v,
+                    None => {
+                        self.changing.insert(self.values[i].0.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn changes(&self) -> bool {
+        !self.changing.is_empty()
+    }
+
+    /// `s` with the known values filled in; names without one stay as they
+    /// are. `None` when it uses a value set on the way.
+    fn text(&self, s: &str) -> Option<String> {
+        let changing = RefCell::new(false);
+        let find = |n: &str| {
+            if self.changing.contains(n) {
+                *changing.borrow_mut() = true;
+            }
+            self.values
+                .iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.clone())
+                .or_else(|| self.opts.given(n).map(|(v, _)| v))
+        };
+        let out = match substitute(s, &find) {
+            Ok(v) => v,
+            Err(missing) => substitute(s, &|n| {
+                find(n).or_else(|| missing.iter().any(|m| m == n).then(|| format!("${{{n}}}")))
+            })
+            .ok()?,
+        };
+        (!changing.into_inner()).then_some(out)
+    }
+
+    fn files(&self, s: &str) -> Option<Target> {
+        let s = self.text(s)?;
+        if s.contains("://") {
+            let (folder, name) = s.rsplit_once('/')?;
+            return Some(Target::Files {
+                folder: folder.into(),
+                name: name.into(),
+            });
+        }
+        let path = tidy(&definition::resolve_path(&s, &self.base));
+        let (folder, name) = path.rsplit_once('/')?;
+        Some(Target::Files {
+            folder: folder.into(),
+            name: name.into(),
+        })
+    }
+
+    fn folder(&self, s: &str) -> Option<String> {
+        let s = self.text(s)?;
+        Some(if s.contains("://") {
+            s.trim_end_matches('/').to_string()
+        } else {
+            tidy(&definition::resolve_path(&s, &self.base))
+        })
+    }
+
+    fn table(&self, url: &str, table: &str) -> Option<Target> {
+        Some(Target::table(self.text(url)?, &self.text(table)?))
+    }
+
+    /// The values a child gets: `params`, then the parent's.
+    fn child(
+        &self,
+        path: &Path,
+        params: &[(String, String)],
+        declared: Option<&[String]>,
+    ) -> Env<'a> {
+        let passed = |k: &String| declared.is_none_or(|d| d.contains(k));
+        let mut env = Env {
+            opts: self.opts,
+            base: path.parent().map(PathBuf::from).unwrap_or_default(),
+            values: self
+                .values
+                .iter()
+                .filter(|(k, _)| passed(k))
+                .cloned()
+                .collect(),
+            changing: self
+                .changing
+                .iter()
+                .filter(|k| passed(k))
+                .cloned()
+                .collect(),
+            depth: self.depth + 1,
+        };
+        for (k, v) in params {
+            env.values.retain(|(n, _)| n != k);
+            env.changing.remove(k);
+            match self.text(v) {
+                Some(v) => env.values.push((k.clone(), v)),
+                None => {
+                    env.changing.insert(k.clone());
+                }
+            }
+        }
+        env
+    }
+}
+
+/// An absolute path with `/`, without `.` and `..`.
+fn tidy(p: &Path) -> String {
+    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out.to_string_lossy().replace('\\', "/")
+}
+
+/// A child file, when its name is known and it reads correctly.
+enum Child {
+    Pipeline(PipelineDef),
+    Workflow(WorkflowDef),
+}
+
+fn child<'a>(env: &Env<'a>, file: &str, params: &[(String, String)]) -> Option<(Child, Env<'a>)> {
+    if env.depth >= MAX_DEPTH {
+        return None;
+    }
+    let path = definition::resolve_path(&env.text(file)?, &env.base);
+    let src = std::fs::read_to_string(&path).ok()?;
+    if workflow::is_workflow(&src) {
+        let def = workflow::parse(&src).ok()?;
+        let declared: Vec<String> = def.parameters.iter().map(|(k, _)| k.clone()).collect();
+        let mut inner = env.child(&path, params, Some(&declared));
+        inner.declare(&def.parameters);
+        Some((Child::Workflow(def), inner))
+    } else {
+        let def = definition::parse(&src).ok()?;
+        let mut inner = env.child(&path, params, None);
+        inner.declare(&def.parameters);
+        Some((Child::Pipeline(def), inner))
+    }
+}
+
+/// Adds the names the actions of `def` set while they run.
+pub(super) fn note_changing(def: &WorkflowDef, env: &mut Env) {
+    let mut names: Vec<String> = Vec::new();
+    for a in &def.actions {
+        match &a.kind {
+            ActionKind::SetVariables { values } => {
+                names.extend(values.iter().map(|(k, _)| k.clone()));
+            }
+            ActionKind::Pipeline {
+                file,
+                params,
+                output_count_variable,
+                ..
+            } => {
+                names.extend(output_count_variable.clone());
+                if let Some((Child::Pipeline(p), _)) = child(env, file, params) {
+                    for s in &p.steps {
+                        if let StepKind::SetVariables { columns, .. } = &s.kind {
+                            names.extend(columns.iter().map(|(_, v)| v.clone()));
+                        }
+                    }
+                }
+            }
+            ActionKind::PublishS3 {
+                result_variable: Some(v),
+                ..
+            } => names.push(v.clone()),
+            ActionKind::CheckSite(c) => names.extend(c.result_variable.clone()),
+            ActionKind::CheckSystem(c) => names.extend(c.result_variable.clone()),
+            _ => {}
+        }
+    }
+    env.changing.extend(names);
+}
+
+pub(super) fn of_action(kind: &ActionKind, env: &Env) -> Effects {
+    let mut e = Effects::default();
+    match kind {
+        ActionKind::Pipeline { file, params, .. } | ActionKind::Workflow { file, params, .. } => {
+            return of_child(env, file, params);
+        }
+        ActionKind::Repeat(r) => return of_child(env, &r.file, &r.params),
+        ActionKind::Sql { url, sql, file, .. } => {
+            let text = match file {
+                Some(f) => env
+                    .text(f)
+                    .map(|f| definition::resolve_path(&f, &env.base))
+                    .and_then(|p| std::fs::read_to_string(p).ok()),
+                None => Some(sql.clone()),
+            };
+            if let (Some(url), Some(text)) = (env.text(url), text.and_then(|t| env.text(&t))) {
+                e.sql(&url, &text, None, false);
+            }
+        }
+        ActionKind::CopyFiles {
+            files, to, to_file, ..
+        }
+        | ActionKind::MoveFiles {
+            files, to, to_file, ..
+        } => {
+            let from = env.files(files);
+            let act = if matches!(kind, ActionKind::MoveFiles { .. }) {
+                Act::Remove
+            } else {
+                Act::Read
+            };
+            // `files` may also be a folder: the files in it.
+            if let Some(Target::Files { folder, name }) = &from
+                && !name.contains(['*', '?', '.'])
+            {
+                let inside = Target::Files {
+                    folder: format!("{folder}/{name}"),
+                    name: "*".into(),
+                };
+                e.push(act, Some(inside), files, None);
+            }
+            let target = if *to_file {
+                env.files(to)
+            } else if let (Some(folder), Some(Target::Files { name, .. })) = (env.folder(to), &from)
+            {
+                Some(Target::Files {
+                    folder,
+                    name: name.clone(),
+                })
+            } else {
+                None
+            };
+            e.push(act, from, files, None);
+            e.push(Act::Write, target, to, None);
+        }
+        ActionKind::DeleteFiles { files, .. } => e.push(Act::Remove, env.files(files), files, None),
+        ActionKind::DeleteFolder { folder } => {
+            let tree = env.folder(folder).map(Target::Tree);
+            e.push(Act::Remove, tree, folder, None);
+        }
+        ActionKind::Download(d) if !d.append => {
+            e.push(Act::Write, env.files(&d.file), &d.file, None);
+        }
+        ActionKind::WriteFile {
+            file,
+            append: false,
+            ..
+        } => e.push(Act::Write, env.files(file), file, None),
+        _ => {}
+    }
+    e
+}
+
+fn of_child(env: &Env, file: &str, params: &[(String, String)]) -> Effects {
+    match child(env, file, params) {
+        Some((Child::Pipeline(def), env)) => of_pipeline(&def, &env),
+        Some((Child::Workflow(def), mut env)) => {
+            note_changing(&def, &mut env);
+            let each: Vec<Effects> = def
+                .actions
+                .iter()
+                .map(|a| of_action(&a.kind, &env))
+                .collect();
+            let mut e = Effects {
+                half_done: super::half_done(&def, &each),
+                ..Effects::default()
+            };
+            for x in each {
+                e.take(x);
+            }
+            // What the workflow itself deletes first is not added twice.
+            let appends = std::mem::take(&mut e.appends);
+            e.appends = appends.into_iter().filter(|a| !e.clears(a)).collect();
+            e
+        }
+        None => Effects::default(),
+    }
+}
+
+pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
+    let mut e = Effects::default();
+    for s in &def.steps {
+        let step = Some(s.name.as_str());
+        match &s.kind {
+            StepKind::CsvOutput { file, .. }
+            | StepKind::ExcelOutput { file }
+            | StepKind::JsonOutput { file, .. }
+            | StepKind::JsonGroupFile { file, .. }
+            | StepKind::XmlOutput { file, .. }
+            | StepKind::ParquetOutput { file, .. } => {
+                e.push(Act::Write, env.files(file), file, step);
+            }
+            StepKind::DbOutput {
+                url,
+                table,
+                truncate,
+                mode,
+                ..
+            } => {
+                let act = if *truncate {
+                    Act::Wipe
+                } else if mode.is_none() {
+                    Act::Append
+                } else {
+                    Act::Change
+                };
+                e.push(act, env.table(url, table), table, step);
+            }
+            StepKind::DbSync { url, table, .. } => {
+                e.push(Act::Change, env.table(url, table), table, step);
+            }
+            StepKind::DbInput {
+                url, query, table, ..
+            }
+            | StepKind::DbLookup {
+                url, query, table, ..
+            } => {
+                if let Some(table) = table {
+                    e.push(Act::Read, env.table(url, table), table, step);
+                }
+                if let (Some(url), Some(q)) =
+                    (env.text(url), query.as_deref().and_then(|q| env.text(q)))
+                {
+                    e.sql(&url, &q, step, false);
+                }
+            }
+            StepKind::DbQuery(q) if q.query_column.is_none() => {
+                if let (Some(url), Some(text)) = (env.text(&q.url), env.text(&q.query)) {
+                    // Each row's statement is in place at once, also when a
+                    // later row fails.
+                    let before = e.appends.len();
+                    e.sql(&url, &text, step, true);
+                    if let Some(a) = e.appends.get(before) {
+                        e.half_done = Some(a.shown.clone());
+                    }
+                }
+            }
+            StepKind::RunEach(r) if r.file_column.is_none() => {
+                let mut inner = env.clone();
+                for (name, _) in &r.params {
+                    inner.values.retain(|(k, _)| k != name);
+                    inner.changing.insert(name.clone());
+                }
+                e.take(of_child(&inner, &r.file, &r.values));
+            }
+            k if k.is_input() => {
+                if let Some(file) = input_file(k) {
+                    e.push(Act::Read, env.files(file), file, step);
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in &def.steps {
+        if let StepKind::DbOutput {
+            url,
+            table,
+            truncate: false,
+            mode: None,
+            ..
+        } = &s.kind
+            && let Some(target) = env.table(url, table)
+            && adds_again(def, &s.name)
+        {
+            let append = Append {
+                table: target,
+                shown: table.clone(),
+                step: Some(s.name.clone()),
+                files: e
+                    .all
+                    .iter()
+                    .filter(|x| x.act == Act::Read && matches!(x.target, Target::Files { .. }))
+                    .map(|x| x.target.clone())
+                    .collect(),
+            };
+            // A pipeline that reads the table it adds to looks for what is
+            // there already.
+            let looks = e
+                .all
+                .iter()
+                .any(|x| x.act == Act::Read && x.target.meets(&append.table));
+            if !looks && !e.clears(&append) {
+                e.appends.push(append);
+            }
+        }
+    }
+    e
+}
+
+fn input_file(k: &StepKind) -> Option<&str> {
+    match k {
+        StepKind::CsvInput { file, .. }
+        | StepKind::ExcelInput { file, .. }
+        | StepKind::JsonInput { file, .. }
+        | StepKind::XmlInput { file, .. }
+        | StepKind::ParquetInput { file, .. }
+        | StepKind::PropertiesInput { file, .. } => Some(file),
+        _ => None,
+    }
+}
+
+/// Whether running the pipeline again gives output `name` the same rows
+/// again: not when they come from an incremental input, from the pipeline
+/// before, or from the definition.
+fn adds_again(def: &PipelineDef, name: &str) -> bool {
+    let links = def.links();
+    let mut seen: BTreeSet<&str> = BTreeSet::from([name]);
+    let mut todo = vec![name];
+    while let Some(n) = todo.pop() {
+        for h in links.iter().filter(|h| h.to == n) {
+            if seen.insert(&h.from) {
+                todo.push(&h.from);
+            }
+        }
+    }
+    let inputs: Vec<&StepKind> = def
+        .steps
+        .iter()
+        .filter(|s| seen.contains(s.name.as_str()) && s.kind.is_input())
+        .map(|s| &s.kind)
+        .collect();
+    let once = |k: &StepKind| {
+        matches!(
+            k,
+            StepKind::DbInput {
+                incremental: Some(_),
+                ..
+            } | StepKind::FromResult { .. }
+        )
+    };
+    !inputs.iter().any(|k| once(k))
+        && inputs
+            .iter()
+            .any(|k| !matches!(k, StepKind::DataGrid { .. }))
+}

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Design check: `hoppin run --check` and the web editor warn about likely mistakes in how a pipeline or workflow is put together, such as a failure that the workflow's result hides, rows that a retry adds twice, parallel actions that write the same place, and joins or actions that never run. The Schedules panel warns about runs that take longer than the time between starts, and about two schedules that write the same place at the same time. See [Design check](docs/design-check.md).
+- `hoppin run --check --json` prints its result as JSON.
+- The web editor's palette has the `join` workflow action.
+
 - `check-site` workflow action: checks that web sites answer with the expected HTTP status and that their TLS certificates are not about to expire. With a failure hop to `notify`, a webhook is told what is wrong.
 - Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
 - Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
@@ -30,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Opening a definition in the web editor no longer drops `fail-on-rejected = true` (pipelines) or `keep-failures = true` (workflows).
 - The web editor writes the `urls` setting of `check-db` as a list.
 - More results match Apache Hop 2.20, each saved as a test:
   - Select values writes numbers with the step's mask (`#,##0.00`, `000000`), and Concat fields applies number and date formats (a `Number` without one is `7.0`).

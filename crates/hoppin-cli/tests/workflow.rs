@@ -1103,3 +1103,31 @@ when = "failure"
         "{hook}"
     );
 }
+
+#[test]
+fn check_warns_about_a_failure_the_result_hides() {
+    let dir = temp("design");
+    std::fs::write(dir.join("load.toml"), PIPELINE).unwrap();
+    let wf = dir.join("wf.toml");
+    let text = "[[actions]]\nname = \"取込\"\ntype = \"pipeline\"\nfile = \"load.toml\"\n\
+                [[actions]]\nname = \"記録\"\ntype = \"log\"\ntext = \"失敗\"\n\
+                [[hops]]\nfrom = \"取込\"\nto = \"記録\"\nwhen = \"failure\"\n";
+    std::fs::write(&wf, text).unwrap();
+    let wf = wf.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--check", wf]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("warning: `取込`: "), "{out}");
+    assert!(out.contains("[failure-ends-ok]"), "{out}");
+
+    let (code, out, err) = hoppin(&["run", "--check", "--json", wf]);
+    assert_eq!(code, Some(0), "{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["ok"], true);
+    assert_eq!(j["findings"][0]["code"], "failure-ends-ok");
+    assert_eq!(j["findings"][0]["level"], "warning");
+    assert_eq!(j["findings"][0]["at"], "取込");
+    // What it warns about does happen: the load fails, the run does not.
+    let (code, out, err) = hoppin(&["run", wf]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

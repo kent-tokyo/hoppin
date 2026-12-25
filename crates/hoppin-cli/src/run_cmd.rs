@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use hoppin_engine::runner::{self, RunOptions};
-use hoppin_engine::{definition, workflow};
+use hoppin_engine::{definition, design, workflow};
 
 pub const HELP: &str = "\
 hoppin run: run a pipeline or workflow definition (.toml)
@@ -33,7 +33,10 @@ Options:
                       `hoppin vars` shows every value and where it came from
   --json              print the result as JSON (also when it fails)
   --check             open the inputs and check every step's columns, then
-                      print the columns after each step; nothing is written
+                      print the columns after each step; nothing is written.
+                      Also warns about likely mistakes in the design (hidden
+                      failures, rows added twice, ...); see
+                      docs/design-check.md. The exit status stays 0
   --full              db-input steps with `incremental` read every row, not
                       only the rows after the saved checkpoint (the new
                       checkpoint is still saved, in NAME.state.json next to
@@ -363,6 +366,26 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
     };
     if check {
         let plan = runner::plan(&def, &opts)?;
+        let found = design::check_pipeline(&def, &opts);
+        if json {
+            let steps: Vec<serde_json::Value> = plan
+                .steps
+                .iter()
+                .zip(&plan.schemas)
+                .map(|(s, schema)| {
+                    let columns: Vec<serde_json::Value> = schema
+                        .fields
+                        .iter()
+                        .map(|f| serde_json::json!({ "name": f.name, "type": f.ty.to_string() }))
+                        .collect();
+                    serde_json::json!({ "name": s.name, "type": s.kind.type_name(), "columns": columns })
+                })
+                .collect();
+            print_check(serde_json::json!({
+                "ok": true, "kind": "pipeline", "name": label, "steps": steps, "findings": found,
+            }));
+            return Ok(0);
+        }
         println!("{label}: {} -> {}", ends(&plan.inputs), ends(&plan.outputs));
         for (s, schema) in plan.steps.iter().zip(&plan.schemas) {
             let cols: Vec<String> = schema
@@ -373,6 +396,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             println!("  {} ({}): {}", s.name, s.kind.type_name(), cols.join(", "));
         }
         println!("ok: every step's columns check out; nothing was written");
+        print_findings(&found);
         return Ok(0);
     }
     let r = runner::run(&def, &opts)?;
@@ -486,6 +510,17 @@ pub(crate) fn split_param(s: &str) -> Result<(String, String), String> {
     Ok((k.to_string(), v.to_string()))
 }
 
+fn print_check(answer: serde_json::Value) {
+    println!("{}", serde_json::to_string_pretty(&answer).expect("JSON"));
+}
+
+/// The design check's findings, after the result of `--check`.
+fn print_findings(found: &[design::Finding]) {
+    for f in found {
+        println!("{}: `{}`: {} [{}]", f.level.name(), f.at, f.message, f.code);
+    }
+}
+
 fn ends(list: &[(String, runner::Endpoint)]) -> String {
     if list.is_empty() {
         return "(no output)".into();
@@ -535,11 +570,20 @@ fn run_workflow(
                 }
             }
         }
+        let found = design::check_workflow(def, opts);
+        if json {
+            print_check(serde_json::json!({
+                "ok": true, "kind": "workflow", "name": label, "actions": def.actions.len(),
+                "hops": def.hops.len(), "findings": found,
+            }));
+            return Ok(0);
+        }
         println!(
             "{label}: {} actions, {} hops; ok: the files they run read correctly; nothing was run",
             def.actions.len(),
             def.hops.len()
         );
+        print_findings(&found);
         return Ok(0);
     }
     let r = workflow::run(def, opts)?;

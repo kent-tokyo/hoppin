@@ -73,6 +73,7 @@ mod compare_csv;
 pub mod connections;
 pub mod cron;
 pub mod db;
+mod design;
 pub mod excel;
 pub mod files;
 pub mod history;
@@ -190,6 +191,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/steps", get(pipeline_steps))
         .route("/api/pipeline/parse", post(pipeline_parse))
         .route("/api/pipeline/compose", post(pipeline_compose))
+        .route("/api/pipeline/design", post(pipeline_design))
         .route(
             "/api/pipeline/column-lineage",
             post(pipeline_column_lineage),
@@ -556,6 +558,14 @@ async fn pipeline_column_lineage(
 
 async fn pipeline_compose(Json(p): Json<pipeline::Pipeline>) -> Json<pipeline::Answer> {
     Json(pipeline::compose(&p))
+}
+
+/// Likely mistakes in how the pipeline or workflow is put together.
+async fn pipeline_design(Json(p): Json<pipeline::Pipeline>) -> Response {
+    match tokio::task::spawn_blocking(move || design::check(&p, &base_dir())).await {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
 }
 
 /// Folder that relative paths in pipelines are resolved against.

@@ -57,6 +57,17 @@ export interface SourceComment {
   generated_header?: boolean;
 }
 
+/** What the design check found (see `designCheck.ts`). */
+export interface Finding {
+  level: 'warning' | 'note';
+  code: string;
+  /** The step or action (a schedule: its name). */
+  at: string;
+  params: Record<string, string>;
+  /** In English, for a code this version of the page does not know. */
+  message: string;
+}
+
 export interface Pipeline {
   /** A workflow's steps are its actions. */
   kind?: Kind;
@@ -69,6 +80,9 @@ export interface Pipeline {
   canvas_notes?: CanvasNote[];
   setting_notes?: SettingNote[];
   source_comments?: SourceComment[];
+  /** `fail-on-rejected` and `keep-failures`, kept as the file has them. */
+  fail_on_rejected?: boolean;
+  keep_failures?: boolean;
 }
 
 export interface Problem {
@@ -123,7 +137,7 @@ export function emptyPipeline(kind: Kind = 'pipeline'): Pipeline {
   return { kind, name: '', description: null, parameters: [], steps: [], hops: [], layout: {} };
 }
 
-async function call<T>(url: string, init: RequestInit): Promise<T> {
+export async function call<T>(url: string, init: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, init);
@@ -226,7 +240,7 @@ export interface OutputStatus {
   state: 'written' | 'rolled-back' | 'not-uploaded';
 }
 
-const json = (body: unknown): RequestInit => ({
+export const json = (body: unknown): RequestInit => ({
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
@@ -382,6 +396,8 @@ export interface Schedule {
   catch_up: CatchUp;
   /** The starts it missed the last time hoppin serve was not running. */
   missed: Missed | null;
+  /** Problems with its timing. */
+  findings: Finding[];
 }
 
 export type CatchUp = 'once' | 'skip';

@@ -66,6 +66,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "check-site",
     "repeat",
     "end-repeat",
+    "join",
 ];
 
 /// How `check` and `row-count` compare.

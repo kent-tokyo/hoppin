@@ -29,6 +29,8 @@
     Sparkles,
   } from '@lucide/svelte';
   import AiChat from './AiChat.svelte';
+  import DesignCheck from './DesignCheck.svelte';
+  import { checkDesign } from './designCheck';
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
@@ -128,6 +130,7 @@
     type Schedule,
     type Timetable,
     type RunList,
+    type Finding,
     type Pipeline,
     type CanvasNote,
     type Role,
@@ -153,6 +156,7 @@
   let sel = $state<{ kind: 'step'; name: string } | { kind: 'hop'; index: number } | { kind: 'conn' } | null>(null);
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
+  let findings = $state<Finding[]>([]);
   let notes = $state<string[]>([]);
   let noteQuery = $state('');
   let showToml = $state(false);
@@ -345,6 +349,7 @@
     clearTimeout(timer);
     if (!p.steps.length) {
       answer = null;
+      findings = [];
       return;
     }
     checking = true;
@@ -353,6 +358,10 @@
       try {
         const a = await compose(JSON.parse(snapshot));
         if (id === request) answer = a;
+        // Advice only: nothing waits for it, and the editor works without it.
+        if (id === request) checking = false;
+        const found = a.problem ? [] : await checkDesign(JSON.parse(snapshot)).catch(() => []);
+        if (id === request) findings = found;
       } catch (e) {
         if (id === request) loadError = e instanceof ApiError && e.offline ? t('error.server') : String(e);
       } finally {
@@ -1535,6 +1544,10 @@
     >
       <TriangleAlert size={16} strokeWidth={1.5} /><span class="mono">{problem.message}</span>
     </button>
+  {/if}
+
+  {#if findings.length && p.steps.length}
+    <DesignCheck {findings} onselect={(name) => (sel = { kind: 'step', name })} />
   {/if}
 
   <div class="body">
