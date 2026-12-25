@@ -241,6 +241,37 @@ mod tests {
         assert_eq!(items.len(), 2);
     }
 
+    #[test]
+    fn lines_after_the_sample_read_like_those_in_it() {
+        let lines = [
+            r#"{"a": 1, "b": "x"}"#,
+            r#"{"b": "y", "a": 2, "other": [1]}"#,
+            r#"{"a": 3, "a": 4}"#,
+            "",
+            r#"{"a": 5, "b": null, "other": {}}"#,
+            r#"{"a": "no", "b": 1}"#,
+            r#"{"a": 1, "other": {"x": 1e}}"#,
+            r#"{"a": 1} x"#,
+            "[1]",
+            r#"{"a": 6, "b": {"c": 1}}"#,
+            r#"{"a": 7, "b": "z"}"#,
+        ];
+        let sample = "{\"a\": 0, \"b\": \"s\"}\n".repeat(1000);
+        let p = std::env::temp_dir().join(format!("hoppin-json-d-{}.jsonl", std::process::id()));
+        std::fs::write(&p, sample + &lines.join("\n")).unwrap();
+        let all = |direct: bool| {
+            let mut s = JsonSource::open(&p, None, None, &[], &Explode::default()).unwrap();
+            assert!(s.direct);
+            s.direct = direct;
+            std::iter::from_fn(move || s.next_item().unwrap())
+                .map(|i| format!("{i:?}"))
+                .collect::<Vec<_>>()
+        };
+        let (fast, general) = (all(true), all(false));
+        assert_eq!(fast.len(), 1010);
+        assert_eq!(fast, general);
+    }
+
     fn explode_read(text: &str, explode: Explode) -> Result<(Schema, Vec<Row>), String> {
         let dir = std::env::temp_dir().join(format!("hoppin-json-x-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

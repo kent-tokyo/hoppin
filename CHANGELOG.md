@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web UI: every step and action has a name in all five UI languages, the cache and pause tools of a step are folded under one heading, and the recovery and output comparison pages look like the other pages.
 - Web UI: it starts on the Library page when the folder has files; the recovery, output comparison and Hop migration pages are under "More"; a definition is shown whole when opened; a failed run is one box; the browser tab says what is running or ran.
 - A decimal division or average whose result is too small for 28 decimal places is now an error (a rejected row where rows can be rejected) instead of a silent 0.
+- Faster database loads (about 1.2x into SQLite for 200k rows): the next batch of rows is prepared while the database inserts the current one.
+- Faster JSON Lines input (about 1.3-1.5x) for flat records, and XML input (about 1.2-1.4x) for rows of like elements.
 
 ### Fixed
 
