@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Output of `shell` actions that is not UTF-8, such as the CP932 output of batch files on Japanese Windows, is no longer garbled. `encoding` sets the encoding when it is not recognized.
 - Hop's Microsoft Excel input names its columns by position from the step's field list, as Hop does, instead of using the sheet's header texts. `excel-input` has a new `columns` setting for this.
 
+### Internal
+
+- Split the engine's aggregation, JSON, join, per-row query and unit test code into modules; behavior is unchanged.
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.
