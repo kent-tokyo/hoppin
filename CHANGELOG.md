@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- More results match Apache Hop 2.20, each saved as a test:
+  - Select values writes numbers with the step's mask (`#,##0.00`, `000000`), and Concat fields applies number and date formats (a `Number` without one is `7.0`).
+  - Hop-compatible CSV output writes booleans as `Y` / `N`.
+  - Replace in string with `$1` in the replacement no longer fails as a missing parameter. `${1}` is now always a regular expression group, never a parameter.
+  - InitCap and digit extraction (also full-width digits) follow Hop.
+  - Text such as `2026/1/5` with `yyyy/MM/dd`, and `1,234.50` with a grouped number mask, are read instead of rejected.
+  - A `#` mask writes `0` for zero instead of nothing.
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.

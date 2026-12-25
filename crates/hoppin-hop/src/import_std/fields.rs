@@ -133,8 +133,27 @@ pub(super) fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
     if names.is_empty() {
         return Err("no fields to join".into());
     }
+    // The mask a field is written with, when Hoppin applies it: Hop writes a
+    // Number with no format as `7.0`.
+    let mask = |f: &Element| -> Option<String> {
+        let format = txt(f, "format").filter(|x| !x.is_empty());
+        match (txt(f, "type").unwrap_or("String"), format) {
+            ("Number", None) => Some("0.0#########".into()),
+            ("Number" | "Integer" | "BigNumber", Some(x))
+                if x != "#" && hoppin_engine::supports_hop_number_mask(x) =>
+            {
+                Some(x.into())
+            }
+            ("Date" | "Timestamp", Some(x))
+                if hoppin_engine::funcs::check_date_pattern(x).is_ok() =>
+            {
+                Some(x.replace('\'', "''"))
+            }
+            _ => None,
+        }
+    };
     if list.iter().any(|f| {
-        txt(f, "format").is_some_and(|x| x != "#")
+        (mask(f).is_none() && txt(f, "format").is_some_and(|x| x != "#"))
             || txt(f, "trim_type").is_some_and(|x| x != "none")
     }) {
         notes.push(format!(
@@ -146,7 +165,10 @@ pub(super) fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
         .iter()
         .filter_map(|f| {
             let name = txt(f, "name")?;
-            let value = column(name);
+            let value = match mask(f) {
+                Some(mask) => format!("hop_to_string({}, '{mask}')", column(name)),
+                None => column(name),
+            };
             Some(match f.raw_text_of("nullif") {
                 Some(default) => format!("coalesce(to_text({value}), {})", text(default)),
                 None => value,

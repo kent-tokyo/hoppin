@@ -28,7 +28,9 @@ pub(crate) fn substitute_only(
                     Some((n, d)) => (n.trim(), Some(d)),
                     None => (inner, None),
                 };
-                if !selected(name) {
+                // `${1}` is a regular expression group, never a parameter.
+                if !selected(name) || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
+                {
                     out.push_str(&rest[i..i + j + 3]);
                     rest = &after[j + 1..];
                     continue;
