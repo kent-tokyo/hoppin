@@ -140,6 +140,10 @@ impl Store {
             .await
             .map_err(what)?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        sqlx::raw_sql(crate::versions::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
         // Added after the first version of the file: fails when already there.
         for col in ["trigger TEXT", "started_by TEXT", "file TEXT"] {
             let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

@@ -27,7 +27,9 @@ use crate::library::LastRun;
 use crate::pipeline::{self, Pipeline, Problem};
 use crate::run::{self, RunEntry, RunState};
 use crate::users::{Allowed, Can, Refused, Role, Users, allowed};
-use crate::{ApiError, Options, bad_request, base_dir, edits, files, secret, server_error};
+use crate::{
+    ApiError, Options, bad_request, base_dir, edits, files, secret, server_error, versions,
+};
 
 pub(crate) fn routes() -> Router<Options> {
     Router::new()
@@ -616,11 +618,22 @@ async fn save_file(
         if let Some(problem) = answer.problem {
             return Err(s.bad(problem.message));
         }
-        files::save_text(&base_dir().join(&s.path), &answer.toml).map_err(No::Bad)?;
-        Ok(files::fingerprint(&answer.toml))
+        let file = base_dir().join(&s.path);
+        let before = std::fs::read_to_string(&file).ok();
+        files::save_text(&file, &answer.toml).map_err(No::Bad)?;
+        Ok((
+            files::fingerprint(&answer.toml),
+            s.path,
+            before,
+            answer.toml,
+        ))
     });
     match saved.await {
-        Ok(version) => Json(serde_json::json!({ "version": version })).into_response(),
+        Ok((version, path, before, after)) => {
+            let by = who.0.as_ref().map(|u| u.name.as_str());
+            versions::saved(&path, before.as_deref(), &after, by, "saved").await;
+            Json(serde_json::json!({ "version": version })).into_response()
+        }
         Err(e) => *e,
     }
 }

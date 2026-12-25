@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
+use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hoppin_engine::checkpoint::state_file;
@@ -18,10 +19,11 @@ use hoppin_engine::definition::{parse_tags, write_tags};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use crate::auth::Who;
 use crate::files::{self, Found, MAX_DEPTH, SKIP, find_upto, is_hop};
 use crate::pipeline::{self, Pipeline};
 use crate::run::{self, RunEntry, RunState};
-use crate::{ApiError, bad_request, base_dir, history, server_error};
+use crate::{ApiError, bad_request, base_dir, history, server_error, versions};
 
 /// Most files in the library.
 const MAX_LIBRARY: usize = 5000;
@@ -142,7 +144,7 @@ pub(crate) async fn list() -> Response {
 }
 
 /// `rel` under `base`, when it is a definition file really inside it.
-fn definition_path(base: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn definition_path(base: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
     if rel.is_empty() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(format!(
@@ -257,7 +259,10 @@ struct TagsAnswer {
     tags: Vec<String>,
 }
 
-fn set_tags(base: &Path, rel: &str, tags: &[String]) -> Result<Vec<String>, String> {
+/// The tags as saved, and the text before and after.
+type Tagged = (Vec<String>, String, String);
+
+fn set_tags(base: &Path, rel: &str, tags: &[String]) -> Result<Tagged, String> {
     if is_hop(rel) {
         return Err(format!(
             "{rel}: Apache Hop files cannot have tags; open it in the editor and save it as a Hoppin file first"
@@ -272,13 +277,18 @@ fn set_tags(base: &Path, rel: &str, tags: &[String]) -> Result<Vec<String>, Stri
     if out != src {
         files::save_text(&path, &out)?;
     }
-    Ok(tags)
+    Ok((tags, src, out))
 }
 
 /// `POST /api/pipeline/files/tags`
-pub(crate) async fn tags(Json(r): Json<SetTags>) -> Response {
+pub(crate) async fn tags(Extension(who): Extension<Who>, Json(r): Json<SetTags>) -> Response {
+    let path = r.path.clone();
     match tokio::task::spawn_blocking(move || set_tags(&base_dir(), &r.path, &r.tags)).await {
-        Ok(Ok(tags)) => Json(TagsAnswer { tags }).into_response(),
+        Ok(Ok((tags, before, after))) => {
+            let by = who.0.as_ref().map(|u| u.name.as_str());
+            versions::saved(&path, Some(&before), &after, by, "tags").await;
+            Json(TagsAnswer { tags }).into_response()
+        }
         Ok(Err(e)) => bad_request(e),
         Err(e) => server_error(e.to_string()),
     }
@@ -582,9 +592,16 @@ fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
     })
 }
 
-pub(crate) async fn create(Json(r): Json<New>) -> Response {
+pub(crate) async fn create(Extension(who): Extension<Who>, Json(r): Json<New>) -> Response {
     match tokio::task::spawn_blocking(move || create_file(&base_dir(), &r)).await {
-        Ok(Ok(c)) => Json(c).into_response(),
+        Ok(Ok(c)) => {
+            let written = std::fs::read_to_string(base_dir().join(&c.path));
+            if let Ok(text) = written {
+                let by = who.0.as_ref().map(|u| u.name.as_str());
+                versions::saved(&c.path, None, &text, by, "created").await;
+            }
+            Json(c).into_response()
+        }
         Ok(Err(NotCreated::Bad(e))) => bad_request(e),
         Ok(Err(NotCreated::Exists(path))) => {
             let mut e = ApiError::new(format!("{path}: a file of this name is there already"));
@@ -597,8 +614,14 @@ pub(crate) async fn create(Json(r): Json<New>) -> Response {
 
 /// `POST /api/pipeline/files/move`
 pub(crate) async fn move_to(Json(r): Json<Move>) -> Response {
+    let from = r.path.clone();
     match tokio::task::spawn_blocking(move || move_file(&base_dir(), &r)).await {
-        Ok(Ok(m)) => Json(m).into_response(),
+        Ok(Ok(m)) => {
+            if let (Some(to), Some(store)) = (&m.path, history::store()) {
+                let _ = store.move_versions(&from, to).await;
+            }
+            Json(m).into_response()
+        }
         Ok(Err(e)) => bad_request(e),
         Err(e) => server_error(e.to_string()),
     }
@@ -686,7 +709,9 @@ mod tests {
         std::fs::write(base.join("a.hoppin.toml"), DEF).unwrap();
         std::fs::write(base.join("settings.toml"), "tags = [\"x\"]\n").unwrap();
         std::fs::write(base.join("b.hpl"), "<pipeline/>").unwrap();
-        let got = set_tags(base, "a.hoppin.toml", &tags(&[" 月次 ", "月次"])).unwrap();
+        let got = set_tags(base, "a.hoppin.toml", &tags(&[" 月次 ", "月次"]))
+            .unwrap()
+            .0;
         assert_eq!(got, ["月次"]);
         let f = files::find(base, "").files;
         let a = f.iter().find(|f| f.path == "a.hoppin.toml").unwrap();
