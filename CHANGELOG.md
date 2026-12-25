@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
 - Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
 - The web UI's "every few minutes" interval can also be given in hours.
+- `shell` actions take a `timeout` in seconds: the program or batch file is stopped with everything it started, and the action fails. Cancelling a run now stops a running `shell` action too.
 
 ### Fixed
 
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Text such as `2026/1/5` with `yyyy/MM/dd`, and `1,234.50` with a grouped number mask, are read instead of rejected.
   - A `#` mask writes `0` for zero instead of nothing.
 - Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
+- Output of `shell` actions that is not UTF-8, such as the CP932 output of batch files on Japanese Windows, is no longer garbled. `encoding` sets the encoding when it is not recognized.
 
 ### Changed
 

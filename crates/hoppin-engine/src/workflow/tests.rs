@@ -232,3 +232,23 @@ when = "failure"
         assert!(e.contains(msg), "{src}: {e}");
     }
 }
+
+#[test]
+fn shell_settings_round_trip() {
+    let src = "[[actions]]\nname = \"a\"\ntype = \"shell\"\nprogram = \"a.bat\"\n";
+    for (extra, written) in [
+        (
+            "timeout = 1800\nencoding = \"sjis\"",
+            "timeout = 1800\nencoding = \"cp932\"",
+        ),
+        ("timeout = \"${LIMIT}\"", "timeout = \"${LIMIT}\""),
+    ] {
+        let d = parse(&format!("{src}{extra}")).unwrap();
+        assert!(d.to_toml().contains(written), "{}", d.to_toml());
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+    }
+    for bad in ["0", "-1", "\"30m\""] {
+        let e = parse(&format!("{src}timeout = {bad}")).unwrap_err();
+        assert!(e.contains("whole number of seconds"), "{e}");
+    }
+}

@@ -851,6 +851,8 @@ pub(super) fn action(
                     .map(str::trim)
                     .filter(|d| !d.is_empty())
                     .map(str::to_string),
+                timeout: None,
+                encoding: None,
             }
         }
         "ABORT" => ActionKind::Fail {
