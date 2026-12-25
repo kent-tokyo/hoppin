@@ -5,6 +5,11 @@
 //! `/?token=…` once sets a cookie, and scripts send
 //! `Authorization: Bearer …`. In both cases requests that change something
 //! are refused when another web site sends them.
+//!
+//! Once users were added (see [`crate::users`]) everyone signs in with a
+//! name and a password instead of the token. An administrator may send any
+//! request; anyone else only those of [`may_send`], so a new API route is
+//! closed to them until it is listed there.
 
 use std::sync::Arc;
 
@@ -14,6 +19,46 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Json, Response};
 
 use crate::ApiError;
+use crate::users::{User, Users};
+
+/// How `hoppin serve` knows who may use the API.
+#[derive(Clone)]
+pub(crate) enum Access {
+    /// Anyone who reaches it.
+    Open,
+    /// Whoever has the token.
+    Token(Arc<str>),
+    /// Users who signed in.
+    Users(Arc<Users>),
+}
+
+/// Who sent a request; none: no users are kept, everything is allowed.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Who(pub(crate) Option<User>);
+
+impl Who {
+    pub(crate) fn admin(&self) -> bool {
+        self.0.as_ref().is_none_or(|u| u.admin)
+    }
+}
+
+/// Requests answered before signing in.
+fn before_sign_in(path: &str) -> bool {
+    matches!(path, "/api/me" | "/api/sign-in")
+}
+
+/// Whether `user`, not an administrator, may send a request.
+fn may_send(user: &User, path: &str) -> bool {
+    let own = matches!(path, "/api/me" | "/api/password" | "/api/sign-out");
+    // What the editor asks about the definition it sends; no file or
+    // database is read.
+    let editor = matches!(
+        path,
+        "/api/pipeline/steps" | "/api/pipeline/compose" | "/api/pipeline/column-lineage"
+    );
+    // A password someone else chose is changed first.
+    own || (!user.must_change && (editor || path.starts_with("/api/allowed/")))
+}
 
 /// A new random token (48 hexadecimal digits).
 pub fn new_token() -> Result<String, String> {
@@ -58,28 +103,57 @@ fn from_another_site(headers: &HeaderMap) -> bool {
 }
 
 /// The cookie's name: one per port, as cookies do not tell ports apart.
-fn cookie_name(headers: &HeaderMap) -> String {
+fn cookie_name(headers: &HeaderMap, what: &str) -> String {
     let port = text(headers, header::HOST)
         .and_then(|h| h.rsplit_once(':'))
         .map(|x| x.1)
         .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or("80");
-    format!("hoppin_token_{port}")
+    format!("hoppin_{what}_{port}")
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> impl Iterator<Item = &'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+        .filter(move |(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+/// The session a browser sent, if any.
+pub(crate) fn session(headers: &HeaderMap) -> Option<String> {
+    let name = cookie_name(headers, "session");
+    cookie(headers, &name).next().map(str::to_string)
+}
+
+/// The cookie that keeps `session`; an empty one ends it.
+pub(crate) fn session_cookie(headers: &HeaderMap, session: &str) -> String {
+    let age = if session.is_empty() {
+        0
+    } else {
+        crate::users::SESSION_MILLIS / 1000
+    };
+    // A proxy in front that talks HTTPS says so.
+    let secure = if text(headers, "x-forwarded-proto") == Some("https") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!(
+        "{}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}",
+        cookie_name(headers, "session")
+    )
 }
 
 fn signed_in(headers: &HeaderMap, token: &str) -> bool {
     let bearer = text(headers, header::AUTHORIZATION)
         .and_then(|v| v.strip_prefix("Bearer "))
         .is_some_and(|t| same(t.trim(), token));
-    let name = cookie_name(headers);
-    bearer
-        || headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|c| c.trim().split_once('='))
-            .any(|(k, v)| k == name && same(v, token))
+    let name = cookie_name(headers, "token");
+    bearer || cookie(headers, &name).any(|v| same(v, token))
 }
 
 /// Health checks stay open: they say nothing about the data.
@@ -106,7 +180,7 @@ fn sign_in(req: &Request, token: &str) -> Option<Response> {
     }
     let cookie = format!(
         "{}={token}; Path=/; HttpOnly; SameSite=Strict",
-        cookie_name(req.headers())
+        cookie_name(req.headers(), "token")
     );
     let mut response = StatusCode::SEE_OTHER.into_response();
     let headers = response.headers_mut();
@@ -116,13 +190,52 @@ fn sign_in(req: &Request, token: &str) -> Option<Response> {
     Some(response)
 }
 
+/// The user a request comes from, or the refusal to answer.
+async fn user_of(
+    users: &Users,
+    path: &str,
+    session: Option<String>,
+) -> Result<Option<User>, Response> {
+    let user = match session {
+        Some(s) => users.of_session(&s).await.map_err(|e| {
+            eprintln!("warning: {e}");
+            refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the users file cannot be read; see the output of `hoppin serve`",
+            )
+        })?,
+        None => None,
+    };
+    match user {
+        None if before_sign_in(path) || !needs_token(path) => Ok(None),
+        None => Err(refuse_as(
+            StatusCode::UNAUTHORIZED,
+            "sign_in",
+            "sign in first",
+        )),
+        Some(u) if !needs_token(path) || path == "/api/sign-in" => Ok(Some(u)),
+        Some(u) if may_send(&u, path) || (u.admin && !u.must_change) => Ok(Some(u)),
+        Some(_) => Err(refuse_as(
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+            "you may not do this; ask an administrator of Hoppin",
+        )),
+    }
+}
+
+fn refuse_as(status: StatusCode, code: &'static str, why: &str) -> Response {
+    let mut e = ApiError::new(why.into());
+    e.code = Some(code);
+    (status, Json(e)).into_response()
+}
+
 fn refuse(status: StatusCode, why: &str) -> Response {
     (status, Json(ApiError::new(why.into()))).into_response()
 }
 
 pub(crate) async fn protect(
-    State(token): State<Option<Arc<str>>>,
-    req: Request,
+    State(access): State<Access>,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let reads = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -132,7 +245,8 @@ pub(crate) async fn protect(
             "requests from other web sites are refused",
         );
     }
-    if let Some(token) = &token {
+    let mut who = Who::default();
+    if let Access::Token(token) = &access {
         if let Some(response) = sign_in(&req, token) {
             return response;
         }
@@ -143,7 +257,17 @@ pub(crate) async fn protect(
             );
         }
     }
-    next.run(req).await
+    if let Access::Users(users) = &access {
+        let path = req.uri().path().to_string();
+        match user_of(users, &path, session(req.headers())).await {
+            Ok(user) => who = Who(user),
+            Err(response) => return response,
+        }
+    }
+    let name = who.0.as_ref().map(|u| u.name.clone());
+    req.extensions_mut().insert(who);
+    // Runs the request starts are noted under this name.
+    crate::run::STARTED_BY.scope(name, next.run(req)).await
 }
 
 /// Keeps other sites from framing the UI and clicking in it.

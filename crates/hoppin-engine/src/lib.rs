@@ -14,6 +14,7 @@ pub mod db_query;
 mod db_step;
 pub mod debug;
 pub mod definition;
+pub mod design;
 pub mod dimension;
 pub mod download;
 pub mod expr;

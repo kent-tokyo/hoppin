@@ -11,7 +11,9 @@
 
 **单一可执行文件、轻量高速的 ETL 工具。** Hoppin 是一款用 Rust 编写的 ETL 工具，可作为 Apache Hop 的迁移目标：它把 CSV、Excel、JSON、Parquet、数据库和 REST API 的数据加载到 Snowflake、PostgreSQL、MySQL、SQL Server、Oracle 等，运行从 Hop 导入的管道和工作流，并安全地重新加载指定期间的数据。它能读取任何编码的业务文件，对中文、日文和韩文数据的支持尤其完善。
 
-> Hoppin 仍在开发中（0.x，当前版本为 0.8.14）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
+![运行后的管道编辑器：筛选销售明细 CSV，按分店汇总并写入 CSV 文件；每个步骤下方显示行数，底部预览汇总结果](docs/images/pipeline-editor.zh-Hans.png)
+
+> Hoppin 仍在开发中（0.x，当前版本为 0.8.15）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
 
 ## 为什么选择 Hoppin
 
@@ -145,7 +147,7 @@ hoppin vars --env-file prod.env monthly.toml  # 列出运行时使用的每个�
 - **变量**：优先级依次为 `--param`、环境变量、`--env-file`、文件中的默认值；`${NAME:-默认值}` 可指定备用值。`hoppin vars` 会隐藏密码等敏感值。
 - **结果**：退出码 0（成功）、2（有被拒绝的行）、1（错误）；`--json` 以 JSON 输出结果，便于调度器和脚本处理。
 
-详见 [管道定义](docs/pipelines.md)、[工作流](docs/workflows.md) 和 [管道测试](docs/tests.md)（`hoppin test`：将步骤的行与期望的 CSV 比较）（均为英文）。
+详见 [管道定义](docs/pipelines.md)、[工作流](docs/workflows.md) 和 [管道测试](docs/tests.md)（`hoppin test`：将步骤的行与期望的 CSV 比较）（均为英文）。`hoppin run --check` 和网页编辑器还会提示可能的设计错误，例如被结果掩盖的失败或重复写入的行，见 [设计检查](docs/design-check.md)（英文）。
 
 ## Python
 
@@ -190,13 +192,19 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输�
 hoppin serve --open        # http://localhost:4580/
 ```
 
+![在 Web 界面中打开的 CSV 文件：识别为 GB18030，共 1,200 行 5 列，显示各列类型和前几行](docs/images/check-file.zh-Hans.png)
+
 拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。Excel 文件（`.xlsx`、`.xlsm`、`.xlsb`、`.xls`、`.ods`）会带行号和列标显示工作表本身：用标签切换工作表，点击行号选择标题行，拖动选择单元格则只读取该区域（`B3:F200`），旁边同时显示 Hoppin 的读取结果。
 
 “管道”页面是可视化编辑器：从列表添加步骤，拖动摆放并连接（每条连线可选择发送的行：所有行、符合条件的行、不符合条件的行、出错的行），再填写每个步骤的设置。可以打开 Hoppin 管道文件和 Apache Hop 的 `.hpl`（按 Hop 中的位置绘制），每次修改都用 Hoppin 自身的解析器检查，并可下载供 `hoppin run` 运行的 `.hoppin.toml`。步骤的“预览行”只运行该步骤及其之前的步骤，并按每条连线显示前几行（不写入任何内容）；“运行”会运行整个管道，并在运行过程中于画布上实时显示通过每个步骤的行数；过去的运行列在“历史”中，可打开、再次运行或导出为 CSV 或 JSON；历史保存在启动 `hoppin serve` 的文件夹中的 `.hoppin/history.sqlite`，保留 90 天，不保存密码（可用 `--history FILE`、`--keep-days N`、`--no-history` 更改）。失败的运行会说明是已回滚还是部分写入（哪些输出已有数据，以及如何通过再次运行恢复）。“停止”请求中断运行；已提交的输出和外部操作请查看运行历史。失败的工作流可从失败的动作继续，被拒绝的行可全部下载为 CSV。“定时运行”可在 `hoppin serve` 运行期间，按固定的分钟或小时间隔、每天、指定星期、每月（可指定多个日期或第几个星期几）或按 `0 9 * * 1-5` 这样的 cron 表达式运行当前打开的管道或工作流（每天等方式可指定多个时刻，或在开始与结束时间之间重复）（停止期间错过的运行可在恢复后补运行一次或跳过，按各定时设置选择，并显示错过的次数）；定时运行不保存密码，请通过 `hoppin serve` 的环境变量提供，或保存在凭据存储中。数据库连接可保存以供其他管道使用，密码可保存在本机的凭据存储中（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service；`--no-keychain` 可关闭）。通过“新建”→“工作流”，可在同一画布上编辑和运行工作流；“新建”中还可选择模板，“查找”可搜索并打开文件夹中的管道；“测试”列出并运行文件夹中的管道测试（`*.test.toml`），显示不同的行和列。选择列、删除列、重命名列和类型转换步骤会列出输入的列，可在表格中选择、重命名或指定类型；运行失败时会突出显示停止的步骤；修改可以撤销和重做（Ctrl+Z / Ctrl+Shift+Z），也可以自动排列步骤。数据库连接（PostgreSQL、MySQL、MariaDB、SQLite）也可在界面中设置并测试连接，密码只保留在页面中，不会写入文件。相对路径从启动 `hoppin serve` 的文件夹读取。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器默认监听 `127.0.0.1`，可通过 `--host` 更改。当监听地址可从本机之外访问时，需要访问令牌：启动时会打印带随机令牌的 URL；可用 `HOPPIN_SERVE_TOKEN` 设置固定令牌（16 个以上的字母、数字、`-` 或 `_`；设置后回环地址也需要令牌）；`--no-auth` 可关闭检查。程序请发送 `Authorization: Bearer <令牌>`。连接是未加密的 HTTP，在不受信任的网络中请在前面放置 TLS 代理。管道步骤可能按配置访问外部服务。
 
 若要在无人启动时也运行定时任务，`hoppin service install --folder DIR` 会让 `hoppin serve` 随计算机以你的账户启动：Linux 为 systemd 用户单元，macOS 为 launchd 代理，Windows 为开机时的任务计划程序任务（`--dry-run` 显示将要设置的内容，`hoppin service uninstall` 删除）。`hoppin serve --folder DIR` 在 DIR 而不是当前文件夹中工作。
 
+多人共用一个 `hoppin serve` 时，可用 `hoppin users add NAME --admin` 启用用户名和密码登录。然后通过角色按管道、工作流或文件夹分别设置查看、运行和编辑权限。请参阅[用户和角色](docs/users.md)（英文）。
+
 界面开发方法见 [web/README.md](web/README.md)（英文）。
+
+[列表](docs/library.md)（文档为英文）页面列出文件夹中的所有流程和工作流：可以搜索，按文件夹、标签或上次运行结果筛选，排序，添加标签以及移动文件。
 
 流程页面还提供 [AI 对话](docs/ai-chat.md)（文档为英文）：由 Claude 或 OpenAI 解释当前流程并提出修改，查看差异后再应用。API 密钥在 **设置** 页面登记。
 

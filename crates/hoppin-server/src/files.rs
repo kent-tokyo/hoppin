@@ -16,9 +16,9 @@ use crate::pipeline::{Answer, import_hop, parse_text};
 /// Most files listed.
 pub const MAX_FILES: usize = 500;
 /// Most folder levels searched below the start folder.
-const MAX_DEPTH: usize = 6;
+pub(crate) const MAX_DEPTH: usize = 6;
 /// Folders never searched.
-const SKIP: &[&str] = &["node_modules", "target", "__pycache__"];
+pub(crate) const SKIP: &[&str] = &["node_modules", "target", "__pycache__"];
 
 /// One file found.
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +27,7 @@ pub struct Found {
     pub path: String,
     pub name: String,
     pub description: String,
+    pub tags: Vec<String>,
     /// `pipeline` or `workflow`.
     pub kind: String,
     /// `hoppin` or `hop`.
@@ -78,12 +79,19 @@ fn candidates(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn is_hop(path: &str) -> bool {
+pub(crate) fn is_hop(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".hpl") || lower.ends_with(".hwf")
 }
 
-fn describe(base: &Path, path: &Path) -> Option<Found> {
+/// Whether `text` is a definition: other TOML files (settings, lock files)
+/// are not listed.
+pub(crate) fn is_definition(text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .is_ok_and(|t| t.contains_key("steps") || t.contains_key("actions"))
+}
+
+pub(crate) fn describe(base: &Path, path: &Path) -> Option<Found> {
     let rel = path.strip_prefix(base).ok()?;
     let rel = rel
         .components()
@@ -100,9 +108,7 @@ fn describe(base: &Path, path: &Path) -> Option<Found> {
         import_hop(path)
     } else {
         let text = std::fs::read_to_string(path).ok()?;
-        // Other TOML files (settings, lock files) are not listed.
-        let table: toml::Table = text.parse().ok()?;
-        if !table.contains_key("steps") && !table.contains_key("actions") {
+        if !is_definition(&text) {
             return None;
         }
         parse_text(&text)
@@ -128,6 +134,7 @@ fn describe(base: &Path, path: &Path) -> Option<Found> {
             p.name.clone()
         },
         description: p.description.clone().unwrap_or_default(),
+        tags: p.tags.clone(),
         kind: if p.is_workflow() || (p.kind.is_empty() && workflow_file) {
             "workflow"
         } else {
@@ -160,13 +167,14 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
-/// Whether every word of `q` is in the file's path, name, description,
+/// Whether every word of `q` is in the file's path, name, description, tags,
 /// step names or step types (case, width and kana do not matter).
 fn matches(f: &Found, q: &str) -> bool {
     let hay = [
         f.path.as_str(),
         f.name.as_str(),
         f.description.as_str(),
+        &f.tags.join("\n"),
         &f.steps.join("\n"),
         &f.types.join("\n"),
     ]
@@ -178,6 +186,11 @@ fn matches(f: &Found, q: &str) -> bool {
 /// Pipelines and workflows under `base` matching `q` (all when empty),
 /// newest first.
 pub fn find(base: &Path, q: &str) -> FindAnswer {
+    find_upto(base, q, MAX_FILES)
+}
+
+/// Like [`find`], with at most `limit` files.
+pub(crate) fn find_upto(base: &Path, q: &str, limit: usize) -> FindAnswer {
     let mut paths = Vec::new();
     candidates(base, 0, &mut paths);
     let mut files: Vec<Found> = paths
@@ -186,8 +199,8 @@ pub fn find(base: &Path, q: &str) -> FindAnswer {
         .filter(|f| matches(f, q))
         .collect();
     files.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
-    let more = files.len() > MAX_FILES;
-    files.truncate(MAX_FILES);
+    let more = files.len() > limit;
+    files.truncate(limit);
     FindAnswer {
         folder: base.display().to_string(),
         files,
@@ -213,6 +226,31 @@ pub fn open(base: &Path, rel: &str) -> Result<Answer, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
         Ok(parse_text(&text))
     }
+}
+
+/// Held while a definition is read, compared and replaced or moved, so that
+/// two changes at once do not undo each other.
+pub(crate) fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Replaces the file `path` with `text`: written next to it first, so a
+/// stop in the middle leaves the old one.
+pub(crate) fn save_text(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    let what = |e: std::io::Error| format!("{}: {e}", path.display());
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut new = tempfile::Builder::new()
+        .prefix(".hoppin-")
+        .tempfile_in(dir)
+        .map_err(what)?;
+    new.write_all(text.as_bytes()).map_err(what)?;
+    // Temporary files are private; the definition keeps who may read it.
+    let old = std::fs::metadata(path).map_err(what)?;
+    std::fs::set_permissions(new.path(), old.permissions()).map_err(what)?;
+    new.as_file().sync_all().map_err(what)?;
+    new.persist(path).map(|_| ()).map_err(|e| what(e.error))
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ pub(super) fn step(s: &Step) -> Result<Vec<StepDef>, String> {
     match s.type_id.as_str() {
         "Constant" => {
             let mut columns = Vec::new();
+            let mut values = Vec::new();
             let mut casts = Vec::new();
             for f in e
                 .child("fields")
@@ -24,11 +25,27 @@ pub(super) fn step(s: &Step) -> Result<Vec<StepDef>, String> {
                     .text_of("name")
                     .ok_or("a field without a name")?
                     .to_string();
-                let value = f.text_of("nullif").unwrap_or("").to_string();
+                // Spaces around the value are part of it.
+                let value = f.raw_text_of("nullif").unwrap_or("").to_string();
                 if let Some(t) = f.text_of("type").filter(|t| *t != "String") {
-                    let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
-                        .ok_or_else(|| format!("type {t} is not supported"))?;
-                    casts.push((name.clone(), parse_type(&ty)?));
+                    match super::text::text_input_type(f, &name) {
+                        Ok(typed) if typed.cast.is_some() => {
+                            let (value, cast) = super::text::typed_value(column(&name), &typed);
+                            values.push((name.clone(), value));
+                            if let Some(cast) = cast {
+                                casts.push((name.clone(), cast));
+                            }
+                        }
+                        _ => {
+                            let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
+                                .ok_or_else(|| format!("type {t} is not supported"))?;
+                            values.push((
+                                name.clone(),
+                                format!("hop_empty_to_null({})", column(&name)),
+                            ));
+                            casts.push((name.clone(), parse_type(&ty)?));
+                        }
+                    }
                 }
                 columns.push((name, value));
             }
@@ -37,6 +54,13 @@ pub(super) fn step(s: &Step) -> Result<Vec<StepDef>, String> {
                 kind: StepKind::Constant { columns },
                 note: None,
             }];
+            if !values.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "values"),
+                    kind: StepKind::Calc { columns: values },
+                    note: None,
+                });
+            }
             if !casts.is_empty() {
                 out.push(StepDef {
                     name: named(&s.name, "types"),

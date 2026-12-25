@@ -133,6 +133,7 @@ pub fn convert(
     validate_workflow_graph(file)?;
     let mut problems = Vec::new();
     let mut db = DbCtx {
+        formats: Default::default(),
         project,
         folder,
         connection_variables: env_values
@@ -466,6 +467,8 @@ pub fn convert(
         definition: WorkflowDef {
             keep_failures: false,
             name: file.name.clone(),
+            description: None,
+            tags: Vec::new(),
             parameters,
             actions,
             hops,

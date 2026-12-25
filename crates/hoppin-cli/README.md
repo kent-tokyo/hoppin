@@ -13,6 +13,8 @@ for runtime and peak memory on specific CSV workloads.
 [日本語の使い方](https://github.com/kent-tokyo/hoppin/blob/main/README_ja.md) ·
 [简体中文使用指南](https://github.com/kent-tokyo/hoppin/blob/main/README_zh-Hans.md)
 
+![The Hoppin pipeline editor after a run: a sales CSV file is filtered, totaled by branch and written to CSV files, with the row count under each step and a preview of the totals](https://raw.githubusercontent.com/kent-tokyo/hoppin/main/docs/images/pipeline-editor.en.png)
+
 ## Install Hoppin
 
 ```sh

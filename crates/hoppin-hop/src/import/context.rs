@@ -17,6 +17,8 @@ pub(crate) struct DbCtx<'a> {
     /// Fields an input of the pipeline declares as Integer (Hop's group
     /// by averages them as integers).
     pub(crate) integer_fields: std::collections::BTreeSet<String>,
+    /// Formats of the fields that reach each Text File Output.
+    pub(crate) formats: std::collections::HashMap<String, super::formats::Formats>,
     /// Canonical paths of mappings currently being expanded.
     pub(crate) mapping_paths: Vec<std::path::PathBuf>,
 }

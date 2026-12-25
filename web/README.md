@@ -29,6 +29,22 @@ npm run build   # → crates/hoppin-server/ui-dist/
 cargo build -p hoppin   # embeds the built UI (release builds; debug builds read the folder)
 ```
 
+## README screenshots
+
+`screenshots/take.mjs` runs a sample pipeline in `target/debug/hoppin serve`
+and opens a sample file, and writes the pictures in the READMEs
+(`docs/images/<screen>.<language>.png`) for en, ja and zh-Hans. Run it again
+when a screen changes:
+
+```sh
+npm run build && cargo build -p hoppin
+npm run screenshots          # or: npm run screenshots -- en
+```
+
+It takes `HOPPIN_BIN` and `PW_CHROMIUM` like the browser tests, and needs CJK
+fonts for the Japanese and Chinese pictures. The English pictures use European
+sample data: the English README has no Japanese or Chinese text.
+
 ## Browser tests
 
 `e2e/` drives the pipeline editor in Chromium against `target/debug/hoppin

@@ -1,0 +1,42 @@
+name: Verify TLA+ models
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'formal/tla/**'
+      - 'crates/hoppin-engine/src/checkpoint.rs'
+      - 'crates/hoppin-engine/src/runner.rs'
+      - 'crates/hoppin-engine/src/graph.rs'
+      - 'crates/hoppin-engine/src/graph/**'
+      - 'crates/hoppin-engine/src/incremental.rs'
+      - 'crates/hoppin-engine/src/incremental/**'
+      - 'crates/hoppin-engine/src/recovery.rs'
+      - 'crates/hoppin-engine/src/snowflake_staged_replace.rs'
+      - 'crates/hoppin-server/src/schedule.rs'
+      - 'crates/hoppin-server/src/schedule/**'
+      - '.github/workflows/formal-tla.yml'
+  pull_request:
+    paths:
+      - 'formal/tla/**'
+      - 'crates/hoppin-engine/src/checkpoint.rs'
+      - 'crates/hoppin-engine/src/runner.rs'
+      - 'crates/hoppin-engine/src/graph.rs'
+      - 'crates/hoppin-engine/src/graph/**'
+      - 'crates/hoppin-engine/src/incremental.rs'
+      - 'crates/hoppin-engine/src/incremental/**'
+      - 'crates/hoppin-engine/src/recovery.rs'
+      - 'crates/hoppin-engine/src/snowflake_staged_replace.rs'
+      - 'crates/hoppin-server/src/schedule.rs'
+      - 'crates/hoppin-server/src/schedule/**'
+      - '.github/workflows/formal-tla.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check the models and that broken designs are caught
+        run: formal/tla/run.sh

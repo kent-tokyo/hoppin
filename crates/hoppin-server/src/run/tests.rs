@@ -170,6 +170,8 @@ fn runs_export_as_csv_for_a_spreadsheet() {
         steps: 3,
         version: "abc".into(),
         trigger: Some("毎朝".into()),
+        started_by: None,
+        file: None,
         state,
         output_states: vec![OutputStatus {
             name: "売上".into(),
@@ -197,7 +199,7 @@ fn runs_export_as_csv_for_a_spreadsheet() {
         lines[1]
     );
     assert!(
-        lines[1].ends_with(",abc,\"'=HYPERLINK(\"\"x\"\")\""),
+        lines[1].ends_with(",abc,\"'=HYPERLINK(\"\"x\"\")\",\"\""),
         "{}",
         lines[1]
     );

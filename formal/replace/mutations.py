@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-PATH = ROOT / "crates/hoppin-core/src/sql/plan.rs"
+PATH = ROOT / "crates/hoppin-core/src/sql/plan/replace.rs"
 CASES = [
     ('format!("DELETE FROM {table} WHERE {in_deleted}")', 'format!("DELETE FROM {table} WHERE 1=1 /* {in_deleted} */")'),
     ('"INSERT INTO {table} ({cols})\\n  SELECT {cols} FROM {stage}"\n        )));\n        // Reconcile', '"INSERT INTO {table} ({cols})\\n  SELECT DISTINCT {cols} FROM {stage}"\n        )));\n        // Reconcile'),

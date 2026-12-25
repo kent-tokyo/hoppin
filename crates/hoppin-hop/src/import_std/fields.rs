@@ -26,7 +26,12 @@ pub(super) fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>
     if names.is_empty() {
         return Err("no fields listed (Hop then uses every field); list them".into());
     }
-    let mut expr = format!("{func}({})", names.join(", "));
+    // Hop sums a Number as Java writes it (`7.0`).
+    let values: Vec<String> = names
+        .iter()
+        .map(|n| format!("hop_to_string({n}, 'java')"))
+        .collect();
+    let mut expr = format!("{func}({})", values.join(", "));
     if !matches!(func, "crc32" | "adler32") {
         match txt(e, "resultType").unwrap_or("hexadecimal") {
             "hexadecimal" => {}
@@ -377,20 +382,34 @@ pub(super) fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     // Hop reads an empty target value as NULL.
     let written = target.clone().unwrap_or_else(|| source.clone());
     let empty = values.iter().any(|(k, v)| v.is_empty() && !k.is_empty());
+    // Hop matches the text of the value (`Y`, `0.0`).
+    let text_into = |to: &str| StepDef {
+        name: named(&s.name, "text"),
+        kind: StepKind::Calc {
+            columns: vec![(
+                to.to_string(),
+                format!("hop_to_string({}, '')", column(&source)),
+            )],
+        },
+        note: None,
+    };
+    const TEXT: &str = "__hop_mapped";
     let mut out = match target {
         // Hop keeps the original value in the new column: copy it, then
         // map the copy in place.
-        Some(t) if keep => vec![
+        Some(t) if keep => vec![text_into(&t), map(t, None)],
+        Some(t) if t != source => vec![
+            text_into(TEXT),
+            map(TEXT.to_string(), Some(t)),
             StepDef {
-                name: named(&s.name, "copy"),
-                kind: StepKind::Calc {
-                    columns: vec![(t.clone(), column(&source))],
+                name: named(&s.name, "drop text"),
+                kind: StepKind::Remove {
+                    columns: vec![TEXT.to_string()],
                 },
                 note: None,
             },
-            map(t, None),
         ],
-        t => vec![map(source, t)],
+        t => vec![text_into(&source), map(source.clone(), t)],
     };
     if empty {
         out.push(StepDef {
@@ -506,6 +525,8 @@ pub(super) fn sequence(s: &Step) -> Result<Vec<StepDef>, String> {
 
 pub(super) fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
+    let quoted_column = crate::import::column;
+    let text = |v: &str| crate::import::literal(v, "String");
     let column = txt(e, "splitfield").ok_or("no field to split")?;
     let separator = e
         .child("delimiter")
@@ -564,20 +585,47 @@ pub(super) fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<St
         return split_by_id(s, column, &separator);
     }
     let mut into = Vec::new();
+    let mut values = Vec::new();
+    let mut casts = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a field without a name")?;
+        // Hop trims, then applies "null if" and "if null", then converts.
+        let mut value = match txt(f, "trimtype") {
+            Some("left") => format!("ltrim({})", quoted_column(name)),
+            Some("right") => format!("rtrim({})", quoted_column(name)),
+            Some("both") => format!("trim({})", quoted_column(name)),
+            _ => quoted_column(name),
+        };
+        if let Some(marker) = f.raw_text_of("nullif").filter(|m| !m.is_empty()) {
+            value = format!("null_if({value}, {})", text(marker));
+        }
+        if let Some(other) = f.raw_text_of("ifnull").filter(|m| !m.is_empty()) {
+            value = format!("coalesce(hop_empty_to_null({value}), {})", text(other));
+        }
         if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
-            notes.push(format!(
-                "{}: `{name}` is text; add a cast step where its type matters",
-                s.name
-            ));
+            match crate::import::text::text_input_type(f, name) {
+                Ok(typed) if typed.cast.is_some() => {
+                    let (converted, cast) = crate::import::text::typed_value(value, &typed);
+                    value = converted;
+                    if let Some(cast) = cast {
+                        casts.push((name.to_string(), cast));
+                    }
+                }
+                _ => notes.push(format!(
+                    "{}: `{name}` is text; add a cast step where its type matters",
+                    s.name
+                )),
+            }
+        }
+        if value != quoted_column(name) {
+            values.push((name.to_string(), value));
         }
         into.push(name.to_string());
     }
     if into.is_empty() {
         return Err("no fields to split into".into());
     }
-    Ok(vec![StepDef {
+    let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::Split {
             column: column.to_string(),
@@ -588,7 +636,22 @@ pub(super) fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<St
             append: flag(e, "keep_split_field"),
         },
         note: None,
-    }])
+    }];
+    if !values.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "values"),
+            kind: StepKind::Calc { columns: values },
+            note: None,
+        });
+    }
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 /// Field splitter with IDs: each field takes the part that starts with its

@@ -27,6 +27,8 @@ pub struct Pipeline {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
     pub parameters: Vec<(String, String)>,
     #[serde(default)]
     pub steps: Vec<Step>,
@@ -42,6 +44,12 @@ pub struct Pipeline {
     pub setting_notes: Vec<definition::SettingNote>,
     #[serde(default)]
     pub source_comments: Vec<definition::SourceComment>,
+    /// Pipelines: `fail-on-rejected = true`; workflows:
+    /// `keep-failures = true`. Kept as the file has them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fail_on_rejected: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_failures: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -216,6 +224,12 @@ fn model(root: &Table) -> Pipeline {
         kind: if wf { "workflow" } else { "pipeline" }.into(),
         name: root.get("name").map(text_of).unwrap_or_default(),
         description: root.get("description").map(text_of),
+        fail_on_rejected: root.get("fail-on-rejected") == Some(&Value::Boolean(true)),
+        keep_failures: root.get("keep-failures") == Some(&Value::Boolean(true)),
+        tags: root
+            .get("tags")
+            .and_then(|v| definition::parse_tags(v).ok())
+            .unwrap_or_default(),
         ..Pipeline::default()
     };
     if let Some(Value::Table(t)) = root.get("parameters") {
@@ -421,6 +435,13 @@ pub fn compose(p: &Pipeline) -> Answer {
     if let Some(d) = p.description.as_deref().filter(|d| !d.is_empty()) {
         let _ = writeln!(o, "description = {}", quote(d));
     }
+    if p.fail_on_rejected {
+        let _ = writeln!(o, "fail-on-rejected = true");
+    }
+    if p.keep_failures {
+        let _ = writeln!(o, "keep-failures = true");
+    }
+    definition::write_tags(&mut o, &p.tags);
     if !p.parameters.is_empty() {
         let _ = writeln!(o, "\n[parameters]");
         for (k, v) in &p.parameters {
@@ -593,6 +614,25 @@ file = "out.csv"
             (p.hops[1].from.as_str(), p.hops[1].to.as_str()),
             ("列", "出力")
         );
+    }
+
+    #[test]
+    fn settings_of_the_whole_file_are_kept() {
+        let wf = "keep-failures = true\n[[actions]]\nname = \"a\"\ntype = \"success\"\n";
+        for (src, line) in [
+            (
+                format!("fail-on-rejected = true\n{SRC}"),
+                "fail-on-rejected = true",
+            ),
+            (wf.to_string(), "keep-failures = true"),
+        ] {
+            let p = parse_text(&src).pipeline.unwrap();
+            // As it goes to the page and back.
+            let p: Pipeline = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+            let saved = compose(&p);
+            assert_eq!(saved.problem, None);
+            assert!(saved.toml.contains(line), "{}", saved.toml);
+        }
     }
 
     #[test]

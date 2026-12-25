@@ -37,6 +37,8 @@ Intended differences, not covered by these files:
 - Text with leading zeros (`007`) is not turned into a number.
 - In a Formula, an empty Date stays empty (`YEAR` of it is not `1900`).
 - Group by writes nothing as the median of a group with no values, where Hop writes `NaN`.
+- A field's number or date format is followed up to Text File Output only through transforms the importer knows (sorting, filtering, joins, Select values, group by, Calculator and a few more). Other transforms end it, and the value is written in Hoppin's text form.
+- A Text File Input date written in a loose form (for example a one-digit day with `dd`) is rejected; Hop reads it.
 - Date mask letters for week numbers and time zones (`w`, `F`, `z`, `Z`, `X`) are not applied; the import says so.
 
 ## Known difference: missing CSV field metadata

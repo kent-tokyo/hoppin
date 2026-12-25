@@ -522,7 +522,7 @@ fn typed_fields_are_converted_with_their_separators_and_patterns() {
             }
         })
         .collect();
-    assert_eq!(text, ["1234.5", "7", "2026-12-22", "NULL"]);
+    assert_eq!(text, ["1234.5", "7", "2026/12/22", "NULL"]);
     drop(rows);
     std::fs::remove_dir_all(dir).unwrap();
 }

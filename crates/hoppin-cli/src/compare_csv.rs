@@ -44,7 +44,28 @@ fn delimiter(value: &str) -> Result<u8, String> {
     }
 }
 
-pub fn run(args: &[String]) -> Result<u8, String> {
+/// The options of `hoppin compare-csv`.
+struct CompareArgs<'a> {
+    delim: u8,
+    json: bool,
+    keys: Vec<String>,
+    numeric: Vec<String>,
+    null_token: Option<&'a str>,
+    column_nulls: Vec<ColumnNull>,
+    before_encoding: Option<hoppin_encoding::TextEncoding>,
+    after_encoding: Option<hoppin_encoding::TextEncoding>,
+    sorted: bool,
+    summary_only: bool,
+    strict_numeric: bool,
+    required_columns: Vec<String>,
+    ignored_columns: Vec<String>,
+    min_rows: Option<u64>,
+    max_details: Option<usize>,
+    files: Vec<PathBuf>,
+}
+
+/// `None` after printing the help.
+fn parse_compare_args<'a>(args: &'a [String]) -> Result<Option<CompareArgs<'a>>, String> {
     let mut delim = b',';
     let mut json = false;
     let mut keys = Vec::new();
@@ -67,7 +88,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!("{HELP}");
-                return Ok(0);
+                return Ok(None);
             }
             "--json" => json = true,
             "--numeric" => {
@@ -238,6 +259,48 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if sorted && keys.is_empty() {
         return Err("--sorted requires at least one --key".into());
     }
+    Ok(Some(CompareArgs {
+        delim,
+        json,
+        keys,
+        numeric,
+        null_token,
+        column_nulls,
+        before_encoding,
+        after_encoding,
+        sorted,
+        summary_only,
+        strict_numeric,
+        required_columns,
+        ignored_columns,
+        min_rows,
+        max_details,
+        files,
+    }))
+}
+
+pub fn run(args: &[String]) -> Result<u8, String> {
+    let Some(CompareArgs {
+        delim,
+        json,
+        keys,
+        numeric,
+        null_token,
+        column_nulls,
+        before_encoding,
+        after_encoding,
+        sorted,
+        summary_only,
+        strict_numeric,
+        required_columns,
+        ignored_columns,
+        min_rows,
+        max_details,
+        files,
+    }) = parse_compare_args(args)?
+    else {
+        return Ok(0);
+    };
     let options = Options {
         numeric: &numeric,
         null_token,

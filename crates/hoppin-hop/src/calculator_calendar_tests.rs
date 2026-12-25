@@ -1,7 +1,6 @@
 //! End-to-end Hop Calculator calendar conversion checks.
 use crate::{HopFile, Project, import};
 use hoppin_core::data::Value;
-use hoppin_core::date::Date;
 use hoppin_engine::runner::{self, Capture, RunOptions};
 use std::sync::Arc;
 
@@ -47,13 +46,14 @@ fn imported_calculator_keeps_iso_week_year_and_jde_dates() {
     assert_eq!(get(1, "weekyear"), Value::Int(2020));
     assert_eq!(get(0, "encoded"), Value::Int(121003));
     assert_eq!(get(1, "encoded"), Value::Int(119364));
+    // A Date without a mask is written in Hop's default format.
     assert_eq!(
         get(0, "decoded"),
-        Value::Date(Date::new(2000, 12, 31).unwrap())
+        Value::Text("2000/12/31 00:00:00.000".into())
     );
     assert_eq!(
         get(1, "decoded"),
-        Value::Date(Date::new(2009, 1, 1).unwrap())
+        Value::Text("2009/01/01 00:00:00.000".into())
     );
     drop(rows);
     std::fs::remove_dir_all(dir).unwrap();

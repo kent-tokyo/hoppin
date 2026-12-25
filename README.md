@@ -11,7 +11,9 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 **Lightweight, fast ETL in a single binary.** Hoppin is an ETL tool written in Rust and a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
 
-> Hoppin is in development (0.x; the current release is 0.8.14). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+![The Hoppin pipeline editor after a run: a sales CSV file is filtered, totaled by branch and written to CSV files, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
+
+> Hoppin is in development (0.x; the current release is 0.8.15). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Why Hoppin
 
@@ -147,7 +149,7 @@ hoppin vars --env-file prod.env monthly.toml  # every value it would run with, a
 - **Variables**: `--param`, then environment variables, then `--env-file`, then the file's defaults; `${NAME:-text}` fallbacks. Secrets are masked in `hoppin vars`.
 - **Results**: exit status 0 (success), 2 (rows rejected) or 1 (error); `--json` prints the result as JSON for schedulers and scripts.
 
-See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files).
+See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files). `hoppin run --check` and the web editor also warn about likely design mistakes, such as a failure that the result hides or rows added twice; see [Design check](docs/design-check.md).
 
 To review Git changes to definition candidates, use `hoppin git status` ([details](docs/git-status.md)).
 
@@ -199,6 +201,8 @@ The step palette can search names in any supported UI language, regardless of th
 hoppin serve --open        # http://localhost:4580/
 ```
 
+![A CSV file opened in the Web UI: detected as Windows-1252, 1,200 rows and 5 columns, with the type of each column and the first rows](docs/images/check-file.en.png)
+
 To enable [structured HTTP request logs](docs/http-logging.md), start the server with `HOPPIN_HTTP_LOG=json`.
 
 Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. Excel files (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) show the sheet itself with row numbers and column letters: switch sheets with the tabs, pick the header row by clicking its number, and drag over cells to read only that range (`B3:F200`), next to the table as Hoppin reads it.
@@ -209,9 +213,13 @@ The editor can [suggest column renames](docs/column-suggestions.md) against a us
 
 To keep `hoppin serve` running so schedules run without anyone starting it, `hoppin service install --folder DIR` starts it with the computer under your account: a systemd user unit on Linux, a launchd agent on macOS, a Task Scheduler task at boot on Windows (`--dry-run` shows what it would set up; `hoppin service uninstall` removes it). `hoppin serve --folder DIR` works in DIR instead of the current folder.
 
+When several people use one `hoppin serve`, `hoppin users add NAME --admin` turns on sign-in with a user name and a password. Roles then say, per pipeline, workflow or folder, who may view, run and edit; each is switched on and off separately. See [Users and roles](docs/users.md).
+
 Developing the UI: see [web/README.md](web/README.md).
 
 Server [health and readiness endpoints](docs/server-readiness.md) report HTTP availability and configured history-store read readiness.
+
+The [Library](docs/library.md) page lists every pipeline and workflow in the folder: search, filter by folder, tag or last result, sort, tag and move them.
 
 The pipeline page also has an [AI chat](docs/ai-chat.md): Claude or OpenAI explains the open pipeline and proposes changes, which you review as a diff and apply. Add your API key under **Settings**.
 

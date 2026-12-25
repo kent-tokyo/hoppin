@@ -785,6 +785,7 @@ pub(crate) fn step_digest(step: &crate::definition::StepDef) -> Option<String> {
     let def = PipelineDef {
         name: "replay-step".into(),
         description: None,
+        tags: Vec::new(),
         fail_on_rejected: false,
         parameters: Vec::new(),
         steps: vec![step.clone()],
