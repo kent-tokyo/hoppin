@@ -251,7 +251,7 @@ pub(super) fn action(
             }
             let mut row_params = Vec::new();
             if let Some(rc) = e.text_of("run_configuration")
-                && !rc.eq_ignore_ascii_case("local")
+                && !db.project.runs_locally(rc)
             {
                 notes.push(format!(
                     "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
@@ -665,7 +665,7 @@ pub(super) fn action(
         "Repeat" => {
             let file = required(e, "filename")?;
             if let Some(rc) = e.text_of("run_configuration")
-                && !rc.eq_ignore_ascii_case("local")
+                && !db.project.runs_locally(rc)
             {
                 notes.push(format!(
                     "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"

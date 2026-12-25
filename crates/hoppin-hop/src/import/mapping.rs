@@ -660,7 +660,11 @@ pub(super) fn simple_mapping(
 
 /// Pipeline executor and Workflow executor (one row per run) as
 /// `run-each`.
-pub(super) fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+pub(super) fn executor(
+    s: &Step,
+    project: &Project,
+    note: &mut dyn FnMut(String),
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let text = |k: &str| e.text_of(k).map(str::trim).filter(|t| !t.is_empty());
     let file_column = if text("filenameInField").is_some_and(|t| t.eq_ignore_ascii_case("y")) {
@@ -765,7 +769,7 @@ pub(super) fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<Ste
             "each group's input rows go on (with the outcome columns), not one row per run".into(),
         );
     }
-    if text("run_configuration").is_some_and(|r| r != "local") {
+    if text("run_configuration").is_some_and(|r| !project.runs_locally(r)) {
         note("the run configuration is not carried over; the child runs locally".into());
     }
     let child = if file_column.is_some() {

@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop import: Combination Lookup/Update becomes a `dimension` step without history (`valid-from = ""`, `valid-to = ""`).
 - Expressions: `if_error(a, b)`; Hop's `IFERROR` formula is imported.
 - Hop import: database lookups with `IS NULL` / `IS NOT NULL` conditions, Select Values type changes set to `None`, a Formula transform without formulas, and JSON paths with `.*.` over arrays.
+- Hop import: a run configuration that is plainly Hop's local engine is no longer reported.
 - Hop import: canvas notes keep their drop shadow, and a note is reported only when it has a setting the web editor does not show.
 - Hop import: a Data Grid or Generate Rows without fields sends rows with no columns, as in Hop, instead of an added `row` column.
 - Hop import: the XML Output transform becomes an `xml-output` step.

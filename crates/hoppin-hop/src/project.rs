@@ -61,6 +61,26 @@ impl Project {
         p
     }
 
+    /// Whether the run configuration `name` is Hop's local engine with
+    /// nothing that changes a run: `local`, or one defined so here.
+    pub fn runs_locally(&self, name: &str) -> bool {
+        if name.eq_ignore_ascii_case("local") {
+            return true;
+        }
+        if name.contains(['/', '\\', '$']) {
+            return false;
+        }
+        let found: Vec<bool> = ["pipeline-run-configuration", "workflow-run-configuration"]
+            .iter()
+            .filter_map(|kind| {
+                let path = self.metadata_folder.join(kind).join(format!("{name}.json"));
+                read_json(&path).ok()
+            })
+            .map(|json| plain_local(&json))
+            .collect();
+        !found.is_empty() && found.iter().all(|plain| *plain)
+    }
+
     /// Reads `root/project-config.json`.
     pub fn load(root: &Path) -> Project {
         let mut p = Project {
@@ -194,6 +214,22 @@ pub(crate) fn manual_url(connection: &Value) -> Option<(&'static str, String)> {
     };
     let rest = rest.split(['?', ';']).next()?;
     (!rest.is_empty()).then(|| (id, rest.to_string()))
+}
+
+fn plain_local(json: &Value) -> bool {
+    let engine = json
+        .get("engineRunConfiguration")
+        .and_then(Value::as_object);
+    let Some(local) = engine.filter(|e| e.len() == 1).and_then(|e| e.get("Local")) else {
+        return false;
+    };
+    let off = |k: &str| !local.get(k).and_then(Value::as_bool).unwrap_or(false);
+    off("safe_mode")
+        && off("transactional")
+        && json
+            .get("configurationVariables")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
 }
 
 pub(crate) fn read_json(path: &Path) -> Result<Value, String> {

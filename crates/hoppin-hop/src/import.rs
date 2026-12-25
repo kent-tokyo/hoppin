@@ -936,7 +936,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "Http" | "HttpPost" => http_client(s, s.type_id == "HttpPost", &mut note),
         "SetVariable" => set_variable(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
-        "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
+        "PipelineExecutor" | "WorkflowExecutor" => executor(s, db.project, &mut note),
         "KafkaConsumer" => kafka_consumer(s, db, &mut note),
         "ScriptValueMod" => script_values(s, &mut note),
         "DataSetInput" => data_set_input(s, db),
