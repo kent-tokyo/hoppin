@@ -35,6 +35,8 @@
 //!   name), `POST /api/pipeline/files/tags` (`{path, tags}`) and
 //!   `POST /api/pipeline/files/move` (`{path, folder, confirm}`) organize
 //!   them (see [`library`])
+//! - `GET /api/audit?q=WORD[&format=csv]`: who changed or started what
+//!   (see [`audit`])
 //! - `GET /api/versions?path=REL`, `GET /api/versions/{id}`,
 //!   `POST /api/versions/{id}/restore` (`{current}`): earlier versions of a
 //!   definition file (see [`versions`])
@@ -125,6 +127,7 @@ use schedule_api::{
 
 pub mod ai;
 mod allowed;
+mod audit;
 pub mod auth;
 mod column_lineage;
 mod compare_csv;
@@ -301,6 +304,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/files/tags", post(library::tags))
         .route("/api/pipeline/files/move", post(library::move_to))
         .route("/api/library", get(library::list))
+        .route("/api/audit", get(audit::list))
         .route("/api/versions", get(versions::list))
         .route("/api/versions/{id}", get(versions::show))
         .route("/api/versions/{id}/restore", post(versions::restore))
@@ -337,6 +341,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .fallback(static_file)
         .with_state(options)
         .layer(axum::Extension(reject_sessions))
+        .layer(axum::middleware::from_fn(audit::record))
         .layer(axum::middleware::from_fn_with_state(access, auth::protect))
         .layer(axum::middleware::from_fn_with_state(
             any_host,

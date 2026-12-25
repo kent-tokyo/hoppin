@@ -140,6 +140,10 @@ impl Store {
             .await
             .map_err(what)?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        sqlx::raw_sql(crate::audit::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
         sqlx::raw_sql(crate::versions::SCHEMA)
             .execute(&pool)
             .await

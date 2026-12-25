@@ -14,6 +14,7 @@
   import OutputCompare from './lib/OutputCompare.svelte';
   import VerifyMigration from './lib/VerifyMigration.svelte';
   import AiSettings from './lib/AiSettings.svelte';
+  import AuditView from './lib/AuditView.svelte';
   import SignIn from './lib/SignIn.svelte';
   import { appearance, THEMES, type Theme } from './lib/theme.svelte';
   import UserSettings from './lib/UserSettings.svelte';
@@ -27,8 +28,8 @@
 
   let version = $state('');
   // The hash lets each tool be opened directly or restored on reload.
-  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#/library' ? 'library' : location.hash === '#/map' ? 'map' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : location.hash === '#/workflows' ? 'workflows' : 'inspect';
-  let view = $state<'inspect' | 'library' | 'map' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings' | 'workflows'>(viewFromHash());
+  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#/library' ? 'library' : location.hash === '#/map' ? 'map' : location.hash === '#/audit' ? 'audit' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : location.hash === '#/workflows' ? 'workflows' : 'inspect';
+  let view = $state<'inspect' | 'library' | 'map' | 'audit' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings' | 'workflows'>(viewFromHash());
   const me = $derived(access.me);
   const signedOut = $derived(!!me?.users && (!me.name || access.expired));
   /** Users who are not administrators have one page. */
@@ -184,14 +185,15 @@
       <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
       </span>
       <details class="more" bind:this={more}>
-        {#if view === 'recovery' || view === 'output-compare' || view === 'hop-report'}
-          <summary aria-current="page">{t(view === 'recovery' ? 'recovery.nav' : view === 'output-compare' ? 'outputDiff.nav' : 'nav.migration')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
+        {#if view === 'recovery' || view === 'output-compare' || view === 'hop-report' || view === 'audit'}
+          <summary aria-current="page">{t(view === 'recovery' ? 'recovery.nav' : view === 'output-compare' ? 'outputDiff.nav' : view === 'audit' ? 'audit.title' : 'nav.migration')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
         {:else}
           <summary>{t('nav.more')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
         {/if}
         <div>
           <a href="#/recovery" aria-current={view === 'recovery' ? 'page' : undefined}>{t('recovery.nav')}</a>
           <a href="#/output-compare" aria-current={view === 'output-compare' ? 'page' : undefined}>{t('outputDiff.nav')}</a>
+          <a href="#/audit" aria-current={view === 'audit' ? 'page' : undefined}>{t('audit.title')}</a>
           <a href="#/hop-report" aria-current={view === 'hop-report' ? 'page' : undefined}>{t('nav.migration')}</a>
         </div>
       </details>
@@ -251,6 +253,8 @@
       <MapView onopen={openInEditor} />
     {:else if page === 'library'}
       <LibraryView onopen={openInEditor} />
+    {:else if page === 'audit'}
+      <AuditView />
     {:else if page === 'recovery'}
       <Recovery />
     {:else if page === 'output-compare'}

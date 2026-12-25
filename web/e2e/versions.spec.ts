@@ -34,4 +34,8 @@ test('keeps versions of a file, shows what changed and restores one', async ({ p
   expect(readFileSync(file, 'utf8')).toBe(def('/data/one.csv'));
   await panel.locator('.list button').nth(1).click();
   await page.screenshot({ path: 'e2e/.work/versions.png' });
+
+  // The restore is in the audit log.
+  await page.goto('/#/audit');
+  await expect(page.getByRole('cell', { name: 'Restored a version' }).first()).toBeVisible();
 });
