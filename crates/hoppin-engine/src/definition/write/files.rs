@@ -86,8 +86,12 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             header_row,
             range,
             headers,
+            columns,
         } => {
             let _ = writeln!(o, "file = {}", q(file));
+            if !columns.is_empty() {
+                super::arr(o, columns);
+            }
             if *xlsx_calamine {
                 let _ = writeln!(o, "xlsx-reader = \"calamine\"");
             }

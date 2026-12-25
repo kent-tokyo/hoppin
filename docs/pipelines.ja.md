@@ -58,7 +58,7 @@ file = "out/売上_${YM}.csv"
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
 | `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns`・`explode` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
-| `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで） |
+| `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで）、`columns`（シートの列名の代わりに使う名前を位置の順に指定。指定した列だけ読む） |
 | `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む）。`incremental`（列名。前回以降の行だけを読む）、`incremental-key`、`lookback`、`incremental-nulls`（[増分ロード](#増分ロード)を参照） |
 | `select` | `columns = ["a", "b"]`: この列だけをこの順で残す |
 | `remove` | `columns = ["a"]`: この列を削除 |

@@ -111,6 +111,10 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             },
             range: opt("range")?,
             headers: file_headers()?,
+            columns: match get("columns") {
+                None => Vec::new(),
+                Some(v) => super::list(v, &format!("{what}: `columns`"))?,
+            },
         },
         "csv-output" => StepKind::CsvOutput {
             file: file()?,

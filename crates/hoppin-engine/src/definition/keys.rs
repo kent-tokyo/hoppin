@@ -29,6 +29,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "sheet",
             "header-row",
             "range",
+            "columns",
             "headers",
             "xlsx-reader",
         ],

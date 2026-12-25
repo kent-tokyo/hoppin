@@ -3235,6 +3235,37 @@ fn metadata_injection_fills_data_grid_rows_from_constants_and_generated_rows() {
 }
 
 #[test]
+fn excel_input_names_columns_by_position_from_the_field_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    std::fs::write(dir.path().join("in.csv"), "a,b\n1,x\n").unwrap();
+    std::fs::write(
+        dir.path().join("make.hoppin.toml"),
+        "format = 1\nname = \"make\"\n[[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n[[steps]]\nname = \"out\"\ntype = \"excel-output\"\nfile = \"book.xlsx\"\n",
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["run", &p("make.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    let field = |n: &str| format!("<field><name>{n}</name><type>String</type></field>");
+    let pipeline = format!(
+        r#"<pipeline><info><name>read</name></info><order><hop><from>xl</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>xl</name><type>ExcelInput</type><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/book.xlsx</name></file><fields>{}{}{}</fields><sheets/></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>${{Internal.Entry.Current.Folder}}/read</name><extention>csv</extention></file><fields/></transform></pipeline>"#,
+        field("first"),
+        field("second"),
+        field("third"),
+    );
+    std::fs::write(dir.path().join("read.hpl"), pipeline).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", &p("read.hpl")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("read.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    let written = std::fs::read_to_string(dir.path().join("read.csv")).unwrap();
+    assert_eq!(written, "first;second;third\n1;x;\n");
+}
+
+#[test]
 fn dimension_lookup_without_update_finds_the_row_valid_now() {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
     let dir = std::env::temp_dir().join(format!("hoppin-hop-dim-{}", std::process::id()));
