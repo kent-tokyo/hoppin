@@ -157,6 +157,11 @@ impl Project {
                                 .to_string()
                         })
                         .unwrap_or_default();
+                    // A generic connection is what its JDBC URL says.
+                    let database = match manual_url(&json) {
+                        Some((id, _)) if database == "GENERIC" => id.to_string(),
+                        _ => database,
+                    };
                     self.connections.push(Connection {
                         name,
                         database,
@@ -167,6 +172,28 @@ impl Project {
             }
         }
     }
+}
+
+/// The database type and `host:port/database` of a connection's manual JDBC
+/// URL (which Hop uses instead of the host fields). Only the PostgreSQL,
+/// MySQL and MariaDB forms are read; URL options are dropped.
+pub(crate) fn manual_url(connection: &Value) -> Option<(&'static str, String)> {
+    let url = connection
+        .get("rdbms")?
+        .as_object()?
+        .values()
+        .next()?
+        .get("manualUrl")?
+        .as_str()?;
+    let (kind, rest) = url.trim().strip_prefix("jdbc:")?.split_once("://")?;
+    let id = match kind {
+        "postgresql" => "POSTGRESQL",
+        "mysql" => "MYSQL",
+        "mariadb" => "MARIADB",
+        _ => return None,
+    };
+    let rest = rest.split(['?', ';']).next()?;
+    (!rest.is_empty()).then(|| (id, rest.to_string()))
 }
 
 pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
