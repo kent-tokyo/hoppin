@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Internal
+
+- Tests: the database tests (`db.yml`, now with Kafka too) upload their coverage to Codecov under a `db` flag, so the figure includes the code that only runs against a real server.
+
 ## [0.8.15] - 2026-12-25
 
 ### Added

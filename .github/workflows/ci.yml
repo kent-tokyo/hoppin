@@ -137,6 +137,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           files: lcov.info
+          flags: ci
           use_oidc: true
           fail_ci_if_error: false
       # Browser tests of the web editor against `hoppin serve`.
