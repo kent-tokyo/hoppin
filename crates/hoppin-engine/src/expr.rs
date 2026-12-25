@@ -768,7 +768,40 @@ impl Num {
 
 /// A decimal as a value: plain digits, no exponent.
 pub(crate) fn dec_value(d: Decimal) -> Value {
-    Value::Decimal(d.to_string())
+    Value::Decimal(dec_string(d))
+}
+
+/// `d.to_string()`, without the formatter for the usual sizes.
+fn dec_string(d: Decimal) -> String {
+    let mantissa = d.mantissa();
+    let scale = d.scale() as usize;
+    // Zero is left to `Display`, which decides about its sign.
+    let Some(mut n) = u64::try_from(mantissa.unsigned_abs())
+        .ok()
+        .filter(|&n| n != 0)
+    else {
+        return d.to_string();
+    };
+    // 28 places, 20 digits, a point and a sign at most.
+    let mut out = [0u8; 52];
+    let mut start = out.len();
+    let mut written = 0;
+    // Every place after the point, and at least one digit before it.
+    while n != 0 || written <= scale {
+        if written == scale && scale != 0 {
+            start -= 1;
+            out[start] = b'.';
+        }
+        start -= 1;
+        out[start] = b'0' + (n % 10) as u8;
+        n /= 10;
+        written += 1;
+    }
+    if mantissa < 0 {
+        start -= 1;
+        out[start] = b'-';
+    }
+    out[start..].iter().map(|&b| char::from(b)).collect()
 }
 
 /// A float as the decimal it is written as (`1234567890.1234567` keeps all
@@ -849,7 +882,7 @@ pub(crate) fn round_quotient(q: Decimal) -> Decimal {
 pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
     let text = |t: &str| -> Option<Num> {
         let n = parse_number_cow(t.trim())?;
-        if !n.contains('.')
+        if !n.bytes().any(|b| b == b'.')
             && let Ok(i) = n.parse::<i64>()
         {
             return Some(Num::Int(i));
@@ -1115,6 +1148,16 @@ fn number(v: &Value) -> Option<Cow<'_, str>> {
     }
 }
 
+/// [`number`] when it is a whole number that fits in 64 bits.
+fn whole(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(i) => Some(*i),
+        Value::Decimal(s) => s.parse().ok(),
+        Value::Text(t) => parse_number_cow(t.trim())?.parse().ok(),
+        _ => None,
+    }
+}
+
 fn is_number(v: &Value) -> bool {
     matches!(v, Value::Int(_) | Value::Decimal(_) | Value::Float(_))
 }
@@ -1142,6 +1185,10 @@ fn compare(a: &Expr, x: &Value, b: &Expr, y: &Value) -> Result<Option<Ordering>,
         };
     }
     if is_number(x) || is_number(y) {
+        // Two whole numbers, the usual case, need no decimal text.
+        if let (Some(p), Some(q)) = (whole(x), whole(y)) {
+            return Ok(Some(p.cmp(&q)));
+        }
         return match (number(x), number(y)) {
             (Some(p), Some(q)) => Ok(Some(decimal_cmp(&p, &q))),
             (None, _) => Err(format!(
@@ -1310,6 +1357,30 @@ mod tests {
         let mut e = parse(expr)?;
         e.resolve(&schema())?;
         e.value(row).map(|v| v.into_owned())
+    }
+
+    #[test]
+    fn decimals_are_written_as_display_writes_them() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for i in 0..200_000u32 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            // Short and long mantissas, both signs, every scale.
+            let mantissa = i128::from(state >> (state % 64)) * if i % 2 == 0 { 1 } else { -1 };
+            let d = Decimal::from_i128_with_scale(mantissa, i % 29);
+            assert_eq!(dec_string(d), d.to_string());
+        }
+        for scale in 0..29 {
+            for m in [0, 1, -1, 10, -100, i128::from(u64::MAX), -(1i128 << 95) + 1] {
+                let d = Decimal::from_i128_with_scale(m, scale);
+                assert_eq!(dec_string(d), d.to_string());
+            }
+        }
+        assert_eq!(
+            dec_string(-Decimal::new(0, 2)),
+            (-Decimal::new(0, 2)).to_string()
+        );
     }
 
     #[test]
