@@ -392,7 +392,9 @@
         if (id === request) answer = a;
         // Advice only: nothing waits for it, and the editor works without it.
         if (id === request) checking = false;
-        const found = a.problem ? [] : await checkDesign(JSON.parse(snapshot)).catch(() => []);
+        // The check is for administrators only: it reads the child files.
+        const found =
+          a.problem || limited ? [] : await checkDesign(JSON.parse(snapshot)).catch(() => []);
         if (id === request) findings = found;
       } catch (e) {
         if (id === request) loadError = e instanceof ApiError && e.offline ? t('error.server') : String(e);
