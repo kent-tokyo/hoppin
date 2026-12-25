@@ -402,6 +402,8 @@ pub(super) fn prepare(
             StepKind::KafkaInput(k) => Endpoint::Url(format!("kafka://{}/{}", k.servers, k.topic)),
             StepKind::DataGrid { .. } => Endpoint::Inline,
             StepKind::LdapInput(l) => Endpoint::Url(l.url.clone()),
+            // The url can hold a password: show the collection.
+            StepKind::MongoInput(m) => Endpoint::Url(format!("mongodb:{}", m.target.collection)),
             StepKind::PropertiesInput { file, .. } => {
                 if crate::remote::Remote::parse(file).is_some() {
                     return Err(format!(

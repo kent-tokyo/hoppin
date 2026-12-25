@@ -487,3 +487,23 @@ pub(super) fn integer_fields(file: &HopFile) -> std::collections::BTreeSet<Strin
     }
     out
 }
+
+/// Fields declared as JSON or UUID anywhere in the pipeline, by name.
+pub(super) fn typed_fields(file: &HopFile) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for s in &file.steps {
+        for f in s
+            .element
+            .child("fields")
+            .into_iter()
+            .flat_map(|f| f.children_named("field"))
+        {
+            if let (Some(n), Some(t @ ("JSON" | "UUID"))) =
+                (f.text_of("name"), f.text_of("type").map(str::trim))
+            {
+                out.insert(n.trim().to_string(), t.to_string());
+            }
+        }
+    }
+    out
+}

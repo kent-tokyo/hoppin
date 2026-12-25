@@ -29,6 +29,7 @@ pub(crate) mod graph;
 mod guards;
 mod inject;
 mod mapping;
+mod mongo;
 mod other;
 mod services;
 mod sources;
@@ -38,7 +39,7 @@ pub(crate) use context::{DbCtx, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
 use finish::{
     adds_columns, end_branches, fed_only_by_empty_rows, fold_file_names, integer_fields,
-    pass_rows_on, place, split_repeated, tidy, yes,
+    pass_rows_on, place, split_repeated, tidy, typed_fields, yes,
 };
 pub(crate) use finish::{file_name, hop_type, named};
 pub use guards::{import_with_year_guards, year_guard_fingerprint};
@@ -215,6 +216,7 @@ fn convert_with_year_guards(
             })
             .collect(),
         integer_fields: integer_fields(file),
+        typed_fields: typed_fields(file),
         formats: formats::incoming_formats(file),
         mapping_paths: Vec::new(),
     };
@@ -899,6 +901,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "Neo4JOutput" => graph::output(s, notes, db),
         "LDAPInput" => directory::input(s, notes),
         "LDAPOutput" => directory::output(s, notes, db),
+        "MongoDbInput" => mongo::input(s, notes, db),
+        "MongoDbOutput" => mongo::output(s, notes, db),
+        "MongoDbDelete" => mongo::delete(s, notes, db),
         "Neo4jGraphOutput" => graph::graph_output(s, notes, db),
         "LoadFileInput" => load_file_input(s, notes),
         "PropertyInput" => property_input(s),
@@ -2688,6 +2693,7 @@ mod tests {
             once_triggers: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
+            typed_fields: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };
@@ -2723,6 +2729,7 @@ mod tests {
             once_triggers: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
+            typed_fields: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };

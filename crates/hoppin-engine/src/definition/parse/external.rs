@@ -516,6 +516,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 }))
             }
         }
+        "mongodb-input" | "mongodb-output" | "mongodb-delete" => mongo(f)?,
         "neo4j-cypher" => {
             let pairs = |key: &str| -> Result<Vec<(String, String)>, String> {
                 match get(key) {
@@ -734,5 +735,179 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             }))
         }
         other => unreachable!("`{other}` is read elsewhere"),
+    })
+}
+
+fn mongo(f: &Fields) -> Result<StepKind, String> {
+    use crate::mongo::{
+        COMPARATORS, MongoCondition, MongoDeleteOptions, MongoField, MongoInputOptions,
+        MongoOutputOptions, MongoTarget, When,
+    };
+    let what = &f.what;
+    let opt = |k: &str| f.opt(k).map(Option::unwrap_or_default);
+    let required = |k: &str| text(f.req(k)?, k).map_err(|e| format!("{what}: {e}"));
+    let flag = |k: &str| match f.get(k) {
+        None => Ok(false),
+        Some(Value::Boolean(b)) => Ok(*b),
+        Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+    };
+    let target = MongoTarget {
+        url: required("url")?,
+        user: opt("user")?,
+        password: opt("password")?,
+        auth_database: opt("auth-database")?,
+        database: required("database")?,
+        collection: required("collection")?,
+    };
+    // A list of tables, such as `fields = [{ column = "id" }]`.
+    let tables = |k: &str, keys: &[&str]| -> Result<Vec<&toml::Table>, String> {
+        let bad = || format!("{what}: `{k}` must be a list of tables");
+        match f.get(k) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|v| {
+                    let t = v.as_table().ok_or_else(bad)?;
+                    match t.keys().find(|name| !keys.contains(&name.as_str())) {
+                        Some(name) => Err(format!(
+                            "{what}: `{k}` has no `{name}`; it takes {}",
+                            keys.join(", ")
+                        )),
+                        None => Ok(t),
+                    }
+                })
+                .collect(),
+            Some(_) => Err(bad()),
+        }
+    };
+    let word = |t: &toml::Table, k: &str| -> Result<String, String> {
+        match t.get(k) {
+            None => Ok(String::new()),
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(_) => Err(format!("{what}: `{k}` must be text")),
+        }
+    };
+    let on = |t: &toml::Table, k: &str| match t.get(k) {
+        None => Ok(false),
+        Some(Value::Boolean(b)) => Ok(*b),
+        Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+    };
+    Ok(match f.ty.as_str() {
+        "mongodb-input" => {
+            let columns = match f.get("columns") {
+                None => Vec::new(),
+                Some(Value::Table(t)) => t
+                    .iter()
+                    .map(|(name, path)| {
+                        let path = path
+                            .as_str()
+                            .ok_or_else(|| format!("{what}: `columns` paths must be text"))?;
+                        Ok((name.clone(), path.to_string()))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `columns` must be a table of column = path"
+                    ));
+                }
+            };
+            let document = opt("document")?;
+            if columns.is_empty() && document.is_empty() {
+                return Err(format!(
+                    "{what}: list the `columns`, or name a `document` column"
+                ));
+            }
+            StepKind::MongoInput(Box::new(MongoInputOptions {
+                target,
+                query: opt("query")?,
+                pipeline: flag("pipeline")?,
+                projection: opt("projection")?,
+                columns,
+                document,
+            }))
+        }
+        "mongodb-output" => {
+            let fields = tables(
+                "fields",
+                &[
+                    "column", "path", "match", "operator", "when", "json", "null",
+                ],
+            )?
+            .into_iter()
+            .map(|t| {
+                let column = word(t, "column")?;
+                if column.is_empty() {
+                    return Err(format!("{what}: a field needs a `column`"));
+                }
+                let when = match word(t, "when")?.as_str() {
+                    "" => When::Always,
+                    other => When::parse(other)
+                        .ok_or_else(|| format!("{what}: `when` is always, insert or update"))?,
+                };
+                Ok(MongoField {
+                    path: word(t, "path")?,
+                    matching: on(t, "match")?,
+                    operator: word(t, "operator")?,
+                    when,
+                    json: on(t, "json")?,
+                    null: on(t, "null")?,
+                    column,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+            if fields.is_empty() {
+                return Err(format!("{what}: list the `fields` to write"));
+            }
+            let batch_size = match f.get("batch-size") {
+                None => 100,
+                Some(v) => v
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{what}: `batch-size` must be 1 or more"))?,
+            };
+            StepKind::MongoOutput(Box::new(MongoOutputOptions {
+                target,
+                truncate: flag("truncate")?,
+                update: flag("update")?,
+                upsert: flag("upsert")?,
+                multi: flag("multi")?,
+                batch_size,
+                fields,
+            }))
+        }
+        _ => {
+            let conditions = tables(
+                "conditions",
+                &["path", "operator", "column", "column2", "json"],
+            )?
+            .into_iter()
+            .map(|t| {
+                let c = MongoCondition {
+                    path: word(t, "path")?,
+                    operator: word(t, "operator")?,
+                    column: word(t, "column")?,
+                    column2: word(t, "column2")?,
+                    json: on(t, "json")?,
+                };
+                if c.path.is_empty() || !COMPARATORS.contains(&c.operator.as_str()) {
+                    return Err(format!(
+                        "{what}: a condition needs a `path` and an `operator` out of {}",
+                        COMPARATORS.join(", ")
+                    ));
+                }
+                Ok(c)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+            let query = opt("query")?;
+            if conditions.is_empty() == query.is_empty() {
+                return Err(format!("{what}: give `conditions` or `query`"));
+            }
+            StepKind::MongoDelete(Box::new(MongoDeleteOptions {
+                target,
+                conditions,
+                query,
+            }))
+        }
     })
 }

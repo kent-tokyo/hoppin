@@ -148,6 +148,9 @@ pub fn transform(type_id: &str) -> Support {
         }
         "LDAPInput" => eq("ldap-input"),
         "LDAPOutput" => eq("ldap-output"),
+        "MongoDbInput" => eq("mongodb-input"),
+        "MongoDbOutput" => eq("mongodb-output"),
+        "MongoDbDelete" => eq("mongodb-delete"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
         "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"

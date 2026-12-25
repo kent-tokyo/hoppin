@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MongoDB: `mongodb-input`, `mongodb-output` and `mongodb-delete` steps, and import of Hop's MongoDB Input, Output and Delete. Built with the `mongodb` cargo feature.
 - LDAP: `ldap-input` and `ldap-output` steps (search; insert, upsert, update, add, delete, remove attribute, rename), and import of Hop's LDAP Input and LDAP Output. Built with the `ldap` cargo feature.
 - Neo4j: a `neo4j-cypher` step runs a Cypher statement per row (or per batch with `unwind`) over HTTP, and `sql` / `check-db` workflow actions accept a `neo4j+http://` address.
 - Hop import: the Neo4j Cypher, Cypher Builder, Neo4j Output (static labels and relationship type) and Neo4j Graph Output (fields mapped onto a graph model) transforms and the Cypher script, index, constraint and check connections actions.

@@ -37,6 +37,7 @@ pub mod kafka;
 pub mod ldap;
 pub mod mask;
 pub mod memory;
+pub mod mongo;
 pub mod multi;
 pub mod neo4j;
 pub mod parquet;

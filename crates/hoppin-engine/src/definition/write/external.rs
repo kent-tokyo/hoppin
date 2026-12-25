@@ -328,6 +328,91 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "fail-if-missing = true");
             }
         }
+        StepKind::MongoInput(m) => {
+            mongo_target(o, &m.target);
+            for (key, v) in [("query", &m.query), ("projection", &m.projection)] {
+                if !v.is_empty() {
+                    let _ = writeln!(o, "{key} = {}", q(v));
+                }
+            }
+            if m.pipeline {
+                let _ = writeln!(o, "pipeline = true");
+            }
+            if !m.columns.is_empty() {
+                let items: Vec<String> = m
+                    .columns
+                    .iter()
+                    .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                    .collect();
+                let _ = writeln!(o, "columns = {{ {} }}", items.join(", "));
+            }
+            if !m.document.is_empty() {
+                let _ = writeln!(o, "document = {}", q(&m.document));
+            }
+        }
+        StepKind::MongoOutput(m) => {
+            mongo_target(o, &m.target);
+            for (key, on) in [
+                ("truncate", m.truncate),
+                ("update", m.update),
+                ("upsert", m.upsert),
+                ("multi", m.multi),
+            ] {
+                if on {
+                    let _ = writeln!(o, "{key} = true");
+                }
+            }
+            let _ = writeln!(o, "batch-size = {}", m.batch_size);
+            let _ = writeln!(o, "fields = [");
+            for f in &m.fields {
+                let mut items = vec![format!("column = {}", q(&f.column))];
+                if !f.path.is_empty() {
+                    items.push(format!("path = {}", q(&f.path)));
+                }
+                if f.matching {
+                    items.push("match = true".into());
+                }
+                if !f.operator.is_empty() {
+                    items.push(format!("operator = {}", q(&f.operator)));
+                }
+                if f.when != crate::mongo::When::Always {
+                    items.push(format!("when = {}", q(f.when.name())));
+                }
+                if f.json {
+                    items.push("json = true".into());
+                }
+                if f.null {
+                    items.push("null = true".into());
+                }
+                let _ = writeln!(o, "  {{ {} }},", items.join(", "));
+            }
+            let _ = writeln!(o, "]");
+        }
+        StepKind::MongoDelete(m) => {
+            mongo_target(o, &m.target);
+            if !m.query.is_empty() {
+                let _ = writeln!(o, "query = {}", q(&m.query));
+            }
+            if !m.conditions.is_empty() {
+                let _ = writeln!(o, "conditions = [");
+                for c in &m.conditions {
+                    let mut items = vec![
+                        format!("path = {}", q(&c.path)),
+                        format!("operator = {}", q(&c.operator)),
+                    ];
+                    for (key, v) in [("column", &c.column), ("column2", &c.column2)] {
+                        if !v.is_empty() {
+                            items.push(format!("{key} = {}", q(v)));
+                        }
+                    }
+                    if c.json {
+                        items.push("json = true".into());
+                    }
+                    let _ = writeln!(o, "  {{ {} }},", items.join(", "));
+                }
+                let _ = writeln!(o, "]");
+            }
+        }
         StepKind::Cypher(c) => {
             let _ = writeln!(o, "url = {}", q(&c.url));
             match &c.query_column {
@@ -490,4 +575,13 @@ fn list(o: &mut String, key: &str, items: &[String]) {
         let items: Vec<String> = items.iter().map(|i| q(i)).collect();
         let _ = writeln!(o, "{key} = [{}]", items.join(", "));
     }
+}
+
+fn mongo_target(o: &mut String, t: &crate::mongo::MongoTarget) {
+    login(o, &t.url, &t.user, &t.password);
+    if !t.auth_database.is_empty() {
+        let _ = writeln!(o, "auth-database = {}", q(&t.auth_database));
+    }
+    let _ = writeln!(o, "database = {}", q(&t.database));
+    let _ = writeln!(o, "collection = {}", q(&t.collection));
 }

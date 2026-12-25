@@ -59,6 +59,16 @@ pub(crate) fn open_source(
             &step.name, &columns, rows, 1,
         )));
     }
+    if let StepKind::MongoInput(m) = &step.kind {
+        let rows = crate::mongo::read(m).map_err(|e| format!("step `{}`: {e}", step.name))?;
+        let mut columns: Vec<String> = m.columns.iter().map(|(c, _)| c.clone()).collect();
+        if !m.document.is_empty() {
+            columns.push(m.document.clone());
+        }
+        return Ok(Box::new(crate::flow::GridSource::new(
+            &step.name, &columns, rows, 1,
+        )));
+    }
     if let StepKind::KafkaInput(k) = &step.kind {
         return Ok(Box::new(
             crate::kafka::KafkaSource::open(&step.name, (**k).clone())

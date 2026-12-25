@@ -168,6 +168,9 @@ impl PipelineDef {
                 | StepKind::Cypher(_)
                 | StepKind::LdapInput(_)
                 | StepKind::LdapOutput(_)
+                | StepKind::MongoInput(_)
+                | StepKind::MongoOutput(_)
+                | StepKind::MongoDelete(_)
                 | StepKind::RunEach { .. }
                 | StepKind::SftpUpload { .. }
                 | StepKind::Http { .. }) => external::step(&mut o, k),

@@ -644,6 +644,12 @@ pub enum StepKind {
     LdapInput(Box<crate::ldap::LdapInputOptions>),
     /// Rows written to an LDAP directory (Hop's LDAP Output).
     LdapOutput(Box<crate::ldap::LdapOutputOptions>),
+    /// The documents of a MongoDB query (Hop's MongoDB Input).
+    MongoInput(Box<crate::mongo::MongoInputOptions>),
+    /// Rows written to a MongoDB collection (Hop's MongoDB Output).
+    MongoOutput(Box<crate::mongo::MongoOutputOptions>),
+    /// Documents removed for each row (Hop's MongoDB Delete).
+    MongoDelete(Box<crate::mongo::MongoDeleteOptions>),
     /// Replace null values according to each field's type.
     IfNullType {
         values: Vec<(String, String)>,
@@ -862,6 +868,9 @@ pub const STEP_TYPES: &[&str] = &[
     "neo4j-cypher",
     "ldap-input",
     "ldap-output",
+    "mongodb-input",
+    "mongodb-output",
+    "mongodb-delete",
 ];
 
 impl StepKind {
@@ -878,7 +887,9 @@ impl StepKind {
             | StepKind::RunEach(_)
             | StepKind::SftpUpload(_)
             | StepKind::Cypher(_)
-            | StepKind::LdapOutput(_) => true,
+            | StepKind::LdapOutput(_)
+            | StepKind::MongoOutput(_)
+            | StepKind::MongoDelete(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::Http(h) => {
                 h.method_column.is_some()
@@ -954,6 +965,9 @@ impl StepKind {
             StepKind::Cypher(_) => "neo4j-cypher",
             StepKind::LdapInput(_) => "ldap-input",
             StepKind::LdapOutput(_) => "ldap-output",
+            StepKind::MongoInput(_) => "mongodb-input",
+            StepKind::MongoOutput(_) => "mongodb-output",
+            StepKind::MongoDelete(_) => "mongodb-delete",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
@@ -1046,6 +1060,7 @@ impl StepKind {
                 | StepKind::PropertiesInput { .. }
                 | StepKind::KafkaInput(_)
                 | StepKind::LdapInput(_)
+                | StepKind::MongoInput(_)
         )
     }
 
@@ -1073,6 +1088,8 @@ impl StepKind {
                 | StepKind::KafkaOutput(_)
                 | StepKind::Cypher(_)
                 | StepKind::LdapOutput(_)
+                | StepKind::MongoOutput(_)
+                | StepKind::MongoDelete(_)
         ) || matches!(self, StepKind::DbQuery(d) if d.execute)
     }
 
