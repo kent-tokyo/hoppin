@@ -283,6 +283,7 @@ impl Ctx<'_> {
             } => self.row_count_action(url, table, query, is, to),
             ActionKind::RunTests { files } => self.run_tests_action(files),
             ActionKind::CheckDb { urls } => self.check_db_action(urls),
+            ActionKind::CheckSystem(check) => self.check_system_action(check),
             ActionKind::Shell {
                 command,
                 program,
@@ -704,7 +705,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn wait_action(&mut self, seconds: &u64) -> Result<String, String> {
+    pub(super) fn wait_action(&mut self, seconds: &u64) -> Result<String, String> {
         let duration = Duration::from_secs(*seconds);
         let started = Instant::now();
         while started.elapsed() < duration {

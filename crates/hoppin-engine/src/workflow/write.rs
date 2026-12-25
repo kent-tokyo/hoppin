@@ -436,6 +436,20 @@ impl WorkflowDef {
                         let _ = writeln!(o, "urls = [{}]", items.join(", "));
                     }
                 }
+                ActionKind::CheckSystem(c) => {
+                    for (key, value) in [
+                        ("max-cpu", &c.max_cpu),
+                        ("max-memory", &c.max_memory),
+                        ("max-disk", &c.max_disk),
+                        ("folder", &c.folder),
+                        ("seconds", &c.seconds),
+                        ("result-variable", &c.result_variable),
+                    ] {
+                        if let Some(v) = value {
+                            let _ = writeln!(o, "{key} = {}", q(v));
+                        }
+                    }
+                }
                 ActionKind::Shell {
                     command,
                     program,

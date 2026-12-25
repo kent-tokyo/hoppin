@@ -391,6 +391,7 @@ const en = {
   'st.check': "Check a value",
   'st.row-count': "Check row count",
   'st.check-db': "Check database connection",
+  'st.check-system': 'Check CPU, memory and disk',
   'st.shell': "Run command",
   'st.copy-files': 'Copy files',
   'st.move-files': 'Move files',

@@ -107,6 +107,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `check` | `value`, `is`; `to`, `as` | Succeeds when `value` (usually `"${COUNT}"`) compares with `to` as `is` says: `equal`, `not-equal`, `less`, `less-or-equal`, `greater`, `greater-or-equal`, `contains`, `not-contains`, `starts-with`, `ends-with`, `empty`, `not-empty`, `in`, `not-in` (`to` is a comma-separated list). `as = "number"` compares as numbers (otherwise as numbers when both are numbers, else as text). |
 | `row-count` | `url`, `table` or `query`; `is`, `to` | Counts the rows and compares the count with `to` (default 0) as `is` says (default `greater`: succeeds when there are rows). |
 | `check-db` | `url` or `urls` | Succeeds when every connection opens. |
+| `check-system` | `max-cpu`, `max-memory`, `max-disk` (percent); `folder`, `seconds`, `result-variable` | Succeeds while the computer running Hoppin is below every limit given; with no limit given, all three are checked at 90. CPU use is averaged over `seconds` (default 10). `max-disk` checks the disk that holds `folder` (default: the workflow's folder). `result-variable` names a value that gets the measured numbers, for a later `notify`. See [Notify when the computer is overloaded](#notify-when-the-computer-is-overloaded). |
 | `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
 | `shell` | `command`, or `program` and `arguments`; `folder`, `timeout` (seconds), `encoding` | Runs a command, program or batch file; see [Running programs](#running-programs). `command` runs with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
 | `success` | | Ends the workflow successfully. |
@@ -204,6 +205,38 @@ Run it on a schedule: from the web editor (**Schedules**, while `hoppin serve` i
 - `result-variable`: gets the message, so that later actions can use it as `${RESULT}`. On failure it lists only the sites with a problem, for example `https://example.com/: the certificate expires on 2027-01-10 (9 days left)`. Dates are in UTC.
 - Every run that finds a problem sends the message again.
 - `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` are followed. Certificates can be checked only through an `http://` proxy.
+
+## Notify when the computer is overloaded
+
+`check-system` fails when CPU, memory or disk use reaches its limit. A `failure` hop from it to `notify` sends a webhook with the measured numbers:
+
+```toml
+name = "watch this computer"
+
+[[actions]]
+name = "load"
+type = "check-system"
+max-cpu = 90
+max-memory = 90
+max-disk = 85
+seconds = 30
+result-variable = "STATUS"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "High load: ${STATUS}"
+
+[[hops]]
+from = "load"
+to = "tell"
+when = "failure"
+```
+
+The message reads, for example, `High load: CPU 97.2% (limit 90%), memory 41.0%, disk 62.3%`. Run it on a schedule from the web UI or with cron. Every check that finds a limit reached sends a notification. With `retries = 2` and `retry-wait = 60` on `load`, it is sent only when three checks in a row fail.
+
+In a container, CPU and memory are those of the host, not the container's own limits. Disk space reserved for the system counts as used.
 
 ## Parameters
 

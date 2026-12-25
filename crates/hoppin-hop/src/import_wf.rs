@@ -782,6 +782,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(t);
             }
         }
+        ActionKind::CheckSystem(c) => c.texts_mut().for_each(g),
         ActionKind::CheckDb { .. } | ActionKind::RunTests { .. } => {}
         ActionKind::Wait { .. }
         | ActionKind::Success

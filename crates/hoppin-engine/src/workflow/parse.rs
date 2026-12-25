@@ -219,6 +219,14 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "check" => &["value", "is", "to", "as"],
         "row-count" => &["url", "table", "query", "is", "to"],
         "check-db" => &["url", "urls"],
+        "check-system" => &[
+            "max-cpu",
+            "max-memory",
+            "max-disk",
+            "folder",
+            "seconds",
+            "result-variable",
+        ],
         "run-tests" => &["file", "files"],
         "shell" => &[
             "command",
@@ -812,6 +820,18 @@ pub(super) fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 return Err(format!("{what}: a check-db action needs `url` or `urls`"));
             }
             ActionKind::CheckDb { urls }
+        }
+        "check-system" => {
+            let check = SystemCheck {
+                max_cpu: opt("max-cpu")?,
+                max_memory: opt("max-memory")?,
+                max_disk: opt("max-disk")?,
+                folder: opt("folder")?,
+                seconds: opt("seconds")?,
+                result_variable: opt("result-variable")?,
+            };
+            check.validate().map_err(|e| format!("{what}: {e}"))?;
+            ActionKind::CheckSystem(check)
         }
         "run-tests" => {
             let mut files = Vec::new();
