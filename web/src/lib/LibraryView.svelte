@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Folder, FolderInput, FolderOpen, Search, Tag, X } from '@lucide/svelte';
+  import { Folder, FolderInput, FolderOpen, Play, Search, Tag, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { failure } from './editor/failure';
   import { library as lib } from './library.svelte';
   import { COL, folderOf, moveFile, readTags, saveTags, type LibraryFile, type Moved, type ResultFilter } from './library';
   import { ariaSort } from './table';
   import SortButton from './SortButton.svelte';
+  import LibraryRun from './LibraryRun.svelte';
 
   let { onopen }: { onopen: (path: string) => void } = $props();
 
@@ -19,6 +20,8 @@
   let warning = $state<Moved | null>(null);
   let problem = $state('');
   let busy = $state(false);
+  /** Files with their run panel open. */
+  let running = $state<Record<string, boolean>>({});
 
   onMount(() => void lib.load());
 
@@ -145,7 +148,7 @@
           <tbody>
             {#each lib.shown as f (f.path)}
               {@const open = editing?.path === f.path ? editing : null}
-              <tr class:open={!!open}>
+              <tr class:open={!!open || running[f.path]}>
                 <td class="what">
                   <button class="name" onclick={() => onopen(f.path)}>{f.name}</button>
                   <span class="badge secondary">{t(f.kind === 'workflow' ? 'pe.workflow' : 'pe.pipeline')}{f.format === 'hop' ? ` · ${t('pe.find.hop')}` : ''}</span>
@@ -164,6 +167,9 @@
                 </td>
                 <td class="date">{when(f.modified)}</td>
                 <td class="acts">
+                  {#if f.format !== 'hop' && !f.problem}
+                    <button class="btn sm" aria-label="{t('pe.runNow')}: {f.name}" aria-expanded={!!running[f.path]} onclick={() => (running[f.path] = !running[f.path])}><Play size={14} strokeWidth={1.5} />{t('pe.runNow')}</button>
+                  {/if}
                   <button class="btn ghost sm" title={t('pe.history.open')} aria-label="{t('pe.history.open')}: {f.name}" onclick={() => onopen(f.path)}><FolderOpen size={16} strokeWidth={1.5} /></button>
                   <button
                     class="btn ghost sm"
@@ -176,6 +182,13 @@
                   <button class="btn ghost sm" title={t('lib.move')} aria-label="{t('lib.move')}: {f.name}" aria-expanded={open?.what === 'move'} onclick={() => edit(f, 'move')}><FolderInput size={16} strokeWidth={1.5} /></button>
                 </td>
               </tr>
+              {#if running[f.path]}
+                <tr class="edit">
+                  <td colspan="4">
+                    <LibraryRun path={f.path} onopen={() => onopen(f.path)} onclose={() => (running[f.path] = false)} ondone={() => void lib.load()} />
+                  </td>
+                </tr>
+              {/if}
               {#if open}
                 <tr class="edit">
                   <td colspan="4">

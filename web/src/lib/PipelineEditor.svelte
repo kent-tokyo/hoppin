@@ -51,6 +51,7 @@
   import TestsPanel from './editor/TestsPanel.svelte';
   import FindPanel from './editor/FindPanel.svelte';
   import FilePicker from './editor/FilePicker.svelte';
+  import OutputFiles from './OutputFiles.svelte';
   import ConfirmDialog from './editor/ConfirmDialog.svelte';
   import { parseMissingColumn, renameColumn } from './columnFix';
   import SaveAsDialog from './editor/SaveAsDialog.svelte';
@@ -2032,6 +2033,7 @@
             <li><span>{name}</span> <span class="mono muted">{where}</span></li>
           {/each}
         </ul>
+        {#if !limited && runId !== null}{#key runId}<OutputFiles id={runId} />{/key}{/if}
         {/if}
       </div>
       <button class="icon" aria-label={t('pe.close')} title={t('pe.close')} onclick={() => (runResult = null)}>

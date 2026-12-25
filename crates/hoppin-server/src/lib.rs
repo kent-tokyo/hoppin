@@ -55,6 +55,8 @@
 //!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
 //!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
 //!   nothing
+//! - `GET /api/pipeline/run/{id}/outputs`, `.../outputs/{n}`: the files a run
+//!   wrote under the folder, to look at or download
 //! - `GET /api/connections`, `POST /api/connections`,
 //!   `DELETE /api/connections/{name}`: connections saved for reuse, with
 //!   passwords in the operating system's credential store (see
@@ -131,6 +133,7 @@ mod http_logging;
 mod library;
 pub mod messages;
 mod metrics;
+mod outputs;
 pub mod pipeline;
 mod readiness;
 mod reject_sessions;
@@ -278,6 +281,8 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
+        .route("/api/pipeline/run/{id}/outputs", get(outputs::list))
+        .route("/api/pipeline/run/{id}/outputs/{n}", get(outputs::download))
         .route("/api/pipeline/runs", get(pipeline_runs))
         .route("/api/pipeline/runs/export", get(pipeline_runs_export))
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
