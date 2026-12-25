@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Faster: `sort` orders large inputs on several CPUs (about 1.1–1.2x for the whole run at 1M rows), column steps that keep every column in place pass rows through (about 1.1x for imported group, lookup and filter pipelines), and `.xlsx` files are read with elixcee 1.3.0 (`inspect` about 1.2x). Outputs are unchanged.
 - Pipelines that write a UTF-8 CSV, JSON, Parquet or XML file now write it on a second thread, using a few MB more memory; output is unchanged (on 1M-row tests: CSV about 1.2-1.4x as fast, JSON 1.5x, Parquet 1.6x, XML 1.8x).
 - Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 

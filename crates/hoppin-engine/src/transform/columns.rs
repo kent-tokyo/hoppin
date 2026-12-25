@@ -8,6 +8,8 @@ pub struct Select {
     pub(super) indices: Vec<usize>,
     /// No column is selected twice, so values can be moved.
     pub(super) distinct: bool,
+    /// Every column is kept where it is, so rows pass through unchanged.
+    pub(super) identity: bool,
 }
 
 impl Select {
@@ -17,6 +19,7 @@ impl Select {
             names: names.into_iter().map(Into::into).collect(),
             indices: Vec::new(),
             distinct: false,
+            identity: false,
         }
     }
 }
@@ -45,6 +48,10 @@ impl Transform for Select {
         let mut sorted = self.indices.clone();
         sorted.sort_unstable();
         self.distinct = sorted.windows(2).all(|w| w[0] != w[1]);
+        self.identity = self.indices.len() == input.len()
+            && self.indices.iter().enumerate().all(|(at, &i)| at == i);
+        self.identity = self.indices.len() == input.len()
+            && self.indices.iter().enumerate().all(|(at, &i)| at == i);
         Ok(Schema::new(
             self.indices
                 .iter()
@@ -54,6 +61,9 @@ impl Transform for Select {
     }
 
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        if self.identity && row.values.len() == self.indices.len() {
+            return Ok(Outcome::Keep(row));
+        }
         let values = if self.distinct {
             self.indices
                 .iter()
@@ -78,6 +88,9 @@ pub struct CsvFields {
     pub(super) names: Vec<String>,
     pub(super) header: bool,
     pub(super) sources: Vec<Option<usize>>,
+    /// Every field is read from its own position, so rows pass through
+    /// unchanged.
+    pub(super) identity: bool,
 }
 
 impl CsvFields {
@@ -86,6 +99,7 @@ impl CsvFields {
             names,
             header,
             sources: Vec::new(),
+            identity: false,
         }
     }
 }
@@ -120,6 +134,8 @@ impl Transform for CsvFields {
                 }
             }
         }
+        self.identity = self.names.len() == input.len()
+            && self.sources.iter().enumerate().all(|(i, s)| *s == Some(i));
         Ok(Schema::new(
             self.names
                 .iter()
@@ -130,6 +146,9 @@ impl Transform for CsvFields {
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
         // Each source fills one field (see `output_schema`), so its value
         // can be moved.
+        if self.identity && row.values.len() == self.sources.len() {
+            return Ok(Outcome::Keep(row));
+        }
         Ok(Outcome::Keep(Row {
             row: row.row,
             values: self
