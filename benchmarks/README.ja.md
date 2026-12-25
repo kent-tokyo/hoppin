@@ -138,7 +138,7 @@ python3 benchmarks/compare_builds.py \
   --rows 1000000 --runs 5 --output /tmp/builds.json
 ```
 
-`run.sh` と `load_tests.py` の結果は `benchmarks/results/` に書き出され、コミットされません。CSV は `gen_sales` で生成する日本語の売上データ（`伝票番号,売上日,店舗,商品名,...`）で、半角カナ、CP932 の拡張文字、引用符で囲んだカンマを含みます。
+`run.sh` と `load_tests.py` の結果は `benchmarks/results/` に書き出され、コミットされません。同じ条件（PGO の有無をそろえる）で 2 つの版を比べるには、GitHub Actions の **Benchmark** ワークフローを実行します（週 1 回も動きます）。最新リリースとブランチを同じランナーでビルドし、15% を超えて遅い処理があれば失敗します。CSV は `gen_sales` で生成する日本語の売上データ（`伝票番号,売上日,店舗,商品名,...`）で、半角カナ、CP932 の拡張文字、引用符で囲んだカンマを含みます。
 
 ## 記録を追加するとき
 

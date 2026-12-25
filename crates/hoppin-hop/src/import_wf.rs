@@ -466,6 +466,7 @@ pub fn convert(
     Ok(ImportedWorkflow {
         definition: WorkflowDef {
             keep_failures: false,
+            accept_findings: Vec::new(),
             name: file.name.clone(),
             description: None,
             tags: Vec::new(),

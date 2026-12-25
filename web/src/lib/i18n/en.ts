@@ -660,6 +660,8 @@ const en = {
   'sch.missed': "Missed {n} starts while hoppin serve was stopped ({from} – {to}).",
   'sch.caughtUp': "Caught up with run #{id}.",
   'sch.notCaughtUp': "Not run again.",
+  'sch.skipped': "Skipped {n} starts because the previous run was still going (last: {at}).",
+  'sch.stopped': "The last run was cut off when hoppin serve stopped. It was not run again.",
   'sch.edit': "Edit",
   'sch.delete': "Delete",
   'sch.deleteConfirm': "Delete the schedule “{name}”?",

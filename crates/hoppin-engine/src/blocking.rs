@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use rust_decimal::Decimal;
 
-use crate::expr::{DIV_SCALE, Expr, Num, dec_value, exact_add, num, numeric, round_quotient};
+use crate::expr::{DIV_SCALE, Expr, Num, dec_value, divide, exact_add, num, numeric};
 use crate::spill::{
     DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, row_size, sort_rows, value_size,
 };
@@ -253,7 +253,7 @@ mod tests {
             (whole, AggFn::StdDev, population),
             (left, AggFn::StdDevSample, sample),
         ] {
-            let Value::Float(actual) = state.result(f, "") else {
+            let Value::Float(actual) = state.result(f, "").unwrap() else {
                 panic!("expected a float");
             };
             assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
@@ -261,7 +261,7 @@ mod tests {
 
         let mut empty = State::new(AggFn::StdDev);
         empty.update(AggFn::StdDev, &Value::Null, None, 0).unwrap();
-        assert_eq!(empty.result(AggFn::StdDev, ""), Value::Null);
+        assert_eq!(empty.result(AggFn::StdDev, "").unwrap(), Value::Null);
 
         let mut extremes = Variance::default();
         extremes.add(f64::MAX);
@@ -272,7 +272,10 @@ mod tests {
     #[test]
     fn hop_sample_standard_deviation_keeps_singleton_nan_distinct_from_null() {
         let empty = State::new(AggFn::StdDevSampleHop);
-        assert_eq!(empty.result(AggFn::StdDevSampleHop, ""), Value::Null);
+        assert_eq!(
+            empty.result(AggFn::StdDevSampleHop, "").unwrap(),
+            Value::Null
+        );
         let mut single = State::new(AggFn::StdDevSampleHop);
         single
             .update(AggFn::StdDevSampleHop, &Value::Int(7), Some(Num::Int(7)), 0)
@@ -281,9 +284,9 @@ mod tests {
         single.encode(&mut encoded);
         let restored = State::decode(AggFn::StdDevSampleHop, &mut encoded.into_iter());
         assert!(
-            matches!(restored.result(AggFn::StdDevSampleHop, ""), Value::Float(v) if v.is_nan())
+            matches!(restored.result(AggFn::StdDevSampleHop, "").unwrap(), Value::Float(v) if v.is_nan())
         );
-        assert_eq!(single.result(AggFn::StdDevSample, ""), Value::Null);
+        assert_eq!(single.result(AggFn::StdDevSample, "").unwrap(), Value::Null);
     }
 
     #[test]

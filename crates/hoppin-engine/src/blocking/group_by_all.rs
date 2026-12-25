@@ -213,7 +213,7 @@ impl Transform for GroupByAll {
                     .iter()
                     .map(|(_, a)| super::State::new(a.func))
                     .collect(),
-            )
+            )?
             .values;
         let mut groups = self.inner.finish()?.peekable();
         let mut runs = self.runs.iter();

@@ -102,6 +102,9 @@ pub(super) struct Append {
     pub step: Option<String>,
     /// The files its rows come from.
     pub files: Vec<Target>,
+    /// Written row by row in the statement (`INSERT ... VALUES` in a script,
+    /// often a log): reported, but only as a note.
+    pub single: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -109,8 +112,8 @@ pub(super) struct Effects {
     pub all: Vec<Effect>,
     pub appends: Vec<Append>,
     /// The table of an append that can be in place although the whole
-    /// (a script, a child workflow) failed.
-    pub half_done: Option<String>,
+    /// (a script, a child workflow) failed, and whether it is a single one.
+    pub half_done: Option<(String, bool)>,
 }
 
 impl Effects {
@@ -122,6 +125,13 @@ impl Effects {
                 shown: shown.to_string(),
                 step: step.map(str::to_string),
             });
+        }
+    }
+
+    /// Notes an append left in place; one that is not single counts first.
+    fn leaves(&mut self, table: &str, single: bool) {
+        if self.half_done.as_ref().is_none_or(|(_, s)| *s && !single) {
+            self.half_done = Some((table.to_string(), single));
         }
     }
 
@@ -140,7 +150,7 @@ impl Effects {
     }
 
     /// SQL run at `url`. `values_too`: rows written in the statement count
-    /// as an append too.
+    /// as a full append, not as a single one.
     fn sql(&mut self, url: &str, text: &str, step: Option<&str>, values_too: bool) {
         let statements: Vec<_> = sql::tables(text);
         let count = statements.iter().filter(|s| !s.is_empty()).count();
@@ -161,21 +171,18 @@ impl Effects {
                     Does::Delete => Act::Delete,
                     Does::Wipe => Act::Wipe,
                 };
-                // Rows compared with the table itself, and single rows
-                // (usually a log), are added on purpose.
-                if does == Does::Append
-                    && (queried || values_too)
-                    && !reads.contains(&name.to_lowercase())
-                {
+                // Rows compared with the table itself are added on purpose.
+                if does == Does::Append && !reads.contains(&name.to_lowercase()) {
                     let append = Append {
                         table: table.clone(),
                         shown: name.clone(),
                         step: step.map(str::to_string),
                         files: Vec::new(),
+                        single: !queried && !values_too,
                     };
                     if !self.clears(&append) {
                         if seen < count {
-                            self.half_done.get_or_insert(name.clone());
+                            self.leaves(&name, append.single);
                         }
                         self.appends.push(append);
                     }
@@ -444,8 +451,9 @@ pub(super) fn of_action(kind: &ActionKind, env: &Env) -> Effects {
                 .collect();
             let mut e = of_child(&inner, file, &fixed);
             // The rows before the one that failed are loaded already.
-            if e.half_done.is_none() {
-                e.half_done = e.appends.first().map(|a| a.shown.clone());
+            if let Some(a) = e.appends.iter().find(|a| !a.single).or(e.appends.first()) {
+                let (table, single) = (a.shown.clone(), a.single);
+                e.leaves(&table, single);
             }
             return e;
         }
@@ -595,7 +603,8 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                     let before = e.appends.len();
                     e.sql(&url, &text, step, true);
                     if let Some(a) = e.appends.get(before) {
-                        e.half_done = Some(a.shown.clone());
+                        let (table, single) = (a.shown.clone(), a.single);
+                        e.leaves(&table, single);
                     }
                 }
             }
@@ -630,6 +639,7 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                 table: target,
                 shown: table.clone(),
                 step: Some(s.name.clone()),
+                single: false,
                 files: e
                     .all
                     .iter()

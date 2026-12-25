@@ -464,8 +464,8 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn result(self, f: AggFn, separator: &str) -> Value {
-        match self {
+    pub(super) fn result(self, f: AggFn, separator: &str) -> Result<Value, String> {
+        Ok(match self {
             State::Sum(s) => num_value(s),
             State::Count(c) => Value::Int(c),
             State::Distinct(s) => Value::Int(s.len() as i64),
@@ -473,7 +473,9 @@ impl State {
                 None => Value::Null,
                 Some(Num::Float(f)) => Value::Float(f / c as f64),
                 Some(n) => match n.dec() {
-                    Some(d) => dec_value(round_quotient(d / Decimal::from(c))),
+                    Some(d) => {
+                        dec_value(divide(d, Decimal::from(c)).map_err(|e| format!("avg(): {e}"))?)
+                    }
                     None => Value::Null,
                 },
             },
@@ -487,33 +489,33 @@ impl State {
             }
             State::Values(mut list) => {
                 if list.is_empty() {
-                    return Value::Null;
+                    return Ok(Value::Null);
                 }
                 list.sort_by(|a, b| cmp_values(&a.value(), &b.value()));
                 let len = list.len();
                 if let AggFn::NearestRank(h) = f {
                     // In whole numbers: 28% of 100 is row 28, not 29.
                     let rank = (h as u64 * len as u64).div_ceil(10000) as usize;
-                    return list[rank.clamp(1, len) - 1].value();
+                    return Ok(list[rank.clamp(1, len) - 1].value());
                 }
                 if let AggFn::Percentile(h) = f {
                     let pos = h as f64 / 10000.0 * (len as f64 + 1.0);
                     if pos < 1.0 {
-                        return Value::Float(num_as_float(list[0]));
+                        return Ok(Value::Float(num_as_float(list[0])));
                     }
                     if pos >= len as f64 {
-                        return Value::Float(num_as_float(list[len - 1]));
+                        return Ok(Value::Float(num_as_float(list[len - 1])));
                     }
                     let lo = pos.floor();
                     let (a, b) = (
                         num_as_float(list[lo as usize - 1]),
                         num_as_float(list[lo as usize]),
                     );
-                    return Value::Float(a + (pos - lo) * (b - a));
+                    return Ok(Value::Float(a + (pos - lo) * (b - a)));
                 }
                 let mid = list.len() / 2;
                 if list.len() % 2 == 1 {
-                    return list[mid].value();
+                    return Ok(list[mid].value());
                 }
                 let (a, b) = (list[mid - 1], list[mid]);
                 match (a, b) {
@@ -529,7 +531,7 @@ impl State {
             State::First(x) | State::Last(x) => x.map(|(_, v)| v).unwrap_or(Value::Null),
             State::Concat(mut list) => {
                 if list.is_empty() {
-                    return Value::Null;
+                    return Ok(Value::Null);
                 }
                 list.sort_by_key(|(s, _)| *s);
                 Value::Text(
@@ -539,7 +541,7 @@ impl State {
                         .join(separator),
                 )
             }
-        }
+        })
     }
 
     /// The state as values, to write to a temporary file.

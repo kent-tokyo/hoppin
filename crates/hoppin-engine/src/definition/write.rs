@@ -84,6 +84,14 @@ pub(super) fn hdrs(o: &mut String, v: &[(String, String)]) {
     }
 }
 
+/// Writes `accept-findings = [...]`, or nothing without any.
+pub fn write_accept_findings(out: &mut String, accept: &[String]) {
+    if !accept.is_empty() {
+        let list: Vec<String> = accept.iter().map(|t| q(t)).collect();
+        let _ = writeln!(out, "accept-findings = [{}]", list.join(", "));
+    }
+}
+
 /// Writes `tags = [...]`, or nothing without tags.
 pub fn write_tags(out: &mut String, tags: &[String]) {
     if !tags.is_empty() {
@@ -109,6 +117,7 @@ impl PipelineDef {
             let _ = writeln!(o, "description = {}", q(d));
         }
         write_tags(&mut o, &self.tags);
+        write_accept_findings(&mut o, &self.accept_findings);
         if !self.parameters.is_empty() {
             let _ = writeln!(o, "\n[parameters]");
             for (k, v) in &self.parameters {

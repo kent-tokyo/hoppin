@@ -14,7 +14,26 @@ warning: `load`: when `load` fails, `tell` runs and the workflow ends as a succe
 
 The web editor shows the same findings above the canvas while you edit; click one to go to its step or action. The **Schedules** panel shows the ones about timing.
 
-A finding is advice. The definition is valid, it can be run, and the exit status of `--check` stays 0. A **warning** means that some run gives a wrong result; a **note** is fine if it is meant that way.
+A finding is advice. The definition is valid, it can be run, and the exit status of `--check` stays 0 unless `--strict` is given. A **warning** means that some run gives a wrong result; a **note** is fine if it is meant that way.
+
+## Fail a CI job on findings
+
+```sh
+hoppin run monthly.toml --check --strict         # exit status 3 on a warning
+hoppin run monthly.toml --check --strict=notes   # also on a note
+```
+
+Exit status 1 still means that the definition is wrong. With `--json`, `strict_failed` says which it was.
+
+## Accept a finding that is meant
+
+List it at the top of the file as `code@action` (in a pipeline, `code@step`), as `--check` shows them:
+
+```toml
+accept-findings = ["rerun-adds-again@write-log"]
+```
+
+An accepted finding is not shown in the web editor, is counted apart by `--check` (under `accepted` with `--json`), and does not fail `--strict`. It stops applying when the action or step is renamed. Hoppin 0.8.16 and earlier cannot read a file with `accept-findings`.
 
 ## What it finds
 
@@ -26,7 +45,7 @@ In workflows:
 | `failure-ends-ok` | warning | A failure only leads to a notification, a log line or a clean-up, and the run counts as a success. A `success` action at the end says that this is meant. |
 | `failure-ignored` | note | An `always` hop goes on after a failure, and the run can count as a success. |
 | `failure-not-told` | note | The workflow sends notifications, but none when the listed actions fail. |
-| `retry-adds-again` | warning | `retries` or a loop runs an action again although its rows are already in the table. |
+| `retry-adds-again` | warning (note for `INSERT ... VALUES`) | `retries` or a loop runs an action again although its rows are already in the table. |
 | `rerun-adds-again` | note | A pipeline adds rows and a later action can fail. Running everything again adds the rows twice; `--resume-from` does not. |
 | `parallel-write` | warning | Two actions that can run at the same time write the same file, or one of them empties a table the other uses. Two that only add rows to one table are fine. |
 | `parallel-read` | note | An action reads a table while a parallel one may still be changing it. |

@@ -578,6 +578,8 @@ pub struct WorkflowDef {
     pub description: Option<String>,
     /// Labels to find and group definitions by; not used when running.
     pub tags: Vec<String>,
+    /// Design-check findings meant that way: `code@action`.
+    pub accept_findings: Vec<String>,
     pub keep_failures: bool,
     pub parameters: Vec<(String, String)>,
     pub actions: Vec<ActionDef>,
