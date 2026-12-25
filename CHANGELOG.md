@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
+- The web UI's "every few minutes" interval can also be given in hours.
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.
