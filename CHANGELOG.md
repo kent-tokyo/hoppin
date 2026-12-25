@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Schedules: time limits per schedule, "finish by" a time of day or "within" a number of minutes. A run that has not finished in time is shown in the list and sent to the failure webhook, also while it is still running. [Notifications](docs/notifications.md)
+- Versions of definitions: the Web UI keeps each saved version with who saved it, shows what changed by step and line, and restores one. Passwords are not stored. [Versions](docs/versions.md)
+- Audit log: who signed in, ran, saved, moved, restored or changed what in the Web UI, searchable and downloadable as CSV. [Audit log](docs/audit.md)
+- Map page in the Web UI and `hoppin lineage`: the tables and files each pipeline and workflow reads and writes, what runs what, and the schedules, with what a change would affect and a column followed back across files. Nothing is run to find this. [Lineage and dependencies](docs/lineage.md)
 - Schedules: a taken turn and its run history entry are saved together, so a stop can no longer lose a run without a trace. The list shows runs cut off by a stop and starts skipped because the previous run was still going, and the failure webhook reports cut-off runs after a restart.
 - Python: run results have a `status` (`success`, `rejected_rows`, `failed`), rejected rows raise a `RejectedRowsWarning` by default, and `on_rejected="raise"` turns them into an error. Workflow results also report rejected rows.
 - Design check: rows added by a single `INSERT ... VALUES` in a `sql` action are reported as a note when a retry or a rerun would add them again.
@@ -23,9 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Versions of definitions: the Web UI keeps each saved version with who saved it, shows what changed by step and line, and restores one. Passwords are not stored. [Versions](docs/versions.md)
-- Audit log: who signed in, ran, saved, moved, restored or changed what in the Web UI, searchable and downloadable as CSV. [Audit log](docs/audit.md)
-- Map page in the Web UI and `hoppin lineage`: the tables and files each pipeline and workflow reads and writes, what runs what, and the schedules, with what a change would affect and a column followed back across files. Nothing is run to find this. [Lineage and dependencies](docs/lineage.md)
 - Web pipeline editor: step settings are named in the UI language, with the less used ones under "More settings"; the toolbar fits on one row; files for a step can be picked from the folder `hoppin serve` runs in; a checked CSV or Excel file can start a pipeline.
 - Web pipeline editor: the canvas can be zoomed and panned, several steps can be selected, copied, pasted and duplicated, a step dropped on a connection goes into it, and `?` lists the keys.
 - Web pipeline editor: a `.toml` file opened from the folder can be saved back (Ctrl+S), with a mark for unsaved changes and a question before they would be lost. A file changed by someone else in the meantime is not overwritten.

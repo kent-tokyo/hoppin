@@ -411,6 +411,12 @@ export interface Schedule {
   missed: Missed | null;
   /** Turns skipped since it was saved because the previous run was still going. */
   skipped: { count: number; last_at: number } | null;
+  /** Runs must have finished by this time of day (HH:MM). */
+  finish_by?: string;
+  /** Runs must finish within this many minutes of starting. */
+  max_minutes?: number;
+  /** The last run that did not finish in time. */
+  overdue: { run: number; due_at: number } | null;
   /** Its last run was cut off by a stop of hoppin serve. */
   stopped: boolean;
   /** Problems with its timing. */
@@ -433,6 +439,8 @@ export interface ScheduleRequest {
   enabled: boolean;
   when: Timetable;
   catch_up: CatchUp;
+  finish_by?: string;
+  max_minutes?: number;
   pipeline?: Pipeline;
 }
 

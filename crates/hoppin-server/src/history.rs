@@ -169,6 +169,11 @@ impl Store {
             "caught_up_run INTEGER",
             "skipped INTEGER",
             "skipped_last INTEGER",
+            "finish_by TEXT",
+            "max_minutes INTEGER",
+            "due_at INTEGER",
+            "overdue_run INTEGER",
+            "overdue_due INTEGER",
         ] {
             let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE schedules ADD COLUMN {col}"
