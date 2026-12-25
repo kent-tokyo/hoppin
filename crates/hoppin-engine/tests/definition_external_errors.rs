@@ -23,7 +23,7 @@ fn accepted(ty: &str, body: &str) {
 fn rest_and_http() {
     accepted(
         "rest-input",
-        "url = \"https://x\"\nmax-pages = 1\npage-start = 0",
+        "url = \"https://x\"\nmax-pages = 1\npage-start = 0\npage-param = \"p\"",
     );
     refused(
         "rest-input",
