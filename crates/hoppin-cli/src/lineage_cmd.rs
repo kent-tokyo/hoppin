@@ -55,9 +55,14 @@ fn text(m: &Map) -> String {
         m.nodes.iter().find(|n| n.id == id).map_or_else(
             || id.to_string(),
             |n| {
-                n.path
-                    .clone()
-                    .unwrap_or_else(|| format!("{} {}", n.kind, n.label))
+                n.path.clone().unwrap_or_else(|| {
+                    let at = if n.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", n.detail)
+                    };
+                    format!("{} {}{at}", n.kind, n.label)
+                })
             },
         )
     };
