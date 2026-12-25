@@ -153,7 +153,9 @@ def build():
 
     def cargo(extra):
         env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='\x1f'.join(flags + [extra]))
-        subprocess.run(['cargo', 'build', '--release', '--locked', '-p', 'hoppin'],
+        # Released binaries carry the optional connections.
+        subprocess.run(['cargo', 'build', '--release', '--locked', '-p', 'hoppin',
+                        '--features', 'ldap,mongodb'],
                        cwd=ROOT, env=env, check=True)
 
     cargo(f'-Cprofile-generate={profiles}')

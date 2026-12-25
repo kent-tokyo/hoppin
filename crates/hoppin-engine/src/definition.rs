@@ -901,6 +901,21 @@ impl StepKind {
         }
     }
 
+    /// The cargo feature this step needs that this build lacks.
+    pub fn missing_feature(&self) -> Option<&'static str> {
+        match self {
+            StepKind::LdapInput(_) | StepKind::LdapOutput(_) if !cfg!(feature = "ldap") => {
+                Some("ldap")
+            }
+            StepKind::MongoInput(_) | StepKind::MongoOutput(_) | StepKind::MongoDelete(_)
+                if !cfg!(feature = "mongodb") =>
+            {
+                Some("mongodb")
+            }
+            _ => None,
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             StepKind::CsvInput { .. } => "csv-input",

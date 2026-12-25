@@ -867,6 +867,7 @@ fn normalize(p: &Path) -> PathBuf {
 
 fn semantic_mismatch(note: &str) -> bool {
     note.ends_with(crate::import::UNDECLARED_CSV_FIELDS)
+        || note.ends_with(crate::import::MISSING_FEATURE)
         || note.ends_with(crate::import_wf::ASYNC_CHILD_NOTE)
         || note.ends_with(crate::import_wf::CHILD_TIMEOUT_NOTE)
         || note.ends_with("has a value element that RowGenerator does not import; review nullif and set_empty_string")

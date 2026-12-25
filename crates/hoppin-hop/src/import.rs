@@ -55,6 +55,9 @@ use text::{excel_column_name, input_file};
 
 pub(crate) const UNDECLARED_CSV_FIELDS: &str = "CSV input declares no fields: Hop emits no input columns, but Hoppin infers them; declare fields and verify the output before migration";
 
+/// End of the note on a step this build cannot run.
+pub(crate) const MISSING_FEATURE: &str = " [missing feature]";
+
 /// The result of an import.
 #[derive(Debug, Clone)]
 pub struct Imported {
@@ -558,6 +561,14 @@ fn convert_with_year_guards(
         );
     }
     notes.extend(order.iter().filter_map(|s| amounts::note(s)));
+    for st in &steps {
+        if let Some(feature) = st.kind.missing_feature() {
+            notes.push(format!(
+                "{}: this build of Hoppin cannot run it (install with `--features {feature}`){MISSING_FEATURE}",
+                st.name
+            ));
+        }
+    }
     let _ = folder;
 
     Ok(Imported {

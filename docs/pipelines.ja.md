@@ -125,6 +125,8 @@ file = "out/売上_${YM}.csv"
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update` |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
+**LDAP と MongoDB。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが含まれる。`cargo install` では `--features ldap,mongodb` を付けた場合だけ使える。
+
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 
 **XML 出力。** 注文を顧客ごとにまとめ、1 行ごとに `<order>` を書く例:

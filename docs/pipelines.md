@@ -128,6 +128,8 @@ In the editor, select a step and open **Data flow → Column lineage** to trace 
 | `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `insert-new`, `upsert`, `update`, `delete`) with `keys` (default: the table's primary key) and optional `update` |
 | `db-sync` | `url`, `table`; `keys` (default: the table's primary key), `update` (columns overwritten on an update; default all but the keys), `flag` (default `flag`), `insert-when` (`new`), `update-when` (`changed`), `delete-when` (`deleted`): applies the rows of a `diff` to the table: inserts the new rows (keys already there are left alone), updates the changed ones, deletes the deleted ones and leaves the others out; the flag column is not written. Each operation is its own transaction; all are prepared before any commits. A second run with the same input changes nothing |
 
+**LDAP and MongoDB.** The released binaries, the Docker image and the Python wheels include these steps. `cargo install` leaves them out unless you add `--features ldap,mongodb`.
+
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
 
 **XML output.** Orders grouped by customer, one `<order>` per row:
