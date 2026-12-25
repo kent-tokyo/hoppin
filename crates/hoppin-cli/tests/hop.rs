@@ -3266,6 +3266,66 @@ fn excel_input_names_columns_by_position_from_the_field_list() {
 }
 
 #[test]
+fn dimension_update_takes_the_technical_key_from_a_field_or_a_uuid() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("dim.db");
+    let url = format!("sqlite://{}?mode=rwc", db_path.display()).replace('\\', "/");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+        for t in ["by_field", "by_uuid"] {
+            db.execute(&format!(
+                "CREATE TABLE {t} (tk TEXT, version INTEGER, date_from TEXT, date_to TEXT, k TEXT, v TEXT)"
+            ))
+            .await
+            .unwrap();
+        }
+    });
+    let run = |table: &str, key: &str, value: &str| {
+        std::fs::write(
+            dir.path().join("in.csv"),
+            format!("k,v,h\na,{value},h-{value}\n"),
+        )
+        .unwrap();
+        let toml = format!(
+            "format = 1\nname = \"dim\"\n[[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n[[steps]]\nname = \"dim\"\ntype = \"dimension\"\nurl = \"{url}\"\ntable = \"{table}\"\nkeys = [\"k\"]\nfields = [\"v\"]\nkey = \"tk\"\nversion = \"version\"\n{key}\n[[steps]]\nname = \"end\"\ntype = \"pass\"\n"
+        );
+        let path = dir.path().join("dim.hoppin.toml");
+        std::fs::write(&path, toml).unwrap();
+        let (ok, out, err) = hoppin(&["run", path.to_str().unwrap()]);
+        assert!(ok, "{out}{err}");
+    };
+    for value in ["one", "two"] {
+        run("by_field", "key-from = \"h\"", value);
+        run("by_uuid", "technical-key = \"uuid\"", value);
+    }
+    let rows = |table: &str| {
+        rt.block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.query_text(&format!(
+                "SELECT tk, version, v, date_to < '2199' FROM {table} ORDER BY version"
+            ))
+            .await
+            .unwrap()
+        })
+    };
+    let text = |r: &[Vec<Option<String>>], i: usize, j: usize| r[i][j].clone().unwrap();
+    let field = rows("by_field");
+    assert_eq!(field.len(), 2);
+    assert_eq!(
+        [text(&field, 0, 0), text(&field, 1, 0), text(&field, 0, 3)],
+        ["h-one".to_string(), "h-two".into(), "1".into()]
+    );
+    let uuid = rows("by_uuid");
+    assert_eq!(uuid.len(), 2);
+    assert_eq!(text(&uuid, 0, 0).len(), 36);
+    assert_ne!(text(&uuid, 0, 0), text(&uuid, 1, 0));
+}
+
+#[test]
 fn dimension_lookup_without_update_finds_the_row_valid_now() {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
     let dir = std::env::temp_dir().join(format!("hoppin-hop-dim-{}", std::process::id()));

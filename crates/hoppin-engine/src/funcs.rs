@@ -20,6 +20,7 @@ use call::Call;
 pub use dates::check_date_pattern;
 pub(crate) use dates::midnight;
 use dates::*;
+pub(crate) use eval_numbers::uuid;
 use text::*;
 pub(crate) use text::{JsonStep, json_follow, json_path};
 

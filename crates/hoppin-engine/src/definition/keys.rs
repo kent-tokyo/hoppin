@@ -203,6 +203,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "update",
             "update-all",
             "key",
+            "technical-key",
+            "key-from",
             "output",
             "version",
             "valid-from",
