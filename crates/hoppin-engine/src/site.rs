@@ -513,8 +513,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let mut socket = listener.accept().unwrap().0;
-            let _ = socket.read(&mut [0; 1024]);
             let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            // Closing with unread bytes would reset the connection, and
+            // Windows then drops the answer.
+            let _ = socket.shutdown(std::net::Shutdown::Write);
+            let _ = std::io::copy(&mut socket, &mut std::io::sink());
         });
         let e = certificate(
             &format!("https://localhost:{port}/").parse().unwrap(),
