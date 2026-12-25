@@ -1,6 +1,7 @@
 //! Scheduled runs: `hoppin serve` runs a saved copy of a pipeline or
 //! workflow every N minutes, every day, on chosen weekdays or on a day of
-//! the month, at a time of this computer's clock.
+//! the month, by this computer's clock: at one or more times of that day, or
+//! every N minutes between two times.
 //!
 //! Schedules are kept in the history file, so they need one (not
 //! `--no-history`), and they run only while `hoppin serve` runs. A
@@ -10,12 +11,13 @@
 //!
 //! Starts missed while `hoppin serve` was stopped (or the computer slept)
 //! are caught up with one run when it is back, or skipped, as the schedule
-//! says; either way the schedule remembers how many starts it missed.
+//! says; either way the schedule remembers how many starts it missed. A
+//! schedule with an end time never starts a catch-up run outside its hours.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Days, Local, Months, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveTime, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
@@ -29,13 +31,126 @@ use crate::run;
 pub enum When {
     /// Every `minutes` minutes (5 to 1440), counted from the last start.
     Minutes { minutes: u32 },
-    /// Every day at `time`.
-    Day { time: String },
-    /// On `days` (1 Monday … 7 Sunday) at `time`.
-    Week { days: Vec<u8>, time: String },
-    /// On `day` of each month (1–31; a shorter month: its last day) at
-    /// `time`.
-    Month { day: u8, time: String },
+    /// Every day.
+    Day {
+        #[serde(flatten)]
+        at: At,
+    },
+    /// On `days` (1 Monday … 7 Sunday).
+    Week {
+        days: Vec<u8>,
+        #[serde(flatten)]
+        at: At,
+    },
+    /// On `day` of each month (1–31; a shorter month: its last day).
+    Month {
+        day: u8,
+        #[serde(flatten)]
+        at: At,
+    },
+}
+
+/// The starts within a day a schedule runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum At {
+    /// At `from`, then every `minutes` minutes (5 to 1440) up to and
+    /// including `to`. A `to` earlier than `from` is on the next day.
+    Between {
+        from: String,
+        to: String,
+        minutes: u32,
+    },
+    /// At each of `times`.
+    Times { times: Vec<String> },
+    /// At `time`.
+    Time { time: String },
+}
+
+/// The most times of day one schedule may list.
+const MAX_TIMES: usize = 48;
+
+impl At {
+    fn check(&self) -> Result<(), String> {
+        match self {
+            At::Time { time } => time_of(time).map(|_| ()),
+            At::Times { times } => {
+                if times.is_empty() || times.len() > MAX_TIMES {
+                    return Err(format!("give 1 to {MAX_TIMES} times of day, like 09:00"));
+                }
+                times.iter().try_for_each(|t| time_of(t).map(|_| ()))
+            }
+            At::Between { from, to, minutes } => {
+                check_minutes(*minutes)?;
+                if time_of(from)? == time_of(to)? {
+                    return Err(format!(
+                        "the start and end times are both {from}: use different times, like 09:00 to 18:00 (all day: 00:00 to 23:59)"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The first and last minute of the hours it repeats in, counted from
+    /// midnight of the day it starts on (past 1440: the next day).
+    fn hours(&self) -> Option<(u32, u32)> {
+        let At::Between { from, to, .. } = self else {
+            return None;
+        };
+        let (from, to) = (minute_of(from)?, minute_of(to)?);
+        Some((from, if to < from { to + DAY_MINUTES } else { to }))
+    }
+
+    /// The starts in order, as minutes from midnight of the day they belong
+    /// to (past 1440: the next day). Empty when a value is invalid.
+    fn starts(&self) -> Vec<u32> {
+        match self {
+            At::Time { time } => minute_of(time).into_iter().collect(),
+            At::Times { times } => {
+                let mut all: Vec<u32> = times.iter().filter_map(|t| minute_of(t)).collect();
+                all.sort_unstable();
+                all.dedup();
+                all
+            }
+            At::Between { minutes, .. } => match self.hours() {
+                Some((from, to)) if *minutes > 0 => {
+                    (from..=to).step_by(*minutes as usize).collect()
+                }
+                _ => Vec::new(),
+            },
+        }
+    }
+}
+
+const DAY_MINUTES: u32 = 24 * 60;
+
+fn minute_of(time: &str) -> Option<u32> {
+    let t = time_of(time).ok()?;
+    Some(t.hour() * 60 + t.minute())
+}
+
+fn check_minutes(minutes: u32) -> Result<(), String> {
+    if (5..=DAY_MINUTES).contains(&minutes) {
+        Ok(())
+    } else {
+        Err(format!("every {minutes} minutes: use 5 to 1440"))
+    }
+}
+
+/// `minute` minutes after midnight of `date`, or the first valid minute
+/// after it (a clock change can skip a local time).
+fn local<Tz: TimeZone>(tz: &Tz, date: NaiveDate, minute: u32) -> Option<DateTime<Tz>> {
+    let date = date.checked_add_days(Days::new(u64::from(minute / DAY_MINUTES)))?;
+    let minute = minute % DAY_MINUTES;
+    let mut dt = date.and_hms_opt(minute / 60, minute % 60, 0)?;
+    for _ in 0..180 {
+        if let Some(x) = tz.from_local_datetime(&dt).earliest() {
+            return Some(x);
+        }
+        dt += chrono::Duration::minutes(1);
+    }
+    None
 }
 
 /// What a schedule does about starts missed while `hoppin serve` was not
@@ -43,7 +158,8 @@ pub enum When {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CatchUp {
-    /// Run once when `hoppin serve` is back, however many were missed.
+    /// Run once when `hoppin serve` is back, however many were missed
+    /// (not after the end time of a schedule that has one).
     #[default]
     Once,
     /// Wait for the next start.
@@ -66,8 +182,8 @@ pub struct Missed {
     /// Milliseconds since 1970 of the first and the last start missed.
     pub first_at: u64,
     pub last_at: u64,
-    /// The run that caught up (none: skipped, or the previous run was
-    /// still going).
+    /// The run that caught up (none: skipped, outside the schedule's hours,
+    /// or the previous run was still going).
     pub run: Option<u64>,
 }
 
@@ -119,80 +235,93 @@ impl When {
     /// Checks the values; the message says which one is wrong.
     pub fn check(&self) -> Result<(), String> {
         match self {
-            When::Minutes { minutes } if !(5..=1440).contains(minutes) => {
-                Err(format!("every {minutes} minutes: use 5 to 1440"))
-            }
-            When::Minutes { .. } => Ok(()),
-            When::Day { time } => time_of(time).map(|_| ()),
-            When::Week { days, time } => {
+            When::Minutes { minutes } => check_minutes(*minutes),
+            When::Day { at } => at.check(),
+            When::Week { days, at } => {
                 if days.is_empty() || days.iter().any(|d| !(1..=7).contains(d)) {
                     return Err("choose at least one day of the week".into());
                 }
-                time_of(time).map(|_| ())
+                at.check()
             }
-            When::Month { day, time } => {
+            When::Month { day, at } => {
                 if !(1..=31).contains(day) {
                     return Err(format!("day {day} of the month: use 1 to 31"));
                 }
-                time_of(time).map(|_| ())
+                at.check()
             }
+        }
+    }
+
+    fn at(&self) -> Option<&At> {
+        match self {
+            When::Minutes { .. } => None,
+            When::Day { at } | When::Week { at, .. } | When::Month { at, .. } => Some(at),
+        }
+    }
+
+    /// The days it runs on, in order, from the day before `today` (whose
+    /// hours can go past midnight) until after its next one.
+    fn dates(&self, today: NaiveDate) -> Vec<NaiveDate> {
+        let Some(yesterday) = today.pred_opt() else {
+            return Vec::new();
+        };
+        let near = |n: u64| (0..n).filter_map(move |d| yesterday.checked_add_days(Days::new(d)));
+        match self {
+            When::Minutes { .. } => Vec::new(),
+            When::Day { .. } => near(4).collect(),
+            When::Week { days, .. } => near(10)
+                .filter(|date| days.contains(&(date.weekday().number_from_monday() as u8)))
+                .collect(),
+            When::Month { day, .. } => (0..4u32)
+                .filter_map(|m| {
+                    let month = yesterday.with_day(1)?.checked_add_months(Months::new(m))?;
+                    // The day, or the month's last day.
+                    let last = month.checked_add_months(Months::new(1))?.pred_opt()?.day();
+                    month.with_day(u32::from(*day).min(last))
+                })
+                .filter(|date| *date >= yesterday)
+                .collect(),
         }
     }
 
     /// The first start after `after`.
     pub fn next_after<Tz: TimeZone>(&self, after: &DateTime<Tz>) -> Option<DateTime<Tz>> {
-        let tz = after.timezone();
-        // `date` at `time`, or the first valid minute after it (a clock
-        // change can skip a local time).
-        let at = |date: chrono::NaiveDate, time: NaiveTime| -> Option<DateTime<Tz>> {
-            let mut dt = date.and_time(time);
-            for _ in 0..180 {
-                if let Some(x) = tz.from_local_datetime(&dt).earliest() {
-                    return Some(x);
-                }
-                dt += chrono::Duration::minutes(1);
-            }
-            None
-        };
-        let today = after.date_naive();
-        match self {
-            When::Minutes { minutes } => {
-                Some(after.clone() + chrono::Duration::minutes(i64::from(*minutes)))
-            }
-            When::Day { time } => {
-                let t = time_of(time).ok()?;
-                (0..3u64)
-                    .filter_map(|d| at(today.checked_add_days(Days::new(d))?, t))
-                    .find(|x| x > after)
-            }
-            When::Week { days, time } => {
-                let t = time_of(time).ok()?;
-                (0..9u64)
-                    .filter_map(|d| today.checked_add_days(Days::new(d)))
-                    .filter(|date| days.contains(&(date.weekday().number_from_monday() as u8)))
-                    .filter_map(|date| at(date, t))
-                    .find(|x| x > after)
-            }
-            When::Month { day, time } => {
-                let t = time_of(time).ok()?;
-                let first = today.with_day(1)?;
-                (0..14u32)
-                    .filter_map(|m| first.checked_add_months(Months::new(m)))
-                    .filter_map(|month| {
-                        // The day, or the month's last day.
-                        let last = month.checked_add_months(Months::new(1))?.pred_opt()?.day();
-                        month.with_day(u32::from(*day).min(last))
-                    })
-                    .filter_map(|date| at(date, t))
-                    .find(|x| x > after)
-            }
+        if let When::Minutes { minutes } = self {
+            return Some(after.clone() + chrono::Duration::minutes(i64::from(*minutes)));
         }
+        let tz = after.timezone();
+        let starts = self.at()?.starts();
+        self.dates(after.date_naive())
+            .into_iter()
+            .flat_map(|date| starts.iter().map(move |&m| (date, m)))
+            .filter_map(|(date, m)| local(&tz, date, m))
+            .find(|x| x > after)
+    }
+
+    /// Whether a late start may still run at `now`: always, unless the
+    /// schedule has hours and `now` is outside them.
+    fn open_at<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> bool {
+        let Some((from, to)) = self.at().and_then(At::hours) else {
+            return true;
+        };
+        let tz = now.timezone();
+        self.dates(now.date_naive()).into_iter().any(|date| {
+            local(&tz, date, from).is_some_and(|x| x <= *now)
+                && local(&tz, date, to).is_some_and(|x| *now <= x)
+        })
     }
 }
 
 fn next_millis(when: &When, after_ms: u64) -> Option<u64> {
     let after = Local.timestamp_millis_opt(after_ms as i64).single()?;
     when.next_after(&after).map(|x| x.timestamp_millis() as u64)
+}
+
+fn open_at_millis(when: &When, now_ms: u64) -> bool {
+    Local
+        .timestamp_millis_opt(now_ms as i64)
+        .single()
+        .is_none_or(|now| when.open_at(&now))
 }
 
 /// Passwords a scheduled run cannot get: password-like names given
@@ -401,7 +530,8 @@ async fn tick_with_webhook(
         let late = now.saturating_sub(at) > GRACE_MS;
         let mut last = sch.last_run;
         let mut ran = None;
-        if !busy && !(late && sch.catch_up == CatchUp::Skip) {
+        let catch_up = sch.catch_up == CatchUp::Once && open_at_millis(&sch.when, now);
+        if !busy && (!late || catch_up) {
             let id = if let Some(url) = webhook.clone() {
                 let (id, completion) =
                     run::start_scheduled(p, base_dir.to_path_buf(), sch.name.clone()).await;
@@ -576,7 +706,9 @@ mod tests {
     #[test]
     fn next_starts() {
         let day = When::Day {
-            time: "07:30".into(),
+            at: At::Time {
+                time: "07:30".into(),
+            },
         };
         assert_eq!(
             next(&day, "2026-12-17T06:00:00+09:00"),
@@ -589,7 +721,9 @@ mod tests {
         // Thursday 17 December 2026: next Monday or Wednesday at 09:00.
         let week = When::Week {
             days: vec![1, 3],
-            time: "09:00".into(),
+            at: At::Time {
+                time: "09:00".into(),
+            },
         };
         assert_eq!(
             next(&week, "2026-12-17T10:00:00+09:00"),
@@ -602,7 +736,9 @@ mod tests {
         // Day 31 in February: its last day.
         let month = When::Month {
             day: 31,
-            time: "06:00".into(),
+            at: At::Time {
+                time: "06:00".into(),
+            },
         };
         assert_eq!(
             next(&month, "2027-01-31T07:00:00+09:00"),
@@ -619,11 +755,148 @@ mod tests {
         );
         assert!(
             When::Day {
-                time: "7:30".into()
+                at: At::Time {
+                    time: "7:30".into()
+                },
             }
             .next_after(&Utc::now())
             .is_some()
         );
+    }
+
+    fn day_between(from: &str, to: &str, minutes: u32) -> When {
+        When::Day {
+            at: At::Between {
+                from: from.into(),
+                to: to.into(),
+                minutes,
+            },
+        }
+    }
+
+    #[test]
+    fn several_times_a_day() {
+        let w = When::Day {
+            at: At::Times {
+                times: vec!["17:00".into(), "09:00".into(), "13:00".into()],
+            },
+        };
+        for (after, expected) in [
+            ("2026-12-17T08:00:00+09:00", "2026-12-17T09:00:00+09:00"),
+            ("2026-12-17T09:00:00+09:00", "2026-12-17T13:00:00+09:00"),
+            ("2026-12-17T13:00:00+09:00", "2026-12-17T17:00:00+09:00"),
+            ("2026-12-17T17:00:00+09:00", "2026-12-18T09:00:00+09:00"),
+        ] {
+            assert_eq!(next(&w, after), expected);
+        }
+    }
+
+    #[test]
+    fn repeats_between_two_times() {
+        let w = day_between("09:00", "18:00", 120);
+        for (after, expected) in [
+            ("2026-12-17T03:00:00+09:00", "2026-12-17T09:00:00+09:00"),
+            ("2026-12-17T09:00:10+09:00", "2026-12-17T11:00:00+09:00"),
+            // 19:00 is after the end time.
+            ("2026-12-17T17:00:00+09:00", "2026-12-18T09:00:00+09:00"),
+        ] {
+            assert_eq!(next(&w, after), expected);
+        }
+        // The end time itself is a start when the interval reaches it.
+        assert_eq!(
+            next(
+                &day_between("09:00", "18:00", 60),
+                "2026-12-17T17:30:00+09:00"
+            ),
+            "2026-12-17T18:00:00+09:00"
+        );
+    }
+
+    #[test]
+    fn hours_past_midnight_belong_to_the_day_they_start_on() {
+        let between = At::Between {
+            from: "22:00".into(),
+            to: "02:00".into(),
+            minutes: 120,
+        };
+        // Friday 18 December 2026 only: Saturday 00:00 and 02:00 are its.
+        let week = When::Week {
+            days: vec![5],
+            at: between.clone(),
+        };
+        for (after, expected) in [
+            ("2026-12-18T01:00:00+09:00", "2026-12-18T22:00:00+09:00"),
+            ("2026-12-18T22:00:00+09:00", "2026-12-19T00:00:00+09:00"),
+            ("2026-12-19T00:00:00+09:00", "2026-12-19T02:00:00+09:00"),
+            ("2026-12-19T02:00:00+09:00", "2026-12-25T22:00:00+09:00"),
+        ] {
+            assert_eq!(next(&week, after), expected);
+        }
+        let month = When::Month {
+            day: 31,
+            at: between,
+        };
+        assert_eq!(
+            next(&month, "2026-12-31T23:00:00+09:00"),
+            "2027-01-01T00:00:00+09:00"
+        );
+        assert_eq!(
+            next(&month, "2027-01-01T02:00:00+09:00"),
+            "2027-01-31T22:00:00+09:00"
+        );
+    }
+
+    #[test]
+    fn late_starts_run_only_within_the_hours() {
+        let w = day_between("09:00", "18:00", 60);
+        assert!(w.open_at(&tokyo("2026-12-17T12:34:00+09:00")));
+        assert!(!w.open_at(&tokyo("2026-12-17T18:05:00+09:00")));
+        assert!(!w.open_at(&tokyo("2026-12-17T08:59:00+09:00")));
+        let night = day_between("22:00", "05:00", 60);
+        assert!(night.open_at(&tokyo("2026-12-17T04:00:00+09:00")));
+        assert!(!night.open_at(&tokyo("2026-12-17T12:00:00+09:00")));
+        // No end time: any time.
+        let day = When::Day {
+            at: At::Time {
+                time: "07:00".into(),
+            },
+        };
+        assert!(day.open_at(&tokyo("2026-12-17T23:00:00+09:00")));
+    }
+
+    #[test]
+    fn saved_schedules_keep_their_format() {
+        for text in [
+            r#"{"every":"minutes","minutes":30}"#,
+            r#"{"every":"day","time":"07:30"}"#,
+            r#"{"every":"week","days":[1,3],"time":"09:00"}"#,
+            r#"{"every":"month","day":31,"time":"06:00"}"#,
+            r#"{"every":"day","times":["09:00","13:00"]}"#,
+            r#"{"every":"week","days":[1],"from":"09:00","to":"18:00","minutes":60}"#,
+        ] {
+            let w: When = serde_json::from_str(text).unwrap();
+            w.check().unwrap();
+            assert_eq!(serde_json::to_string(&w).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn checks_times_and_hours() {
+        let times = |times: Vec<String>| When::Day {
+            at: At::Times { times },
+        };
+        assert!(times(vec![]).check().is_err());
+        assert!(times(vec!["09:00".into(); 49]).check().is_err());
+        assert!(
+            times(vec!["09:00".into(), "9".into()])
+                .check()
+                .unwrap_err()
+                .contains("`9`")
+        );
+        let message = |w: When| w.check().unwrap_err();
+        assert!(message(day_between("09:00", "18:00", 1)).contains("5 to 1440"));
+        assert!(message(day_between("09:00", "09:00", 60)).contains("different times"));
+        assert!(message(day_between("09:00", "24:30", 60)).contains("24:30"));
     }
 
     #[test]
@@ -636,7 +909,9 @@ mod tests {
         );
         assert!(
             When::Day {
-                time: "25:00".into()
+                at: At::Time {
+                    time: "25:00".into()
+                },
             }
             .check()
             .unwrap_err()
@@ -645,7 +920,9 @@ mod tests {
         assert!(
             When::Week {
                 days: vec![],
-                time: "09:00".into()
+                at: At::Time {
+                    time: "09:00".into()
+                },
             }
             .check()
             .is_err()
@@ -653,7 +930,9 @@ mod tests {
         assert!(
             When::Week {
                 days: vec![8],
-                time: "09:00".into()
+                at: At::Time {
+                    time: "09:00".into()
+                },
             }
             .check()
             .is_err()
@@ -661,7 +940,9 @@ mod tests {
         assert!(
             When::Month {
                 day: 0,
-                time: "09:00".into()
+                at: At::Time {
+                    time: "09:00".into()
+                },
             }
             .check()
             .is_err()
@@ -669,7 +950,9 @@ mod tests {
         assert!(
             When::Month {
                 day: 31,
-                time: "09:00".into()
+                at: At::Time {
+                    time: "09:00".into()
+                },
             }
             .check()
             .is_ok()

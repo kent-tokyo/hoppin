@@ -2,7 +2,7 @@
   import type { Schedules } from './schedules.svelte';
   import type { Schedule } from '../pipeline';
   import { CalendarClock, Plus, Trash2, X } from '@lucide/svelte';
-  import { type Timetable } from '../pipeline';
+  import { withUnit, type TimeMode, type Unit } from '../scheduleTime';
   import { i18n } from '../i18n.svelte';
 
   let {
@@ -61,8 +61,7 @@
           <span>{t('sch.every')}</span>
           <select
             class="select"
-            value={f.when.every}
-            onchange={(e) => sch.setEvery((e.currentTarget as HTMLSelectElement).value as Timetable['every'])}
+            bind:value={f.every}
           >
             <option value="minutes">{t('sch.kind.minutes')}</option>
             <option value="day">{t('sch.kind.day')}</option>
@@ -70,39 +69,108 @@
             <option value="month">{t('sch.kind.month')}</option>
           </select>
         </label>
-        {#if f.when.every === 'minutes'}
+        {#if f.every === 'week'}
+          <fieldset class="field days">
+            <legend>{t('sch.days')}</legend>
+            {#each sch.weekdays as name, i (i)}
+              <label class="day">
+                <input
+                  type="checkbox"
+                  checked={f.days.includes(i + 1)}
+                  onchange={(e) => {
+                    const on = (e.currentTarget as HTMLInputElement).checked;
+                    f.days = on ? [...f.days, i + 1].sort() : f.days.filter((d) => d !== i + 1);
+                  }}
+                />{name}
+              </label>
+            {/each}
+          </fieldset>
+        {:else if f.every === 'month'}
           <label class="field">
-            <span>{t('sch.minutes')}</span>
-            <input class="input mono" type="number" min="5" max="1440" bind:value={f.when.minutes} required />
+            <span>{t('sch.day')}</span>
+            <input class="input mono" type="number" min="1" max="31" bind:value={f.day} required />
           </label>
-        {:else}
-          {#if f.when.every === 'week'}
-            {@const w = f.when}
+        {/if}
+        {#if f.every !== 'minutes'}
+          <label class="field">
+            <span>{t('sch.mode')}</span>
+            <select
+              class="select"
+              value={f.at.mode}
+              onchange={(e) => (f.at.mode = (e.currentTarget as HTMLSelectElement).value as TimeMode)}
+            >
+              <option value="times">{t('sch.mode.times')}</option>
+              <option value="between">{t('sch.mode.between')}</option>
+            </select>
+          </label>
+          {#if f.at.mode === 'times'}
             <fieldset class="field days">
-              <legend>{t('sch.days')}</legend>
-              {#each sch.weekdays as name, i (i)}
-                <label class="day">
+              <legend>{t('sch.time')}</legend>
+              {#each f.at.times as _, i (i)}
+                <span class="day">
                   <input
-                    type="checkbox"
-                    checked={w.days.includes(i + 1)}
-                    onchange={(e) => {
-                      const on = (e.currentTarget as HTMLInputElement).checked;
-                      w.days = on ? [...w.days, i + 1].sort() : w.days.filter((d) => d !== i + 1);
-                    }}
-                  />{name}
-                </label>
+                    class="input mono"
+                    type="time"
+                    aria-label={i ? `${t('sch.time')} ${i + 1}` : t('sch.time')}
+                    bind:value={f.at.times[i]}
+                    required
+                  />
+                  {#if f.at.times.length > 1}
+                    <button
+                      class="icon"
+                      type="button"
+                      title={t('sch.removeTime')}
+                      aria-label={`${t('sch.removeTime')} ${i + 1}`}
+                      onclick={() => f.at.times.splice(i, 1)}
+                    >
+                      <X size={14} strokeWidth={1.5} />
+                    </button>
+                  {/if}
+                </span>
               {/each}
+              <button class="link" type="button" disabled={f.at.times.length >= 48} onclick={() => f.at.times.push('12:00')}>
+                <Plus size={14} strokeWidth={1.5} />{t('sch.addTime')}
+              </button>
             </fieldset>
-          {:else if f.when.every === 'month'}
+          {:else}
             <label class="field">
-              <span>{t('sch.day')}</span>
-              <input class="input mono" type="number" min="1" max="31" bind:value={f.when.day} required />
+              <span>{t('sch.from')}</span>
+              <input class="input mono" type="time" bind:value={f.at.from} required />
+            </label>
+            <label class="field">
+              <span>{t('sch.to')}</span>
+              <input class="input mono" type="time" bind:value={f.at.to} required />
             </label>
           {/if}
+        {/if}
+        {#if f.every === 'minutes' || f.at.mode === 'between'}
+          {@const hours = f.at.interval.unit === 'hours'}
           <label class="field">
-            <span>{t('sch.time')}</span>
-            <input class="input mono" type="time" bind:value={f.when.time} required />
+            <span>{t('sch.interval')}</span>
+            <input
+              class="input mono"
+              type="number"
+              min={hours ? 1 : 5}
+              max={hours ? 24 : 1440}
+              bind:value={f.at.interval.n}
+              required
+            />
           </label>
+          <label class="field">
+            <span>{t('sch.unit')}</span>
+            <select
+              class="select"
+              value={f.at.interval.unit}
+              onchange={(e) =>
+                (f.at.interval = withUnit(f.at.interval, (e.currentTarget as HTMLSelectElement).value as Unit))}
+            >
+              <option value="minutes">{t('sch.unit.minutes')}</option>
+              <option value="hours">{t('sch.unit.hours')}</option>
+            </select>
+          </label>
+        {/if}
+        {#if f.every !== 'minutes' && f.at.mode === 'between'}
+          <p class="muted small">{t('sch.betweenHint')}</p>
         {/if}
         <label class="field">
           <span>{t('sch.catchUp')}</span>

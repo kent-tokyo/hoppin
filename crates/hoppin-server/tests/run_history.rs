@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use hoppin_server::history::{self, Store};
-use hoppin_server::schedule::{self, CatchUp, ScheduleRequest, When};
+use hoppin_server::schedule::{self, At, CatchUp, ScheduleRequest, When};
 use hoppin_server::{pipeline, run};
 
 const SRC: &str = r#"
@@ -71,7 +71,9 @@ async fn runs_go_to_the_history_file() {
         name: "毎朝".into(),
         enabled: true,
         when: When::Day {
-            time: "07:30".into(),
+            at: At::Time {
+                time: "07:30".into(),
+            },
         },
         catch_up: CatchUp::Once,
         pipeline: Some(p),
