@@ -170,11 +170,17 @@
   const t = i18n.t;
   const STORAGE_KEY = 'hoppin.pipeline';
 
+  let initialLink: Linked | null = null;
+
   function load(): Pipeline {
     if (file) return { ...emptyPipeline(), ...file.pipeline };
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return { ...emptyPipeline(), ...JSON.parse(saved) };
+      if (saved) {
+        const { linked_file, ...rest } = JSON.parse(saved);
+        initialLink = linked_file ?? null;
+        return { ...emptyPipeline(), ...rest };
+      }
     } catch {
       // A damaged or missing copy: start empty.
     }
@@ -200,24 +206,16 @@
     /** Whether rewriting the file was agreed to. */
     agreed?: boolean;
   }
-  const LINK_KEY = 'hoppin.pipeline.file';
-  function loadLink(): Linked | null {
-    if (file) return null;
-    try {
-      return JSON.parse(localStorage.getItem(LINK_KEY) ?? 'null');
-    } catch {
-      return null;
-    }
-  }
-  let linked = $state<Linked | null>(loadLink());
+  let linked = $state<Linked | null>(initialLink);
   const dirty = $derived(!!linked && JSON.stringify(p) !== linked.saved);
+  // The definition and the file it belongs to are kept under one key, so that
+  // whoever writes another definition there also lets go of the file.
   $effect(() => {
     if (file) return;
     try {
-      if (linked) localStorage.setItem(LINK_KEY, JSON.stringify(linked));
-      else localStorage.removeItem(LINK_KEY);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(linked ? { ...p, linked_file: linked } : p));
     } catch {
-      // Without it, a reload only forgets which file this is.
+      // Storage full or off: the pipeline still lives in the page.
     }
   });
 
@@ -522,11 +520,6 @@
       shape = next;
     }
     if (snapshot !== savedText) savedNote = false;
-    try {
-      if (!file) localStorage.setItem(STORAGE_KEY, snapshot);
-    } catch {
-      // Storage full or off: the pipeline still lives in the page.
-    }
     clearTimeout(timer);
     if (!p.steps.length) {
       answer = null;
@@ -1019,9 +1012,10 @@
       const saved = /\.toml$/i.test(f.path) ? await openAllowed(f.path).catch(() => null) : null;
       // Undo must not bring another file's steps into this one.
       changes = new Changes();
-      p = a.pipeline;
+      // The text and the version of one read, so that a change in between is not lost.
+      p = saved ? { ...emptyPipeline(), ...saved.pipeline } : a.pipeline;
       resetProfiles();
-      if (saved) linked = { path: saved.path, version: saved.version, saved: JSON.stringify(a.pipeline) };
+      if (saved) linked = { path: saved.path, version: saved.version, saved: JSON.stringify(p) };
       notes = a.notes ?? [];
       answer = a;
       sel = null;

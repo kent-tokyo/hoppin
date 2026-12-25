@@ -21,7 +21,8 @@ test('a checked file starts a pipeline that reads it the same way', async ({ pag
   await page.goto('/');
   await page.evaluate(() => {
     localStorage.setItem('hoppin.locale', 'en');
-    localStorage.removeItem('hoppin.pipeline');
+    // Left over from a file opened before: the new pipeline is not that file.
+    localStorage.setItem('hoppin.pipeline', JSON.stringify({ steps: [], linked_file: { path: 'a.toml', version: '1', saved: '' } }));
   });
   await page.reload();
   await page.locator('input[type=file]').setInputFiles({ name: '売上.csv', mimeType: 'text/csv', buffer: Buffer.from('店舗,金額\n東京,1200\n') });
@@ -30,5 +31,6 @@ test('a checked file starts a pipeline that reads it the same way', async ({ pag
   await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
   const saved = await page.evaluate(() => localStorage.getItem('hoppin.pipeline'));
   expect(saved).toContain('csv-input');
+  expect(saved).not.toContain('linked_file');
   expect(saved).toContain('売上.csv');
 });
