@@ -304,6 +304,8 @@ export interface RunEntry {
   version: string;
   /** Name of the schedule that started it; null: started by hand. */
   trigger: string | null;
+  /** The user who started it, where users sign in. */
+  started_by?: string | null;
   state: RunState | null;
   output_states: OutputStatus[];
   /** A partly written run: the later run of it that finished. */

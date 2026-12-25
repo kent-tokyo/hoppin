@@ -53,6 +53,21 @@ pub struct Record {
     pub version: String,
     /// What started it besides the editor: `schedule <name>`.
     pub trigger: Option<String>,
+    /// The user who started it, where users sign in.
+    pub started_by: Option<String>,
+    /// The file it ran, for runs of a file as saved in the folder.
+    pub file: Option<String>,
+}
+
+/// Where a run comes from.
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    /// The run it repeats.
+    pub again_of: Option<u64>,
+    /// What started it besides a person: `schedule <name>`.
+    pub trigger: Option<String>,
+    pub started_by: Option<String>,
+    pub file: Option<String>,
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
@@ -126,9 +141,13 @@ impl Store {
             .map_err(what)?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
         // Added after the first version of the file: fails when already there.
-        let _ = sqlx::query("ALTER TABLE runs ADD COLUMN trigger TEXT")
+        for col in ["trigger TEXT", "started_by TEXT", "file TEXT"] {
+            let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE runs ADD COLUMN {col}"
+            )))
             .execute(&pool)
             .await;
+        }
         for col in [
             "catch_up TEXT",
             "missed INTEGER",
@@ -182,13 +201,12 @@ impl Store {
         &self,
         p: &Pipeline,
         started_at: u64,
-        again_of: Option<u64>,
-        trigger: Option<&str>,
+        origin: &Origin,
     ) -> Result<u64, String> {
         let kept = without_passwords(p);
         let r = sqlx::query(
-            "INSERT INTO runs (name, kind, started_at, again_of, steps, version, pipeline, trigger) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO runs (name, kind, started_at, again_of, steps, version, pipeline, trigger, \
+             started_by, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&p.name)
         .bind(if p.is_workflow() {
@@ -197,11 +215,13 @@ impl Store {
             "pipeline"
         })
         .bind(started_at as i64)
-        .bind(again_of.map(|x| x as i64))
+        .bind(origin.again_of.map(|x| x as i64))
         .bind(p.steps.len() as i64)
         .bind(version(p))
         .bind(serde_json::to_string(&kept).map_err(|e| e.to_string())?)
-        .bind(trigger)
+        .bind(&origin.trigger)
+        .bind(&origin.started_by)
+        .bind(&origin.file)
         .execute(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -254,10 +274,29 @@ impl Store {
 
     /// The latest `limit` runs, newest first.
     pub async fn list(&self, limit: usize) -> Result<Vec<Record>, String> {
+        self.select(limit, false, None).await
+    }
+
+    /// Like [`Store::list`], only runs of a file as saved in the folder;
+    /// with `id`, only that run.
+    pub async fn of_files(&self, limit: usize, id: Option<u64>) -> Result<Vec<Record>, String> {
+        self.select(limit, true, id).await
+    }
+
+    async fn select(
+        &self,
+        limit: usize,
+        of_files: bool,
+        id: Option<u64>,
+    ) -> Result<Vec<Record>, String> {
         let rows = sqlx::query(
-            "SELECT id, name, kind, started_at, again_of, steps, version, answer, trigger \
-             FROM runs ORDER BY id DESC LIMIT ?",
+            "SELECT id, name, kind, started_at, again_of, steps, version, answer, trigger, \
+             started_by, file FROM runs \
+             WHERE (NOT ? OR file IS NOT NULL) AND id = COALESCE(?, id) \
+             ORDER BY id DESC LIMIT ?",
         )
+        .bind(of_files)
+        .bind(id.map(|x| x as i64))
         .bind(limit as i64)
         .fetch_all(&self.pool)
         .await
@@ -276,6 +315,8 @@ impl Store {
                 steps: r.get::<i64, _>("steps") as usize,
                 version: r.get("version"),
                 trigger: r.get("trigger"),
+                started_by: r.get("started_by"),
+                file: r.get("file"),
             })
             .collect())
     }
@@ -306,7 +347,7 @@ impl Store {
 /// The history holds pipelines and their problems, so only this user may
 /// read it: the file (and a `.hoppin` folder around it) are closed to
 /// others, including ones made by an earlier version.
-fn keep_private(path: &Path) -> std::io::Result<()> {
+pub(crate) fn keep_private(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent()
         && dir.file_name().is_some_and(|n| n == ".hoppin")
     {
@@ -521,15 +562,34 @@ mod tests {
         let s = Store::open(&path, 90).await.unwrap();
         let now = now_millis();
         let old = s
-            .begin(&sample(), now - 91 * 86_400_000, None, None)
+            .begin(&sample(), now - 91 * 86_400_000, &Origin::default())
             .await
             .unwrap();
         s.finish(old, &RunAnswer::default()).await.unwrap();
         let id = s
-            .begin(&sample(), now, None, Some("schedule 毎朝"))
+            .begin(
+                &sample(),
+                now,
+                &Origin {
+                    trigger: Some("schedule 毎朝".into()),
+                    ..Origin::default()
+                },
+            )
             .await
             .unwrap();
-        let done = s.begin(&sample(), now, Some(id), None).await.unwrap();
+        let done = s
+            .begin(
+                &sample(),
+                now,
+                &Origin {
+                    again_of: Some(id),
+                    started_by: Some("tanaka".into()),
+                    file: Some("a.toml".into()),
+                    ..Origin::default()
+                },
+            )
+            .await
+            .unwrap();
         s.finish(
             done,
             &RunAnswer {
@@ -548,6 +608,10 @@ mod tests {
         // The 91-day-old run is gone; the newest comes first.
         assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), [done, id]);
         assert_eq!(list[0].again_of, Some(id));
+        assert_eq!(list[0].started_by.as_deref(), Some("tanaka"));
+        let ids = |l: Vec<Record>| l.iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.of_files(10, None).await.unwrap()), [done]);
+        assert!(s.of_files(10, Some(id)).await.unwrap().is_empty());
         assert_eq!(list[1].trigger.as_deref(), Some("schedule 毎朝"));
         assert_eq!(list[0].answer.as_ref().unwrap().written, 2);
         assert_eq!(list[0].version, version(&sample()));

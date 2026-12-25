@@ -37,6 +37,10 @@ Options:
 Set HOPPIN_SERVE_TOKEN (16 or more letters, digits, - or _) to choose the
 token, which is then asked for on 127.0.0.1 too.
 
+To have each person sign in with a name and a password, and to limit what
+they may view, run and edit, see `hoppin users --help`. The token is then not
+used.
+
 Set HOPPIN_HTTP_LOG=json for best-effort JSON request logs on stderr.
 The logs contain route templates and status, not URLs or request data.
 
@@ -117,12 +121,24 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if let Some(dir) = &a.folder {
         std::env::set_current_dir(dir).map_err(|e| format!("--folder {}: {e}", dir.display()))?;
     }
-    let token = token(&a, std::env::var("HOPPIN_SERVE_TOKEN").ok())?;
+    let set_token = std::env::var("HOPPIN_SERVE_TOKEN").ok();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     rt.block_on(async move {
+        let folder = std::env::current_dir().map_err(|e| e.to_string())?;
+        let users = hoppin_server::users::Users::of_folder(&folder).await?;
+        if users.is_some() && a.no_auth {
+            return Err(
+                "--no-auth: this folder has users who sign in; `hoppin users off` removes them"
+                    .into(),
+            );
+        }
+        let token = match users {
+            Some(_) => None,
+            None => token(&a, set_token)?,
+        };
         let addr = SocketAddr::new(a.host, a.port);
         let listener = match tokio::net::TcpListener::bind(addr).await {
             Ok(l) => l,
@@ -146,7 +162,12 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             None => shown,
         };
         println!("Hoppin {} web UI: {shown}", hoppin_core::VERSION);
-        if token.is_some() && !a.host.is_loopback() {
+        if users.is_some() {
+            println!("People sign in with a name and a password (see `hoppin users --help`).");
+            if !a.host.is_loopback() {
+                println!("Passwords travel unencrypted over http://: on a network you do not trust, put a proxy with HTTPS in front.");
+            }
+        } else if token.is_some() && !a.host.is_loopback() {
             println!("From another computer, put this computer's name or address in that URL.");
         } else if !a.host.is_loopback() {
             eprintln!("warning: --no-auth: anyone who can reach this port can run commands as you");
@@ -182,6 +203,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             planner: Some(std::sync::Arc::new(plan_view)),
             any_host: !a.host.is_loopback(),
             token,
+            users: users.map(std::sync::Arc::new),
             no_ai: a.no_ai,
             ai_urls: hoppin_server::ai::Urls {
                 anthropic: std::env::var("ANTHROPIC_BASE_URL").unwrap_or_default(),

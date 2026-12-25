@@ -206,6 +206,8 @@ CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表
 
 定期実行を誰も起動しなくても動かすには、`hoppin service install --folder DIR` で `hoppin serve` をコンピューターの起動時に自分のアカウントで立ち上げます（Linux は systemd ユーザーユニット、macOS は launchd エージェント、Windows は起動時のタスク スケジューラ タスク。`--dry-run` で設定内容を確認、`hoppin service uninstall` で削除）。`hoppin serve --folder DIR` は現在のフォルダではなく DIR で動作します。
 
+1 つの `hoppin serve` を複数の人で使う場合は、`hoppin users add NAME --admin` でユーザー名とパスワードによるログインを有効にできます。パイプライン、ワークフロー、フォルダごとに、閲覧・実行・編集の権限をロールで個別に設定します。[ユーザーとロール](docs/users.ja.md)を参照してください。
+
 UI の開発方法は [web/README.md](web/README.md) を参照してください。
 
 サーバーの [ヘルスチェックとレディネス](docs/server-readiness.ja.md) で HTTP の応答と履歴ストアの読み取り状態を確認できます。

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Design check: `hoppin run --check` and the web editor warn about likely mistakes in how a pipeline or workflow is put together, such as a failure that the workflow's result hides, rows that a retry adds twice, parallel actions that write the same place, and joins or actions that never run. The Schedules panel warns about runs that take longer than the time between starts, and about two schedules that write the same place at the same time. See [Design check](docs/design-check.md).
 - `hoppin run --check --json` prints its result as JSON.
 - The web editor's palette has the `join` workflow action.
+- Users and roles for `hoppin serve`: people sign in with a user name and a password, and roles say which pipelines, workflows and folders they may view, run and edit, each switched on and off separately. People who are not administrators get a Workflows page with their files only. Off until the first user is added with `hoppin users add NAME --admin`; nothing changes without users. See [Users and roles](docs/users.md).
+- The run history shows who started a run (`started_by` in the CSV and JSON exports).
 
 ### Changed
 

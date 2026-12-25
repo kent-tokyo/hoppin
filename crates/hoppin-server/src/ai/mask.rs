@@ -140,7 +140,7 @@ fn walk(name: &str, v: &Value, out: &mut Vec<String>) {
 }
 
 /// The secrets written into `p`, longest first.
-fn secrets(p: &Pipeline) -> Vec<String> {
+pub(crate) fn secrets(p: &Pipeline) -> Vec<String> {
     let mut out = Vec::new();
     for (k, v) in &p.parameters {
         walk(k, &Value::String(v.clone()), &mut out);
