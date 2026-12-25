@@ -14,6 +14,7 @@ test('step timing is opt-in and shown for a completed run', async ({ page }) => 
   await page.evaluate((p) => { localStorage.setItem('hoppin.locale', 'en'); localStorage.setItem('hoppin.pipeline', JSON.stringify(p)); }, pipeline);
   await page.reload();
   await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
+  await page.locator('.more-menu > summary').click();
   const toggle = page.getByLabel('Measure step time');
   await expect(toggle).not.toBeChecked();
   await toggle.check();

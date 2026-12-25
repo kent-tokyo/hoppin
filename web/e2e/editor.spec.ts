@@ -500,6 +500,8 @@ test('every template starts a valid definition', async ({ page }) => {
   for (const name of names) {
     await page.locator('.menu-wrap > .btn').click();
     await page.locator('.menu button', { hasText: name }).click();
+    // Every one after the first replaces the one before, after asking.
+    if (name !== names[0]) await page.getByRole('dialog').getByRole('button', { name: 'Discard and continue' }).click();
     await expect(page.locator('h1')).toHaveText(name);
     await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
   }
@@ -575,6 +577,7 @@ test('pipeline tests in the folder run and show what differs', async ({ page }) 
   writeFileSync(join(dir, 'a.test.toml'), testFile('東京の行だけ残る', '期待.csv'));
   writeFileSync(join(dir, 'b.test.toml'), testFile('金額が違う', '誤り.csv'));
   await openWith(page, null);
+  await page.locator('.more-menu > summary').click();
   await page.locator('.toolbar button', { hasText: 'Tests' }).click();
   const panel = page.locator('section.tests');
   await expect(panel.locator('tbody tr')).toHaveCount(2);

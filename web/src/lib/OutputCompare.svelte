@@ -169,7 +169,7 @@
   input { max-width: 100%; font-weight: 400; }
   .compare { padding: 8px 16px; cursor: pointer; }
   .compare:disabled { cursor: not-allowed; }
-  .error { color: #9e2222; }
+  .error { color: var(--negative); }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; table-layout: fixed; }
   th, td { border: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }

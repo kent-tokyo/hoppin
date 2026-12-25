@@ -14,6 +14,7 @@
   import VerifyMigration from './lib/VerifyMigration.svelte';
   import AiSettings from './lib/AiSettings.svelte';
   import SignIn from './lib/SignIn.svelte';
+  import { appearance, THEMES, type Theme } from './lib/theme.svelte';
   import UserSettings from './lib/UserSettings.svelte';
   import Workflows from './lib/Workflows.svelte';
   import { access, signOut } from './lib/access.svelte';
@@ -181,6 +182,19 @@
           {/each}
         </select>
       </label>
+      <label class="theme">
+        <span class="visually-hidden">{t('theme')}</span>
+        <select
+          class="select"
+          title={t('theme')}
+          value={appearance.theme}
+          onchange={(e) => appearance.set((e.currentTarget as HTMLSelectElement).value as Theme)}
+        >
+          {#each THEMES as theme (theme)}
+            <option value={theme}>{t(`theme.${theme}`)}</option>
+          {/each}
+        </select>
+      </label>
       {#if me?.name && !signedOut}
         <span class="who">{me.name}</span>
         {#if !me.must_change}<button class="btn ghost sm" onclick={() => (changing = !changing)}>{t('acc.password')}</button>{/if}
@@ -342,7 +356,8 @@
     gap: 16px;
   }
 
-  .lang .select {
+  .lang .select,
+  .theme .select {
     height: 32px;
   }
 

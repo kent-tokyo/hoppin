@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.16] - 2026-12-26
+
+### Added
+
+- Web pipeline editor: step settings are named in the UI language, with the less used ones under "More settings"; the toolbar fits on one row; files for a step can be picked from the folder `hoppin serve` runs in; a checked CSV or Excel file can start a pipeline.
+- Web pipeline editor: the canvas can be zoomed and panned, several steps can be selected, copied, pasted and duplicated, a step dropped on a connection goes into it, and `?` lists the keys.
+- Web pipeline editor: a `.toml` file opened from the folder can be saved back (Ctrl+S), with a mark for unsaved changes and a question before they would be lost. A file changed by someone else in the meantime is not overwritten.
+- Web UI: the header has a theme switch (follow the computer, light or dark), which is remembered.
+
+### Fixed
+
+- Excel output writes whole numbers longer than 15 digits as text, so Excel does not round them.
+- The last instant of 9999-12-31 is read back from Excel as a date, not a serial number.
+- SQLite `NUMERIC` values with an exponent (`1e-08`) are read as numbers, not text.
+- Imported Hop workflows keep leading and trailing spaces in Set variables values and in Simple evaluation's compare value.
+- Importing a Simple evaluation that orders dates with a mask that does not start with the year (`dd/MM/yyyy`) now stops with an error. The dates were compared as text and could give the wrong result.
+
 ## [0.8.15] - 2026-12-25
 
 ### Added
@@ -1101,7 +1118,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.15...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.16...HEAD
+[0.8.16]: https://github.com/kent-tokyo/hoppin/compare/v0.8.15...v0.8.16
 [0.8.15]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...v0.8.15
 [0.8.14]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/kent-tokyo/hoppin/compare/v0.8.12...v0.8.13

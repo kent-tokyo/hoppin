@@ -12,6 +12,7 @@ test('compares captured and current definitions and marks a stale comparison', a
   });
   await page.reload();
   await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
+  await page.locator('.more-menu > summary').click();
   await page.getByRole('button', {name: 'Definition diff'}).click();
   const panel = page.getByRole('region', {name: 'Definition diff'});
   await panel.getByRole('button', {name: 'Capture baseline'}).click();

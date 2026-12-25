@@ -121,7 +121,11 @@ pub fn from_text(ty: DataType, raw: Option<Vec<u8>>) -> Value {
             .ok()
             .map(Value::Int)
             .or_else(|| Value::decimal(&s)),
-        DataType::Decimal { .. } => Value::decimal(&s),
+        // SQLite writes a large or small REAL with an exponent.
+        DataType::Decimal { .. } => Value::decimal(&s).or_else(|| {
+            let f = s.parse::<f64>().ok().filter(|f| f.is_finite())?;
+            Value::decimal(&f.to_string())
+        }),
         DataType::Float => s.parse::<f64>().ok().map(Value::Float),
         DataType::Date => is_iso_date(&s)
             .then(|| parse_date(&s))

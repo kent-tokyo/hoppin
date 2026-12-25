@@ -63,7 +63,7 @@
   input { max-width: 100%; font-weight: 400; }
   button { padding: 8px 16px; cursor: pointer; }
   button:disabled { cursor: not-allowed; }
-  .error { color: #9e2222; }
+  .error { color: var(--negative); }
   table { border-collapse: collapse; width: 100%; table-layout: fixed; margin-top: 12px; }
   th, td { border: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
   th:first-child { width: 8em; }

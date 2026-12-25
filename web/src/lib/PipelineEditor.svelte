@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import {
     FilePlus,
     FolderOpen,
@@ -27,11 +27,22 @@
     FlaskConical,
     ListFilter,
     Sparkles,
+    MessageSquareText,
+    Ellipsis,
+    ZoomIn,
+    ZoomOut,
+    Maximize,
+    Keyboard,
+    Copy,
+    Diff,
+    Save,
   } from '@lucide/svelte';
   import AiChat from './AiChat.svelte';
   import DesignCheck from './DesignCheck.svelte';
   import { checkDesign } from './designCheck';
   import { readTags } from './library';
+  import { settingLabel } from './editor/settingLabels';
+  import { choices, isMain, SUGGESTIONS } from './editor/settings';
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
@@ -39,6 +50,11 @@
   import SchedulesPanel from './editor/SchedulesPanel.svelte';
   import TestsPanel from './editor/TestsPanel.svelte';
   import FindPanel from './editor/FindPanel.svelte';
+  import FilePicker from './editor/FilePicker.svelte';
+  import ConfirmDialog from './editor/ConfirmDialog.svelte';
+  import { access, openAllowed } from './access.svelte';
+  import ShortcutsHelp from './editor/ShortcutsHelp.svelte';
+  import { copySteps, insertOnHop, pasteSteps, type Clip } from './editor/canvas';
   import { failure } from './editor/failure';
   import { Finder } from './editor/finder.svelte';
   import { Schedules } from './editor/schedules.svelte';
@@ -163,11 +179,17 @@
   const t = i18n.t;
   const STORAGE_KEY = 'hoppin.pipeline';
 
+  let initialLink: Linked | null = null;
+
   function load(): Pipeline {
     if (file) return { ...emptyPipeline(), ...file.pipeline };
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return { ...emptyPipeline(), ...JSON.parse(saved) };
+      if (saved) {
+        const { linked_file, ...rest } = JSON.parse(saved);
+        initialLink = linked_file ?? null;
+        return { ...emptyPipeline(), ...rest };
+      }
     } catch {
       // A damaged or missing copy: start empty.
     }
@@ -180,6 +202,90 @@
   let sel = $state<{ kind: 'step'; name: string } | { kind: 'hop'; index: number } | { kind: 'conn' } | null>(null);
   let savedText = $state(JSON.stringify(initial));
   const unsaved = $derived(!!file && !readOnly && JSON.stringify(p) !== savedText);
+
+  // --- The file in the folder that is being edited ---------------------------
+
+  /** An administrator's file, opened from the folder: saving writes it back. */
+  interface Linked {
+    path: string;
+    /** As read: saving fails if someone else changed it since. */
+    version: string;
+    /** The definition as the file has it. */
+    saved: string;
+    /** Whether rewriting the file was agreed to. */
+    agreed?: boolean;
+  }
+  let linked = $state<Linked | null>(initialLink);
+  const dirty = $derived(!!linked && JSON.stringify(p) !== linked.saved);
+  // The definition and the file it belongs to are kept under one key, so that
+  // whoever writes another definition there also lets go of the file.
+  $effect(() => {
+    if (file) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(linked ? { ...p, linked_file: linked } : p));
+    } catch {
+      // Storage full or off: the pipeline still lives in the page.
+    }
+  });
+
+  interface Question {
+    message: string;
+    choices: { id: string; label: string }[];
+    answer: (id: string | null) => void;
+  }
+  let question = $state<Question | null>(null);
+  function ask(message: string, choices: Question['choices']): Promise<string | null> {
+    return new Promise((done) => {
+      question = {
+        message,
+        choices,
+        answer: (id) => {
+          question = null;
+          done(id);
+        },
+      };
+    });
+  }
+
+  /** Writes the opened file; false when it was not. */
+  async function saveLinked(): Promise<boolean> {
+    if (!linked || saving) return false;
+    if (!linked.agreed) {
+      const yes = await ask(t('pe.overwrite', { path: linked.path }), [{ id: 'save', label: t('wf.save') }]);
+      if (!yes || !linked) return false;
+      linked.agreed = true;
+    }
+    const snapshot = $state.snapshot(p);
+    const to = linked;
+    saving = true;
+    loadError = '';
+    try {
+      const { version } = await saveAllowed(to.path, to.version, snapshot);
+      to.version = version;
+      to.saved = JSON.stringify(snapshot);
+      savedNote = true;
+      return true;
+    } catch (e) {
+      loadError = failure(e);
+      return false;
+    } finally {
+      saving = false;
+    }
+  }
+
+  /** Whether what is in the editor may be replaced, saving it first if wanted. */
+  async function replaceOk(message = t('pe.newConfirm')): Promise<boolean> {
+    if (linked) {
+      if (!dirty) return true;
+      const id = await ask(t('pe.unsaved', { path: linked.path }), [
+        { id: 'save', label: t('pe.saveThenGo') },
+        { id: 'discard', label: t('pe.dontSave') },
+      ]);
+      return id === 'save' ? saveLinked() : id === 'discard';
+    }
+    if (!p.steps.length) return true;
+    return (await ask(message, [{ id: 'discard', label: t('pe.discard') }])) === 'discard';
+  }
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
   let findings = $state<Finding[]>([]);
@@ -270,7 +376,8 @@
   let profile = $state<Profile>('default');
   let profileValues = $state(emptyProfiles());
   const profileNames: Profile[] = ['default', 'development', 'test', 'production'];
-  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); }
+  /** Also lets go of the file: what comes next is not it. */
+  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); linked = null; savedNote = false; }
   function setProfileValue(name: string, value: string) {
     if (profile === 'default') return;
     const selected = profile as NamedProfile;
@@ -307,6 +414,23 @@
     const s = sel;
     return s?.kind === 'step' ? (p.steps.find((x) => x.name === s.name) ?? null) : null;
   });
+  // Which settings are shown first is decided when a step is picked, so that a
+  // field does not jump elsewhere while it is being filled in.
+  const selectedName = $derived(selectedStep?.name ?? '');
+  const filledAtPick = $derived.by(() => {
+    const name = selectedName;
+    return untrack(() => new Set(p.steps.find((x) => x.name === name)?.fields.map((f) => f.key) ?? []));
+  });
+  let moreSettings = $state(false);
+  /** Steps selected together (two or more). */
+  let group = $state<string[]>([]);
+  let clip: Clip | null = null;
+  let zoom = $state(1);
+  let help = $state(false);
+  /** The selection rectangle being drawn on the background. */
+  let box = $state<{ x: number; y: number; w: number; h: number } | null>(null);
+  /** The setting a file or folder is being picked for. */
+  let picking = $state<{ step: string; key: string; value: string } | null>(null);
   const selectedHop = $derived(sel?.kind === 'hop' ? p.hops[sel.index] ?? null : null);
   const problem = $derived(answer?.problem ?? null);
   /** The step a run or a preview stopped at. */
@@ -333,23 +457,59 @@
     const stop = file ? () => {} : listenForDrops(open, () => {});
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
-      if (target.closest('input, textarea, select')) return;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        // The browser would save the page.
+        e.preventDefault();
+        if (document.querySelector('dialog[open]')) return;
+        if (file) {
+          if (unsaved && !problem && !checking) void saveFile();
+        } else if (linked) {
+          if (dirty) void saveLinked();
+        } else download();
+        return;
+      }
+      if (target.closest('input, textarea, select')) return;
+      // Keys belong to an open dialog, not to the canvas.
+      if (document.querySelector('dialog[open]')) return;
+      const lower = e.key.toLowerCase();
+      if (mod && !e.altKey && lower === 'c') {
+        // Selected text on the page is copied as usual.
+        if (!window.getSelection()?.toString() && chosen().length) copy();
+      } else if (mod && !e.altKey && lower === 'v') {
+        if (clip) { e.preventDefault(); paste(); }
+      } else if (mod && !e.altKey && lower === 'd') {
+        e.preventDefault();
+        duplicate();
+      } else if (mod && !e.altKey && lower === 'a') {
+        e.preventDefault();
+        selectAll();
+      } else if (!mod && e.key === '?') {
+        help = true;
+      } else if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
         e.preventDefault();
         if (e.key === 'y' || e.shiftKey) redo();
         else undo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && (sel || group.length)) {
         e.preventDefault();
         deleteSelection();
       } else if (e.key === 'Escape') {
         sel = null;
+        group = [];
       }
     };
     window.addEventListener('keydown', key);
+    // The toolbar's menus close on a click elsewhere.
+    const outside = (e: PointerEvent) => {
+      for (const menu of document.querySelectorAll<HTMLDetailsElement>('.more-menu[open], .runtime-environments[open]')) {
+        if (!menu.contains(e.target as Node)) menu.open = false;
+      }
+    };
+    window.addEventListener('pointerdown', outside);
     return () => {
       stop();
       window.removeEventListener('keydown', key);
+      window.removeEventListener('pointerdown', outside);
     };
   });
 
@@ -373,11 +533,6 @@
       shape = next;
     }
     if (snapshot !== savedText) savedNote = false;
-    try {
-      if (!file) localStorage.setItem(STORAGE_KEY, snapshot);
-    } catch {
-      // Storage full or off: the pipeline still lives in the page.
-    }
     clearTimeout(timer);
     if (!p.steps.length) {
       answer = null;
@@ -411,7 +566,7 @@
 
   // --- Undo -----------------------------------------------------------------
 
-  const changes = new Changes();
+  let changes = new Changes();
   /** Counts drags, so the moves of one drag are undone together. */
   let drags = 0;
   let canUndo = $state(false);
@@ -437,11 +592,22 @@
 
   // --- Steps and hops -----------------------------------------------------
 
-  function addStep(ty: string) {
+  /** Adds a step: at `at`, into the hop `into`, or after the selected step. */
+  function addStep(ty: string, at?: [number, number], into?: number) {
+    if (locked(ty)) return;
     const name = freeName(p, label(ty));
-    const after = selectedStep;
-    const next: Pipeline = { ...p, steps: [...p.steps, { name, type: ty, fields: [] }], layout: { ...layout } };
-    if (after && roleOf(after.type) !== 'output' && roleOf(ty) !== 'input') {
+    const hop = into ?? (!at && sel?.kind === 'hop' ? sel.index : undefined);
+    // Only a step with an input and an output fits into a hop.
+    const fits = hop !== undefined && p.hops[hop] && roleOf(ty) !== 'input' && roleOf(ty) !== 'output';
+    const after = at ? null : selectedStep;
+    let next: Pipeline = { ...p, steps: [...p.steps, { name, type: ty, fields: [] }], layout: { ...layout } };
+    if (fits) {
+      const [mx, my] = middle(p.hops[hop].from, p.hops[hop].to);
+      next.layout[name] = at ?? free(next.layout, Math.max(0, Math.round((mx - NODE_W / 2) / 8) * 8), Math.round((my - NODE_H / 2) / 8) * 8);
+      next = insertOnHop(next, hop, name);
+    } else if (at) {
+      next.layout[name] = at;
+    } else if (after && roleOf(after.type) !== 'output' && roleOf(ty) !== 'input') {
       next.hops = [...p.hops, { from: after.name, to: name, when: firstRoute }];
       const [x, y] = layout[after.name];
       next.layout[name] = free(next.layout, x + NODE_W + 72, y);
@@ -451,7 +617,41 @@
       next.layout[name] = free(next.layout, x, 48);
     }
     update(next);
+    group = [];
     sel = { kind: 'step', name };
+  }
+
+  // --- Several steps at once ----------------------------------------------
+
+  /** The steps that are selected, one or more. */
+  function chosen(): string[] {
+    const names = group.length ? group : sel?.kind === 'step' ? [sel.name] : [];
+    return names.filter((n) => p.steps.some((x) => x.name === n));
+  }
+
+  function selectGroup(names: string[]) {
+    group = names.length > 1 ? names : [];
+    sel = names.length ? { kind: 'step', name: names[names.length - 1] } : null;
+  }
+
+  const selectAll = () => selectGroup(p.steps.map((x) => x.name));
+
+  function copy() {
+    clip = copySteps($state.snapshot(p), chosen(), $state.snapshot(layout));
+  }
+
+  function paste(from: Clip | null = clip) {
+    if (!from || (from.kind ?? 'pipeline') !== (p.kind ?? 'pipeline')) return;
+    if (from.steps.some((s) => locked(s.type))) return;
+    let offset = 32;
+    while (Object.values(layout).some(([x, y]) => Object.values(from.layout).some(([a, b]) => a + offset === x && b + offset === y))) offset += 32;
+    const out = pasteSteps($state.snapshot({ ...p, layout }), $state.snapshot(from), offset);
+    update(out.pipeline);
+    selectGroup(out.names);
+  }
+
+  function duplicate() {
+    paste(copySteps($state.snapshot(p), chosen(), $state.snapshot(layout)));
   }
 
   /** The first spot at or below (x, y) that no step covers. */
@@ -465,8 +665,10 @@
 
   function deleteSelection() {
     if (sel?.kind === 'conn') return;
-    if (sel?.kind === 'step') update(removeStep(p, sel.name));
+    if (group.length > 1) update(chosen().reduce(removeStep, p));
+    else if (sel?.kind === 'step') update(removeStep(p, sel.name));
     else if (sel?.kind === 'hop') update({ ...p, hops: p.hops.filter((_, i) => i !== (sel as { index: number }).index) });
+    group = [];
     sel = null;
   }
 
@@ -526,6 +728,7 @@
 
   function focusSettingNote(step: string, key: string) {
     sel = { kind: 'step', name: step };
+    moreSettings = true;
     requestAnimationFrame(() => {
       const panel = document.querySelector<HTMLElement>('.inspector');
       const detail = [...(panel?.querySelectorAll<HTMLDetailsElement>('.setting-note') ?? [])].find((d) => d.dataset.settingKey === key);
@@ -551,7 +754,7 @@
   }
 
   function addNote() {
-    const note: CanvasNote = { text: '', x: canvas.scrollLeft + 40, y: canvas.scrollTop + 40, width: 240, height: 140 };
+    const note: CanvasNote = { text: '', x: Math.round(canvas.scrollLeft / zoom) + 40, y: Math.round(canvas.scrollTop / zoom) + 40, width: 240, height: 140 };
     const index = (p.canvas_notes ?? []).length;
     update({ ...p, canvas_notes: [...(p.canvas_notes ?? []), note] });
     requestAnimationFrame(() => focusNote(index));
@@ -585,7 +788,7 @@
   function moveNote(e: PointerEvent) {
     if (!movingNote) return;
     const { index, x, y, width, height, startX, startY, resize } = movingNote;
-    const dx = Math.round(e.clientX - startX), dy = Math.round(e.clientY - startY);
+    const dx = Math.round((e.clientX - startX) / zoom), dy = Math.round((e.clientY - startY) / zoom);
     setNote(index, resize ? { width: Math.max(120, width + dx), height: Math.max(80, height + dy) } : { x: Math.max(0, x + dx), y: Math.max(0, y + dy) });
   }
 
@@ -609,22 +812,28 @@
 
   // --- Dragging -----------------------------------------------------------
 
-  let moving: { name: string; dx: number; dy: number; moved: boolean } | null = null;
+  let moving: { name: string; dx: number; dy: number; moved: boolean; from: Pipeline['layout'] } | null = null;
   let linking = $state<{ from: string; x: number; y: number } | null>(null);
 
   function point(e: PointerEvent): [number, number] {
     const r = canvas.getBoundingClientRect();
-    return [e.clientX - r.left + canvas.scrollLeft, e.clientY - r.top + canvas.scrollTop];
+    return [(e.clientX - r.left + canvas.scrollLeft) / zoom, (e.clientY - r.top + canvas.scrollTop) / zoom];
   }
 
   function nodeDown(e: PointerEvent, name: string) {
     if (e.button !== 0) return;
+    nameError = '';
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      const now = chosen();
+      selectGroup(now.includes(name) ? now.filter((n) => n !== name) : [...now, name]);
+      return;
+    }
     const [x, y] = point(e);
     const [nx, ny] = layout[name];
-    moving = { name, dx: x - nx, dy: y - ny, moved: false };
+    moving = { name, dx: x - nx, dy: y - ny, moved: false, from: $state.snapshot(layout) };
     drags++;
+    if (!group.includes(name)) group = [];
     sel = { kind: 'step', name };
-    nameError = '';
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up, { once: true });
   }
@@ -648,7 +857,12 @@
       const [ox, oy] = layout[moving.name];
       if (at[0] !== ox || at[1] !== oy) {
         moving.moved = true;
-        p.layout = { ...layout, [moving.name]: at };
+        const from = moving.from;
+        const names = group.includes(moving.name) ? group : [moving.name];
+        // The group keeps its shape: it stops when one of them reaches an edge.
+        const mx = Math.max(at[0] - from[moving.name][0], -Math.min(...names.map((n) => from[n][0])));
+        const my = Math.max(at[1] - from[moving.name][1], -Math.min(...names.map((n) => from[n][1])));
+        p.layout = { ...layout, ...Object.fromEntries(names.map((n) => [n, [from[n][0] + mx, from[n][1] + my] as [number, number]])) };
       }
     }
   }
@@ -668,6 +882,84 @@
       }
     }
     moving = null;
+  }
+
+  /** On the background: drag to scroll, shift-drag to select a rectangle. */
+  function backgroundDown(e: PointerEvent) {
+    const target = e.target as Element;
+    // The lines' layer covers the sheet: anything that is not a thing on it is background.
+    if (e.button !== 0 || target.closest('.node, .canvas-note, .route, .hit, button')) return;
+    // Dragging must not select the page's text; a field being edited is left first.
+    e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur();
+    const select = e.shiftKey;
+    const [sx, sy] = point(e);
+    const start = { x: e.clientX, y: e.clientY, left: canvas.scrollLeft, top: canvas.scrollTop };
+    if (!select) {
+      sel = null;
+      group = [];
+    }
+    const drag = (ev: PointerEvent) => {
+      if (select) {
+        const [x, y] = point(ev);
+        box = { x: Math.min(x, sx), y: Math.min(y, sy), w: Math.abs(x - sx), h: Math.abs(y - sy) };
+      } else {
+        canvas.scrollLeft = start.left - (ev.clientX - start.x);
+        canvas.scrollTop = start.top - (ev.clientY - start.y);
+      }
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', drag);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      const b = box;
+      if (b) selectGroup(p.steps.map((x) => x.name).filter((n) => {
+        const [x, y] = layout[n];
+        return x < b.x + b.w && x + NODE_W > b.x && y < b.y + b.h && y + NODE_H > b.y;
+      }));
+      box = null;
+    };
+    window.addEventListener('pointermove', drag);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }
+
+  // --- Zoom ----------------------------------------------------------------
+
+  const ZOOMS = [0.4, 1.5];
+  function setZoom(z: number) {
+    zoom = Math.min(ZOOMS[1], Math.max(ZOOMS[0], Math.round(z * 20) / 20));
+  }
+
+  /** Shrinks (never enlarges) until every step is on screen. */
+  function fit() {
+    const all = Object.values(layout);
+    if (!all.length) return setZoom(1);
+    const w = Math.max(...all.map(([x]) => x)) + NODE_W + 48;
+    const h = Math.max(...all.map(([, y]) => y)) + NODE_H + 48;
+    setZoom(Math.min(1, Math.floor(Math.min(canvas.clientWidth / w, canvas.clientHeight / h) * 20) / 20));
+    canvas.scrollTo(0, 0);
+  }
+
+  function wheel(e: WheelEvent) {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    setZoom(zoom + (e.deltaY < 0 ? 0.1 : -0.1));
+  }
+
+  // --- Dragging from the step list -----------------------------------------
+
+  const STEP_DRAG = 'application/x-hoppin-step';
+
+  function dropStep(e: DragEvent) {
+    const ty = e.dataTransfer?.getData(STEP_DRAG);
+    if (!ty) return;
+    e.preventDefault();
+    const [x, y] = point(e as unknown as PointerEvent);
+    const snap = (v: number) => Math.max(0, Math.round(v / 8) * 8);
+    const at: [number, number] = [snap(x - NODE_W / 2), snap(y - NODE_H / 2)];
+    const hop = (e.target as Element).closest<SVGElement>('[data-hop]')?.dataset.hop;
+    addStep(ty, hop === undefined ? at : undefined, hop === undefined ? undefined : Number(hop));
   }
 
   function edge(from: string, to: string): string {
@@ -690,6 +982,8 @@
 
   async function open(f: File) {
     loadError = '';
+    // An opened file replaces what is there; only unsaved changes are worth asking about.
+    if (dirty && !(await replaceOk())) return;
     try {
       const a = /\.(hpl|hwf)$/i.test(f.name) ? await importHop(f) : await parseToml(await f.text());
       if (!a.pipeline) {
@@ -711,9 +1005,9 @@
   let paletteQuery = $state('');
 
   /** Starts from a template, after asking when the editor has steps. */
-  function startFrom(id: TemplateId) {
+  async function startFrom(id: TemplateId) {
     newMenu = false;
-    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    if (!(await replaceOk())) return;
     p = template(id, t);
       resetProfiles();
     preview = null;
@@ -727,15 +1021,21 @@
   // --- Finding pipelines in the folder -----------------------------------
 
   async function openFound(f: FoundFile) {
-    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    if (!(await replaceOk())) return;
     try {
       const a = await openFile(f.path);
       if (!a.pipeline) {
         loadError = a.problem?.message ?? 'error';
         return;
       }
-      p = a.pipeline;
+      // Only a definition of Hoppin's own can be written back.
+      const saved = /\.toml$/i.test(f.path) ? await openAllowed(f.path).catch(() => null) : null;
+      // Undo must not bring another file's steps into this one.
+      changes = new Changes();
+      // The text and the version of one read, so that a change in between is not lost.
+      p = saved ? { ...emptyPipeline(), ...saved.pipeline } : a.pipeline;
       resetProfiles();
+      if (saved) linked = { path: saved.path, version: saved.version, saved: JSON.stringify(p) };
       notes = a.notes ?? [];
       answer = a;
       sel = null;
@@ -753,9 +1053,9 @@
     if (tf.pipeline_path) openFound({ path: tf.pipeline_path } as FoundFile);
   }
 
-  function startNew(kind: Kind) {
+  async function startNew(kind: Kind) {
     newMenu = false;
-    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    if (!(await replaceOk())) return;
     p = emptyPipeline(kind);
       resetProfiles();
     preview = null;
@@ -1027,7 +1327,7 @@
     try {
       const old = await pipelineOfRun(e.id);
       const same = JSON.stringify({ ...old, layout: {}, canvas_notes: [], setting_notes: [], source_comments: [] }) === JSON.stringify({ ...$state.snapshot(p), layout: {}, canvas_notes: [], setting_notes: [], source_comments: [] });
-      if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
+      if (!same && !(await replaceOk(t('pe.history.replace', { name: e.name || t('pe.untitled') })))) return;
       if (!same) {
         p = old;
       resetProfiles();
@@ -1055,7 +1355,7 @@
   async function openRun(e: RunEntry) {
     try {
       const old = await pipelineOfRun(e.id);
-      if (p.steps.length && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
+      if (!(await replaceOk(t('pe.history.replace', { name: e.name || t('pe.untitled') })))) return;
       p = old;
       resetProfiles();
       sel = null;
@@ -1068,7 +1368,7 @@
   async function openSchedule(x: Schedule) {
     try {
       const old = await pipelineOfSchedule(x.id);
-      if (p.steps.length && !confirm(t('pe.history.replace', { name: x.pipeline || t('pe.untitled') }))) return;
+      if (!(await replaceOk(t('pe.history.replace', { name: x.pipeline || t('pe.untitled') })))) return;
       p = old;
       resetProfiles();
       sel = null;
@@ -1325,6 +1625,12 @@
   <header class="toolbar">
     <div class="title">
       <h1>{p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled')}</h1>
+      {#if linked}
+        <span class="file-state" role="status" title={linked.path}>
+          <span class="mono path">{linked.path}</span>
+          {#if dirty}<span class="unsaved">● {t('pe.notSaved')}</span>{:else if savedNote}<span>{t('wf.saved')}</span>{/if}
+        </span>
+      {/if}
       {#if p.steps.length}
         <span
           class="status"
@@ -1391,19 +1697,49 @@
           </div>
         {/if}
       </div>
-      <button class="btn" onclick={() => fileInput?.click()}>
-        <FolderOpen size={16} strokeWidth={1.5} />{t('pe.open')}
+      <button class="btn" title={t('pe.open')} onclick={() => fileInput?.click()}>
+        <FolderOpen size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.open')}</span>
       </button>
       <button
         class="btn"
-        aria-pressed={finder.show}
+        title={t('pe.find.button')} aria-pressed={finder.show}
         onclick={() => {
           finder.show = !finder.show;
           if (finder.show) finder.search(true);
         }}
       >
-        <Search size={16} strokeWidth={1.5} />{t('pe.find.button')}
+        <Search size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.find.button')}</span>
       </button>
+      <button class="btn" title={t('ai.button')} aria-pressed={showAi} onclick={() => (showAi = !showAi)}>
+        <Sparkles size={16} strokeWidth={1.5} /><span class="lbl">{t('ai.button')}</span>
+      </button>
+      <button class="btn" title={t('pe.toml')} aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
+        <Code size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.toml')}</span>
+      </button>
+      <button
+        class="btn"
+        title={t('pe.history.button')} aria-pressed={showHistory}
+        onclick={() => {
+          showHistory = !showHistory;
+          if (showHistory) loadRuns();
+        }}
+      >
+        <History size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.history.button')}</span>
+      </button>
+      <button
+        class="btn"
+        title={t('sch.button')} aria-pressed={sch.show}
+        onclick={() => {
+          sch.show = !sch.show;
+          if (sch.show) sch.load();
+        }}
+      >
+        <CalendarClock size={16} strokeWidth={1.5} /><span class="lbl">{t('sch.button')}</span>
+      </button>
+      <details class="more-menu">
+        <summary class="btn"><Ellipsis size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.more')}</span></summary>
+        <!-- A click on an item closes the menu. -->
+        <div class="pop items" role="presentation" onclick={(e) => { if ((e.target as Element).closest('button')) (e.currentTarget as Element).closest('details')!.open = false; }}>
       <button
         class="btn"
         aria-pressed={unit.show}
@@ -1414,35 +1750,42 @@
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
       </button>
-      <button class="btn" aria-pressed={showAi} onclick={() => (showAi = !showAi)}>
-        <Sparkles size={16} strokeWidth={1.5} />{t('ai.button')}
-      </button>
       <button class="btn" aria-pressed={showDiff} onclick={() => (showDiff = !showDiff)}>
-        {t('pe.diff.button')}
+        <Diff size={16} strokeWidth={1.5} />{t('pe.diff.button')}
       </button>
-      <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
-        <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
-      </button>
-      <button
-        class="btn"
-        aria-pressed={showHistory}
-        onclick={() => {
-          showHistory = !showHistory;
-          if (showHistory) loadRuns();
-        }}
-      >
-        <History size={16} strokeWidth={1.5} />{t('pe.history.button')}
-      </button>
-      <button
-        class="btn"
-        aria-pressed={sch.show}
-        onclick={() => {
-          sch.show = !sch.show;
-          if (sch.show) sch.load();
-        }}
-      >
-        <CalendarClock size={16} strokeWidth={1.5} />{t('sch.button')}
-      </button>
+      {#if !isWf}
+        <label class="profile-toggle" title={t('pe.profile.hint')}>
+          <input type="checkbox" bind:checked={profileSteps} disabled={running} /> {t('pe.profile.enable')}
+        </label>
+      {/if}
+        </div>
+      </details>
+      <details class="runtime-environments">
+        <summary class="btn" title={t('env.title')}>{t('env.title')}: {t(`env.${profile}`)}</summary>
+        <div class="pop">
+        <p>{t('env.scope')}</p>
+        <p>{t('env.history')}</p>
+        <label class="env-select">{t('env.title')}
+          <select class="select" value={profile} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing} onchange={(e) => (profile = e.currentTarget.value as Profile)}>
+            {#each profileNames as name}<option value={name}>{t(`env.${name}`)}</option>{/each}
+          </select>
+        </label>
+        {#if profile !== 'default'}
+          <h2>{t('env.overrides')}</h2>
+          <p>{t('env.hint')}</p>
+          {#if !p.parameters.some(([name]) => !!name)}<p>{t('env.empty')}</p>{/if}
+          <div class="env-values">
+            {#each p.parameters.filter(([name]) => !!name) as [name], index (index)}
+              <label>{name}
+                <input type="password" class="input mono" autocomplete="off" aria-label={t('env.value', { name })}
+                  value={profileValues[profile][name] ?? ''} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing}
+                  oninput={(e) => setProfileValue(name, e.currentTarget.value)} />
+              </label>
+            {/each}
+          </div>
+        {/if}
+        </div>
+      </details>
       {#if running && runId !== null}
         <button
           class="btn"
@@ -1459,17 +1802,17 @@
           <Square size={16} strokeWidth={1.5} />{cancelling ? t('pe.cancelling') : t('pe.cancel')}
         </button>
       {:else}
-        <button class="btn" onclick={runNow} disabled={!answer || !!problem || running || checking}>
+        <button class="btn primary" onclick={runNow} disabled={!answer || !!problem || running || checking}>
           <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
         </button>
       {/if}
-      {#if !isWf}
-        <label class="profile-toggle" title={t('pe.profile.hint')}>
-          <input type="checkbox" bind:checked={profileSteps} disabled={running} /> {t('pe.profile.enable')}
-        </label>
+      {#if linked}
+        <button class="btn save-file" onclick={saveLinked} disabled={!dirty || !!problem || saving} title={`${t('wf.save')}: ${linked.path} (Ctrl+S)`}>
+          <Save size={16} strokeWidth={1.5} /><span class="lbl">{t('wf.save')}</span>
+        </button>
       {/if}
-      <button class="btn primary" onclick={download} disabled={!answer}>
-        <Download size={16} strokeWidth={1.5} />{t('pe.save')}
+      <button class="btn" onclick={download} disabled={!answer} title={t('pe.save')}>
+        <Download size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.save')}</span>
       </button>
       <input
         bind:this={fileInput}
@@ -1492,31 +1835,6 @@
       {#if file.closed}{t('wf.closed')}{:else if readOnly}{t('wf.readOnly')}{:else if !file.trusted}{t('wf.rowsOnly')}{/if}
       {#if savedNote}<span role="status">{t('wf.saved')}</span>{/if}
     </p>
-  {:else}
-  <details class="runtime-environments">
-    <summary>{t('env.title')}: {t(`env.${profile}`)}</summary>
-    <p>{t('env.scope')}</p>
-    <p>{t('env.history')}</p>
-    <label class="env-select">{t('env.title')}
-      <select class="select" value={profile} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing} onchange={(e) => (profile = e.currentTarget.value as Profile)}>
-        {#each profileNames as name}<option value={name}>{t(`env.${name}`)}</option>{/each}
-      </select>
-    </label>
-    {#if profile !== 'default'}
-      <h2>{t('env.overrides')}</h2>
-      <p>{t('env.hint')}</p>
-      {#if !p.parameters.some(([name]) => !!name)}<p>{t('env.empty')}</p>{/if}
-      <div class="env-values">
-        {#each p.parameters.filter(([name]) => !!name) as [name], index (index)}
-          <label>{name}
-            <input type="password" class="input mono" autocomplete="off" aria-label={t('env.value', { name })}
-              value={profileValues[profile][name] ?? ''} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing}
-              oninput={(e) => setProfileValue(name, e.currentTarget.value)} />
-          </label>
-        {/each}
-      </div>
-    {/if}
-  </details>
   {/if}
 
   {#if loadError}
@@ -1649,7 +1967,7 @@
         <ul>
           {#each shown as ty (ty.type)}
             <li>
-              <button type="button" onclick={() => addStep(ty.type)} data-role={role}>
+              <button type="button" draggable="true" ondragstart={(e) => e.dataTransfer?.setData(STEP_DRAG, ty.type)} onclick={() => addStep(ty.type)} data-role={role}>
                 <Plus size={14} strokeWidth={1.5} />
                 <span>{label(ty.type)}</span>
               </button>
@@ -1699,11 +2017,14 @@
         bind:this={canvas}
         role="application"
         aria-label={t('pe.canvas')}
-        onpointerdown={(e) => {
-          if (e.target === e.currentTarget || (e.target as Element).classList.contains('sheet-bg')) sel = null;
-        }}
+        onpointerdown={backgroundDown}
+        onwheel={wheel}
+        ondragover={(e) => { if (e.dataTransfer?.types.includes(STEP_DRAG)) e.preventDefault(); }}
+        ondrop={dropStep}
       >
-        <div class="plane sheet-bg" style:width="{size[0]}px" style:height="{size[1]}px">
+        <div class="zoomer sheet-bg" style:width="{size[0] * zoom}px" style:height="{size[1] * zoom}px">
+        <div class="plane sheet-bg" style:width="{size[0]}px" style:height="{size[1]}px" style:transform="scale({zoom})">
+          {#if box}<div class="select-box" style:left="{box.x}px" style:top="{box.y}px" style:width="{box.w}px" style:height="{box.h}px"></div>{/if}
           <svg class="edges" width={size[0]} height={size[1]} aria-hidden="true">
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
@@ -1714,6 +2035,7 @@
               {@const d = edge(h.from, h.to)}
               {#if d}
                 <g
+                  data-hop={i}
                   class="edge"
                   data-when={h.when}
                   class:selected={sel?.kind === 'hop' && sel.index === i}
@@ -1767,7 +2089,7 @@
               class="node"
               data-name={s.name}
               data-role={role}
-              class:selected={sel?.kind === 'step' && sel.name === s.name}
+              class:selected={(sel?.kind === 'step' && sel.name === s.name) || group.includes(s.name)}
               class:bad={problem?.step === s.name || stoppedAt === s.name}
               class:running
               style:left="{at[0]}px"
@@ -1813,14 +2135,32 @@
             </div>
           {/each}
         </div>
+        </div>
         {#if !p.steps.length && !(p.canvas_notes ?? []).length}
           <div class="empty">
             <h2>{isWf ? t('pe.empty.wfTitle') : t('pe.empty.title')}</h2>
             <p>{isWf ? t('pe.empty.wfBody') : t('pe.empty.body')}</p>
+            {#if !file}
+              <div class="starters">
+                <button type="button" class="btn" onclick={() => { finder.show = true; finder.search(true); }}><Search size={16} strokeWidth={1.5} />{t('pe.empty.find')}</button>
+                {#if !isWf}
+                  {#each TEMPLATE_IDS as id (id)}
+                    <button type="button" class="btn" title={t(`tpl.${id}Hint`)} onclick={() => startFrom(id)}>{t(`tpl.${id}`)}</button>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
           </div>
         {/if}
       </div>
-      {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
+      <div class="canvas-bar">
+        <p class="canvas-hint">{p.steps.length ? t('pe.connectHint') : ''}</p>
+        <button type="button" class="icon" title={t('pe.zoom.out')} aria-label={t('pe.zoom.out')} onclick={() => setZoom(zoom - 0.1)} disabled={zoom <= ZOOMS[0]}><ZoomOut size={16} strokeWidth={1.5} /></button>
+        <button type="button" class="zoom-now mono" title={t('pe.zoom.reset')} aria-label={t('pe.zoom.reset')} onclick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+        <button type="button" class="icon" title={t('pe.zoom.in')} aria-label={t('pe.zoom.in')} onclick={() => setZoom(zoom + 0.1)} disabled={zoom >= ZOOMS[1]}><ZoomIn size={16} strokeWidth={1.5} /></button>
+        <button type="button" class="icon" title={t('pe.zoom.fit')} aria-label={t('pe.zoom.fit')} onclick={fit}><Maximize size={16} strokeWidth={1.5} /></button>
+        <button type="button" class="icon" title={t('pe.keys.title')} aria-label={t('pe.keys.title')} onclick={() => (help = true)}><Keyboard size={16} strokeWidth={1.5} /></button>
+      </div>
       {#if finder.show}
         <FindPanel {finder} {openFound} {when} onclose={() => (finder.show = false)} />
       {/if}
@@ -1962,7 +2302,18 @@
     </div>
 
     <aside class="inspector">
-      {#if selectedStep}
+      {#if group.length > 1}
+        <div class="insp-head">
+          <span class="kind">{t('pe.group', { n: i18n.number(group.length) })}</span>
+          <button class="icon" title={t('pe.delete')} aria-label={t('pe.delete')} onclick={deleteSelection}>
+            <Trash2 size={16} strokeWidth={1.5} />
+          </button>
+        </div>
+        <button class="btn" onclick={duplicate}><Copy size={16} strokeWidth={1.5} />{t('pe.duplicateSteps')}</button>
+        <ul class="group-list">
+          {#each group as name (name)}<li>{name}</li>{/each}
+        </ul>
+      {:else if selectedStep}
         {@const s = selectedStep}
         {@const ty = typeOf.get(s.type)}
         <div class="insp-head">
@@ -2136,18 +2487,57 @@
             onchange={(v) => setField(s.name, 'columns', v)}
           />
         {/if}
-        {#each [...new Set([...(ty?.keys ?? []), ...s.fields.map((f) => f.key), ...(p.setting_notes ?? []).filter((note) => note.step === s.name).map((note) => note.key)])] as k (k)}
+        {#if s.type}
+        {@const keys = [...new Set([...(ty?.keys ?? []), ...s.fields.map((f) => f.key), ...(p.setting_notes ?? []).filter((note) => note.step === s.name).map((note) => note.key)])]}
+        {@const first = (k: string) => isMain(s.type, k) || filledAtPick.has(k) || (problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``)))}
+        {@const main = keys.filter((k) => k !== 'note' && first(k))}
+        {@const rest = keys.filter((k) => k !== 'note' && !first(k))}
+        {#snippet setting(k: string)}
           {@const v = fieldValue(s.name, k)}
           {@const kind = fieldKind(s.type, k)}
           {@const plain = plainString(v)}
           {@const bad = problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``))}
+          <div class="setting">
           <label class="field" class:bad class:step-description={k === 'note'}>
-            <span class:mono={k !== 'note'}>{k === 'note' ? t('pe.description') : k}</span>
+            <span class="setting-name">
+              {#if k === 'note'}{t('pe.description')}{:else}
+                {settingLabel(s.type, k, i18n.locale)}
+                {#if settingLabel(s.type, k, i18n.locale) !== k}<span class="key mono">{k}</span>{/if}
+              {/if}
+            </span>
             {#if k === 'note' && (plain !== null || !v.trim())}
               <textarea class="input" rows="3" value={plain ?? ''} onchange={(e) => {
                 const text = e.currentTarget.value;
                 setField(s.name, k, text ? tomlString(text) : '');
               }}></textarea>
+            {:else if choices(s.type, k) && (plain !== null || !v.trim())}
+              {@const options = choices(s.type, k)!}
+              <select
+                class="select mono"
+                value={plain ?? ''}
+                onchange={(e) => {
+                  const x = e.currentTarget.value;
+                  setField(s.name, k, x ? tomlString(x) : '');
+                }}
+              >
+                <option value="">{t('pe.unset')}</option>
+                {#each plain && !options.includes(plain) ? [plain, ...options] : options as o (o)}
+                  <option value={o}>{o}</option>
+                {/each}
+              </select>
+            {:else if SUGGESTIONS[k] && (plain !== null || !v.trim())}
+              <input
+                class="input mono"
+                list="suggest-{k}"
+                value={plain ?? ''}
+                onchange={(e) => {
+                  const x = e.currentTarget.value;
+                  setField(s.name, k, x ? tomlString(x) : '');
+                }}
+              />
+              <datalist id="suggest-{k}">
+                {#each SUGGESTIONS[k] as o (o)}<option value={o}></option>{/each}
+              </datalist>
             {:else if k === 'url' && DB_STEPS.has(s.type)}
               {@const isRef = conns.some((c) => connectionRef(c.name) === v.trim())}
               <select
@@ -2188,19 +2578,6 @@
               <datalist id="tables-list">
                 {#each tables[url] ?? [] as name (name)}<option value={name}></option>{/each}
               </datalist>
-            {:else if k === 'send'}
-              <select
-                class="select mono"
-                value={plain ?? ''}
-                onchange={(e) => {
-                  const x = (e.currentTarget as HTMLSelectElement).value;
-                  setField(s.name, k, x ? tomlString(x) : '');
-                }}
-              >
-                <option value="">{t('pe.unset')}</option>
-                <option value="copy">copy</option>
-                <option value="distribute">distribute</option>
-              </select>
             {:else if kind === 'bool'}
               <select
                 class="select"
@@ -2219,6 +2596,27 @@
                 value={v.trim()}
                 onchange={(e) => setField(s.name, k, (e.currentTarget as HTMLInputElement).value)}
               />
+            {:else if (k === 'file' || k === 'folder') && (plain !== null || !v.trim())}
+              <div class="pick-row">
+                <input
+                  class="input"
+                  value={plain ?? ''}
+                  onchange={(e) => {
+                    const x = e.currentTarget.value;
+                    setField(s.name, k, x ? tomlString(x) : '');
+                  }}
+                />
+                <button
+                  type="button"
+                  class="btn"
+                  title={t(k === 'folder' ? 'pick.folder' : 'pick.file')}
+                  aria-label={t(k === 'folder' ? 'pick.folder' : 'pick.file')}
+                  onclick={() => (picking = { step: s.name, key: k, value: plain ?? '' })}
+                  hidden={!!file && !access.me?.admin}
+                >
+                  <FolderOpen size={16} strokeWidth={1.5} />
+                </button>
+              </div>
             {:else if kind === 'text' && (plain !== null || !v.trim())}
               <input
                 class="input"
@@ -2241,11 +2639,26 @@
           </label>
           {#if k !== 'note'}
             <details class="setting-note" data-setting-key={k} open={!!settingNote(s.name, k)}>
-              <summary>{t('pe.settingDescription', { key: k })}{settingNote(s.name, k) ? ' •' : ''}</summary>
+              <summary title={t('pe.settingDescription', { key: k })}>
+                <MessageSquareText size={13} strokeWidth={1.5} />
+                <span class="visually-hidden">{t('pe.settingDescription', { key: k })}</span>
+              </summary>
               <textarea class="input" rows="2" aria-label={t('pe.settingDescription', { key: k })} value={settingNote(s.name, k)} onchange={(e) => setSettingNote(s.name, k, e.currentTarget.value)}></textarea>
             </details>
           {/if}
-        {/each}
+          </div>
+        {/snippet}
+        {#each main as k (k)}{@render setting(k)}{/each}
+        {#if keys.includes('note')}{@render setting('note')}{/if}
+        {#if rest.length}
+          <details class="more-settings" bind:open={moreSettings}>
+            <summary>{t('pe.moreSettings', { n: i18n.number(rest.length) })}</summary>
+            <div class="more-body">
+              {#each rest as k (k)}{@render setting(k)}{/each}
+            </div>
+          </details>
+        {/if}
+        {/if}
         </fieldset>
       {:else if sel?.kind === 'conn' && draft}
         <div class="insp-head">
@@ -2471,6 +2884,27 @@
     </aside>
   </div>
 
+  {#if help}
+    <ShortcutsHelp onclose={() => (help = false)} />
+  {/if}
+
+  {#if question}
+    <ConfirmDialog message={question.message} choices={question.choices} onpick={question.answer} />
+  {/if}
+
+  {#if picking}
+    {@const target = picking}
+    <FilePicker
+      folders={target.key === 'folder'}
+      start={target.value}
+      onpick={(path) => {
+        setField(target.step, target.key, tomlString(path));
+        picking = null;
+      }}
+      onclose={() => (picking = null)}
+    />
+  {/if}
+
   {#if showAi}
     <AiChat
       pipeline={() => $state.snapshot(p)}
@@ -2506,6 +2940,21 @@
     align-items: center;
     gap: 16px;
     flex-wrap: wrap;
+  }
+  .more-menu, .runtime-environments { position: relative; }
+  .more-menu > summary, .runtime-environments > summary { list-style: none; cursor: pointer; white-space: nowrap; }
+  .more-menu > summary::-webkit-details-marker, .runtime-environments > summary::-webkit-details-marker { display: none; }
+  .pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 220px; max-height: 70vh; overflow: auto; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow-sm); }
+  .pop.items { display: flex; flex-direction: column; gap: 4px; }
+  .pop.items .btn { justify-content: flex-start; border-color: transparent; box-shadow: none; }
+  .runtime-environments .pop { width: min(360px, 80vw); }
+  /* On narrower screens these buttons keep only their icon. */
+  @media (max-width: 1699px) {
+    .actions .btn .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .actions > .btn:has(.lbl), .actions .more-menu > .btn { width: 36px; padding: 0; justify-content: center; }
+    .editor.with-ai .actions { flex-wrap: wrap; }
+    /* The name stays readable; the file's path is in the tooltip. */
+    .file-state .path { display: none; }
   }
 
   .title {
@@ -2722,8 +3171,27 @@
   .source-comments { margin-top: 8px; font-size: 12px; color: var(--text-2); }
   .source-comments summary { cursor: pointer; }
   .source-comments pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
-  .setting-note { margin: -4px 0 10px; font-size: 12px; color: var(--text-2); }
-  .setting-note summary { cursor: pointer; }
+  .setting { position: relative; }
+  .zoomer { overflow: hidden; }
+  .plane { transform-origin: 0 0; }
+  .select-box { position: absolute; z-index: 5; border: 1px dashed var(--accent); background: var(--accent-soft); opacity: 0.6; pointer-events: none; }
+  .canvas-bar { display: flex; align-items: center; gap: 2px; }
+  .canvas-bar .canvas-hint { flex: 1; min-width: 0; }
+  .canvas-bar .icon:disabled { opacity: 0.4; cursor: default; }
+  .zoom-now { min-width: 48px; height: 32px; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); font-size: 12px; cursor: pointer; }
+  .zoom-now:hover { background: var(--raised); }
+  .group-list { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+  .pick-row { display: flex; gap: 4px; }
+  .pick-row .btn { flex: none; width: 36px; padding: 0; justify-content: center; }
+  .setting-name { padding-right: 24px; }
+  .setting .key { margin-left: 4px; font-size: 11px; color: var(--muted); }
+  .setting-note { font-size: 12px; color: var(--text-2); }
+  .setting-note summary { position: absolute; top: 0; right: 0; display: inline-flex; padding: 2px 4px; border-radius: var(--r-control); color: var(--muted); cursor: pointer; list-style: none; }
+  .setting-note summary::-webkit-details-marker { display: none; }
+  .setting-note summary:hover, .setting-note[open] summary { color: var(--text); background: var(--raised); }
+  .more-settings { border-top: 1px solid var(--line); padding-top: 8px; }
+  .more-settings > summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+  .more-body { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
   .setting-note textarea { width: 100%; margin-top: 4px; }
   .canvas-note-list { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
   .canvas-note-list .note-add { display: flex; align-items: center; gap: 4px; }
@@ -2965,6 +3433,36 @@
     text-align: center;
     pointer-events: none;
   }
+  .starters {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 12px;
+    pointer-events: auto;
+  }
+
+  .file-state {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .file-state .path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 16ch;
+  }
+
+  .unsaved {
+    color: var(--text);
+    white-space: nowrap;
+  }
+
   .empty h2 {
     font-size: 20px;
     font-weight: 600;
@@ -2972,6 +3470,7 @@
   .empty p {
     color: var(--text-2);
     max-width: 32rem;
+    margin-inline: auto;
   }
 
   .preview,
@@ -3401,8 +3900,6 @@
     flex-direction: column;
     gap: 12px;
   }
-  .runtime-environments { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
-  .runtime-environments summary { cursor: pointer; font-weight: 600; }
   .runtime-environments p { font-size: .8125rem; margin: 8px 0; }
   .runtime-environments h2 { font-size: .9rem; margin: 12px 0 6px; }
   .env-select, .env-values label { display: grid; gap: 4px; }

@@ -74,11 +74,12 @@ pub fn format_float(f: f64) -> String {
 /// it is read as 1900-03-01. In the 1904 system serial 0 is 1904-01-01.
 /// Returns `None` for negative or out-of-range values.
 pub fn serial_to_timestamp(serial: f64, date1904: bool) -> Option<Timestamp> {
-    if !serial.is_finite() || !(0.0..=2_958_465.999_999_9).contains(&serial) {
+    if !serial.is_finite() || !(0.0..2_958_466.0).contains(&serial) {
         return None;
     }
     // Round to the millisecond first so 0.999999 of a day becomes the next day.
-    let total_ms = (serial * 86_400_000.0).round() as i64;
+    // The last millisecond of 9999-12-31 is the latest there is.
+    let total_ms = ((serial * 86_400_000.0).round() as i64).min(2_958_466 * 86_400_000 - 1);
     let days = total_ms.div_euclid(86_400_000);
     let ms = total_ms.rem_euclid(86_400_000);
     // Days since 1970-01-01.
