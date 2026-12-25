@@ -254,7 +254,7 @@ fn import_then_run() {
     let hpl = dir.join("売上変換.hpl");
     let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
     assert!(ok, "{err}");
-    assert!(out.contains("(8 steps)"), "{out}");
+    assert!(out.contains("(9 steps)"), "{out}");
     let toml = dir.join("売上変換.hoppin.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     assert!(
@@ -821,7 +821,7 @@ fn import_workflow_then_run() {
     let (ok, out, err) = hoppin(&["hop", "import", hwf.to_str().unwrap()]);
     assert!(ok, "{err}");
     assert!(
-        out.contains("(6 actions)") && out.contains("(8 steps)"),
+        out.contains("(6 actions)") && out.contains("(9 steps)"),
         "{out}"
     );
     let toml = dir.join("月次処理.hoppin.toml");
@@ -1131,7 +1131,7 @@ fn import_details_from_hop_tests() {
     );
     assert_eq!(
         read_csv(dir.join("out/日付.csv")),
-        "日,日時\n2021-05-13,2021-05-10 17:38:07\n"
+        "日,日時\n13/05/2021,2021/05/10 17:38:07\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

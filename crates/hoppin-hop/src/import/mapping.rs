@@ -2,7 +2,11 @@
 
 use super::*;
 
-pub(super) fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+pub(super) fn select_values(
+    s: &Step,
+    notes: &mut Vec<String>,
+    carried: Option<&super::formats::Formats>,
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut out = Vec::new();
     let fields_el = e.child("fields");
@@ -58,6 +62,27 @@ pub(super) fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
                 if t == "Vector" {
                     dates.push((name.to_string(), format!("vector_text({})", column(name))));
                     continue;
+                }
+                // To text without a mask: written in the format the value
+                // already has.
+                if t == "String" && m.text_of("conversion_mask").is_none() {
+                    let source = fe
+                        .children_named("field")
+                        .find(|f| f.text_of("rename") == Some(name))
+                        .and_then(|f| f.text_of("name"))
+                        .or_else(|| m.text_of("name"))
+                        .unwrap_or(name);
+                    if let Some(c) = carried.and_then(|all| all.get(source)) {
+                        dates.push((
+                            name.to_string(),
+                            format!(
+                                "hop_to_string({}, '{}')",
+                                column(name),
+                                c.mask.replace('\'', "''")
+                            ),
+                        ));
+                        continue;
+                    }
                 }
                 // Text to a date with a format mask: read with that pattern.
                 if let ("Date" | "Timestamp", Some(mask)) = (t, m.text_of("conversion_mask"))
@@ -552,6 +577,7 @@ pub(super) fn simple_mapping(
         fed: hops.iter().map(|h| h.to.clone()).collect(),
         once_triggers: Default::default(),
         incoming: Default::default(),
+        formats: Default::default(),
         integer_fields: db.integer_fields.clone(),
         mapping_paths: {
             let mut paths = db.mapping_paths.clone();

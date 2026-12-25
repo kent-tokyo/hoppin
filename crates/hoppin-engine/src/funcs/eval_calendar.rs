@@ -235,10 +235,35 @@ impl Func {
                         else {
                             return Ok(Value::Null);
                         };
-                        Value::Text(format_with(self.pattern.as_deref().unwrap_or(&[]), t))
+                        match self.pattern.as_deref() {
+                            Some(p) if !p.is_empty() => Value::Text(format_with(p, t)),
+                            // Hop's default: yyyy/MM/dd HH:mm:ss.SSS.
+                            _ => Value::Text(format!(
+                                "{:04}/{:02}/{:02} {:02}:{:02}:{:02}.{:03}",
+                                t.date.year,
+                                t.date.month,
+                                t.date.day,
+                                t.hour,
+                                t.minute,
+                                t.second,
+                                t.nanos / 1_000_000
+                            )),
+                        }
+                    }
+                    // Without a mask: Hop writes booleans as Y / N and a
+                    // Number with a decimal point (`7.0`).
+                    Value::Bool(b) if c.text(1)?.is_none_or(|m| m.is_empty()) => {
+                        Value::Text(if *b { "Y" } else { "N" }.into())
+                    }
+                    // `java`: as Java writes the value (CheckSum): `true`, `7.0`.
+                    Value::Float(x)
+                        if x.fract() == 0.0
+                            && c.text(1)?.is_none_or(|m| m.is_empty() || m == "java") =>
+                    {
+                        Value::Text(format!("{x:.1}"))
                     }
                     v => {
-                        let mask = c.text(1)?.unwrap_or_default();
+                        let mask = c.text(1)?.filter(|m| m != "java").unwrap_or_default();
                         let text = crate::hop_number_format::parse(&mask)
                             .and_then(|p| crate::hop_number_format::format(v, &p, ".", ","));
                         Value::Text(text.unwrap_or_else(|| v.to_string()))

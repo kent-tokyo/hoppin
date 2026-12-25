@@ -70,6 +70,14 @@ fn output_matches_apache_hop() {
     names.sort();
     assert!(names.len() >= 50, "only {} fixtures", names.len());
 
+    // The files the pipelines read.
+    for e in std::fs::read_dir(&fixtures).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_some_and(|x| x == "txt") {
+            std::fs::copy(&path, work.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+
     let mut failures = Vec::new();
     for name in &names {
         let hpl = work.join(format!("{name}.hpl"));

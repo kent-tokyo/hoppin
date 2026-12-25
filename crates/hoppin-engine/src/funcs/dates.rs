@@ -359,6 +359,18 @@ fn name(s: &mut String, v: &str, full: bool) {
     s.push_str(if full { v } else { &v[..3] });
 }
 
+/// A two-digit year as Java reads it: the one within 80 years before and
+/// 20 years after this year.
+fn two_digit_year(yy: u16) -> u16 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    // Close enough for choosing a century.
+    let start = 1970 + (now / 31_556_952) as u16 - 80;
+    let year = start / 100 * 100 + yy;
+    if year < start { year + 100 } else { year }
+}
+
 /// Reads one of `names`, in full or cut to three letters, in any case.
 fn read_name(rest: &mut &str, names: &[&str]) -> Option<usize> {
     for full in [true, false] {
@@ -408,7 +420,7 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
     for x in p {
         match x {
             Pat::Year4 => y = digits(&mut rest, 4, 4)? as u16,
-            Pat::Year2 => y = 2000 + digits(&mut rest, 2, 2)? as u16,
+            Pat::Year2 => y = two_digit_year(digits(&mut rest, 2, 2)? as u16),
             Pat::Month(w) => mo = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
             Pat::MonthName(_) => mo = read_name(&mut rest, &MONTHS)? as u8 + 1,
             Pat::Day(w) => d = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,

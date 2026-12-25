@@ -426,8 +426,15 @@ impl Func {
                 func.re =
                     Some(Regex::new(&p).map_err(|e| format!("{canon}(): bad pattern `{p}`: {e}"))?);
             }
-            F::FormatDate | F::HopToString => {
-                func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?)
+            F::FormatDate => func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?),
+            // `java` is not a date pattern: it asks for Java's own text.
+            F::HopToString => {
+                let mask = lit(1, "date pattern")?;
+                func.pattern = Some(if mask == "java" {
+                    Vec::new()
+                } else {
+                    date_pattern(&mask)?
+                })
             }
             F::ToDate | F::ToTimestamp | F::ToTimestampHop if args.len() == 2 => {
                 func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?)
