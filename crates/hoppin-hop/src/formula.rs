@@ -167,7 +167,8 @@ impl P {
         if let Some(o @ ("=" | "<>" | "<" | ">" | "<=" | ">=")) = self.op() {
             self.i += 1;
             let right = self.concat()?;
-            return Ok(format!("{left} {o} {right}"));
+            let na = if self.set_na { ", true" } else { "" };
+            return Ok(format!("hop_compare({left}, '{o}', {right}{na})"));
         }
         Ok(left)
     }
@@ -344,6 +345,15 @@ fn call(
         want(k)?;
         Ok(format!("{f}({})", a.join(", ")))
     };
+    // A blank field is zero (or empty text), unless #N/A is on.
+    let or = |value: &str, blank: &str| {
+        let inner = value.trim_start_matches('(').trim_end_matches(')').trim();
+        if !set_na && fields.contains(inner) {
+            format!("coalesce({value}, {blank})")
+        } else {
+            value.to_string()
+        }
+    };
     let literal =
         |s: &str| s.starts_with('\'') || matches!(s, "true" | "false") || s.parse::<f64>().is_ok();
     match upper.as_str() {
@@ -382,7 +392,10 @@ fn call(
         "UPPER" => simple("upper", 1..=1),
         "LOWER" => simple("lower", 1..=1),
         "TRIM" => simple("trim", 1..=1),
-        "LEN" => simple("length", 1..=1),
+        "LEN" => {
+            want(1..=1)?;
+            Ok(format!("length({})", or(&a[0], "''")))
+        }
         "LEFT" => {
             want(1..=2)?;
             Ok(format!("left({}, {})", a[0], a.get(1).map_or("1", |s| s)))
@@ -395,11 +408,23 @@ fn call(
         "SUBSTITUTE" => simple("replace", 3..=3),
         "ROUND" => {
             want(1..=2)?;
-            Ok(format!("round({}, {})", a[0], a.get(1).map_or("0", |s| s)))
+            let places = a.get(1).map_or("0", |s| s);
+            Ok(format!("round({}, {places})", or(&a[0], "0")))
         }
-        "ABS" => simple("abs", 1..=1),
-        "INT" => simple("floor", 1..=1),
-        "MOD" => simple("mod", 2..=2),
+        "ABS" => {
+            want(1..=1)?;
+            Ok(format!("abs({})", or(&a[0], "0")))
+        }
+        "INT" => {
+            want(1..=1)?;
+            Ok(format!("floor({})", or(&a[0], "0")))
+        }
+        // The result takes the divisor's sign, as in a spreadsheet.
+        "MOD" => {
+            want(2..=2)?;
+            let (x, y) = (or(&a[0], "0"), or(&a[1], "0"));
+            Ok(format!("mod(mod({x}, {y}) + {y}, {y})"))
+        }
         "POWER" => simple("power", 2..=2),
         "ISEVEN" => {
             want(1..=1)?;
@@ -510,17 +535,20 @@ mod tests {
     fn formulas() {
         let t = |s| translate(s).unwrap();
         assert_eq!(t("[foo] & \" - \" & [bar]"), "concat(foo, ' - ', bar)");
-        assert_eq!(t("IF([one]=[two];[foo];[bar])"), "if(one = two, foo, bar)");
+        assert_eq!(
+            t("IF([one]=[two];[foo];[bar])"),
+            "if(hop_compare(one, '=', two, true), foo, bar)"
+        );
         assert_eq!(
             t("AND([one] <= [two], [foo] <> [bar])"),
-            "(one <= two and foo <> bar)"
+            "(hop_compare(one, '<=', two, true) and hop_compare(foo, '<>', bar, true))"
         );
         assert_eq!(t("[one]+([ten]-[three])"), "one + (ten - three)");
         assert_eq!(t("[three]%"), "(three / 100)");
         assert_eq!(t("2^[n]"), "power(2, n)");
         assert_eq!(
             t("IF(1=2, DATE(2000,1,1), [d])"),
-            "if(1 = 2, make_date(2000, 1, 1), d)"
+            "if(hop_compare(1, '=', 2, true), make_date(2000, 1, 1), d)"
         );
         assert_eq!(t("ISEVEN([n])"), "mod(round_down(n, 0), 2) = 0");
         assert_eq!(t("MONTH(TODAY())"), "month(today())");

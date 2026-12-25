@@ -177,6 +177,19 @@ pub(super) enum Pat {
     Year4,
     Year2,
     Month(bool),
+    /// `MMM` (`Jan`) and `MMMM` (`January`).
+    MonthName(bool),
+    /// `E` to `EEE` (`Mon`) and `EEEE` (`Monday`).
+    DayName(bool),
+    /// `u`: 1 is Monday, 7 is Sunday.
+    DayNumber(usize),
+    /// `D`, the day of the year, with at least this many digits.
+    DayOfYear(usize),
+    /// `h` (1–12), `K` (0–11) and `k` (1–24).
+    Hour12(bool),
+    Hour11(bool),
+    Hour24(bool),
+    AmPm,
     Day(bool),
     Hour(bool),
     Minute(bool),
@@ -191,8 +204,43 @@ pub fn check_date_pattern(p: &str) -> Result<(), String> {
     date_pattern(p).map(|_| ())
 }
 
-/// Parses a Java-style date pattern: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`,
-/// `HH`, `mm`, `ss`, `SSS`, text in single quotes; other characters
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// 0 for Monday.
+fn weekday(d: Date) -> usize {
+    // 1970-01-01 was a Thursday.
+    (days(d) + 3).rem_euclid(7) as usize
+}
+
+fn day_of_year(d: Date) -> u32 {
+    Date::new(d.year, 1, 1).map_or(0, |first| (days(d) - days(first) + 1) as u32)
+}
+
+/// Parses a Java-style date pattern: `yyyy`, `yy`, `MMMM`, `MMM`, `MM`, `M`,
+/// `dd`, `d`, `D`, `E`, `u`, `HH`, `hh`, `kk`, `KK`, `a`, `mm`, `ss`, `SSS`,
+/// text in single quotes, with English names; other characters
 /// (`/`, `-`, `年`, ...) stand for themselves.
 pub(super) fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
     let chars: Vec<char> = p.chars().collect();
@@ -212,7 +260,15 @@ pub(super) fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
         let pat = match c {
             'y' if n == 2 => Pat::Year2,
             'y' => Pat::Year4,
+            'M' if n >= 3 => Pat::MonthName(n >= 4),
             'M' => Pat::Month(two),
+            'E' => Pat::DayName(n >= 4),
+            'u' => Pat::DayNumber(n),
+            'D' => Pat::DayOfYear(n),
+            'h' => Pat::Hour12(two),
+            'K' => Pat::Hour11(two),
+            'k' => Pat::Hour24(two),
+            'a' => Pat::AmPm,
             'd' => Pat::Day(two),
             'H' => Pat::Hour(two),
             'm' => Pat::Minute(two),
@@ -235,7 +291,7 @@ pub(super) fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
             }
             c if c.is_ascii_alphabetic() => {
                 return Err(format!(
-                    "date pattern `{p}`: unknown letter `{c}` (yyyy, yy, MM, M, dd, d, HH, mm, ss, SSS; put other text in single quotes)"
+                    "date pattern `{p}`: unknown letter `{c}` (y, M, d, D, E, u, H, h, k, K, a, m, s, S; put other text in single quotes)"
                 ));
             }
             c => {
@@ -259,6 +315,27 @@ pub(super) fn format_with(p: &[Pat], t: Timestamp) -> String {
             Pat::Year4 => write!(s, "{:04}", t.date.year),
             Pat::Year2 => write!(s, "{:02}", t.date.year as u32 % 100),
             Pat::Month(w) => two(&mut s, t.date.month as u32, *w),
+            Pat::MonthName(full) => {
+                name(
+                    &mut s,
+                    MONTHS[usize::from(t.date.month.clamp(1, 12)) - 1],
+                    *full,
+                );
+                Ok(())
+            }
+            Pat::DayName(full) => {
+                name(&mut s, WEEKDAYS[weekday(t.date)], *full);
+                Ok(())
+            }
+            Pat::DayNumber(n) => write!(s, "{:0n$}", weekday(t.date) + 1),
+            Pat::DayOfYear(n) => write!(s, "{:0n$}", day_of_year(t.date)),
+            Pat::Hour12(w) => two(&mut s, (u32::from(t.hour) + 11) % 12 + 1, *w),
+            Pat::Hour11(w) => two(&mut s, u32::from(t.hour) % 12, *w),
+            Pat::Hour24(w) => two(&mut s, (u32::from(t.hour) + 23) % 24 + 1, *w),
+            Pat::AmPm => {
+                s.push_str(if t.hour < 12 { "AM" } else { "PM" });
+                Ok(())
+            }
             Pat::Day(w) => two(&mut s, t.date.day as u32, *w),
             Pat::Hour(w) => two(&mut s, t.hour as u32, *w),
             Pat::Minute(w) => two(&mut s, t.minute as u32, *w),
@@ -277,6 +354,28 @@ pub(super) fn format_with(p: &[Pat], t: Timestamp) -> String {
     s
 }
 
+/// A month or weekday name: all of it, or its first three letters.
+fn name(s: &mut String, v: &str, full: bool) {
+    s.push_str(if full { v } else { &v[..3] });
+}
+
+/// Reads one of `names`, in full or cut to three letters, in any case.
+fn read_name(rest: &mut &str, names: &[&str]) -> Option<usize> {
+    for full in [true, false] {
+        for (i, n) in names.iter().enumerate() {
+            let n = if full { n } else { &n[..3] };
+            if rest
+                .get(..n.len())
+                .is_some_and(|x| x.eq_ignore_ascii_case(n))
+            {
+                *rest = &rest[n.len()..];
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
 /// `v` with two digits at least when `two`.
 pub(super) fn two(s: &mut String, v: u32, two: bool) -> std::fmt::Result {
     use std::fmt::Write as _;
@@ -291,6 +390,8 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
     let mut rest = s;
     let (mut y, mut mo, mut d) = (1970u16, 1u8, 1u8);
     let (mut h, mut mi, mut se, mut ns) = (0u8, 0u8, 0u8, 0u32);
+    // `h` with `a`: the hour is known once both are read.
+    let (mut h12, mut pm) = (None, false);
     let digits = |rest: &mut &str, min: usize, max: usize| -> Option<u32> {
         let n = rest
             .bytes()
@@ -309,7 +410,27 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
             Pat::Year4 => y = digits(&mut rest, 4, 4)? as u16,
             Pat::Year2 => y = 2000 + digits(&mut rest, 2, 2)? as u16,
             Pat::Month(w) => mo = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::MonthName(_) => mo = read_name(&mut rest, &MONTHS)? as u8 + 1,
             Pat::Day(w) => d = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            // The weekday is read and not checked, as the date gives it.
+            Pat::DayName(_) => {
+                read_name(&mut rest, &WEEKDAYS)?;
+            }
+            Pat::Hour12(w) => {
+                h12 = Some(digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8);
+            }
+            Pat::AmPm => {
+                let x = rest.get(..2)?;
+                pm = x.eq_ignore_ascii_case("PM");
+                if !pm && !x.eq_ignore_ascii_case("AM") {
+                    return None;
+                }
+                rest = &rest[2..];
+            }
+            // Written, but not read back.
+            Pat::DayNumber(_) | Pat::DayOfYear(_) | Pat::Hour11(_) | Pat::Hour24(_) => {
+                return None;
+            }
             Pat::Hour(w) => h = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
             Pat::Minute(w) => mi = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
             Pat::Second(w) => se = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
@@ -322,6 +443,12 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
             }
             Pat::Lit(l) => rest = rest.strip_prefix(l.as_str())?,
         }
+    }
+    if let Some(x) = h12 {
+        if !(1..=12).contains(&x) {
+            return None;
+        }
+        h = x % 12 + if pm { 12 } else { 0 };
     }
     if !rest.is_empty() || h > 23 || mi > 59 || se > 59 {
         return None;

@@ -146,7 +146,65 @@ impl Func {
                 );
                 e.value(row)?.into_owned()
             }
+            // A comparison as in Apache Hop's Formula (a spreadsheet's).
+            F::HopCompare => {
+                let (a, b) = (c.arg(0)?, c.arg(2)?);
+                let op = c.text(1)?.unwrap_or_default();
+                let na = args.len() == 4 && matches!(c.arg(3)?, Value::Bool(true));
+                if na && (a.is_null() || b.is_null()) {
+                    return Ok(Value::Null);
+                }
+                Value::Bool(formula_compare(&a, &op, &b)?)
+            }
             _ => unreachable!("not one of these functions"),
         })
     }
+}
+
+/// Numbers sort before text, and text before true and false. Text is
+/// compared without letter case. An empty value is equal to empty text, is
+/// ordered as zero among numbers, and equals no number.
+fn formula_compare(a: &Value, op: &str, b: &Value) -> Result<bool, String> {
+    use std::cmp::Ordering;
+    let zero = Value::Int(0);
+    let blank = Value::Text(String::new());
+    // The value an empty one stands for beside `other`.
+    let stand = |other: &Value| match other {
+        Value::Null | Value::Text(_) => &blank,
+        _ => &zero,
+    };
+    let x = if a.is_null() { stand(b) } else { a };
+    let y = if b.is_null() { stand(a) } else { b };
+    let number_beside_empty = (a.is_null() || b.is_null())
+        && !matches!(x, Value::Text(_))
+        && !matches!(y, Value::Text(_));
+    let dated = |v: &Value| matches!(v, Value::Date(_) | Value::Timestamp(_));
+    let order = match (x, y) {
+        (Value::Text(p), Value::Text(q)) => p
+            .chars()
+            .flat_map(char::to_lowercase)
+            .cmp(q.chars().flat_map(char::to_lowercase)),
+        (Value::Bool(p), Value::Bool(q)) => p.cmp(q),
+        (Value::Bool(_), _) => Ordering::Greater,
+        (_, Value::Bool(_)) => Ordering::Less,
+        (Value::Text(_), _) => Ordering::Greater,
+        (_, Value::Text(_)) => Ordering::Less,
+        // A date is after the empty value's zero.
+        _ if dated(x) && b.is_null() => Ordering::Greater,
+        _ if dated(y) && a.is_null() => Ordering::Less,
+        // A date and the same day's midnight are equal.
+        (Value::Date(p), Value::Timestamp(q)) => crate::funcs::midnight(*p).cmp(q),
+        (Value::Timestamp(p), Value::Date(q)) => p.cmp(&crate::funcs::midnight(*q)),
+        _ => crate::spill::cmp_values(x, y),
+    };
+    let equal = order == Ordering::Equal && !number_beside_empty;
+    Ok(match op {
+        "=" => equal,
+        "<>" => !equal,
+        "<" => order == Ordering::Less,
+        ">" => order == Ordering::Greater,
+        "<=" => order != Ordering::Greater,
+        ">=" => order != Ordering::Less,
+        other => return Err(format!("hop_compare(): unknown operator `{other}`")),
+    })
 }
