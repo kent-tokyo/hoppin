@@ -208,6 +208,18 @@ def markdown(report):
     return '\n'.join(lines)
 
 
+def slowdowns(report, percent):
+    """Tasks where the last build is more than `percent` slower than the
+    first. Differences under 20 ms are timer noise and are left out."""
+    names = list(report['builds'])
+    found = []
+    for result in report['results']:
+        before, after = (result['builds'][n]['median_seconds'] for n in (names[0], names[-1]))
+        if after - before > 0.02 and after > before * (1 + percent / 100):
+            found.append(f'{result["task"]}: {before:.2f} s -> {after:.2f} s (+{(after / before - 1) * 100:.0f}%)')
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', action='append', required=True, metavar='NAME=PATH',
@@ -218,6 +230,8 @@ def main():
     parser.add_argument('--runs', type=int, default=5)
     parser.add_argument('--warmup', type=int, default=1)
     parser.add_argument('--work-dir', default=tempfile.gettempdir())
+    parser.add_argument('--max-slowdown', type=float, metavar='PERCENT',
+                        help='exit with an error when a task is this much slower in the last build than in the first')
     parser.add_argument('--output', type=Path, required=True, help='JSON report; must not exist')
     args = parser.parse_args()
     builds = {}
@@ -234,6 +248,10 @@ def main():
                      args.runs, args.warmup, args.work_dir)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(markdown(report))
+    if args.max_slowdown is not None:
+        slower = slowdowns(report, args.max_slowdown)
+        if slower:
+            sys.exit('slower than allowed:\n' + '\n'.join(slower))
 
 
 if __name__ == '__main__':
