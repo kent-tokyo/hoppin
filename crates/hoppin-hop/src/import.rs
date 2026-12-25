@@ -1375,7 +1375,8 @@ mod tests {
         let file = HopFile::parse(xml.as_bytes()).unwrap();
         let imported = convert(&file, &Project::find(&path), path.parent().unwrap(), &[]).unwrap();
         assert_eq!(imported.definition.canvas_notes[0].text, "確認\n明細");
-        assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
+        // The web editor shows every setting of this note.
+        assert!(!imported.notes.iter().any(|n| n.contains("canvas note")));
         let saved = imported.definition.to_toml();
         let reopened = hoppin_engine::definition::parse(&saved).unwrap();
         assert_eq!(reopened.canvas_notes, imported.definition.canvas_notes);

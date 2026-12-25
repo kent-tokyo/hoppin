@@ -646,7 +646,7 @@ file = "out.csv"
         let answer = import_hop(&path);
         std::fs::remove_file(path).unwrap();
         assert!(answer.problem.is_none(), "{:?}", answer.problem);
-        assert!(answer.notes.iter().any(|n| n.contains("canvas note")));
+        assert!(!answer.notes.iter().any(|n| n.contains("canvas note")));
         let pipeline = answer.pipeline.unwrap();
         let saved = compose(&pipeline);
         assert!(saved.problem.is_none(), "{:?}", saved.problem);
