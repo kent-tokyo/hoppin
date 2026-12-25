@@ -8,6 +8,18 @@ pub(super) trait FileOut {
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError>;
     fn finish(&mut self) -> Result<(), DataError>;
     fn pending(&mut self) -> Option<Pending>;
+
+    /// Reports a write that failed after [`FileOut::write`] had returned,
+    /// when the run is failing for another reason.
+    fn settle(&mut self) -> Result<(), DataError> {
+        Ok(())
+    }
+
+    /// [`FileOut::write`] for a row that is no longer needed: a rejected one
+    /// comes back with the reason.
+    fn write_owned(&mut self, row: Row) -> Result<Option<(Row, String)>, DataError> {
+        Ok(self.write(&row)?.map(|reason| (row, reason)))
+    }
 }
 
 pub(super) struct CsvOut(pub(super) Option<CsvSink<CsvTarget>>);
