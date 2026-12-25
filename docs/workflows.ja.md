@@ -64,6 +64,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | 種類 | キー | 内容 |
 |---|---|---|
 | `pipeline` | `file`, `params` | パイプライン定義を実行します。パイプラインが失敗すると失敗します。`to-result` ステップが渡す行は、次のパイプラインの `from-result` ステップに届きます。 |
+| `pipeline-each-row` | `file`, `params`, `row-params`（パラメータ = 結果行の列） | 結果行 1 行ごとにパイプラインを順に実行します。その行が `from-result` の行になります。行がなければ実行しません。 |
 | `workflow` | `file`, `params` | 子ワークフローを実行します。 |
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
 | `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size` | Snowflake ウェアハウスの状態確認・操作を行います。 |

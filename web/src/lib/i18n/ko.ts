@@ -359,6 +359,7 @@ const ko: Dict = {
   'pe.map.missing': '입력에 없음',
   'pe.map.forget': '빼기',
   'st.pipeline': '파이프라인 실행',
+  'st.pipeline-each-row': '결과 행마다 파이프라인 실행',
   'st.workflow': '워크플로 실행',
   'st.sql': 'SQL 실행',
   'st.snowflake-warehouse': 'Snowflake 웨어하우스 관리',

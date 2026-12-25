@@ -357,6 +357,7 @@ const en = {
   'pe.map.missing': 'not in the input',
   'pe.map.forget': 'Remove',
   'st.pipeline': 'Run pipeline',
+  'st.pipeline-each-row': 'Run pipeline per result row',
   'st.workflow': 'Run workflow',
   'st.sql': 'Run SQL',
   'st.snowflake-warehouse': 'Manage Snowflake warehouse',

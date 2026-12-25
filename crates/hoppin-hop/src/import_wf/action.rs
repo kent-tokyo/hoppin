@@ -216,9 +216,11 @@ pub(super) fn action(
             }) {
                 notes.push(format!("{name}: {CHILD_TIMEOUT_NOTE}"));
             }
-            if yes(e, "exec_per_row") || yes(e, "params_from_previous") {
+            let each_row = yes(e, "exec_per_row");
+            if each_row && s.type_id != "PIPELINE" || !each_row && yes(e, "params_from_previous") {
                 return Err("runs once per result row; not supported yet".into());
             }
+            let mut row_params = Vec::new();
             if let Some(rc) = e.text_of("run_configuration")
                 && !rc.eq_ignore_ascii_case("local")
             {
@@ -235,7 +237,11 @@ pub(super) fn action(
                 }
                 for x in p.children_named("parameter") {
                     let Some(n) = x.text_of("name") else { continue };
-                    if let Some(field) = x.text_of("stream_name") {
+                    if let Some(field) = x.text_of("stream_name").filter(|f| !f.is_empty()) {
+                        if each_row {
+                            row_params.push((n.to_string(), field.to_string()));
+                            continue;
+                        }
                         return Err(format!(
                             "parameter {n} comes from the result field {field}; not supported yet"
                         ));
@@ -253,7 +259,13 @@ pub(super) fn action(
             } else {
                 ChildWait::Detached
             };
-            if s.type_id == "PIPELINE" {
+            if each_row {
+                ActionKind::PipelineEachRow {
+                    file,
+                    params,
+                    row_params,
+                }
+            } else if s.type_id == "PIPELINE" {
                 ActionKind::Pipeline {
                     file,
                     params,

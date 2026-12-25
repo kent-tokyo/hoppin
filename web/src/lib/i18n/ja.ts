@@ -359,6 +359,7 @@ const ja: Dict = {
   'pe.map.missing': '入力にありません',
   'pe.map.forget': '外す',
   'st.pipeline': 'パイプライン実行',
+  'st.pipeline-each-row': '結果行ごとにパイプライン実行',
   'st.workflow': 'ワークフロー実行',
   'st.sql': 'SQL 実行',
   'st.snowflake-warehouse': 'Snowflake ウェアハウスの管理',

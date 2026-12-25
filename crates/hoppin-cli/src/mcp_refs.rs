@@ -366,6 +366,9 @@ impl Refs {
                 ActionKind::Pipeline {
                     file: f, params, ..
                 }
+                | ActionKind::PipelineEachRow {
+                    file: f, params, ..
+                }
                 | ActionKind::Workflow {
                     file: f, params, ..
                 } => {

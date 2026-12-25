@@ -359,6 +359,7 @@ const zhHant: Dict = {
   'pe.map.missing': '輸入中沒有',
   'pe.map.forget': '移除',
   'st.pipeline': '執行管線',
+  'st.pipeline-each-row': '逐結果列執行管線',
   'st.workflow': '執行工作流程',
   'st.sql': '執行 SQL',
   'st.snowflake-warehouse': '管理 Snowflake 倉儲',
