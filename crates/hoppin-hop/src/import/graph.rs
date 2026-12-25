@@ -234,6 +234,7 @@ pub(super) fn cypher(
             returns,
             unwind,
             batch_size,
+            keep_input: false,
         })),
         note: None,
     };
@@ -447,6 +448,174 @@ pub(super) fn builder(
                 returns,
                 unwind,
                 batch_size,
+                keep_input: false,
+            })),
+            note: None,
+        },
+    ))
+}
+
+/// What Hop's Neo4j Output does with a node or the relationship.
+#[derive(Clone, Copy, PartialEq)]
+enum Write {
+    Create,
+    Merge,
+    Match,
+}
+
+/// Hop's Neo4j Output: nodes and a relationship written from fields, as
+/// the statement Hop sends for each batch of rows.
+pub(super) fn output(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut note = |m: String| notes.push(format!("{}: {m}", s.name));
+    if yes(e, "returning_graph") {
+        return Err("returns a graph value; not supported yet".into());
+    }
+    let connection = txt(e, "connection").ok_or("no Neo4j connection is set")?;
+    if txt(e, "relationship_value").is_some() {
+        return Err("takes the relationship type from a field; not supported yet".into());
+    }
+    let relationship = txt(e, "relationship");
+    let only_relationships = yes(e, "only_create_relationships");
+    let default = if yes(e, "use_create") {
+        Write::Create
+    } else {
+        Write::Merge
+    };
+    let mut params: Vec<(String, String)> = Vec::new();
+    let mut param_types: Vec<(String, String)> = Vec::new();
+    // The `pr.pN` expressions of the key and the other properties.
+    let mut properties = |list: Vec<&Element>| -> Result<(Vec<_>, Vec<_>), String> {
+        let (mut keys, mut others) = (Vec::new(), Vec::new());
+        for p in list {
+            let field = txt(p, "value").ok_or("a property without a field")?;
+            let name = txt(p, "name").unwrap_or(field);
+            let parameter = format!("p{}", params.len());
+            params.push((parameter.clone(), field.to_string()));
+            match txt(p, "type").unwrap_or("String") {
+                "Array" => return Err("array properties are not supported yet".into()),
+                hop @ ("String" | "Integer" | "Float" | "Boolean") => {
+                    param_types.push((parameter.clone(), value_type(hop).0.to_string()));
+                }
+                hop => note(format!(
+                    "{name} is a {hop} in Hop and is stored as text or number"
+                )),
+            }
+            let entry = (quote(name), format!("pr.{parameter}"));
+            if yes(p, "primary") {
+                keys.push(entry);
+            } else {
+                others.push(entry);
+            }
+        }
+        Ok((keys, others))
+    };
+    let mut lines = vec!["UNWIND $props AS pr".to_string()];
+    let mut nodes = 0;
+    for (tag, read_only, variable) in [
+        ("from", "read_only_from_node", "f"),
+        ("to", "read_only_to_node", "t"),
+    ] {
+        let Some(node) = e.child(tag) else { continue };
+        let mut labels = String::new();
+        for label in node.child("labels").into_iter().flat_map(|l| &l.children) {
+            let text = label.text.trim();
+            match label.name.as_str() {
+                "value" if !text.is_empty() => labels.push_str(&format!(":{}", quote(text))),
+                "label" if !text.is_empty() => {
+                    return Err("takes a node label from a field; not supported yet".into());
+                }
+                _ => {}
+            }
+        }
+        if labels.is_empty() {
+            continue;
+        }
+        nodes += 1;
+        let (keys, others) = properties(list(node, "properties", "property"))?;
+        if relationship.is_some() && keys.is_empty() {
+            return Err(format!(
+                "the `{tag}` node of a relationship needs a primary property"
+            ));
+        }
+        let write = if yes(node, read_only) || only_relationships {
+            Write::Match
+        } else {
+            default
+        };
+        let word = match write {
+            Write::Create => "CREATE",
+            Write::Merge => "MERGE",
+            Write::Match => "MATCH",
+        };
+        let keys: Vec<String> = keys.iter().map(|(n, v)| format!("{n}: {v}")).collect();
+        let keys = if keys.is_empty() {
+            String::new()
+        } else {
+            format!(" {{ {} }}", keys.join(", "))
+        };
+        lines.push(format!("{word} ({variable}{labels}{keys})"));
+        if write != Write::Match && !others.is_empty() {
+            let set: Vec<String> = others
+                .iter()
+                .map(|(n, v)| format!("{variable}.{n} = {v}"))
+                .collect();
+            lines.push(format!("SET {}", set.join(", ")));
+        }
+    }
+    if nodes == 0 {
+        return Err("no node has a label".into());
+    }
+    if let Some(kind) = relationship {
+        if nodes < 2 {
+            return Err("a relationship needs both nodes".into());
+        }
+        let word = if default == Write::Create || only_relationships {
+            "CREATE"
+        } else {
+            "MERGE"
+        };
+        lines.push(format!("{word} (f)-[r:{}]->(t)", quote(kind)));
+        let (keys, others) = properties(list(e, "relprops", "relprop"))?;
+        let set: Vec<String> = keys
+            .iter()
+            .chain(&others)
+            .map(|(n, v)| format!("r.{n} = {v}"))
+            .collect();
+        if !set.is_empty() {
+            lines.push(format!("SET {}", set.join(", ")));
+        }
+    }
+    if yes(e, "create_indexes") {
+        note("indexes on the primary properties are not created; create them once".into());
+    }
+    let batch_size = txt(e, "batch_size")
+        .map(|n| {
+            n.parse::<usize>()
+                .map_err(|_| format!("batch size `{n}` is not a number"))
+        })
+        .transpose()?
+        .unwrap_or(1)
+        .max(1);
+    let url = db.neo4j_url(connection, notes)?;
+    Ok(fed_or_once(
+        s,
+        db,
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Cypher(Box::new(CypherOptions {
+                url,
+                query: lines.join("\n"),
+                params,
+                param_types,
+                unwind: Some("props".into()),
+                batch_size,
+                keep_input: true,
+                ..CypherOptions::default()
             })),
             note: None,
         },
@@ -604,6 +773,45 @@ mod tests {
         let err = ctx.neo4j_url("b", &mut vec![]).unwrap_err();
         assert!(err.contains("FALKORDB"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn neo4j_output_writes_the_batch_statement() {
+        let project = crate::project::Project::default();
+        let mut db = DbCtx {
+            project: &project,
+            folder: std::path::Path::new(""),
+            urls: vec![],
+            connection_variables: Vec::new(),
+            fed: ["out".to_string()].into(),
+            once_triggers: Default::default(),
+            incoming: Default::default(),
+            integer_fields: Default::default(),
+            formats: Default::default(),
+            mapping_paths: Vec::new(),
+        };
+        let step = Step {
+            name: "out".into(),
+            type_id: "Neo4JOutput".into(),
+            connection: None,
+            runs: Vec::new(),
+            variables: Default::default(),
+            sets_variables: Default::default(),
+            element: crate::xml::parse(
+                "<transform><connection>g</connection><batch_size>2</batch_size><from><labels><label/><value>P</value></labels><properties><property><name>id</name><value>ID</value><type>Integer</type><primary>Y</primary></property><property><name>name</name><value>NAME</value><type>String</type><primary>N</primary></property></properties></from><to><labels/></to></transform>".as_bytes(),
+            )
+            .unwrap(),
+        };
+        let steps = output(&step, &mut Vec::new(), &mut db).unwrap();
+        let StepKind::Cypher(c) = &steps[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            c.query,
+            "UNWIND $props AS pr\nMERGE (f:`P` { `id`: pr.p0 })\nSET f.`name` = pr.p1"
+        );
+        assert_eq!(c.params[1], ("p1".to_string(), "NAME".to_string()));
+        assert!(c.keep_input);
     }
 
     #[test]

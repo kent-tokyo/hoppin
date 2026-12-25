@@ -175,6 +175,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "returns",
             "unwind",
             "batch-size",
+            "keep-input",
         ],
         "db-query" => &[
             "single-statement",

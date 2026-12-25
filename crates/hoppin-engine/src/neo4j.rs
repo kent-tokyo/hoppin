@@ -336,6 +336,8 @@ pub struct CypherOptions {
     /// Send `batch-size` rows as one list parameter of this name.
     pub unwind: Option<String>,
     pub batch_size: usize,
+    /// With `unwind`: the rows go on unchanged, as with Hop's Neo4j Output.
+    pub keep_input: bool,
 }
 
 /// `name` as a column type of `returns` / `param-types`.
@@ -522,7 +524,7 @@ impl Transform for Cypher {
             self.qi = Some(column(c).map_err(|e| self.err(None, format!("query-column: {e}")))?);
         }
         // Rows collected into a list have no single row to carry on.
-        let mut fields = if self.o.unwind.is_some() {
+        let mut fields = if self.o.unwind.is_some() && !self.o.keep_input {
             Vec::new()
         } else {
             input.fields.clone()
@@ -556,10 +558,13 @@ impl Transform for Cypher {
         if self.o.unwind.is_some() {
             self.last_row = row.row;
             self.batch.push(J::Object(parameters));
-            if self.batch.len() < self.o.batch_size.max(1) {
-                return Ok(Outcome::Many(Vec::new()));
-            }
-            return Ok(Outcome::Many(self.flush()?));
+            let full = self.batch.len() >= self.o.batch_size.max(1);
+            let returned = if full { self.flush()? } else { Vec::new() };
+            return Ok(if self.o.keep_input {
+                Outcome::Keep(row)
+            } else {
+                Outcome::Many(returned)
+            });
         }
         let statement = match self.qi {
             Some(i) => row.values[i].to_string(),

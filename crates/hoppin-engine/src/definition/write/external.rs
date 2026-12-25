@@ -313,6 +313,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             if let Some(name) = &c.unwind {
                 let _ = writeln!(o, "unwind = {}", q(name));
                 let _ = writeln!(o, "batch-size = {}", c.batch_size);
+                if c.keep_input {
+                    let _ = writeln!(o, "keep-input = true");
+                }
             }
         }
         StepKind::SftpUpload(u) => {

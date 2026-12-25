@@ -143,7 +143,7 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" | "XMLOutput" => eq("xml-output"),
-        "Neo4jCypherOutput" | "Neo4jCypherBuilder" => eq("neo4j-cypher"),
+        "Neo4jCypherOutput" | "Neo4jCypherBuilder" | "Neo4JOutput" => eq("neo4j-cypher"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
         "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"

@@ -457,7 +457,18 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                     .filter(|n| *n > 0)
                     .ok_or_else(|| format!("{what}: `batch-size` must be 1 or more"))?,
             };
+            let keep_input = match get("keep-input") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `keep-input` must be true or false")),
+            };
+            if keep_input && (unwind.is_none() || !returns.is_empty()) {
+                return Err(format!(
+                    "{what}: `keep-input` goes with `unwind` and without `returns`"
+                ));
+            }
             StepKind::Cypher(Box::new(crate::neo4j::CypherOptions {
+                keep_input,
                 url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
                 query,
                 query_column,
