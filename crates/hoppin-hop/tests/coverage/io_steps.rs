@@ -793,3 +793,94 @@ fn parquet_and_excel_files() {
         &["not applied"],
     );
 }
+
+#[test]
+fn select_values_type_changes() {
+    let fields = |inner: &str| tag("fields", inner);
+    let meta = |pairs: &[(&str, &str)]| fields(&tag("meta", &tags(pairs)));
+    let change = |ty: &str, mask: &str, want: &str| {
+        let body = meta(&[("name", "a"), ("type", ty), ("conversion_mask", mask)]);
+        ok_fed("SelectValues", &body, &[want], &[]);
+    };
+    change("Number", "#,##0.0", "to_float(to_number");
+    change("Integer", "#,##0", "to_integer(to_number");
+    change("BigNumber", "#,##0", "to_number");
+    change("Date", "yyyy-MM-dd", "hop_to_date");
+    change("Date", "yyyy-MM-dd HH:mm", "hop_to_datetime");
+    change("Timestamp", "yyyy-MM-dd", "hop_to_timestamp");
+    change("String", "#,##0.00", "hop_to_string");
+    change("String", "yyyy/MM/dd", "hop_to_string");
+    for (rounding, func) in [
+        ("half_up", "round("),
+        ("up", "round_up("),
+        ("down", "round_down("),
+    ] {
+        let body = meta(&[
+            ("name", "a"),
+            ("type", "String"),
+            ("conversion_mask", "0.00"),
+            ("roundingType", rounding),
+        ]);
+        ok_fed("SelectValues", &body, &[func], &[]);
+    }
+    ok_fed(
+        "SelectValues",
+        &meta(&[("name", "a"), ("type", "Vector")]),
+        &["vector_text"],
+        &[],
+    );
+    ok_fed(
+        "SelectValues",
+        &meta(&[("name", "a"), ("type", "Integer")]),
+        &["hop_to_integer"],
+        &[],
+    );
+    ok_fed(
+        "SelectValues",
+        &meta(&[
+            ("name", "a"),
+            ("rename", "b"),
+            ("type", "Boolean"),
+            ("conversion_mask", "x"),
+        ]),
+        &["Rename", "Cast"],
+        &["format masks of type changes"],
+    );
+    refused_fed(
+        "SelectValues",
+        &meta(&[("type", "String")]),
+        "without a name",
+        true,
+    );
+    refused_fed(
+        "SelectValues",
+        &meta(&[("name", "a"), ("type", "Serializable")]),
+        "not supported",
+        true,
+    );
+
+    let field = |pairs: &[(&str, &str)]| tag("field", &tags(pairs));
+    let remove = tag("remove", &tag("name", "a"));
+    ok_fed("SelectValues", &fields(&remove), &["Remove"], &[]);
+    ok_fed("SelectValues", "", &["Pass"], &[]);
+    let copies = [
+        field(&[("name", "a"), ("length", "5")]),
+        field(&[("name", "a"), ("rename", "b")]),
+    ]
+    .concat();
+    ok_fed(
+        "SelectValues",
+        &fields(&copies),
+        &["Calc"],
+        &["field lengths"],
+    );
+    for (second, third, why) in [("b", "b", "multiple fields"), ("a", "z", "overwrite")] {
+        let many = [
+            field(&[("name", "c")]),
+            field(&[("name", "c"), ("rename", second)]),
+            field(&[("name", "a"), ("rename", third)]),
+        ]
+        .concat();
+        refused_fed("SelectValues", &fields(&many), why, true);
+    }
+}
