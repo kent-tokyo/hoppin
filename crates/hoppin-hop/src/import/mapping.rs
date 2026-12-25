@@ -6,6 +6,7 @@ pub(super) fn select_values(
     s: &Step,
     notes: &mut Vec<String>,
     carried: Option<&super::formats::Formats>,
+    types: &std::collections::HashMap<String, String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut out = Vec::new();
@@ -59,6 +60,24 @@ pub(super) fn select_values(
             if let Some(t) = m.text_of("type").filter(|t| *t != "None") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
+                // Hop writes a Boolean as Y / N and counts it as 1 / 0.
+                let source = m.text_of("name").unwrap_or(name);
+                if types.get(source).is_some_and(|x| x == "Boolean")
+                    && matches!(t, "String" | "Integer")
+                    && m.text_of("conversion_mask").is_none_or(str::is_empty)
+                {
+                    let v = column(name);
+                    let (yes, no) = if t == "String" {
+                        ("'Y'", "'N'")
+                    } else {
+                        ("1", "0")
+                    };
+                    dates.push((
+                        name.to_string(),
+                        format!("if({v} is null, null, if({v}, {yes}, {no}))"),
+                    ));
+                    continue;
+                }
                 // A vector: written the way Hop does ([1.0,2.0]).
                 if t == "Vector" {
                     dates.push((name.to_string(), format!("vector_text({})", column(name))));

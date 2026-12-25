@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop import: found by comparing with Apache Hop 2.20 and fixed: XML Output ignored the fields' format masks and wrote booleans as `true` / `false`; Calculator's string length of an empty value is 0 and `CEIL` / `FLOOR` with an Integer result are whole numbers; a Boolean changed to String or Integer by Select Values is `Y` / `N` or 1 / 0.
 - Hop import: brackets in a JavaScript step's arithmetic were dropped, so `(a + b) * 2` was imported as `a + b * 2`. Pipelines with bracketed scripts should be imported again. `+=`, `-=`, `*=` and `/=` on a variable the script set are now translated.
 - Hop import: a connection with a manual PostgreSQL, MySQL or MariaDB JDBC URL takes its host, port and database from the URL, as Hop does; a "Generic database" connection with such a URL is imported.
 

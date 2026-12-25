@@ -349,28 +349,6 @@ pub(super) fn yes(e: &Element, name: &str) -> Option<bool> {
     e.text_of(name).map(|v| matches!(v, "Y" | "y" | "true"))
 }
 
-/// Hop transforms that add columns to their input rows.
-pub(super) fn adds_columns(type_id: &str) -> bool {
-    matches!(
-        type_id,
-        "Sequence" | "Constant" | "Calculator" | "Formula" | "GetVariable" | "SystemInfo"
-    )
-}
-
-/// Every hop into `name` comes from a Generate rows with no fields.
-pub(super) fn fed_only_by_empty_rows(file: &HopFile, name: &str) -> bool {
-    let mut from = file.enabled_hops().filter(|h| h.to == name).peekable();
-    from.peek().is_some()
-        && from.all(|h| {
-            file.step(&h.from).is_some_and(|s| {
-                s.type_id == "RowGenerator"
-                    && s.element
-                        .child("fields")
-                        .is_none_or(|f| f.children_named("field").next().is_none())
-            })
-        })
-}
-
 pub(crate) fn named(name: &str, suffix: &str) -> String {
     if suffix.is_empty() {
         name.to_string()
@@ -498,7 +476,7 @@ pub(super) fn typed_fields(file: &HopFile) -> std::collections::HashMap<String, 
             .into_iter()
             .flat_map(|f| f.children_named("field"))
         {
-            if let (Some(n), Some(t @ ("JSON" | "UUID"))) =
+            if let (Some(n), Some(t @ ("JSON" | "UUID" | "Boolean"))) =
                 (f.text_of("name"), f.text_of("type").map(str::trim))
             {
                 out.insert(n.trim().to_string(), t.to_string());

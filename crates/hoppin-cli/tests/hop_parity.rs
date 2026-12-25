@@ -29,6 +29,26 @@ fn number(cell: &str) -> String {
     if t == "-0" { "0" } else { t }.to_string()
 }
 
+/// XML without the declaration and the space between tags, where only the
+/// layout differs.
+fn xml(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let body = match text.split_once("?>") {
+        Some((_, body)) => body,
+        None => &text,
+    };
+    let mut out = String::new();
+    for part in body.split_inclusive('>') {
+        let trimmed = part.trim_start();
+        out.push_str(if trimmed.starts_with('<') {
+            trimmed
+        } else {
+            part
+        });
+    }
+    out.trim_end().to_string()
+}
+
 /// Header and rows. The data has no commas or quotes inside values. Rows are
 /// sorted unless the pipeline is about their order.
 fn records(path: &Path, name: &str) -> Vec<Vec<String>> {
@@ -73,7 +93,7 @@ fn output_matches_apache_hop() {
     // The files the pipelines read.
     for e in std::fs::read_dir(&fixtures).unwrap() {
         let path = e.unwrap().path();
-        if path.extension().is_some_and(|x| x == "txt") {
+        if path.extension().is_some_and(|x| x == "txt" || x == "json") {
             std::fs::copy(&path, work.join(path.file_name().unwrap())).unwrap();
         }
     }
@@ -94,9 +114,18 @@ fn output_matches_apache_hop() {
             failures.push(format!("{name}: import failed: {err}"));
             continue;
         }
+        std::fs::create_dir_all(work.join("out")).unwrap();
         let (ok, _, err) = common::hoppin_ok(&["run", toml.to_str().unwrap()]);
         if !ok {
             failures.push(format!("{name}: run failed: {err}"));
+            continue;
+        }
+        if fixtures.join(format!("{name}.xml")).exists() {
+            let expected = xml(&fixtures.join(format!("{name}.xml")));
+            let actual = xml(&work.join(format!("out/{name}.xml")));
+            if expected != actual {
+                failures.push(format!("{name}: Hop {expected}\nHoppin {actual}"));
+            }
             continue;
         }
         let expected = records(&fixtures.join(format!("{name}.csv")), name);

@@ -38,8 +38,8 @@ use context::replace_text;
 pub(crate) use context::{DbCtx, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
 use finish::{
-    adds_columns, end_branches, fed_only_by_empty_rows, fold_file_names, integer_fields,
-    pass_rows_on, place, split_repeated, tidy, typed_fields, yes,
+    end_branches, fold_file_names, integer_fields, pass_rows_on, place, split_repeated, tidy,
+    typed_fields, yes,
 };
 pub(crate) use finish::{file_name, hop_type, named};
 pub use guards::{import_with_year_guards, year_guard_fingerprint};
@@ -51,6 +51,7 @@ use sources::{
     get_variable, get_xml_data, json_in_field, kafka_consumer, kafka_security, name_match,
     system_info, yaml_in_field,
 };
+pub(crate) use text::text_output_format;
 use text::{excel_column_name, input_file};
 
 pub(crate) const UNDECLARED_CSV_FIELDS: &str = "CSV input declares no fields: Hop emits no input columns, but Hoppin infers them; declare fields and verify the output before migration";
@@ -242,26 +243,6 @@ fn convert_with_year_guards(
         };
         match converted.map(split_repeated) {
             Ok(mut v) => {
-                let replaces_empty_row = s.type_id == "SystemInfo"
-                    && s.element.child("fields").is_some_and(|fields| {
-                        fields
-                            .children_named("field")
-                            .any(|field| field.text_of("name") == Some("row"))
-                    });
-                if adds_columns(&s.type_id)
-                    && fed_only_by_empty_rows(file, &s.name)
-                    && !replaces_empty_row
-                {
-                    // Hop's empty rows have no `row` column: drop the one
-                    // Hoppin added once this step has columns of its own.
-                    v.push(StepDef {
-                        name: named(&s.name, "without row"),
-                        kind: StepKind::Remove {
-                            columns: vec!["row".into()],
-                        },
-                        note: None,
-                    });
-                }
                 place(s, &v, &mut layout);
                 let first = v[0].name.clone();
                 let last = v[v.len() - 1].name.clone();
@@ -904,7 +885,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "Update"
         | "Delete"
         | "SynchronizeAfterMerge" => database::step(s, notes, db),
-        "SelectValues" => select_values(s, notes, db.formats.get(&s.name)),
+        "SelectValues" => select_values(s, notes, db.formats.get(&s.name), &db.typed_fields),
         "JoinRows" => join_rows(s, db),
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "XMLOutput" => crate::import_xml::plain(s, notes),
