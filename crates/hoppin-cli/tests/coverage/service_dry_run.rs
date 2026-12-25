@@ -1,6 +1,5 @@
 //! `hoppin service --dry-run` shows what would be written and run, and
 //! changes nothing.
-#![cfg(target_os = "linux")]
 
 use std::process::Command;
 

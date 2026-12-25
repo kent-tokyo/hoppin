@@ -1,6 +1,5 @@
 //! A reviewed load over MCP: prepare, approve in a terminal, execute once,
 //! read the result. SQLite stands in for the warehouse.
-#![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;

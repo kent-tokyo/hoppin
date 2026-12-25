@@ -1,0 +1,14 @@
+//! Tests added to cover more of the crate, built as one binary so that
+//! CI links it once.
+
+mod db_query_sqlite;
+mod definition_external_errors;
+mod definition_row_errors;
+mod dimension_sqlite;
+mod expressions;
+mod parquet_types;
+mod reject_replay;
+mod workflow_data_actions;
+mod workflow_file_actions;
+mod workflow_parse_errors;
+mod xml_out_run_each;
