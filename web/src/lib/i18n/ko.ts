@@ -501,6 +501,7 @@ const ko: Dict = {
   'lib.run.fix': "열어서 수정",
   'lib.run.rows': "{n}행 읽음",
   'pe.detail': "자세히",
+  'nav.more': "더보기",
   'pe.save': '다운로드',
   'pe.toml': 'TOML',
   'pe.valid': '실행 가능',

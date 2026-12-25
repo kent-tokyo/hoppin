@@ -18,7 +18,8 @@
   import UserSettings from './lib/UserSettings.svelte';
   import Workflows from './lib/Workflows.svelte';
   import { access, signOut } from './lib/access.svelte';
-  import { Settings } from '@lucide/svelte';
+  import { ChevronDown, Settings } from '@lucide/svelte';
+  import { library } from './lib/library.svelte';
   import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
 
   const t = i18n.t;
@@ -32,6 +33,15 @@
   /** Users who are not administrators have one page. */
   const page = $derived(me && !me.admin ? 'workflows' : view);
   let changing = $state(false);
+  let more = $state<HTMLDetailsElement>();
+
+  /** Opened with no page named: the files there are to run, else a file to check. */
+  async function start() {
+    await access.load();
+    if (location.hash || (access.me && !access.me.admin)) return;
+    await library.load();
+    if (!location.hash && !file && library.files.length) view = 'library';
+  }
 
   async function leave() {
     // What is in the editor must not stay for the next one here.
@@ -63,7 +73,11 @@
 
   onMount(() => {
     health().then((h) => (version = h?.version ?? ''));
-    access.load();
+    void start();
+    const outside = (e: MouseEvent) => {
+      if (more?.open && !more.querySelector('summary')!.contains(e.target as Node)) more.open = false;
+    };
+    window.addEventListener('click', outside);
     const onExpired = () => (access.expired = true);
     window.addEventListener('hoppin:sign-in', onExpired);
     const onHash = () => (view = viewFromHash());
@@ -71,6 +85,7 @@
     return () => {
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('hoppin:sign-in', onExpired);
+      window.removeEventListener('click', outside);
     };
   });
 
@@ -150,7 +165,7 @@
 
 <div class="shell">
   <header class="bar">
-    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); reset(); history.replaceState(null, '', '/'); view = 'inspect'; }}>
+    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); reset(); history.replaceState(null, '', '/'); view = 'inspect'; void start(); }}>
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
         <rect x="3" y="3" width="26" height="26" rx="6" />
         <path d="M11 9v14M21 9v14M11 16h10" />
@@ -159,14 +174,25 @@
     </a>
     {#if me?.admin && !signedOut}
     <nav class="crumbs" aria-label="Hoppin">
+      <span class="tabs">
       {#if me.users}<a href="#/workflows" aria-current={view === 'workflows' ? 'page' : undefined}>{t('wf.title')}</a>{/if}
-      <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
-      <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
       <a href="#/library" aria-current={view === 'library' ? 'page' : undefined}>{t('nav.library')}</a>
       <a href="#pipeline" aria-current={view === 'pipeline' ? 'page' : undefined}>{t('nav.pipeline')}</a>
-      <a href="#/recovery" aria-current={view === 'recovery' ? 'page' : undefined}>{t('recovery.nav')}</a>
-      <a href="#/output-compare" aria-current={view === 'output-compare' ? 'page' : undefined}>{t('outputDiff.nav')}</a>
-      <a href="#/hop-report" aria-current={view === 'hop-report' ? 'page' : undefined}>{t('nav.migration')}</a>
+      <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
+      <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
+      </span>
+      <details class="more" bind:this={more}>
+        {#if view === 'recovery' || view === 'output-compare' || view === 'hop-report'}
+          <summary aria-current="page">{t(view === 'recovery' ? 'recovery.nav' : view === 'output-compare' ? 'outputDiff.nav' : 'nav.migration')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
+        {:else}
+          <summary>{t('nav.more')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
+        {/if}
+        <div>
+          <a href="#/recovery" aria-current={view === 'recovery' ? 'page' : undefined}>{t('recovery.nav')}</a>
+          <a href="#/output-compare" aria-current={view === 'output-compare' ? 'page' : undefined}>{t('outputDiff.nav')}</a>
+          <a href="#/hop-report" aria-current={view === 'hop-report' ? 'page' : undefined}>{t('nav.migration')}</a>
+        </div>
+      </details>
     </nav>
     {/if}
     <div class="bar-end">
@@ -300,7 +326,15 @@
     background: var(--raised);
   }
 
-  .crumbs a {
+  .tabs {
+    display: inline-flex;
+    gap: 2px;
+    height: 100%;
+    min-width: 0;
+  }
+
+  .crumbs a,
+  .crumbs summary {
     height: 100%;
     display: inline-flex;
     align-items: center;
@@ -314,9 +348,41 @@
       color var(--fast) var(--ease),
       background-color var(--fast) var(--ease);
   }
+  .more {
+    position: relative;
+    height: 100%;
+    flex: none;
+  }
+  .crumbs summary {
+    gap: 4px;
+    cursor: pointer;
+    list-style: none;
+    white-space: nowrap;
+  }
+  .crumbs summary::-webkit-details-marker {
+    display: none;
+  }
+  .more > div {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 30;
+    display: grid;
+    min-width: 180px;
+    padding: 4px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+  }
+  .more > div a {
+    height: 34px;
+  }
+  .crumbs summary:hover,
   .crumbs a:hover {
     color: var(--text);
   }
+  .crumbs summary[aria-current='page'],
   .crumbs a[aria-current='page'] {
     background: var(--card);
     color: var(--text);
@@ -386,7 +452,8 @@
       padding-top: 10px;
       padding-bottom: 10px;
     }
-    .crumbs { order: 3; width: 100%; overflow-x: auto; flex-shrink: 0; }
+    .crumbs { order: 3; width: 100%; flex-shrink: 0; }
+    .tabs { overflow-x: auto; }
   }
   .crumbs a { white-space: nowrap; }
 

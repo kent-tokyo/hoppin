@@ -499,6 +499,7 @@ const en = {
   'lib.run.fix': "Open and fix",
   'lib.run.rows': "{n} rows read",
   'pe.detail': "Details",
+  'nav.more': "More",
   'pe.save': 'Download',
   'pe.toml': 'TOML',
   'pe.valid': 'Ready to run',

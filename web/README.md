@@ -10,6 +10,8 @@ A `.toml` file opened from Find (not uploaded) is linked to the editor: Save and
 
 A definition that is not linked to a file is saved with `POST /api/pipeline/files/new`, which writes only where no file is yet.
 
+The files a run wrote are listed by `GET /api/pipeline/run/{id}/outputs` and served by `.../outputs/{n}`, only for regular files under the folder with no hidden part.
+
 The inspector for a `join` or `lookup` edits key pairs; a lookup also edits the reference columns and their output names. Connect both input steps on the canvas and set their source names in the step settings. When a `calc` step immediately follows a join or lookup, the same controls appear alongside its expression mapping and live preview. Hand-written settings that cannot be represented as string lists or tables remain in the raw settings; cross joins do not take keys.
 
 ## Develop

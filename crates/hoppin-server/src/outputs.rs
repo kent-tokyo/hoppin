@@ -28,9 +28,11 @@ pub struct OutputFile {
 fn servable(base: &Path, written: &str) -> Option<PathBuf> {
     let root = base.canonicalize().ok()?;
     let real = root.join(written).canonicalize().ok()?;
-    let hidden = real.strip_prefix(&root).ok()?.components().any(|c| {
-        !matches!(c, Component::Normal(n) if !n.to_string_lossy().starts_with('.'))
-    });
+    let hidden = real
+        .strip_prefix(&root)
+        .ok()?
+        .components()
+        .any(|c| !matches!(c, Component::Normal(n) if !n.to_string_lossy().starts_with('.')));
     (!hidden && real.is_file()).then_some(real)
 }
 

@@ -185,7 +185,7 @@
               {#if running[f.path]}
                 <tr class="edit">
                   <td colspan="4">
-                    <LibraryRun path={f.path} onopen={() => onopen(f.path)} onclose={() => (running[f.path] = false)} ondone={() => void lib.load()} />
+                    <LibraryRun path={f.path} name={f.name} onopen={() => onopen(f.path)} onclose={() => (running[f.path] = false)} ondone={() => void lib.load()} />
                   </td>
                 </tr>
               {/if}

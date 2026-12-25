@@ -17,10 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web pipeline editor: when a step names a column that does not exist, a button puts in the closest column that does; column names can be picked into the settings of a step.
 - Web pipeline editor: a run is confirmed in the page, which lists the files and tables it will write.
 - Web UI: the pipeline editor and the Library page can be used on a phone screen; on the recovery and migration check pages, server paths can be picked from the folder.
+- Web UI: a file can be run from the Library page, with its parameters asked for and the result shown under its row.
+- Web UI: the files a run wrote inside the folder `hoppin serve` runs in can be looked at and downloaded.
 
 ### Changed
 
 - Web UI: every step and action has a name in all five UI languages, the cache and pause tools of a step are folded under one heading, and the recovery and output comparison pages look like the other pages.
+- Web UI: it starts on the Library page when the folder has files; the recovery, output comparison and Hop migration pages are under "More"; a definition is shown whole when opened; a failed run is one box; the browser tab says what is running or ran.
 
 ## [0.8.15] - 2026-12-25
 

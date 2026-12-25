@@ -17,6 +17,7 @@ test('runs a file from the library and offers what it wrote', async ({ page }) =
   await expect(page.getByText('out → quick-out.csv')).toBeVisible();
   await page.locator('.run form').getByRole('button', { name: 'Run', exact: true }).click();
   await expect(page.locator('.run .result')).toContainText('4 rows');
+  await expect(page).toHaveTitle(/quick job · Hoppin$/);
   await page.getByRole('button', { name: 'View', exact: true }).click();
   await expect(page.locator('.run table')).toContainText('りんご');
   const download = page.waitForEvent('download');

@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 const CSV = '店舗,商品,金額\n東京,りんご,1200\n大阪,ﾐｶﾝ,800\n東京,ぶどう,3000\n札幌,りんご,500\n,バナナ,\n';
 
 async function inspect(page: import('@playwright/test').Page) {
-  await page.goto('/');
+  await page.goto('/#inspect');
   await page.evaluate(() => localStorage.setItem('hoppin.locale', 'en'));
   await page.reload();
   await page.locator('input[type=file]').setInputFiles({

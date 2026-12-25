@@ -52,6 +52,7 @@
   import FindPanel from './editor/FindPanel.svelte';
   import FilePicker from './editor/FilePicker.svelte';
   import OutputFiles from './OutputFiles.svelte';
+  import { tabTitle } from './tabTitle';
   import ConfirmDialog from './editor/ConfirmDialog.svelte';
   import { parseMissingColumn, renameColumn } from './columnFix';
   import SaveAsDialog from './editor/SaveAsDialog.svelte';
@@ -527,6 +528,11 @@
       ([w, h], note) => [Math.max(w, (note.x ?? 0) + (note.width ?? 220) + 160), Math.max(h, (note.y ?? 0) + (note.height ?? 120) + 160)],
       base,
     );
+  });
+
+  $effect(() => {
+    document.title = tabTitle(p.name, running, runResult);
+    return () => (document.title = 'Hoppin');
   });
 
   onMount(() => {

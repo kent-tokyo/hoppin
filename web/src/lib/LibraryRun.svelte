@@ -6,9 +6,10 @@
   import { cancelRun, plainString, rejectedUrl, runStatus, stepTypes, type RunStatus } from './pipeline';
   import { failure } from './editor/failure';
   import OutputFiles from './OutputFiles.svelte';
+  import { tabTitle } from './tabTitle';
 
   /** Runs one saved file under its row of the library. */
-  let { path, onopen, onclose, ondone }: { path: string; onopen: () => void; onclose: () => void; ondone: () => void } = $props();
+  let { path, name, onopen, onclose, ondone }: { path: string; name: string; onopen: () => void; onclose: () => void; ondone: () => void } = $props();
 
   const t = i18n.t;
   let stage = $state<'loading' | 'ask' | 'running' | 'done'>('loading');
@@ -48,6 +49,12 @@
     } catch (e) {
       error = failure(e);
       stage = 'ask';
+    }
+  });
+  $effect(() => {
+    if (stage === 'running' || stage === 'done') {
+      document.title = tabTitle(name, stage === 'running', answer);
+      return () => (document.title = 'Hoppin');
     }
   });
   onDestroy(() => {

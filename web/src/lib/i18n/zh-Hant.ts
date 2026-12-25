@@ -501,6 +501,7 @@ const zhHant: Dict = {
   'lib.run.fix': "開啟並修改",
   'lib.run.rows': "已讀取 {n} 列",
   'pe.detail': "詳細資訊",
+  'nav.more': "更多",
   'pe.save': '下載',
   'pe.toml': 'TOML',
   'pe.valid': '可以執行',
