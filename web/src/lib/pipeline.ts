@@ -1,6 +1,6 @@
 // The pipeline editor's model and API (`/api/pipeline/*`).
 
-import { ApiError } from './api';
+import { ApiError, postJson } from './api';
 
 export type Role = 'input' | 'transform' | 'output' | 'action';
 /** Pipelines: rows, true, false, error. Workflows: success, failure, always. */
@@ -784,6 +784,10 @@ export function removeStep(p: Pipeline, name: string): Pipeline {
 }
 
 /** File name for downloading: the pipeline's name, else `pipeline`. */
+/** Writes a definition to a file that is not there yet. */
+export const createFile = (path: string, pipeline: Pipeline) =>
+  postJson<{ path: string; version: string }>('/api/pipeline/files/new', { path, pipeline });
+
 export function fileName(p: Pipeline): string {
   const base = (p.name || 'pipeline').replace(/[\\/:*?"<>|]/g, '_').trim() || 'pipeline';
   return `${base}.hoppin.toml`;

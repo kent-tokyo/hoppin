@@ -52,6 +52,7 @@
   import FindPanel from './editor/FindPanel.svelte';
   import FilePicker from './editor/FilePicker.svelte';
   import ConfirmDialog from './editor/ConfirmDialog.svelte';
+  import SaveAsDialog from './editor/SaveAsDialog.svelte';
   import { access, openAllowed } from './access.svelte';
   import ShortcutsHelp from './editor/ShortcutsHelp.svelte';
   import { copySteps, insertOnHop, pasteSteps, type Clip } from './editor/canvas';
@@ -72,6 +73,7 @@
   import { TEMPLATE_IDS, template, type TemplateId } from './templates';
   import { ApiError } from './api';
   import {
+    createFile,
     DB_KINDS,
     DB_LABEL,
     DB_PORT,
@@ -273,6 +275,28 @@
     }
   }
 
+  /** Set while a name is being asked for; told whether the file was written. */
+  let naming = $state<{ done: (saved: boolean) => void } | null>(null);
+
+  /** Saves under a new name, asked for in the page. */
+  function saveAs(): Promise<boolean> {
+    return new Promise((done) => (naming = { done }));
+  }
+
+  function named(saved: boolean) {
+    const n = naming;
+    naming = null;
+    n?.done(saved);
+  }
+
+  async function writeNew(path: string) {
+    const snapshot = $state.snapshot(p);
+    const made = await createFile(path, snapshot);
+    linked = { path: made.path, version: made.version, saved: JSON.stringify(snapshot), agreed: true };
+    savedNote = true;
+    named(true);
+  }
+
   /** Whether what is in the editor may be replaced, saving it first if wanted. */
   async function replaceOk(message = t('pe.newConfirm')): Promise<boolean> {
     if (linked) {
@@ -284,7 +308,11 @@
       return id === 'save' ? saveLinked() : id === 'discard';
     }
     if (!p.steps.length) return true;
-    return (await ask(message, [{ id: 'discard', label: t('pe.discard') }])) === 'discard';
+    const id = await ask(message, [
+      { id: 'save', label: t('pe.saveThenGo') },
+      { id: 'discard', label: t('pe.discard') },
+    ]);
+    return id === 'save' ? saveAs() : id === 'discard';
   }
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
@@ -466,7 +494,7 @@
           if (unsaved && !problem && !checking) void saveFile();
         } else if (linked) {
           if (dirty) void saveLinked();
-        } else download();
+        } else if (p.steps.length) void saveAs();
         return;
       }
       if (target.closest('input, textarea, select')) return;
@@ -1750,6 +1778,11 @@
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
       </button>
+      {#if linked}
+        <button class="btn" onclick={() => saveAs()} disabled={!p.steps.length || !!problem}>
+          <Save size={16} strokeWidth={1.5} />{t('pe.saveAs')}
+        </button>
+      {/if}
       <button class="btn" aria-pressed={showDiff} onclick={() => (showDiff = !showDiff)}>
         <Diff size={16} strokeWidth={1.5} />{t('pe.diff.button')}
       </button>
@@ -1806,11 +1839,14 @@
           <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
         </button>
       {/if}
-      {#if linked}
-        <button class="btn save-file" onclick={saveLinked} disabled={!dirty || !!problem || saving} title={`${t('wf.save')}: ${linked.path} (Ctrl+S)`}>
-          <Save size={16} strokeWidth={1.5} /><span class="lbl">{t('wf.save')}</span>
-        </button>
-      {/if}
+      <button
+        class="btn save-file"
+        onclick={() => (linked ? saveLinked() : saveAs())}
+        disabled={(linked ? !dirty : !p.steps.length) || !!problem || saving}
+        title={`${t('wf.save')}${linked ? `: ${linked.path}` : ''} (Ctrl+S)`}
+      >
+        <Save size={16} strokeWidth={1.5} /><span class="lbl">{t('wf.save')}</span>
+      </button>
       <button class="btn" onclick={download} disabled={!answer} title={t('pe.save')}>
         <Download size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.save')}</span>
       </button>
@@ -2886,6 +2922,10 @@
 
   {#if help}
     <ShortcutsHelp onclose={() => (help = false)} />
+  {/if}
+
+  {#if naming}
+    <SaveAsDialog initial={fileName(p)} onsave={writeNew} onclose={() => named(false)} />
   {/if}
 
   {#if question}

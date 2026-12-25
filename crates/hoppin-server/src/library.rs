@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hoppin_engine::checkpoint::state_file;
 use hoppin_engine::definition::{parse_tags, write_tags};
@@ -19,7 +20,8 @@ use toml::{Table, Value};
 
 use crate::files::{self, Found, MAX_DEPTH, SKIP, find_upto, is_hop};
 use crate::run::{self, RunEntry, RunState};
-use crate::{bad_request, base_dir, history, server_error};
+use crate::pipeline::{self, Pipeline};
+use crate::{ApiError, bad_request, base_dir, history, server_error};
 
 /// Most files in the library.
 const MAX_LIBRARY: usize = 5000;
@@ -484,6 +486,111 @@ fn move_file(base: &Path, r: &Move) -> Result<Moved, String> {
     })
 }
 
+/// A definition to be written to a file that is not there yet.
+#[derive(Deserialize)]
+pub(crate) struct New {
+    /// Under the folder `hoppin serve` was started in, with `/`.
+    path: String,
+    pipeline: Pipeline,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Created {
+    path: String,
+    /// What a later save names as the version it replaces.
+    version: String,
+}
+
+/// Why a new file was not written.
+#[derive(Debug)]
+pub(crate) enum NotCreated {
+    Exists(String),
+    Bad(String),
+}
+
+/// The file `text` names: its folders as [`folder_name`] takes them, then a
+/// name ending in `.toml` (added when it does not).
+fn new_file_name(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    let (folder, name) = text.rsplit_once('/').unwrap_or(("", text));
+    let name = name.trim();
+    if name.is_empty()
+        || name.starts_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"\:*?"<>|"#.contains(c))
+    {
+        return Err(format!(
+            "{text}: not a file name to use here (no `\\ : * ? \" < > |`, not starting with `.`)"
+        ));
+    }
+    let name = if name.to_ascii_lowercase().ends_with(".toml") {
+        name.to_string()
+    } else {
+        format!("{name}.hoppin.toml")
+    };
+    let folder = folder_name(folder)?;
+    Ok(if folder.is_empty() {
+        name
+    } else {
+        format!("{folder}/{name}")
+    })
+}
+
+/// Writes `new` to a file that does not exist; nothing is ever written over.
+fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
+    use std::io::Write as _;
+    let rel = new_file_name(&new.path).map_err(NotCreated::Bad)?;
+    let answer = pipeline::compose(&new.pipeline);
+    if let Some(problem) = answer.problem {
+        return Err(NotCreated::Bad(problem.message));
+    }
+    let what = |e: std::io::Error| NotCreated::Bad(format!("{rel}: {e}"));
+    let _changing = files::changing();
+    let root = base.canonicalize().map_err(what)?;
+    let path = root.join(&rel);
+    // A link in the folders may lead elsewhere: check where each really is.
+    let mut dir = root.clone();
+    for part in Path::new(&rel).parent().into_iter().flat_map(Path::components) {
+        dir.push(part);
+        if !dir.exists() {
+            std::fs::create_dir(&dir).map_err(what)?;
+        }
+        if !dir.canonicalize().map_err(what)?.starts_with(&root) {
+            return Err(NotCreated::Bad(format!(
+                "{rel}: the folder leads outside the folder hoppin serve was started in"
+            )));
+        }
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => NotCreated::Exists(rel.clone()),
+            _ => what(e),
+        })?;
+    file.write_all(answer.toml.as_bytes()).map_err(what)?;
+    file.sync_all().map_err(what)?;
+    Ok(Created {
+        version: files::fingerprint(&answer.toml),
+        path: rel,
+    })
+}
+
+pub(crate) async fn create(Json(r): Json<New>) -> Response {
+    match tokio::task::spawn_blocking(move || create_file(&base_dir(), &r)).await {
+        Ok(Ok(c)) => Json(c).into_response(),
+        Ok(Err(NotCreated::Bad(e))) => bad_request(e),
+        Ok(Err(NotCreated::Exists(path))) => {
+            let mut e = ApiError::new(format!("{path}: a file of this name is there already"));
+            e.code = Some("exists");
+            (StatusCode::CONFLICT, Json(e)).into_response()
+        }
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
 /// `POST /api/pipeline/files/move`
 pub(crate) async fn move_to(Json(r): Json<Move>) -> Response {
     match tokio::task::spawn_blocking(move || move_file(&base_dir(), &r)).await {
@@ -502,6 +609,40 @@ mod tests {
     }
 
     const DEF: &str = "# 月次の売上\nformat = 1\nname = \"売上\" # 表示名\n\n[[steps]]\nname = \"読込\"\ntype = \"csv-input\"\nfile = \"/data/売上.csv\"\n\n[[steps]]\nname = \"出力\"\ntype = \"csv-output\"\nfile = \"/data/out.csv\"\n";
+
+    #[test]
+    fn a_new_file_is_written_only_where_none_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let pipeline = pipeline::parse_text(DEF).pipeline.unwrap();
+        let new = |path: &str| {
+            create_file(
+                base,
+                &New {
+                    path: path.into(),
+                    pipeline: pipeline.clone(),
+                },
+            )
+        };
+        let made = new("月次/売上").unwrap();
+        assert_eq!(made.path, "月次/売上.hoppin.toml");
+        let text = std::fs::read_to_string(base.join(&made.path)).unwrap();
+        assert_eq!(made.version, files::fingerprint(&text));
+        assert!(matches!(new("月次/売上"), Err(NotCreated::Exists(_))));
+        assert_eq!(
+            std::fs::read_to_string(base.join(&made.path)).unwrap(),
+            text
+        );
+        for bad in ["", "../x", "a/../x", "/x", ".hidden", ".hoppin/x", "a:b"] {
+            let got = new(bad);
+            // A leading `/` is read as the folder's own top.
+            assert!(
+                matches!(got, Err(NotCreated::Bad(_))) || bad == "/x",
+                "{bad}"
+            );
+        }
+        assert!(!base.parent().unwrap().join("x.hoppin.toml").exists());
+    }
 
     #[test]
     fn tags_change_nothing_else_in_the_file() {

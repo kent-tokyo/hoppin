@@ -31,7 +31,8 @@
 //!   folder `hoppin serve` was started in, searched; `GET
 //!   /api/pipeline/file?path=REL`: one of them, opened (see [`files`])
 //! - `GET /api/library`: all of them with tags and last run;
-//!   `POST /api/pipeline/files/tags` (`{path, tags}`) and
+//!   `POST /api/pipeline/files/new` (`{path, pipeline}`: save under a new
+//!   name), `POST /api/pipeline/files/tags` (`{path, tags}`) and
 //!   `POST /api/pipeline/files/move` (`{path, folder, confirm}`) organize
 //!   them (see [`library`])
 //! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
@@ -282,6 +283,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
         .route("/api/pipeline/files", get(pipeline_files))
         .route("/api/pipeline/file", get(pipeline_file))
+        .route("/api/pipeline/files/new", post(library::create))
         .route("/api/pipeline/files/tags", post(library::tags))
         .route("/api/pipeline/files/move", post(library::move_to))
         .route("/api/library", get(library::list))
