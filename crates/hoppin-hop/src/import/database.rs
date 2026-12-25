@@ -407,11 +407,24 @@ pub(super) fn step(
             let r = f.child("return").ok_or("no technical key")?;
             let key = ft(r, "name").ok_or("no technical key field")?;
             let method = ft(r, "creation_method").unwrap_or_else(|| "tablemax".into());
-            if !method.eq_ignore_ascii_case("tablemax") || yes(r, "use_autoinc") == Some(true) {
-                return Err(format!(
-                    "technical key creation `{method}` is not supported yet (only “use table maximum + 1”)"
-                ));
+            let unsupported = || {
+                format!(
+                    "technical key creation `{method}` is not supported yet (only table maximum + 1, uuid or a field)"
+                )
+            };
+            if yes(r, "use_autoinc") == Some(true) {
+                return Err(unsupported());
             }
+            let new_key = match method.to_ascii_lowercase().as_str() {
+                "tablemax" => hoppin_engine::dimension::NewKey::TableMax,
+                "uuid" => hoppin_engine::dimension::NewKey::Uuid,
+                "field" => hoppin_engine::dimension::NewKey::Column(
+                    t("tkSourceField")
+                        .ok_or("no field for the technical key")?
+                        .to_string(),
+                ),
+                _ => return Err(unsupported()),
+            };
             let year = |k: &str| t(k).and_then(|y| y.parse::<u32>().ok());
             let table = t("table").ok_or("no table")?;
             let table = match t("schema") {
@@ -432,6 +445,7 @@ pub(super) fn step(
                     update_all,
                     output: ft(r, "rename").filter(|n| *n != key),
                     key,
+                    new_key,
                     version: ft(r, "version"),
                     valid_from: d
                         .and_then(|d| ft(d, "from"))

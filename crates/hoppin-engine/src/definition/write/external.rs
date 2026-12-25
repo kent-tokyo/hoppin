@@ -154,6 +154,15 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             named("update", &d.update);
             named("update-all", &d.update_all);
             let _ = writeln!(o, "key = {}", q(&d.key));
+            match &d.new_key {
+                crate::dimension::NewKey::TableMax => {}
+                crate::dimension::NewKey::Uuid => {
+                    let _ = writeln!(o, "technical-key = \"uuid\"");
+                }
+                crate::dimension::NewKey::Column(c) => {
+                    let _ = writeln!(o, "key-from = {}", q(c));
+                }
+            }
             opt(o, "output", &d.output);
             opt(o, "version", &d.version);
             if d.valid_from != "date_from" {

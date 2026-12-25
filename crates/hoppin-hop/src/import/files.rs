@@ -293,8 +293,19 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
             } else {
                 Some(format!("{}{row}:", excel_column_name(column)))
             };
+            // Hop names the columns by position from the step's field list.
+            let columns: Vec<String> = e
+                .child("fields")
+                .map(|f| {
+                    f.children_named("field")
+                        .filter_map(|x| x.text_of("name"))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
             one(StepKind::ExcelInput {
                 headers: Vec::new(),
+                columns,
                 file,
                 xlsx_calamine,
                 sheet,

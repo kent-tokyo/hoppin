@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Schedules take cron expressions (`minute hour day month weekday`, with lists, ranges, steps, month and weekday names, `@daily` and friends, `L` for the last day, `5L` for the last Friday and `1#2` for the second Monday). A mistake names the field and what it accepts.
 - Monthly schedules can run on several days, on the nth or last weekday, and in chosen months only.
 - The schedule form shows the next 5 starts before saving (`POST /api/schedules/preview`), has example cron expressions and labels each part, and turns the chosen times into a cron expression when one can say them. Schedules using these new settings are not shown by 0.8.13 or earlier.
+- `dimension` steps can make the technical key from a UUID (`technical-key = "uuid"`) or take it from a row column (`key-from`), and Hop's Dimension lookup / update with those key creation methods is imported.
+- Apache Hop Metadata Injection is imported for more targets (checksum, analytic query, coalesce, string cut, replace in string, field splitter, flattener, row denormaliser, merge rows, get variables, set constant value, group by, data grid, constants, database lookup, combination lookup, Excel input and writer, JSON output settings). Injected values may also be constants or Generate rows values, and the template may hand rows to a Dummy.
 
 ### Changed
 
@@ -40,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The median of whole numbers in Group by is a number with decimals (`7.0`).
 - Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
 - Output of `shell` actions that is not UTF-8, such as the CP932 output of batch files on Japanese Windows, is no longer garbled. `encoding` sets the encoding when it is not recognized.
+- Hop's Microsoft Excel input names its columns by position from the step's field list, as Hop does, instead of using the sheet's header texts. `excel-input` has a new `columns` setting for this.
 
 ## [0.8.13] - 2026-12-24
 

@@ -147,7 +147,9 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             header_row,
             range,
             headers,
+            columns,
         } => StepKind::ExcelInput {
+            columns: columns.clone(),
             file: f(file),
             xlsx_calamine: *xlsx_calamine,
             sheet: o(sheet, f),
@@ -750,6 +752,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 update,
                 update_all,
                 key: f(&d.key),
+                new_key: d.new_key.clone(),
                 output: o(&d.output, f),
                 version: o(&d.version, f),
                 valid_from: f(&d.valid_from),

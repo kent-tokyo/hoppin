@@ -123,21 +123,7 @@ impl Func {
                     .map(|_| char::from_digit(fastrand::u32(0..32), 32).unwrap_or('0'))
                     .collect(),
             ),
-            F::Uuid => {
-                let mut b = [0u8; 16];
-                fastrand::fill(&mut b);
-                b[6] = (b[6] & 0x0f) | 0x40;
-                b[8] = (b[8] & 0x3f) | 0x80;
-                let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-                Value::Text(format!(
-                    "{}-{}-{}-{}-{}",
-                    &h[0..8],
-                    &h[8..12],
-                    &h[12..16],
-                    &h[16..20],
-                    &h[20..]
-                ))
-            }
+            F::Uuid => Value::Text(uuid()),
             F::Mod => {
                 let e = Expr::Arith(
                     Box::new(args[0].clone()),
@@ -207,4 +193,21 @@ fn formula_compare(a: &Value, op: &str, b: &Value) -> Result<bool, String> {
         ">=" => order != Ordering::Less,
         other => return Err(format!("hop_compare(): unknown operator `{other}`")),
     })
+}
+
+/// A random (version 4) UUID.
+pub(crate) fn uuid() -> String {
+    let mut b = [0u8; 16];
+    fastrand::fill(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
 }
