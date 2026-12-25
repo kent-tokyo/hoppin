@@ -220,8 +220,12 @@ mod tests {
         let st = Store::open(&dir.path().join("h.sqlite"), 30).await.unwrap();
         let (_, p) = at(1, "07:00", "");
         let now = crate::history::now_millis();
+        let origin = crate::history::Origin {
+            trigger: Some("s1".into()),
+            ..Default::default()
+        };
         for (millis, failed) in [(10, false), (30, false), (20, false), (900, true)] {
-            let id = st.begin(&p, now, None, Some("s1")).await.unwrap();
+            let id = st.begin(&p, now, &origin).await.unwrap();
             let answer = RunAnswer {
                 millis,
                 problem: failed.then(|| crate::pipeline::Problem {
