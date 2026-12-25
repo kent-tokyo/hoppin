@@ -1061,7 +1061,7 @@ fn import_pipeline_executor() {
     }
     assert_eq!(
         read_csv(dir.join("out/結果.csv")),
-        "月,ExecutionResult,ExecutionNrErrors\n202611,true,0\n202612,true,0\n"
+        "月,ExecutionResult,ExecutionNrErrors\n202611,Y,0\n202612,Y,0\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1314,8 +1314,8 @@ fn hop_formula_integer_rounding_and_blank_inputs() {
     let rows: Vec<_> = csv.records().map(Result::unwrap).collect();
     let numbers: Vec<_> = rows.iter().map(|r| r.get(1).unwrap()).collect();
     assert_eq!(numbers, ["-2", "-1", "2", "3", "0"]);
-    assert_eq!(rows[4].get(2), Some("false"));
-    assert_eq!(rows[4].get(3), Some("true"));
+    assert_eq!(rows[4].get(2), Some("N"));
+    assert_eq!(rows[4].get(3), Some("Y"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

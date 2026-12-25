@@ -173,15 +173,39 @@ async fn primary_key(
         .collect()
 }
 
+/// An id no other load has. The outputs of a run start at the same moment,
+/// so the clock alone can give two of them the same id, and with it the same
+/// stage table; the counter keeps ids of one process apart.
 pub(crate) fn load_id() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     format!(
-        "hoppin-run-{}-{:08x}",
+        "hoppin-run-{}-{:08x}-{:x}",
         now.as_secs(),
-        now.subsec_nanos() ^ std::process::id()
+        now.subsec_nanos() ^ std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+#[cfg(test)]
+mod load_id_tests {
+    #[test]
+    fn outputs_starting_together_get_different_ids() {
+        let ids: Vec<String> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| (0..20_000).map(|_| super::load_id()).collect::<Vec<_>>()))
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect()
+        });
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+    }
 }
 
 #[cfg(test)]

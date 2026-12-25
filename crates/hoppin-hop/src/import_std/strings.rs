@@ -160,7 +160,7 @@ pub(super) fn string_operation(f: &Element) -> Result<(String, String), String> 
         _ => {}
     }
     if flag(f, "init_cap") {
-        x = format!("initcap({x})");
+        x = format!("hop_init_cap({x})");
     }
     match txt(f, "mask_xml").unwrap_or("none") {
         "none" => {}
@@ -173,8 +173,8 @@ pub(super) fn string_operation(f: &Element) -> Result<(String, String), String> 
         }
     }
     match txt(f, "digits").unwrap_or("none") {
-        "digits_only" => x = format!("only_digits({x})"),
-        "remove_digits" => x = format!("remove_digits({x})"),
+        "digits_only" => x = format!("regex_replace({x}, '\\P{{Nd}}', '')"),
+        "remove_digits" => x = format!("regex_replace({x}, '\\p{{Nd}}', '')"),
         _ => {}
     }
     let special = match txt(f, "remove_special_characters").unwrap_or("none") {

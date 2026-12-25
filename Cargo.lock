@@ -1946,8 +1946,10 @@ dependencies = [
  "hoppin-excel",
  "hoppin-snowflake",
  "md-5 0.10.6",
+ "nix",
  "object_store",
  "parquet",
+ "process-wrap",
  "quick-xml 0.42.0",
  "regex",
  "rskafka",
@@ -3332,6 +3334,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "9.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f95f6259ebd0640685b7cd26d635861f39208df0f89b2b61ff5cf76310fa54f6"
+dependencies = [
+ "indexmap",
+ "nix",
+ "windows",
 ]
 
 [[package]]

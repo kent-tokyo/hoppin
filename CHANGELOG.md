@@ -10,10 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `check-site` workflow action: checks that web sites answer with the expected HTTP status and that their TLS certificates are not about to expire. With a failure hop to `notify`, a webhook is told what is wrong.
+- Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
+- Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
+- The web UI's "every few minutes" interval can also be given in hours.
+- `shell` actions take a `timeout` in seconds: the program or batch file is stopped with everything it started, and the action fails. Cancelling a run now stops a running `shell` action too.
 
 ### Fixed
 
 - The web editor writes the `urls` setting of `check-db` as a list.
+- More results match Apache Hop 2.20, each saved as a test:
+  - Select values writes numbers with the step's mask (`#,##0.00`, `000000`), and Concat fields applies number and date formats (a `Number` without one is `7.0`).
+  - Hop-compatible CSV output writes booleans as `Y` / `N`.
+  - Replace in string with `$1` in the replacement no longer fails as a missing parameter. `${1}` is now always a regular expression group, never a parameter.
+  - InitCap and digit extraction (also full-width digits) follow Hop.
+  - Text such as `2026/1/5` with `yyyy/MM/dd`, and `1,234.50` with a grouped number mask, are read instead of rejected.
+  - A `#` mask writes `0` for zero instead of nothing.
+- Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
+- Output of `shell` actions that is not UTF-8, such as the CP932 output of batch files on Japanese Windows, is no longer garbled. `encoding` sets the encoding when it is not recognized.
+
+### Changed
+
+- Pipelines that write a UTF-8 CSV, JSON, Parquet or XML file now write it on a second thread, using a few MB more memory; output is unchanged (on 1M-row tests: CSV about 1.2-1.4x as fast, JSON 1.5x, Parquet 1.6x, XML 1.8x).
+- Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 
 ## [0.8.13] - 2026-12-24
 

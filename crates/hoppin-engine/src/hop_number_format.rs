@@ -53,9 +53,16 @@ pub(crate) fn parse(mask: &str) -> Option<Pattern> {
 pub(crate) fn format(value: &Value, p: &Pattern, decimal: &str, group: &str) -> Option<String> {
     let (negative, integer, mut fraction) = match value {
         Value::Int(i) => (*i < 0, i.unsigned_abs().to_string(), String::new()),
-        // Rust rounds the exact binary value half to even, as Java does.
+        // Java writes the shortest digits that read back as the number when
+        // the mask keeps them all, and otherwise rounds the exact binary
+        // value half to even, as Rust does.
         Value::Float(f) if f.is_finite() => {
-            let text = format!("{:.*}", p.max_fraction, f.abs());
+            let shortest = f.abs().to_string();
+            let text = if shortest.split_once('.').map_or(0, |(_, d)| d.len()) <= p.max_fraction {
+                shortest
+            } else {
+                format!("{:.*}", p.max_fraction, f.abs())
+            };
             let (i, d) = text.split_once('.').unwrap_or((&text, ""));
             (f.is_sign_negative(), i.to_string(), d.to_string())
         }
@@ -78,6 +85,10 @@ pub(crate) fn format(value: &Value, p: &Pattern, decimal: &str, group: &str) -> 
     let mut integer = integer.trim_start_matches('0').to_string();
     while integer.len() < p.min_integer {
         integer.insert(0, '0');
+    }
+    // Java writes `0` rather than nothing (`#`, `#,###`).
+    if integer.is_empty() && fraction.is_empty() {
+        integer.push('0');
     }
     let mut out = String::new();
     if negative {
@@ -145,6 +156,12 @@ mod tests {
         assert_eq!(run("#.##", d("0.5")), "0.5");
         assert_eq!(run("#.00", d("0.5")), ".50");
         assert_eq!(run("#,###", Value::Int(1234567)), "1,234,567");
+        assert_eq!(run("#", Value::Int(0)), "0");
+        assert_eq!(run("#", d("-0.005")), "-0");
+        assert_eq!(
+            run("0.0#########", Value::Float(1234567.891)),
+            "1234567.891"
+        );
         assert_eq!(run("000000", Value::Int(-42)), "-000042");
         assert_eq!(run("0.00", d("-0.001")), "-0.00");
         // 2.675 is below the half in binary.

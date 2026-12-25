@@ -49,6 +49,11 @@ impl Ctx<'_> {
                 nonempty,
                 allow_missing,
             } => self.file_exists_action(file, nonempty, allow_missing),
+            ActionKind::FileFresh {
+                file,
+                max_age,
+                allow_missing,
+            } => self.file_fresh_action(file, max_age, *allow_missing),
             ActionKind::FolderEmpty {
                 folder,
                 regex,
@@ -283,7 +288,9 @@ impl Ctx<'_> {
                 program,
                 arguments,
                 folder,
-            } => self.shell_action(command, program, arguments, folder),
+                timeout,
+                encoding,
+            } => self.shell_action(command, program, arguments, folder, timeout, *encoding),
         }
     }
 
@@ -581,6 +588,42 @@ impl Ctx<'_> {
             Ok(format!("{} did not arrive", path.display()))
         } else {
             Err(format!("{} does not exist", path.display()))
+        }
+    }
+
+    fn file_fresh_action(
+        &mut self,
+        file: &str,
+        max_age: &str,
+        allow_missing: bool,
+    ) -> Result<String, String> {
+        let file = self.sub(file)?;
+        if file.contains("://") {
+            return Err("file-fresh supports local files only".into());
+        }
+        let limit = parse_age(&self.sub(max_age)?)?;
+        let path = definition::resolve_path(&file, self.base);
+        let Some((newest, changed)) = newest_file(&path)? else {
+            return if allow_missing {
+                self.missing = true;
+                Ok(format!("{} did not arrive", path.display()))
+            } else {
+                Err(format!("{} does not exist", path.display()))
+            };
+        };
+        // A time in the future (another machine's clock) counts as new.
+        let age = std::time::SystemTime::now()
+            .duration_since(changed)
+            .unwrap_or_default();
+        let said = format!(
+            "{} was last changed {} ago",
+            newest.display(),
+            age_text(age)
+        );
+        if age < limit {
+            Ok(said)
+        } else {
+            Err(format!("{said} (max-age {})", age_text(limit)))
         }
     }
 
@@ -926,7 +969,13 @@ impl Ctx<'_> {
         program: &Option<String>,
         arguments: &[String],
         folder: &Option<String>,
+        timeout: &Option<String>,
+        encoding: Option<hoppin_encoding::TextEncoding>,
     ) -> Result<String, String> {
+        let timeout = match timeout {
+            Some(t) => Some(parse::shell_timeout(&self.sub(t)?)?),
+            None => None,
+        };
         let dir = match folder {
             Some(f) => self.path(f)?,
             None => self.base.to_path_buf(),
@@ -966,31 +1015,50 @@ impl Ctx<'_> {
         for (k, v) in &self.values {
             cmd.env(k, v);
         }
-        let out = cmd
-            .current_dir(&dir)
-            .output()
-            .map_err(|e| format!("cannot run the command: {e}"))?;
-        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
-        let (so, se) = (text(&out.stdout), text(&out.stderr));
+        cmd.current_dir(&dir);
+        let out = shell::run(cmd, timeout, self.opts.cancel.as_deref())?;
         // The last lines say what went wrong.
-        let lines: Vec<&str> = se.lines().collect();
-        let se = lines[lines.len().saturating_sub(20)..].join("\n");
-        if out.status.success() {
-            Ok(so)
-        } else {
-            let code = out
-                .status
-                .code()
-                .map(|c| format!("exit code {c}"))
-                .unwrap_or_else(|| "stopped by a signal".into());
-            Err(format!(
-                "the command failed ({code}){}",
-                if se.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {se}")
+        let last_lines = |b: &[u8]| {
+            let text = shell::text(b, encoding);
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(20)..].join("\n")
+        };
+        let with = |message: String, lines: String| {
+            if lines.is_empty() {
+                message
+            } else {
+                format!("{message}: {lines}")
+            }
+        };
+        match out.end {
+            shell::End::Exited(status) if status.success() => {
+                Ok(shell::text(&out.stdout, encoding))
+            }
+            shell::End::Exited(status) => {
+                let code = status
+                    .code()
+                    .map(|c| format!("exit code {c}"))
+                    .unwrap_or_else(|| "stopped by a signal".into());
+                Err(with(
+                    format!("the command failed ({code})"),
+                    last_lines(&out.stderr),
+                ))
+            }
+            shell::End::Cancelled => Err("the command was stopped: the run was cancelled".into()),
+            shell::End::TimedOut => {
+                // Where it got to; a prompt it waited at is on standard output.
+                let mut lines = last_lines(&out.stderr);
+                if lines.is_empty() {
+                    lines = last_lines(&out.stdout);
                 }
-            ))
+                Err(with(
+                    format!(
+                        "the command was stopped: it did not finish within {} seconds (`timeout`)",
+                        timeout.unwrap_or_default().as_secs()
+                    ),
+                    lines,
+                ))
+            }
         }
     }
 }

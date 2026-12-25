@@ -907,6 +907,124 @@ fn download_saves_the_answer() {
     );
 }
 
+/// A `shell` action past its `timeout` is stopped with what it started, and
+/// the failure hop is followed.
+#[test]
+fn shell_timeout_stops_the_whole_tree() {
+    let dir = temp("shell-timeout");
+    // The outer script waits for an inner one, which would write late.txt.
+    let (file, outer, inner) = if cfg!(windows) {
+        (
+            "outer.bat",
+            "@echo off\r\necho started\r\ncmd /C inner.bat\r\n",
+            "@echo off\r\nping -n 6 127.0.0.1 >nul\r\necho late> late.txt\r\n",
+        )
+    } else {
+        (
+            "outer.sh",
+            "#!/bin/sh\necho started\nsh inner.bat\necho never\n",
+            "sleep 5\necho late > late.txt\n",
+        )
+    };
+    std::fs::write(dir.join(file), outer).unwrap();
+    std::fs::write(dir.join("inner.bat"), inner).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let wf = dir.join("wf.toml");
+    std::fs::write(
+        &wf,
+        format!(
+            r#"
+[parameters]
+LIMIT = "1"
+[[actions]]
+name = "夜間"
+type = "shell"
+program = "./{file}"
+timeout = "${{LIMIT}}"
+[[actions]]
+name = "後始末"
+type = "write-file"
+file = "handled.txt"
+text = "ok"
+[[hops]]
+from = "夜間"
+to = "後始末"
+when = "failure"
+"#
+        ),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let (_, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
+    let all = format!("{out}{err}");
+    assert!(started.elapsed().as_secs() < 5, "{all}");
+    assert!(all.contains("did not finish within 1 seconds"), "{all}");
+    assert!(all.contains("started"), "{all}");
+    assert!(dir.join("handled.txt").is_file(), "{all}");
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert!(!dir.join("late.txt").exists(), "the inner script went on");
+
+    // Within the limit nothing changes.
+    let (code, out, err) = hoppin(&["run", wf.to_str().unwrap(), "--param", "LIMIT=60"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(dir.join("late.txt").is_file());
+
+    for bad in ["0", "abc"] {
+        let (code, out, err) = hoppin(&[
+            "run",
+            wf.to_str().unwrap(),
+            "--param",
+            &format!("LIMIT={bad}"),
+        ]);
+        let all = format!("{out}{err}");
+        assert!(all.contains("whole number of seconds"), "{code:?} {all}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a batch file writes in CP932 is readable in the run's messages.
+#[test]
+fn shell_output_in_cp932() {
+    let dir = temp("shell-cp932");
+    // "売上ファイルがありません" in CP932.
+    let message: &[u8] = b"\x94\x84\x8f\xe3\x83\x74\x83\x40\x83\x43\x83\x8b\x82\xaa\x82\xa0\x82\xe8\x82\xdc\x82\xb9\x82\xf1\r\n";
+    std::fs::write(dir.join("message.txt"), message).unwrap();
+    let command = if cfg!(windows) {
+        "type message.txt 1>&2 & exit 3"
+    } else {
+        "cat message.txt >&2; exit 3"
+    };
+    let wf = dir.join("wf.toml");
+    let run = |extra: &str| {
+        std::fs::write(
+            &wf,
+            format!("[[actions]]\nname = \"x\"\ntype = \"shell\"\ncommand = '{command}'\n{extra}"),
+        )
+        .unwrap();
+        let (code, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
+        (code, format!("{out}{err}"))
+    };
+    let (code, all) = run("encoding = \"sjis\"");
+    assert_eq!(code, Some(1));
+    assert!(
+        all.contains("exit code 3") && all.contains("売上ファイルがありません"),
+        "{all}"
+    );
+    // Without `encoding` it depends on the console's code page on Windows.
+    if cfg!(not(windows)) {
+        let (_, all) = run("");
+        assert!(all.contains("売上ファイルがありません"), "{all}");
+    }
+    let (code, all) = run("encoding = \"sjiss\"");
+    assert_eq!(code, Some(1));
+    assert!(all.contains("unknown encoding `sjiss`"), "{all}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A site that answers with an error is told to a webhook, with the reason.
 #[test]
 fn check_site_tells_a_webhook_what_is_wrong() {

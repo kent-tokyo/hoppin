@@ -419,6 +419,7 @@ impl Refs {
                 }
                 ActionKind::PublishS3 { file: f, .. }
                 | ActionKind::FileExists { file: f, .. }
+                | ActionKind::FileFresh { file: f, .. }
                 | ActionKind::DeleteFiles { files: f, .. }
                 | ActionKind::CreateFile { file: f, .. }
                 | ActionKind::WriteFile { file: f, .. } => {

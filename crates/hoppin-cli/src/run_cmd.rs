@@ -21,7 +21,7 @@ import` writes one from an Apache Hop pipeline; see docs/pipelines.md.
 Every step runs on its own thread.
 
 A workflow lists [[actions]] (pipeline, workflow, sql, file-exists,
-copy-files, move-files, delete-files, create-folder, log, wait, success,
+file-fresh, copy-files, move-files, delete-files, create-folder, log, wait, success,
 fail) and [[hops]] followed on success, failure or always; see
 docs/workflows.md.
 

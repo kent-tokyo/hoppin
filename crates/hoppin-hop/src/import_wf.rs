@@ -683,6 +683,10 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
         ActionKind::FileExists { file, .. } | ActionKind::SnowflakeReplaceStaged { file, .. } => {
             g(file)
         }
+        ActionKind::FileFresh { file, max_age, .. } => {
+            g(file);
+            g(max_age);
+        }
         ActionKind::FileMetrics {
             source,
             regex,
@@ -764,6 +768,8 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             program,
             arguments,
             folder,
+            timeout,
+            encoding: _,
         } => {
             g(command);
             if let Some(program) = program {
@@ -772,8 +778,8 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             for argument in arguments {
                 g(argument);
             }
-            if let Some(f) = folder {
-                g(f);
+            for t in [folder, timeout].into_iter().flatten() {
+                g(t);
             }
         }
         ActionKind::CheckDb { .. } | ActionKind::RunTests { .. } => {}

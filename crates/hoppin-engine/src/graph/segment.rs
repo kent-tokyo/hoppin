@@ -61,9 +61,9 @@ impl Sink {
             Sink::Outs(o) => o.send(row),
             Sink::File { sink, rep, step } => {
                 rep.rows_in += 1;
-                match timed(&mut rep.processing_ns, || sink.write(&row))? {
+                match timed(&mut rep.processing_ns, || sink.write_owned(row))? {
                     None => rep.rows_out += 1,
-                    Some(reason) => {
+                    Some((row, reason)) => {
                         rep.rejected += 1;
                         shared.reject(
                             step,
@@ -222,6 +222,17 @@ impl Segment {
                 .map_err(|e| real(format!("cannot create {}: {e}", dir.display())))?;
         }
         let werr = |e: String| real(format!("{}: {e}", path.display()));
+        // Formats whose rows are never rejected are written on their own
+        // thread, when there is a CPU for it and no step is being timed.
+        let threads = !self.shared.profile_steps
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        let start = |make: MakeOut| -> Result<Box<dyn FileOut>, Fail> {
+            if threads {
+                Ok(Box::new(ThreadedOut::start(make, &spec.schema)?))
+            } else {
+                Ok(make())
+            }
+        };
         let mut sink: Box<dyn FileOut> = match &step.kind {
             StepKind::CsvOutput {
                 quote_all,
@@ -297,16 +308,36 @@ impl Segment {
                     )));
                 }
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                let mut sink = CsvSink::new(CsvTarget::new(file), &options, path.to_string_lossy())
-                    .with_footer(*footer)
-                    .with_trailer(ending_line.clone())
-                    .with_trim_columns(trim_columns.clone())
-                    .with_null_tokens(null_tokens.clone())
-                    .with_hop_format(*hop_compat, *hop_enclosure_fix_disabled, *validate_csv);
-                if !header {
-                    sink = sink.without_header();
+                // A row can only be rejected for these, so without them the
+                // writing can go on its own thread.
+                let never_rejects = null_token.is_none()
+                    && null_tokens.is_empty()
+                    && trim_columns.is_empty()
+                    && !*validate_csv
+                    && (*hop_compat || options.line_ending.as_deref() != Some("none"))
+                    && matches!(options.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom);
+                let name = path.to_string_lossy().into_owned();
+                let (footer, header) = (*footer, *header);
+                let trailer = ending_line.clone();
+                let trim = trim_columns.clone();
+                let nulls = null_tokens.clone();
+                let (hop, fix, validate) =
+                    (*hop_compat, *hop_enclosure_fix_disabled, *validate_csv);
+                let make = move || -> Box<dyn FileOut> {
+                    let sink = CsvSink::new(CsvTarget::new(file), &options, name)
+                        .with_footer(footer)
+                        .with_trailer(trailer)
+                        .with_trim_columns(trim)
+                        .with_null_tokens(nulls)
+                        .with_hop_format(hop, fix, validate);
+                    let sink = if header { sink } else { sink.without_header() };
+                    Box::new(CsvOut(Some(sink)))
+                };
+                if never_rejects {
+                    start(Box::new(make))?
+                } else {
+                    make()
                 }
-                Box::new(CsvOut(Some(sink)))
             }
             StepKind::ExcelOutput { .. } => Box::new(XlsxOut {
                 sink: XlsxSink::create(temp_name(&path)).map_err(|e| werr(e.message))?,
@@ -320,7 +351,8 @@ impl Segment {
                     .map_err(real)?
                     .unwrap_or(crate::json::JsonFormat::Lines);
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                Box::new(JsonOut(crate::json::JsonWriter::new(file, format)))
+                let writer = crate::json::JsonWriter::new(file, format);
+                start(Box::new(move || Box::new(JsonOut(writer))))?
             }
             StepKind::JsonGroupFile {
                 config,
@@ -347,19 +379,17 @@ impl Segment {
                 let template = crate::xml_out::Template::parse(template)
                     .map_err(|e| real(format!("`template`: {e}")))?;
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                Box::new(XmlOut(
-                    crate::xml_out::XmlWriter::new(file, template, *compact, *empty_elements),
-                    step.name.clone(),
-                ))
+                let writer =
+                    crate::xml_out::XmlWriter::new(file, template, *compact, *empty_elements);
+                let name = step.name.clone();
+                start(Box::new(move || Box::new(XmlOut(writer, name))))?
             }
             StepKind::ParquetOutput { compression, .. } => {
                 let compression = crate::parquet::ParquetCompression::parse(compression.as_deref())
                     .map_err(real)?;
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                Box::new(ParquetOut(crate::parquet::ParquetWriter::new(
-                    file,
-                    compression,
-                )))
+                let writer = crate::parquet::ParquetWriter::new(file, compression);
+                start(Box::new(move || Box::new(ParquetOut(writer))))?
             }
             _ => unreachable!("only outputs"),
         };
@@ -549,7 +579,13 @@ pub(super) fn run_segment(
             }
             Err(f) => (seg.reports(None), Err(f)),
         },
-        Err(f) => {
+        Err(mut f) => {
+            // An output on its own thread may have failed on an earlier row.
+            if let Sink::File { sink, .. } = &mut sink
+                && let Err(earlier) = sink.settle()
+            {
+                f = earlier.into();
+            }
             let rep = match sink {
                 Sink::File { rep, .. } => Some(rep),
                 Sink::Db { w, rep } => {

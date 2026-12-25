@@ -1,5 +1,6 @@
 //! Reading a workflow definition from TOML.
 
+use super::files::parse_age;
 use super::*;
 
 pub(super) fn text(v: &Value, what: &str) -> Result<String, String> {
@@ -160,6 +161,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "snowflake-replace-staged" => &["file", "retain-failure", "manifest-sha256"],
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file", "nonempty", "allow-missing"],
+        "file-fresh" => &["file", "max-age", "allow-missing"],
         "folder-empty" => &["folder", "regex", "subfolders"],
         "file-metrics" => &[
             "source",
@@ -218,9 +220,27 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "row-count" => &["url", "table", "query", "is", "to"],
         "check-db" => &["url", "urls"],
         "run-tests" => &["file", "files"],
-        "shell" => &["command", "program", "arguments", "folder"],
+        "shell" => &[
+            "command",
+            "program",
+            "arguments",
+            "folder",
+            "timeout",
+            "encoding",
+        ],
         _ => return None,
     })
+}
+
+/// The time limit of a `shell` action.
+pub(super) fn shell_timeout(text: &str) -> Result<Duration, String> {
+    match text.trim().parse::<u64>() {
+        Ok(n) if n > 0 => Ok(Duration::from_secs(n)),
+        _ => Err(format!(
+            "`timeout` is a whole number of seconds, 1 or more, not `{text}` \
+             (for example timeout = 1800; leave it out for no limit)"
+        )),
+    }
 }
 
 pub(super) fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
@@ -400,6 +420,17 @@ pub(super) fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             nonempty: flag("nonempty")?,
             allow_missing: flag("allow-missing")?,
         },
+        "file-fresh" => {
+            let max_age = req("max-age")?;
+            if !max_age.contains("${") {
+                parse_age(&max_age).map_err(|e| format!("{what}: {e}"))?;
+            }
+            ActionKind::FileFresh {
+                file: req("file")?,
+                max_age,
+                allow_missing: flag("allow-missing")?,
+            }
+        }
         "folder-empty" => {
             let regex = opt("regex")?;
             if let Some(pattern) = &regex
@@ -821,11 +852,21 @@ pub(super) fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 .map(|value| definition::list(value, "arguments"))
                 .transpose()?
                 .unwrap_or_default();
+            let timeout = opt("timeout")?;
+            if let Some(t) = timeout.as_deref().filter(|t| !t.contains("${")) {
+                shell_timeout(t).map_err(|e| format!("{what}: {e}"))?;
+            }
+            let encoding = opt("encoding")?
+                .map(|e| e.parse())
+                .transpose()
+                .map_err(|e| format!("{what}: {e}"))?;
             ActionKind::Shell {
                 command: command.unwrap_or_default(),
                 program,
                 arguments,
                 folder: opt("folder")?,
+                timeout,
+                encoding,
             }
         }
         _ => ActionKind::Fail {

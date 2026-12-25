@@ -89,6 +89,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
 | `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize | Shows status or manages a Snowflake warehouse. |
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
+| `file-fresh` | `file`, `max-age`; `allow-missing` | Succeeds if the file was changed less than `max-age` ago: `"90s"`, `"30m"`, `"24h"`, `"2d"` or `"1d12h"`. With `*` or `?` in the file name, or a folder, the newest file counts. A missing file fails; with `allow-missing = true` it follows `when = "missing"` hops instead. Local files only. See [Notify when a file is old](#notify-when-a-file-is-old). |
 | `folder-empty` | `folder`, `regex` (optional), `subfolders` (default `false`) | Succeeds if no regular file matches the whole-name regex. Empty subfolders do not count; symbolic links and remote folders are unsupported. |
 | `file-metrics` | `source`, `metric` (`count` or `size`), `is`, `value`, optional `regex`, `subfolders`, `scale` (`bytes`, `kbytes`, `mbytes`, `gbytes`) | Compares the number or total bytes of matching local files. A direct file ignores `regex`; folders are searched optionally recursively. Missing files and symbolic links fail. |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
@@ -107,7 +108,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `row-count` | `url`, `table` or `query`; `is`, `to` | Counts the rows and compares the count with `to` (default 0) as `is` says (default `greater`: succeeds when there are rows). |
 | `check-db` | `url` or `urls` | Succeeds when every connection opens. |
 | `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
-| `shell` | `command`; `folder` | Runs the command with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
+| `shell` | `command`, or `program` and `arguments`; `folder`, `timeout` (seconds), `encoding` | Runs a command, program or batch file; see [Running programs](#running-programs). `command` runs with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
 | `success` | | Ends the workflow successfully. |
 | `download` | `url`, `file`; `headers` (`{ Accept = "text/csv" }`), `append`, `proxy` (`http://host:port`; otherwise `HTTP_PROXY` / `HTTPS_PROXY`), `insecure` (accept any certificate, for test servers) | Saves what the URL answers (HTTP GET) to the file. An answer other than 2xx fails. |
 | `check-site` | `url` or `urls`; `status` (`200` or `"200, 401"`), `cert-days` (default 14), `timeout` (seconds, default 30), `result-variable` | Succeeds when every site answers with the expected HTTP status and its certificate is trusted and has at least `cert-days` days left. See [Watching web sites](#watching-web-sites). |
@@ -117,6 +118,53 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `fail` | `message` | Ends the workflow with a failure and the message. |
 
 `files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`, or a folder (the files in it).
+
+## Running programs
+
+A `shell` action runs a program or a Windows batch file, on a schedule too when the workflow has one:
+
+```toml
+[[actions]]
+name = "nightly"
+type = "shell"
+program = 'C:\jobs\nightly.bat'
+arguments = ["202612"]
+folder = 'C:\jobs'
+timeout = 1800
+```
+
+`timeout` is a number of seconds (or a parameter, `"${LIMIT}"`). When it passes, Hoppin stops the program and every program it started, the action fails, and the message shows the last lines of its output. Without `timeout` there is no limit. Cancelling the run stops the program in the same way. A program left running in the background after `program` itself has ended is not stopped; the exit code of `program` decides. On Linux and macOS, a program that has detached itself from the one that started it is not stopped either.
+
+Output is read as UTF-8 where it is UTF-8. Other lines are read in the code page of the Windows console (CP932 on Japanese Windows) or, on Linux and macOS, in the encoding they look like. Set `encoding` (`"cp932"`, `"utf-16le"`, ...) when that guess is wrong; it then applies to all of the output.
+
+Programs get no keyboard input. One that shows a window or waits for a click can wait forever, so give it a `timeout`.
+
+## Notify when a file is old
+
+`file-fresh` fails when a file has not been changed for `max-age` or longer. A `failure` hop from it to `notify` sends a webhook:
+
+```toml
+name = "watch sales.csv"
+
+[[actions]]
+name = "updated?"
+type = "file-fresh"
+file = "/data/inbox/sales.csv"
+max-age = "24h"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "sales.csv is missing or has not been updated for 24 hours"
+
+[[hops]]
+from = "updated?"
+to = "tell"
+when = "failure"
+```
+
+Run it on a schedule from the web UI or with cron. Every check that finds the file old sends a notification.
 
 ## Watching web sites
 

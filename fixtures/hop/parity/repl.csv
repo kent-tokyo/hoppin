@@ -1,0 +1,12 @@
+id,r1,r2,r3,r4,r5,r6
+1,Abc DEF,Abc DEF,abc DEF,abc DEF,Z DEF,_bc DEF
+2, pAd , pAd , pad , pad , pad , p_d 
+3,A,b,,c,A,b,,c,a,b,,c,a,b,,c,a,b,,c,_,b,,c
+4,,,,,,
+5,Ab-9_x,Ab-9_x,A9b_x,Ab-9_x,Ab-9_x,_b-9_x
+6,ａｂｃ　１２３,ａｂｃ　１２３,ａｂｃ　１２３,ａｂｃ　１２３,ａｂｃ　１２３,ａｂｃ　１２３
+7,日本語テキスト,日本語テキスト,日本語テキスト,日本語テキスト,日本語テキスト,日本語テキスト
+8,AAA,AAA,aaa,aaa,aaa,_
+9,x.y.z,x.y.z,x.y.z,x!y!z,x.y.z,x.y.z
+10,0012,0012,0012,0012,0012,0012
+11,İıß,İıß,İıß,İıß,İıß,İıß

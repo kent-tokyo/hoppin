@@ -350,9 +350,13 @@ export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id
 /** When a schedule runs; times are HH:MM on the server's clock. */
 export type Timetable =
   | { every: 'minutes'; minutes: number }
-  | { every: 'day'; time: string }
-  | { every: 'week'; days: number[]; time: string }
-  | { every: 'month'; day: number; time: string };
+  | ({ every: 'day' } & At)
+  | ({ every: 'week'; days: number[] } & At)
+  | ({ every: 'month'; day: number } & At);
+
+/** The starts within a day: one time, several, or every `minutes` from `from`
+ *  to `to` (a `to` before `from` is on the next day). */
+export type At = { time: string } | { times: string[] } | { from: string; to: string; minutes: number };
 
 export interface Schedule {
   id: number;
@@ -513,7 +517,7 @@ export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimensio
 export type FieldKind = 'text' | 'bool' | 'int' | 'raw';
 
 const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset', 'parallel', 'subfolders', 'to-file', 'overwrite', 'fail-if-none', 'fail-if-exists', 'append', 'keep-empty', 'compact', 'empty-elements', 'outer', 'execute', 'keep-input', 'insecure']);
-const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds', 'page-start', 'max-pages', 'repeat', 'threshold', 'limit', 'idle-ms', 'max-ms', 'max-rows', 'group-size', 'cert-days', 'timeout']);
+const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds', 'page-start', 'max-pages', 'repeat', 'threshold', 'limit', 'idle-ms', 'max-ms', 'max-rows', 'group-size', 'cert-days']);
 
 /** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
 export function fieldKind(type: string, key: string): FieldKind {
@@ -541,6 +545,7 @@ export const RAW_KEYS = new Set([
   'params',
   'headers',
   'urls',
+  'arguments',
 ]);
 
 /** Examples shown in empty TOML settings. */
@@ -553,6 +558,7 @@ export const EXAMPLES: Record<string, string> = {
   rules: '[{ column = "金額", required = true }]',
   cases: '{ "東京" = "東日本" }',
   params: '{ YM = "${YM}" }',
+  arguments: '["202612"]',
   headers: '{ Authorization = "Bearer ${API_TOKEN}" }',
   urls: '["https://example.com/"]',
 };

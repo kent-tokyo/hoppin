@@ -167,6 +167,16 @@ impl WorkflowDef {
                         let _ = writeln!(o, "allow-missing = true");
                     }
                 }
+                ActionKind::FileFresh {
+                    file,
+                    max_age,
+                    allow_missing,
+                } => {
+                    let _ = writeln!(o, "file = {}\nmax-age = {}", q(file), q(max_age));
+                    if *allow_missing {
+                        let _ = writeln!(o, "allow-missing = true");
+                    }
+                }
                 ActionKind::FolderEmpty {
                     folder,
                     regex,
@@ -431,6 +441,8 @@ impl WorkflowDef {
                     program,
                     arguments,
                     folder,
+                    timeout,
+                    encoding,
                 } => {
                     if let Some(program) = program {
                         let _ = writeln!(o, "program = {}", q(program));
@@ -445,6 +457,15 @@ impl WorkflowDef {
                     }
                     if let Some(f) = folder {
                         let _ = writeln!(o, "folder = {}", q(f));
+                    }
+                    if let Some(t) = timeout {
+                        let _ = match t.parse::<u32>() {
+                            Ok(n) => writeln!(o, "timeout = {n}"),
+                            Err(_) => writeln!(o, "timeout = {}", q(t)),
+                        };
+                    }
+                    if let Some(e) = encoding {
+                        let _ = writeln!(o, "encoding = {}", q(e.name()));
                     }
                 }
             }

@@ -356,7 +356,7 @@ test('a pipeline can be scheduled, paused and removed', async ({ page }) => {
   await panel.getByLabel('Name').fill('毎週の売上');
   await panel.getByLabel('Repeat').selectOption('week');
   await panel.getByLabel('Fri').uncheck();
-  await panel.getByLabel('Time').fill('06:30');
+  await panel.getByLabel('Time', { exact: true }).fill('06:30');
   await panel.getByRole('button', { name: 'Save schedule' }).click();
   await expect(panel.locator('tbody tr')).toHaveCount(1);
   const row = panel.locator('tbody tr').first();
@@ -366,6 +366,36 @@ test('a pipeline can be scheduled, paused and removed', async ({ page }) => {
   await expect(row.locator('td.mono')).not.toHaveText('Off');
   await row.getByRole('checkbox').uncheck();
   await expect(row.locator('td.mono')).toHaveText('Off');
+  await row.getByRole('button', { name: 'Delete' }).click();
+  await expect(panel).toContainText('No schedules yet');
+});
+
+test('a schedule can run at several times or repeat within hours', async ({ page }) => {
+  await openWith(page, FILTER);
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: 'Schedules' }).click();
+  const panel = page.locator('section.schedules');
+  await panel.getByRole('button', { name: 'Add schedule' }).click();
+  await panel.getByLabel('Name').fill('営業時間');
+  await panel.getByLabel('Time', { exact: true }).fill('09:00');
+  await panel.getByRole('button', { name: 'Add a time' }).click();
+  await panel.getByLabel('Time 2', { exact: true }).fill('17:30');
+  await panel.getByRole('button', { name: 'Save schedule' }).click();
+  const row = panel.locator('tbody tr').first();
+  await expect(row).toContainText('every day 09:00, 17:30');
+
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await panel.getByLabel('Times of day').selectOption('between');
+  await panel.getByLabel('From', { exact: true }).fill('22:00');
+  await panel.getByLabel('Until', { exact: true }).fill('02:00');
+  await panel.getByLabel('Interval', { exact: true }).fill('2');
+  await panel.getByRole('button', { name: 'Save schedule' }).click();
+  await expect(row).toContainText('every day 22:00–02:00 next day every 2 h');
+
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await expect(panel.getByLabel('From', { exact: true })).toHaveValue('22:00');
+  await expect(panel.getByLabel('Unit')).toHaveValue('hours');
+  await panel.getByRole('button', { name: 'Cancel' }).click();
   await row.getByRole('button', { name: 'Delete' }).click();
   await expect(panel).toContainText('No schedules yet');
 });

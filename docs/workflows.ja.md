@@ -68,6 +68,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
 | `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size` | Snowflake ウェアハウスの状態確認・操作を行います。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
+| `file-fresh` | `file`、`max-age`。`allow-missing` | ファイルの更新から `max-age` 未満なら成功します。`"90s"`、`"30m"`、`"24h"`、`"2d"`、`"1d12h"` のように書きます。ファイル名に `*` や `?` を使うか、フォルダーを指定すると、最も新しいファイルで判断します。ファイルがなければ失敗します。`allow-missing = true` なら、代わりに `when = "missing"` のホップへ進みます。ローカルファイルだけに対応します。[古いファイルを通知する](#古いファイルを通知する)を参照してください。 |
 | `folder-empty` | `folder`、`regex`（省略可）、`subfolders`（既定 `false`） | 名前全体が正規表現に一致するファイルがなければ成功します。空のサブフォルダーはファイルとして数えません。シンボリックリンクとリモートフォルダーは未対応です。 |
 | `file-metrics` | `source`、`metric`（`count` または `size`）、`is`、`value`、省略可能な `regex`、`subfolders`、`scale`（`bytes`、`kbytes`、`mbytes`、`gbytes`） | 一致するローカルファイルの件数または合計サイズを比較します。ファイルを直接指定すると `regex` は使われません。存在しないファイルとシンボリックリンクは失敗します。 |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
@@ -86,7 +87,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
 | `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
 | `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
-| `shell` | `command`、`folder` | コマンドを `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
+| `shell` | `command`、または `program` と `arguments`、`folder`、`timeout`（秒）、`encoding` | コマンド、プログラム、バッチファイルを実行します（[プログラムの実行](#プログラムの実行)）。`command` は `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
 | `success` | | ワークフローを成功で終えます。 |
 | `download` | `url`、`file`。`headers`（`{ Accept = "text/csv" }`）、`append`、`proxy`（`http://host:port`。なければ `HTTP_PROXY` / `HTTPS_PROXY`）、`insecure`（テスト用サーバー向けに、どの証明書も受け入れる） | URL の応答（HTTP GET）をファイルに保存します。2xx 以外の応答は失敗です。 |
 | `check-site` | `url` か `urls`。`status`（`200` や `"200, 401"`）、`cert-days`（既定 14）、`timeout`（秒。既定 30）、`result-variable` | すべてのサイトが期待する HTTP ステータスを返し、証明書が信頼でき、期限まで `cert-days` 日以上あれば成功です。[サイトの監視](#サイトの監視)を参照。 |
@@ -96,6 +97,53 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
 
 `files` には、最後の部分に `*` と `?` を含められるパス（例: `inbox/売上_*.csv`）か、フォルダー（中のファイルが対象）を指定します。
+
+## プログラムの実行
+
+`shell` アクションは、プログラムや Windows のバッチファイルを実行します。ワークフローをスケジュールに登録すれば、決まった時刻に実行できます。
+
+```toml
+[[actions]]
+name = "夜間バッチ"
+type = "shell"
+program = 'C:\jobs\nightly.bat'
+arguments = ["202612"]
+folder = 'C:\jobs'
+timeout = 1800
+```
+
+`timeout` は秒数です（`"${LIMIT}"` のようにパラメーターも使えます）。時間を超えると、プログラムと、そこから起動したプログラムをすべて止めてアクションを失敗にし、出力の最後の行をメッセージに表示します。省略すると上限はありません。実行をキャンセルしたときも同じように止めます。`program` 自体が終了した後もバックグラウンドで動き続けるプログラムは止めず、`program` の終了コードで成否を決めます。Linux と macOS では、起動元から切り離されたプログラムも止めません。
+
+出力は、UTF-8 の行は UTF-8 として読みます。それ以外の行は、Windows ではコンソールのコードページ（日本語版 Windows では CP932）、Linux と macOS では内容から判定した文字コードで読みます。判定が合わないときは `encoding`（`"cp932"`、`"utf-16le"` など）を指定すると、出力全体をその文字コードで読みます。
+
+プログラムへのキーボード入力はありません。ウィンドウを表示したりクリックを待ったりするプログラムは止まったままになることがあるため、`timeout` を指定してください。
+
+## 古いファイルを通知する
+
+`file-fresh` は、ファイルが `max-age` 以上更新されていないと失敗します。そこから `failure` のホップで `notify` へ進むと、Webhook を送ります。
+
+```toml
+name = "sales.csv の監視"
+
+[[actions]]
+name = "更新の確認"
+type = "file-fresh"
+file = "/data/inbox/sales.csv"
+max-age = "24h"
+
+[[actions]]
+name = "通知"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "sales.csv がないか、24 時間以上更新されていません"
+
+[[hops]]
+from = "更新の確認"
+to = "通知"
+when = "failure"
+```
+
+Web UI のスケジュールや cron で定期的に実行します。ファイルが古い間は、確認のたびに通知します。
 
 ## サイトの監視
 

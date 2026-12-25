@@ -37,6 +37,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "snowflake-replace-staged",
     "publish-s3",
     "file-exists",
+    "file-fresh",
     "folder-empty",
     "file-metrics",
     "copy-files",
@@ -339,6 +340,13 @@ pub enum ActionKind {
         nonempty: bool,
         allow_missing: bool,
     },
+    /// Succeeds when the newest file `file` names was changed less than
+    /// `max_age` ago (`90s`, `30m`, `24h`, `2d`, `1d12h`).
+    FileFresh {
+        file: String,
+        max_age: String,
+        allow_missing: bool,
+    },
     /// Succeeds if the folder contains no matching regular files.
     FolderEmpty {
         folder: String,
@@ -468,6 +476,11 @@ pub enum ActionKind {
         arguments: Vec<String>,
         /// Working folder (default: the workflow's folder).
         folder: Option<String>,
+        /// Seconds after which it is stopped, with every program it started
+        /// (a number or `${NAME}`; none: no limit).
+        timeout: Option<String>,
+        /// What the output is written in (none: found out from the output).
+        encoding: Option<hoppin_encoding::TextEncoding>,
     },
     /// Ends the workflow with success.
     Success,
@@ -490,6 +503,7 @@ impl ActionKind {
             ActionKind::SnowflakeReplaceStaged { .. } => "snowflake-replace-staged",
             ActionKind::SnowflakeWarehouse { .. } => "snowflake-warehouse",
             ActionKind::FileExists { .. } => "file-exists",
+            ActionKind::FileFresh { .. } => "file-fresh",
             ActionKind::FolderEmpty { .. } => "folder-empty",
             ActionKind::FileMetrics { .. } => "file-metrics",
             ActionKind::SftpGet(_) => "sftp-get",
@@ -748,6 +762,7 @@ mod actions;
 mod files;
 mod parse;
 mod run;
+mod shell;
 mod write;
 
 pub(crate) use files::wildcard;
