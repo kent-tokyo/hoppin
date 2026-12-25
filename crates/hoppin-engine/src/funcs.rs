@@ -55,6 +55,7 @@ enum F {
     HopRound,
     HopToInteger,
     HopToString,
+    HopCompare,
     Coalesce,
     HopEmptyToNull,
     HopTextInputString,
@@ -325,6 +326,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("hop_round", &[], F::HopRound, 1, 2),
     ("hop_to_integer", &[], F::HopToInteger, 1, 1),
     ("hop_to_string", &[], F::HopToString, 2, 2),
+    ("hop_compare", &[], F::HopCompare, 3, 4),
     ("to_float", &[], F::ToFloat, 1, 1),
 ];
 
@@ -516,7 +518,8 @@ impl Func {
             | F::JsIncludes
             | F::JsStartsWith
             | F::JsEndsWith
-            | F::ToBoolean => DataType::Boolean,
+            | F::ToBoolean
+            | F::HopCompare => DataType::Boolean,
             F::ToFloat => DataType::Float,
             F::HopJsLength
             | F::HopJsIndexOf
@@ -705,7 +708,8 @@ impl Func {
             | F::RandomInt
             | F::RandomText
             | F::Uuid
-            | F::Mod => self.eval_numbers(&c),
+            | F::Mod
+            | F::HopCompare => self.eval_numbers(&c),
             F::Today
             | F::Now
             | F::ZonedTime

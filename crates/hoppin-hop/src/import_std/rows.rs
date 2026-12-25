@@ -160,7 +160,13 @@ pub(crate) fn group_by(
                 }
                 format!("avg({})", subject()?)
             }
-            "MEDIAN" => format!("median({})", subject()?),
+            "MEDIAN" => {
+                // Hop gives a Number for the median of Integers (`7.0`).
+                if txt(f, "subject").is_some_and(|c| ints.contains(c)) {
+                    whole.push((name.to_string(), format!("to_float({})", column(name))));
+                }
+                format!("median({})", subject()?)
+            }
             "PERCENTILE" | "PERCENTILE_NEAREST_RANK" => {
                 let p = f
                     .text_of("valuefield")

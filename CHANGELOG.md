@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - InitCap and digit extraction (also full-width digits) follow Hop.
   - Text such as `2026/1/5` with `yyyy/MM/dd`, and `1,234.50` with a grouped number mask, are read instead of rejected.
   - A `#` mask writes `0` for zero instead of nothing.
+  - Date masks with month and weekday names (`dd-MMM-yyyy`, `EEE`), day of year, `hh`, `kk`, `KK` and `a` are applied. `MMM` wrote the month number before.
+  - Formula compares as Hop does: text without letter case, numbers before text, and an empty field equal to empty text but to no number. `MOD` takes the divisor's sign, `ROUND`, `ABS`, `INT`, `MOD` and `LEN` read an empty field as zero, and a `Number` result is a number with decimals (`7.0`).
+  - The median of whole numbers in Group by is a number with decimals (`7.0`).
 - Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
 
 ### Changed

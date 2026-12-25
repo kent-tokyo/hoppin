@@ -153,7 +153,9 @@ pub(super) fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
                 // their text).
                 if t == "String"
                     && let Some(mask) = m.text_of("conversion_mask")
-                    && mask.contains(['y', 'M', 'd', 'H', 'm', 's'])
+                    && mask.contains([
+                        'y', 'M', 'd', 'D', 'E', 'u', 'H', 'h', 'k', 'K', 'a', 'm', 's',
+                    ])
                     && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
                 {
                     dates.push((

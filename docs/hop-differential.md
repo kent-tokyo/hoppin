@@ -35,6 +35,9 @@ Intended differences, not covered by these files:
 - Apache Hop 2.20 rounds `BigNumber` multiplication and division to the precision of the inputs (`7.0 × 2.0` is `10.0`). Hoppin keeps the exact result (`14`).
 - Hoppin rejects a row whose result needs more than 28 digits, where Hop rounds or wraps around.
 - Text with leading zeros (`007`) is not turned into a number.
+- In a Formula, an empty Date stays empty (`YEAR` of it is not `1900`).
+- Group by writes nothing as the median of a group with no values, where Hop writes `NaN`.
+- Date mask letters for week numbers and time zones (`w`, `F`, `z`, `Z`, `X`) are not applied; the import says so.
 
 ## Known difference: missing CSV field metadata
 
