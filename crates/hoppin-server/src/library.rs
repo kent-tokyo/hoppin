@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use crate::files::{self, Found, MAX_DEPTH, SKIP, find_upto, is_hop};
-use crate::run::{self, RunEntry, RunState};
 use crate::pipeline::{self, Pipeline};
+use crate::run::{self, RunEntry, RunState};
 use crate::{ApiError, bad_request, base_dir, history, server_error};
 
 /// Most files in the library.
@@ -551,7 +551,11 @@ fn create_file(base: &Path, new: &New) -> Result<Created, NotCreated> {
     let path = root.join(&rel);
     // A link in the folders may lead elsewhere: check where each really is.
     let mut dir = root.clone();
-    for part in Path::new(&rel).parent().into_iter().flat_map(Path::components) {
+    for part in Path::new(&rel)
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+    {
         dir.push(part);
         if !dir.exists() {
             std::fs::create_dir(&dir).map_err(what)?;
