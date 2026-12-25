@@ -631,3 +631,165 @@ fn data_sets() {
     refused("DataSetInput", &named("nofields"), "has no fields");
     refused("DataSetInput", &named("var"), "without a value");
 }
+
+#[test]
+fn json_and_normalize_options() {
+    let file = "<files><file><name>a.json</name></file></files>";
+    let one = |name: &str, path: &str| fields(&[&[("name", name), ("path", path)]]);
+    let body = |rest: &str| format!("{file}{rest}");
+    for (flag, why) in [("IsInFields", "IsAFile"), ("readurl", "readurl")] {
+        let extra = if why == "IsAFile" {
+            "<IsAFile>Y</IsAFile>"
+        } else {
+            ""
+        };
+        refused(
+            "JsonInput",
+            &body(&format!("<{flag}>Y</{flag}>{extra}")),
+            "only files",
+        );
+        refused(
+            "JsonNormalizeInput",
+            &body(&format!("<{flag}>Y</{flag}>")),
+            "only files",
+        );
+    }
+    ok(
+        "JsonInput",
+        &format!(
+            "<files><file><name>d/**/a.json</name></file></files>{}<limit>5</limit>",
+            one("n", "$.items[*].name")
+        ),
+        &["JsonInput"],
+        &["row limit"],
+    );
+    refused("YamlInput", &body(&one("n", "a[0]")), "is not supported");
+    ok("YamlInput", &body(&one("n", "k")), &["JsonInput"], &[]);
+    refused("JsonInput", &body(&one("n", "nope")), "only paths like");
+    refused("JsonInput", &body(""), "no fields are set");
+    for (paths, why) in [
+        (["$.a[*].x", "$.b[*].y"], "two arrays"),
+        (["$.a[*].b[*].x", "$.a[*].c[*].y"], "two arrays inside"),
+    ] {
+        let two = fields(&[
+            &[("name", "x"), ("path", paths[0])],
+            &[("name", "y"), ("path", paths[1])],
+        ]);
+        refused("JsonInput", &body(&two), why);
+    }
+
+    let normalize = |rest: &str| body(rest);
+    for (option, why) in [
+        ("<fieldSeparator>/</fieldSeparator>", "field separator"),
+        ("<maxFlattenDepth>2</maxFlattenDepth>", "depth limit"),
+        ("<arrayHandling>EXPLODE</arrayHandling>", "array handling"),
+        ("<recordPath>items</recordPath>", "record path"),
+    ] {
+        refused("JsonNormalizeInput", &normalize(option), why);
+    }
+    for (field, why) in [
+        (one("", "a"), "without a name or path"),
+        (one("n", "a[0]"), "not a dotted key"),
+        (String::new(), "no fields are set"),
+    ] {
+        refused("JsonNormalizeInput", &normalize(&field), why);
+    }
+    let typed = fields(&[&[("name", "n"), ("path", "a.b"), ("type", "Integer")]]);
+    ok(
+        "JsonNormalizeInput",
+        &format!(
+            "<files><file><name>d/**/a.json</name></file></files>{typed}<recordPath>$.a.b[*]</recordPath>"
+        ),
+        &["a.b", "Rename"],
+        &["cast step"],
+    );
+    ok(
+        "JsonNormalizeInput",
+        &normalize(&format!("{typed}<recordPath>$</recordPath>")),
+        &["JsonInput"],
+        &[],
+    );
+}
+
+#[test]
+fn parquet_output_options() {
+    let body = |extra: &str| format!("<filename_base>out</filename_base>{extra}");
+    for (codec, ext) in [
+        ("SNAPPY", ".snappy"),
+        ("GZIP", ".gz"),
+        ("LZO", ".lzo"),
+        ("BROTLI", ".br"),
+        ("LZ4", ".lz4hadoop"),
+        ("ZSTD", ".zstd"),
+        ("LZ4_RAW", ".lz4raw"),
+        ("UNCOMPRESSED", "parquet"),
+    ] {
+        let codec = tag("compression_codec", codec);
+        ok_fed("ParquetFileOutput", &body(&codec), &[ext], &[]);
+    }
+    ok_fed(
+        "ParquetFileOutput",
+        &body(
+            "<compression_codec>ZSTD</compression_codec><filename_compression_before_extension>Y</filename_compression_before_extension>",
+        ),
+        &["out.zstd.parquet"],
+        &[],
+    );
+    for flag in [
+        "filename_include_date",
+        "filename_include_time",
+        "filename_include_datetime",
+        "filename_include_copy",
+        "filename_include_split",
+    ] {
+        let flag = tag(flag, "Y");
+        refused_fed("ParquetFileOutput", &body(&flag), "not supported", true);
+    }
+    refused_fed(
+        "ParquetFileOutput",
+        &body("<partition_fields><partition_field/></partition_fields>"),
+        "partitioned",
+        true,
+    );
+    let renamed = fields(&[
+        &[("source_field", "a"), ("target_field", "b")],
+        &[("source_field", "")],
+    ]);
+    ok_fed(
+        "ParquetFileOutput",
+        &body(&renamed),
+        &["Select", "Rename"],
+        &["add a cast step"],
+    );
+}
+
+#[test]
+fn parquet_and_excel_files() {
+    refused(
+        "ParquetFileInput",
+        "<filename_field>f</filename_field>",
+        "from field `f`",
+    );
+    let renamed = fields(&[
+        &[("source_field", "a"), ("target_field", "b")],
+        &[("source_field", "")],
+    ]);
+    ok(
+        "ParquetFileInput",
+        &format!("<hoppin_file>a.parquet</hoppin_file>{renamed}"),
+        &["ParquetInput", "Rename"],
+        &["keeps the file's types"],
+    );
+    refused_fed(
+        "TypeExitExcelWriterTransform",
+        "<file><name>a</name><extention>xls</extention></file>",
+        ".xlsx",
+        true,
+    );
+    ok_fed(
+        "TypeExitExcelWriterTransform",
+        "<file><name>a</name><extention>xlsx</extention></file>",
+        &["ExcelOutput"],
+        &["not applied"],
+    );
+}
