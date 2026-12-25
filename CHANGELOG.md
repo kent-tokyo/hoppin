@@ -19,10 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tags: `tags = ["monthly", "sales"]` at the top of a pipeline or workflow, set in the file, in the editor or on the Library page (which keeps the rest of the file, comments included). They do not change what runs. Hoppin 0.8.14 and earlier refuse files with `tags`.
 - The Library page moves a file to another folder with its incremental state file. It never overwrites, and first shows the files that name it and the relative paths in it.
 - Workflow files can have a `description`, as pipelines can.
-
-### Fixed
-
-- A workflow with a description typed in the web editor could not be checked, saved or run.
+- Screenshots of the Web UI in the READMEs, and `npm run screenshots` in `web/` to take them again.
 
 ### Changed
 
