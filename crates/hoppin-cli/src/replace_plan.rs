@@ -12,7 +12,9 @@ use std::path::Path;
 
 use hoppin_core::MonthSet;
 use hoppin_core::notify::NotifyConfig;
-use hoppin_core::period::{Granularity, NameRule, current_date, missing_months, select_files_by};
+use hoppin_core::period::{
+    Granularity, NameRule, PeriodFile, current_date, missing_months, select_files_by,
+};
 use hoppin_core::{Period, PeriodSpec};
 use hoppin_snowflake::replace::plan_replace_existing;
 use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, plan_replace};
@@ -611,20 +613,10 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     let zone = given
         .map(|(from, v)| crate::tz::parse_zone(&v).map_err(|e| format!("{from}: {e}")))
         .transpose()?;
-    let run_date = match a.today {
-        Some(t) => match Period::parse(&t).map_err(|e| e.to_string())? {
-            Period::Day { year, month, day } => (year, month, day),
-            Period::Month { year, month } if !days => (year, month, 1),
-            _ if days => return Err("--today must be a day (YYYYMMDD) for day periods".into()),
-            Period::Year(_) | Period::Month { .. } => {
-                return Err("--today must be a month (YYYYMM) or a day (YYYYMMDD)".into());
-            }
-        },
-        None => current_date(zone.map_or_else(local_offset_minutes, |z| z.offset_minutes_now())),
-    };
+    let run_date = run_date(a.today.as_deref(), days, zone)?;
     let months = spec.resolve_on(run_date);
     // Words for messages: "month" / "YYYYMM" or "day" / "YYYYMMDD".
-    let (unit, tok) = (granularity.name(), granularity.token());
+    let unit = granularity.name();
 
     for (flag, list) in [("--columns", &a.columns), ("--sum-columns", &a.sum_columns)] {
         let mut seen = HashSet::new();
@@ -642,58 +634,11 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         Some(period_name),
     )?;
 
-    // The same file given twice (e.g. by overlapping globs) is loaded once.
-    let mut files: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::with_capacity(a.files.len());
-    let mut duplicates: Vec<String> = Vec::new();
-    for f in &a.files {
-        if seen.insert(normalize_path(f)) {
-            files.push(f.clone());
-        } else {
-            duplicates.push(f.clone());
-        }
-    }
-
-    let sel = select_files_by(files.iter().map(String::as_str), &months, &a.name_rule);
-    if !sel.ambiguous.is_empty() {
-        let detail: Vec<String> = sel
-            .ambiguous
-            .iter()
-            .map(|(f, ms)| {
-                let ms: Vec<String> = ms.iter().map(|m| m.key()).collect();
-                format!("{f} ({})", ms.join(", "))
-            })
-            .collect();
-        return Err(format!(
-            "file name(s) with more than one {unit}: {} — stopping. Choose how to read them \
-             with --period-from-name first | last | pattern:<name with {{{tok}}}>.",
-            detail.join("; ")
-        ));
-    }
-    let (picked, unknown) = (sel.picked, sel.unknown);
-    // A file whose month can't be read is not the same as a missing file:
-    // treating it as missing could delete that month's rows.
-    if !unknown.is_empty() {
-        if unknown.len() == files.len() {
-            return Err(format!(
-                "cannot read a {tok} {unit} from any input file name ({}) — stopping. \
-                 Rename the files, e.g. {}.",
-                unknown.join(", "),
-                if days {
-                    "売上明細表_20261216.xlsx"
-                } else {
-                    "売上明細表_202611.xlsx"
-                }
-            ));
-        }
-        if !a.skip_unrecognized {
-            return Err(format!(
-                "cannot read a {tok} {unit} from file name(s): {} — stopping. \
-                 Rename them, or pass --skip-unrecognized to ignore them.",
-                unknown.join(", ")
-            ));
-        }
-    }
+    let Selected {
+        picked,
+        unknown,
+        duplicates,
+    } = choose_files(&a.files, &months, &a.name_rule, a.skip_unrecognized, days)?;
     let missing = missing_months(&months, &picked);
     let list = |ms: &[Period]| ms.iter().map(|m| m.key()).collect::<Vec<_>>().join(", ");
     let (load_months, skipped) = match a.on_missing {
@@ -766,80 +711,22 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
 
-    let mut out = if days {
-        format!(
-            "-- days: {} (run date {:04}{:02}{:02})\n",
-            months.label(),
-            run_date.0,
-            run_date.1,
-            run_date.2
-        )
-    } else {
-        format!(
-            "-- months: {} (run month {:04}{:02})\n",
-            months.label(),
-            run_date.0,
-            run_date.1
-        )
-    };
-    for f in &picked {
-        out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
-    }
-    if !a.skip_rules.is_empty() {
-        let rules: Vec<String> = a.skip_rules.iter().map(|r| r.to_string()).collect();
-        out.push_str(&format!(
-            "-- rows skipped while reading: {} (counted and listed after the load)\n",
-            rules.join("; ")
-        ));
-    }
-    for f in &duplicates {
-        out.push_str(&format!(
-            "-- duplicate input ignored (same file given twice): {f}\n"
-        ));
-    }
-    for f in &unknown {
-        out.push_str(&format!("-- skipped (no {tok} in name): {f}\n"));
-    }
-    if !skipped.is_empty() {
-        out.push_str(&format!(
-            "-- skipped {unit}(s) with no file, left unchanged: {}\n",
-            list(&skipped)
-        ));
-    }
-    if a.on_missing == OnMissing::Delete {
-        for m in &missing {
-            out.push_str(&format!(
-                "-- WARNING: no file for {m}; its rows will be deleted\n"
-            ));
-        }
-    }
-    for (m, v) in &multi {
-        out.push_str(&format!("-- {m}: {} files loaded together\n", v.len()));
-    }
-    // An excluded file may be the missing month's file: deleting that month
-    // could then remove data the user meant to load.
-    if !unknown.is_empty() && !cleared.is_empty() {
-        out.push_str(&format!(
-            "-- CHECK BEFORE RUNNING:\n\
-             --   excluded (no month in the name): {}\n\
-             --   deleted without new data: {}\n\
-             --   If an excluded file holds data for a deleted month, rename it or use \
-             --period-from-name.\n",
-            unknown.join(", "),
-            list(&cleared)
-        ));
-        if a.execute && !a.allow_delete_all {
-            return Err(format!(
-                "files were excluded ({}) and {unit}(s) {} would be deleted without new data \
-                 — stopping. Check the dry run, then pass --allow-delete-all to run it.",
-                unknown.join(", "),
-                list(&cleared)
-            ));
-        }
-        if !a.execute {
-            out.push_str("--   --execute will require --allow-delete-all for this run.\n");
-        }
-    }
+    let mut out = dry_run_header(&Header {
+        skip_rules: &a.skip_rules,
+        on_missing: a.on_missing,
+        execute: a.execute,
+        allow_delete_all: a.allow_delete_all,
+        months: &months,
+        run_date,
+        days,
+        picked: &picked,
+        duplicates: &duplicates,
+        unknown: &unknown,
+        skipped: &skipped,
+        missing: &missing,
+        cleared: &cleared,
+        multi: &multi,
+    })?;
     let skipped_keys: Vec<String> = skipped.iter().map(|m| m.key()).collect();
     if load_months.is_empty() && cleared.is_empty() {
         out.push_str(&format!(
@@ -878,57 +765,18 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
 
-    let mut unpivot = build_unpivot(
-        a.unpivot_cols.as_deref(),
-        a.unpivot_to.as_deref(),
-        a.unpivot_keep_empty,
+    let unpivot = unpivot_for_load(
+        build_unpivot(
+            a.unpivot_cols.as_deref(),
+            a.unpivot_to.as_deref(),
+            a.unpivot_keep_empty,
+        )?,
+        &period_column,
+        days,
+        &load_months,
     )?;
-    if let Some(u) = &mut unpivot {
-        let period_name = match &period_column {
-            PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c,
-        };
-        if &u.name_column == period_name {
-            if days {
-                return Err(format!(
-                    "--unpivot-to {}: the unpivoted columns become months, but --period \
-                     selects days; use months in --period (for example this-month)",
-                    u.name_column
-                ));
-            }
-            u.labels = match &period_column {
-                PeriodColumn::YearMonthText(_) => LabelFormat::YearMonth,
-                PeriodColumn::Date(_) => LabelFormat::FirstDay,
-            };
-            // A report that also shows earlier months: only the months
-            // being replaced are loaded.
-            u.only = Some(
-                load_months
-                    .months()
-                    .iter()
-                    .map(|m| match (u.labels, m) {
-                        (LabelFormat::FirstDay, Period::Month { year, month }) => {
-                            format!("{year:04}-{month:02}-01")
-                        }
-                        _ => m.to_string(),
-                    })
-                    .collect(),
-            );
-        }
-        let rules: Vec<String> = vec![format!(
-            "-- unpivot: {} → rows of {}, {}{}\n",
-            match &u.columns {
-                hoppin_core::unpivot::Columns::List(l) => l.join(", "),
-                hoppin_core::unpivot::Columns::Range(x, y) => format!("{x}..{y}"),
-            },
-            u.name_column,
-            u.value_column,
-            if u.only.is_some() {
-                " (only the months being loaded)"
-            } else {
-                ""
-            }
-        )];
-        out.push_str(&rules.concat());
+    if let Some(u) = &unpivot {
+        out.push_str(&unpivot_note(u));
     }
     let history_given = a.history_table.is_some();
     let history_table = a
@@ -1028,6 +876,281 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         row_filter: RowFilter::new(a.skip_rules),
         unpivot,
     })
+}
+
+/// The day the run counts as today (`--today`, or the clock in `zone`).
+fn run_date(
+    today: Option<&str>,
+    days: bool,
+    zone: Option<crate::tz::Zone>,
+) -> Result<(u16, u8, u8), String> {
+    Ok(match today {
+        Some(t) => match Period::parse(t).map_err(|e| e.to_string())? {
+            Period::Day { year, month, day } => (year, month, day),
+            Period::Month { year, month } if !days => (year, month, 1),
+            _ if days => return Err("--today must be a day (YYYYMMDD) for day periods".into()),
+            Period::Year(_) | Period::Month { .. } => {
+                return Err("--today must be a month (YYYYMM) or a day (YYYYMMDD)".into());
+            }
+        },
+        None => current_date(zone.map_or_else(local_offset_minutes, |z| z.offset_minutes_now())),
+    })
+}
+
+/// The input files of a run, sorted out by the period in their names.
+struct Selected {
+    picked: Vec<PeriodFile>,
+    unknown: Vec<String>,
+    duplicates: Vec<String>,
+}
+
+fn choose_files(
+    all: &[String],
+    months: &MonthSet,
+    name_rule: &NameRule,
+    skip_unrecognized: bool,
+    days: bool,
+) -> Result<Selected, String> {
+    let (unit, tok) = if days {
+        (Granularity::Day.name(), Granularity::Day.token())
+    } else {
+        (Granularity::Month.name(), Granularity::Month.token())
+    };
+    // The same file given twice (e.g. by overlapping globs) is loaded once.
+    let mut files: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(all.len());
+    let mut duplicates: Vec<String> = Vec::new();
+    for f in all {
+        if seen.insert(normalize_path(f)) {
+            files.push(f.clone());
+        } else {
+            duplicates.push(f.clone());
+        }
+    }
+
+    let sel = select_files_by(files.iter().map(String::as_str), months, name_rule);
+    if !sel.ambiguous.is_empty() {
+        let detail: Vec<String> = sel
+            .ambiguous
+            .iter()
+            .map(|(f, ms)| {
+                let ms: Vec<String> = ms.iter().map(|m| m.key()).collect();
+                format!("{f} ({})", ms.join(", "))
+            })
+            .collect();
+        return Err(format!(
+            "file name(s) with more than one {unit}: {} — stopping. Choose how to read them \
+             with --period-from-name first | last | pattern:<name with {{{tok}}}>.",
+            detail.join("; ")
+        ));
+    }
+    let (picked, unknown) = (sel.picked, sel.unknown);
+    // A file whose month can't be read is not the same as a missing file:
+    // treating it as missing could delete that month's rows.
+    if !unknown.is_empty() {
+        if unknown.len() == files.len() {
+            return Err(format!(
+                "cannot read a {tok} {unit} from any input file name ({}) — stopping. \
+                 Rename the files, e.g. {}.",
+                unknown.join(", "),
+                if days {
+                    "売上明細表_20261216.xlsx"
+                } else {
+                    "売上明細表_202611.xlsx"
+                }
+            ));
+        }
+        if !skip_unrecognized {
+            return Err(format!(
+                "cannot read a {tok} {unit} from file name(s): {} — stopping. \
+                 Rename them, or pass --skip-unrecognized to ignore them.",
+                unknown.join(", ")
+            ));
+        }
+    }
+    Ok(Selected {
+        picked,
+        unknown,
+        duplicates,
+    })
+}
+
+/// What the report at the top of a dry run tells about.
+struct Header<'a> {
+    skip_rules: &'a [Rule],
+    on_missing: OnMissing,
+    execute: bool,
+    allow_delete_all: bool,
+    months: &'a MonthSet,
+    run_date: (u16, u8, u8),
+    days: bool,
+    picked: &'a [PeriodFile],
+    duplicates: &'a [String],
+    unknown: &'a [String],
+    skipped: &'a [Period],
+    missing: &'a [Period],
+    cleared: &'a [Period],
+    multi: &'a [&'a (Period, Vec<&'a str>)],
+}
+
+fn dry_run_header(h: &Header) -> Result<String, String> {
+    let &Header {
+        skip_rules,
+        on_missing,
+        execute,
+        allow_delete_all,
+        months,
+        run_date,
+        days,
+        picked,
+        duplicates,
+        unknown,
+        skipped,
+        missing,
+        cleared,
+        multi,
+    } = h;
+    let (unit, tok) = if days {
+        (Granularity::Day.name(), Granularity::Day.token())
+    } else {
+        (Granularity::Month.name(), Granularity::Month.token())
+    };
+    let list = |ms: &[Period]| ms.iter().map(|m| m.key()).collect::<Vec<_>>().join(", ");
+    let mut out = if days {
+        format!(
+            "-- days: {} (run date {:04}{:02}{:02})\n",
+            months.label(),
+            run_date.0,
+            run_date.1,
+            run_date.2
+        )
+    } else {
+        format!(
+            "-- months: {} (run month {:04}{:02})\n",
+            months.label(),
+            run_date.0,
+            run_date.1
+        )
+    };
+    for f in picked {
+        out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
+    }
+    if !skip_rules.is_empty() {
+        let rules: Vec<String> = skip_rules.iter().map(|r| r.to_string()).collect();
+        out.push_str(&format!(
+            "-- rows skipped while reading: {} (counted and listed after the load)\n",
+            rules.join("; ")
+        ));
+    }
+    for f in duplicates {
+        out.push_str(&format!(
+            "-- duplicate input ignored (same file given twice): {f}\n"
+        ));
+    }
+    for f in unknown {
+        out.push_str(&format!("-- skipped (no {tok} in name): {f}\n"));
+    }
+    if !skipped.is_empty() {
+        out.push_str(&format!(
+            "-- skipped {unit}(s) with no file, left unchanged: {}\n",
+            list(skipped)
+        ));
+    }
+    if on_missing == OnMissing::Delete {
+        for m in missing {
+            out.push_str(&format!(
+                "-- WARNING: no file for {m}; its rows will be deleted\n"
+            ));
+        }
+    }
+    for (m, v) in multi {
+        out.push_str(&format!("-- {m}: {} files loaded together\n", v.len()));
+    }
+    // An excluded file may be the missing month's file: deleting that month
+    // could then remove data the user meant to load.
+    if !unknown.is_empty() && !cleared.is_empty() {
+        out.push_str(&format!(
+            "-- CHECK BEFORE RUNNING:\n\
+             --   excluded (no month in the name): {}\n\
+             --   deleted without new data: {}\n\
+             --   If an excluded file holds data for a deleted month, rename it or use \
+             --period-from-name.\n",
+            unknown.join(", "),
+            list(cleared)
+        ));
+        if execute && !allow_delete_all {
+            return Err(format!(
+                "files were excluded ({}) and {unit}(s) {} would be deleted without new data \
+                 — stopping. Check the dry run, then pass --allow-delete-all to run it.",
+                unknown.join(", "),
+                list(cleared)
+            ));
+        }
+        if !execute {
+            out.push_str("--   --execute will require --allow-delete-all for this run.\n");
+        }
+    }
+    Ok(out)
+}
+
+/// `--unpivot`, set up so that column names that are months become the
+/// period column of the months being loaded.
+fn unpivot_for_load(
+    mut unpivot: Option<Unpivot>,
+    period_column: &PeriodColumn,
+    days: bool,
+    load_months: &MonthSet,
+) -> Result<Option<Unpivot>, String> {
+    if let Some(u) = &mut unpivot {
+        let period_name = match period_column {
+            PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c,
+        };
+        if &u.name_column == period_name {
+            if days {
+                return Err(format!(
+                    "--unpivot-to {}: the unpivoted columns become months, but --period \
+                     selects days; use months in --period (for example this-month)",
+                    u.name_column
+                ));
+            }
+            u.labels = match period_column {
+                PeriodColumn::YearMonthText(_) => LabelFormat::YearMonth,
+                PeriodColumn::Date(_) => LabelFormat::FirstDay,
+            };
+            // A report that also shows earlier months: only the months
+            // being replaced are loaded.
+            u.only = Some(
+                load_months
+                    .months()
+                    .iter()
+                    .map(|m| match (u.labels, m) {
+                        (LabelFormat::FirstDay, Period::Month { year, month }) => {
+                            format!("{year:04}-{month:02}-01")
+                        }
+                        _ => m.to_string(),
+                    })
+                    .collect(),
+            );
+        }
+    }
+    Ok(unpivot)
+}
+
+fn unpivot_note(u: &Unpivot) -> String {
+    format!(
+        "-- unpivot: {} → rows of {}, {}{}\n",
+        match &u.columns {
+            hoppin_core::unpivot::Columns::List(l) => l.join(", "),
+            hoppin_core::unpivot::Columns::Range(x, y) => format!("{x}..{y}"),
+        },
+        u.name_column,
+        u.value_column,
+        if u.only.is_some() {
+            " (only the months being loaded)"
+        } else {
+            ""
+        }
+    )
 }
 
 /// SHA-256 of each file (`sha256:<hex>`), for the load history and

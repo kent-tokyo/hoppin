@@ -380,25 +380,7 @@ fn build(
         by_root: HashMap::new(),
         root_of_folder: HashMap::new(),
     };
-    // Variables set anywhere (Set Variables), and parameters passed down by
-    // the pipelines / workflows that run a file.
-    let mut set_anywhere: BTreeSet<&str> = BTreeSet::new();
-    let mut caller_params: HashMap<PathBuf, BTreeSet<&str>> = HashMap::new();
-    for (path, f) in &parsed {
-        let folder = path.parent().unwrap_or(Path::new("."));
-        let project = projects.for_file(path);
-        for s in &f.steps {
-            set_anywhere.extend(s.sets_variables.iter().map(String::as_str));
-            for r in &s.runs {
-                if let Some(target) = project.resolve_path(r, folder) {
-                    caller_params
-                        .entry(normalize(&target))
-                        .or_default()
-                        .extend(f.parameters.iter().map(|p| p.name.as_str()));
-                }
-            }
-        }
-    }
+    let (set_anywhere, caller_params) = passed_variables(&parsed, &mut projects);
     // Connection types by name, from every project (for the summary).
     let mut all_connections: BTreeMap<String, String> = BTreeMap::new();
 
@@ -567,48 +549,7 @@ fn build(
             ));
         }
 
-        let external_programs: Vec<_> = f
-            .steps
-            .iter()
-            .filter(|s| s.type_id == "SHELL")
-            .map(|s| {
-                let source = s
-                    .element
-                    .text_of("filename")
-                    .filter(|value| !value.is_empty());
-                let inline = s.element.text_of("insertScript") == Some("Y");
-                let status = match source {
-                    _ if inline => "inline",
-                    None => "missing_setting",
-                    Some(path) if path.contains(':') || path.contains('\\') => "runtime_path",
-                    Some(path) if path.contains("${") && !path.contains("${PROJECT_HOME}") => {
-                        "runtime_variable"
-                    }
-                    Some(path) if !path.contains('/') => "runtime_path_lookup",
-                    Some(path) => match project.resolve_path(path, folder) {
-                        Some(path) if path.is_file() => "found",
-                        Some(_) => "missing_file",
-                        None => "runtime_variable",
-                    },
-                };
-                if matches!(status, "missing_setting" | "missing_file") {
-                    warnings.push(format!(
-                        "{}: external program requires a valid filename or executable file",
-                        s.name
-                    ));
-                }
-                ExternalProgram {
-                    action: s.name.clone(),
-                    executable: source.map(str::to_owned),
-                    working_directory: s.element.text_of("work_directory").map(str::to_owned),
-                    argument_count: s
-                        .element
-                        .child("arguments")
-                        .map_or(0, |node| node.children_named("argument").count()),
-                    status,
-                }
-            })
-            .collect();
+        let external_programs = external_programs(f, project, folder, &mut warnings);
 
         let counts = match f.kind {
             Kind::Pipeline => {
@@ -684,6 +625,149 @@ fn build(
             dependencies: Vec::new(),
         });
     }
+    link_dependencies(&mut files, &parsed, &mut projects);
+    summary.pipelines_by_status = vec![0; Status::ALL.len()];
+    summary.workflows_by_status = vec![0; Status::ALL.len()];
+    for r in &files {
+        let i = Status::ALL
+            .iter()
+            .position(|s| *s == r.status)
+            .expect("listed");
+        match r.kind {
+            Kind::Pipeline => summary.pipelines_by_status[i] += 1,
+            Kind::Workflow => summary.workflows_by_status[i] += 1,
+        }
+    }
+
+    let uses = |m: BTreeMap<String, (usize, BTreeSet<usize>)>, f: fn(&str) -> Support| {
+        let mut v: Vec<TypeUse> = m
+            .into_iter()
+            .map(|(type_id, (uses, files))| TypeUse {
+                support: f(&type_id),
+                type_id,
+                uses,
+                files: files.len(),
+            })
+            .collect();
+        v.sort_by(|a, b| b.uses.cmp(&a.uses).then(a.type_id.cmp(&b.type_id)));
+        v
+    };
+    let connections = connection_uses
+        .into_iter()
+        .map(|(name, uses)| {
+            let database = all_connections.get(&name).cloned();
+            ConnectionUse {
+                support: database.as_deref().map(catalog::database),
+                database,
+                name,
+                uses,
+            }
+        })
+        .collect();
+    let mut subprojects: Vec<PathBuf> = projects
+        .by_root
+        .keys()
+        .map(|r| relative(r, &projects.top.root))
+        .collect();
+    subprojects.sort();
+    let coverage = coverage(&files, unreadable.len());
+    Report {
+        project: projects.top,
+        subprojects,
+        files,
+        unreadable,
+        transforms: uses(transforms, catalog::transform),
+        actions: uses(actions, catalog::action),
+        connections,
+        summary,
+        coverage,
+    }
+}
+
+/// Variables set anywhere (Set Variables), and parameters passed down to
+/// each file by the pipelines / workflows that run it.
+fn passed_variables<'a>(
+    parsed: &'a [(PathBuf, HopFile)],
+    projects: &mut Projects,
+) -> (BTreeSet<&'a str>, HashMap<PathBuf, BTreeSet<&'a str>>) {
+    let mut set_anywhere: BTreeSet<&str> = BTreeSet::new();
+    let mut caller_params: HashMap<PathBuf, BTreeSet<&str>> = HashMap::new();
+    for (path, f) in parsed {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let project = projects.for_file(path);
+        for s in &f.steps {
+            set_anywhere.extend(s.sets_variables.iter().map(String::as_str));
+            for r in &s.runs {
+                if let Some(target) = project.resolve_path(r, folder) {
+                    caller_params
+                        .entry(normalize(&target))
+                        .or_default()
+                        .extend(f.parameters.iter().map(|p| p.name.as_str()));
+                }
+            }
+        }
+    }
+    (set_anywhere, caller_params)
+}
+
+/// The programs a workflow's Shell actions start, and whether each one can
+/// be found.
+fn external_programs(
+    f: &HopFile,
+    project: &Project,
+    folder: &Path,
+    warnings: &mut Vec<String>,
+) -> Vec<ExternalProgram> {
+    f.steps
+        .iter()
+        .filter(|s| s.type_id == "SHELL")
+        .map(|s| {
+            let source = s
+                .element
+                .text_of("filename")
+                .filter(|value| !value.is_empty());
+            let inline = s.element.text_of("insertScript") == Some("Y");
+            let status = match source {
+                _ if inline => "inline",
+                None => "missing_setting",
+                Some(path) if path.contains(':') || path.contains('\\') => "runtime_path",
+                Some(path) if path.contains("${") && !path.contains("${PROJECT_HOME}") => {
+                    "runtime_variable"
+                }
+                Some(path) if !path.contains('/') => "runtime_path_lookup",
+                Some(path) => match project.resolve_path(path, folder) {
+                    Some(path) if path.is_file() => "found",
+                    Some(_) => "missing_file",
+                    None => "runtime_variable",
+                },
+            };
+            if matches!(status, "missing_setting" | "missing_file") {
+                warnings.push(format!(
+                    "{}: external program requires a valid filename or executable file",
+                    s.name
+                ));
+            }
+            ExternalProgram {
+                action: s.name.clone(),
+                executable: source.map(str::to_owned),
+                working_directory: s.element.text_of("work_directory").map(str::to_owned),
+                argument_count: s
+                    .element
+                    .child("arguments")
+                    .map_or(0, |node| node.children_named("argument").count()),
+                status,
+            }
+        })
+        .collect()
+}
+
+/// Marks a workflow partial when a file it runs is not ready, and records
+/// what each workflow runs.
+fn link_dependencies(
+    files: &mut [FileReport],
+    parsed: &[(PathBuf, HopFile)],
+    projects: &mut Projects,
+) {
     // A workflow is only as ready as the files it runs, and those may be
     // workflows themselves: repeat until nothing changes. Statuses only move
     // from ready to partial, so this ends, also when workflows run each other.
@@ -755,59 +839,18 @@ fn build(
             .collect();
         files[*i].dependencies = dependencies;
     }
-    summary.pipelines_by_status = vec![0; Status::ALL.len()];
-    summary.workflows_by_status = vec![0; Status::ALL.len()];
-    for r in &files {
-        let i = Status::ALL
-            .iter()
-            .position(|s| *s == r.status)
-            .expect("listed");
-        match r.kind {
-            Kind::Pipeline => summary.pipelines_by_status[i] += 1,
-            Kind::Workflow => summary.workflows_by_status[i] += 1,
-        }
-    }
+}
 
-    let uses = |m: BTreeMap<String, (usize, BTreeSet<usize>)>, f: fn(&str) -> Support| {
-        let mut v: Vec<TypeUse> = m
-            .into_iter()
-            .map(|(type_id, (uses, files))| TypeUse {
-                support: f(&type_id),
-                type_id,
-                uses,
-                files: files.len(),
-            })
-            .collect();
-        v.sort_by(|a, b| b.uses.cmp(&a.uses).then(a.type_id.cmp(&b.type_id)));
-        v
-    };
-    let connections = connection_uses
-        .into_iter()
-        .map(|(name, uses)| {
-            let database = all_connections.get(&name).cloned();
-            ConnectionUse {
-                support: database.as_deref().map(catalog::database),
-                database,
-                name,
-                uses,
-            }
-        })
-        .collect();
-    let mut subprojects: Vec<PathBuf> = projects
-        .by_root
-        .keys()
-        .map(|r| relative(r, &projects.top.root))
-        .collect();
-    subprojects.sort();
+fn coverage(files: &[FileReport], unreadable: usize) -> Coverage {
     let parsed_count = files.len();
-    let total = parsed_count + unreadable.len();
+    let total = parsed_count + unreadable;
     let ready = files
         .iter()
         .filter(|f| matches!(f.status, Status::Ready | Status::ReadyWithWarnings))
         .count();
     let warning_free = files.iter().filter(|f| f.status == Status::Ready).count();
     let fraction = |n: usize, d: usize| (d != 0).then_some(n as f64 / d as f64);
-    let coverage = Coverage {
+    Coverage {
         total,
         parsed: parsed_count,
         ready,
@@ -815,17 +858,6 @@ fn build(
         all_files_rate: fraction(ready, total),
         parsed_files_rate: fraction(ready, parsed_count),
         warning_free_rate: fraction(warning_free, total),
-    };
-    Report {
-        project: projects.top,
-        subprojects,
-        files,
-        unreadable,
-        transforms: uses(transforms, catalog::transform),
-        actions: uses(actions, catalog::action),
-        connections,
-        summary,
-        coverage,
     }
 }
 

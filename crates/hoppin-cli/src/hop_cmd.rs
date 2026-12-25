@@ -163,7 +163,24 @@ fn analyze(args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
-fn import(args: &[String]) -> Result<u8, String> {
+/// The options of `hoppin hop import`.
+struct ImportArgs {
+    env: Vec<PathBuf>,
+    out: Option<PathBuf>,
+    force: bool,
+    dry_run: bool,
+    generator_value: bool,
+    guard_csv: bool,
+    fallback_config: Option<PathBuf>,
+    year_config: Option<PathBuf>,
+    manifest_config: Option<PathBuf>,
+    staged_config: Option<PathBuf>,
+    json: bool,
+    path: Option<PathBuf>,
+}
+
+/// `None` after printing the help.
+fn parse_import_args(args: &[String]) -> Result<Option<ImportArgs>, String> {
     let mut env = Vec::new();
     let mut out: Option<PathBuf> = None;
     let mut force = false;
@@ -181,7 +198,7 @@ fn import(args: &[String]) -> Result<u8, String> {
         match a.as_str() {
             "-h" | "--help" => {
                 print!("{HELP}");
-                return Ok(0);
+                return Ok(None);
             }
             "--force" => force = true,
             "--dry-run" => dry_run = true,
@@ -240,6 +257,40 @@ fn import(args: &[String]) -> Result<u8, String> {
             }
         }
     }
+    Ok(Some(ImportArgs {
+        env,
+        out,
+        force,
+        dry_run,
+        generator_value,
+        guard_csv,
+        fallback_config,
+        year_config,
+        manifest_config,
+        staged_config,
+        json,
+        path,
+    }))
+}
+
+fn import(args: &[String]) -> Result<u8, String> {
+    let Some(ImportArgs {
+        env,
+        out,
+        force,
+        dry_run,
+        generator_value,
+        guard_csv,
+        fallback_config,
+        year_config,
+        manifest_config,
+        staged_config,
+        json,
+        path,
+    }) = parse_import_args(args)?
+    else {
+        return Ok(0);
+    };
     let path = path.ok_or("give a .hpl or .hwf file, for example: hoppin hop import sales.hpl")?;
     let root = if path.is_dir() {
         if out.is_some() {
@@ -260,14 +311,7 @@ fn import(args: &[String]) -> Result<u8, String> {
         .transpose();
     let manifest_policy = match manifest_policy {
         Ok(policy) => policy,
-        Err(error) if json => {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
-            );
-            return Ok(1);
-        }
-        Err(error) => return Err(error),
+        Err(error) => return import_failed(error, json, dry_run),
     };
     let year_policy = year_config
         .as_ref()
@@ -280,14 +324,7 @@ fn import(args: &[String]) -> Result<u8, String> {
         .transpose();
     let year_policy = match year_policy {
         Ok(policy) => policy,
-        Err(error) if json => {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
-            );
-            return Ok(1);
-        }
-        Err(error) => return Err(error),
+        Err(error) => return import_failed(error, json, dry_run),
     };
     let fallback_policy = fallback_config
         .as_ref()
@@ -306,14 +343,7 @@ fn import(args: &[String]) -> Result<u8, String> {
         .transpose();
     let fallback_policy = match fallback_policy {
         Ok(policy) => policy,
-        Err(error) if json => {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
-            );
-            return Ok(1);
-        }
-        Err(error) => return Err(error),
+        Err(error) => return import_failed(error, json, dry_run),
     };
     let staged_policy = staged_config
         .as_ref()
@@ -326,14 +356,7 @@ fn import(args: &[String]) -> Result<u8, String> {
         .transpose();
     let staged_policy = match staged_policy {
         Ok(policy) => policy,
-        Err(error) if json => {
-            println!(
-                "{}",
-                serde_json::json!({"ok": false, "dry_run": dry_run, "error": error})
-            );
-            return Ok(1);
-        }
-        Err(error) => return Err(error),
+        Err(error) => return import_failed(error, json, dry_run),
     };
     let mut queue = Vec::new();
     if let Some(root) = &root {
@@ -351,38 +374,17 @@ fn import(args: &[String]) -> Result<u8, String> {
     if let Some(policy) = &manifest_policy
         && let Err(error) = policy.verify_collected(&queue)
     {
-        if json {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
-            );
-            return Ok(1);
-        }
-        return Err(error);
+        return import_failed(error, json, dry_run);
     }
     if let Some(policy) = &year_policy
         && let Err(error) = policy.verify_collected(&queue)
     {
-        if json {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
-            );
-            return Ok(1);
-        }
-        return Err(error);
+        return import_failed(error, json, dry_run);
     }
     if let Some(policy) = &staged_policy
         && let Err(error) = policy.verify_collected(&queue)
     {
-        if json {
-            println!(
-                "{}",
-                serde_json::json!({"ok": false, "dry_run": dry_run, "error": error})
-            );
-            return Ok(1);
-        }
-        return Err(error);
+        return import_failed(error, json, dry_run);
     }
     let policies = ImportPolicies {
         fallback: fallback_policy.as_ref(),
@@ -522,6 +524,19 @@ fn import(args: &[String]) -> Result<u8, String> {
         );
     }
     Ok(u8::from(failed))
+}
+
+/// Stops an import before it reads any definition: as a JSON report with
+/// `--json`, otherwise as the command's error.
+fn import_failed(error: String, json: bool, dry_run: bool) -> Result<u8, String> {
+    if !json {
+        return Err(error);
+    }
+    println!(
+        "{}",
+        serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
+    );
+    Ok(1)
 }
 
 fn destination_key(path: &std::path::Path) -> String {

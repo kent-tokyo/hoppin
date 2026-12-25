@@ -1,0 +1,397 @@
+//! Expressions of a script, translated to Hoppin expressions.
+
+use super::*;
+
+#[derive(Debug, Clone)]
+pub(super) enum E {
+    Num(String),
+    Str(String),
+    Regex(String, bool),
+    Word(String),
+    Lit(&'static str),
+    Call(String, Vec<E>),
+    Method(Box<E>, String, Vec<E>),
+    Prop(Box<E>, String),
+    Not(Box<E>),
+    Neg(Box<E>),
+    Bin(String, Box<E>, Box<E>),
+    Cond(Box<E>, Box<E>, Box<E>),
+}
+
+pub(super) struct Parser {
+    pub(super) t: Vec<(Tok, usize)>,
+    pub(super) i: usize,
+    /// Variables assigned so far, with their expressions.
+    pub(super) vars: Vec<(String, String)>,
+    pub(super) notes: Vec<String>,
+}
+
+impl Parser {
+    pub(super) fn peek(&self) -> Option<&Tok> {
+        self.t.get(self.i).map(|(t, _)| t)
+    }
+    pub(super) fn line(&self) -> usize {
+        self.t.get(self.i).map_or(0, |(_, l)| *l)
+    }
+    pub(super) fn next(&mut self) -> Option<Tok> {
+        let t = self.peek().cloned();
+        self.i += 1;
+        t
+    }
+    pub(super) fn eat(&mut self, t: &Tok) -> bool {
+        if self.peek() == Some(t) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn eat_op(&mut self, o: &str) -> bool {
+        self.eat(&Tok::Op(o.into()))
+    }
+    pub(super) fn eat_word(&mut self, w: &str) -> bool {
+        self.eat(&Tok::Word(w.into()))
+    }
+    pub(super) fn at_separator(&self) -> bool {
+        matches!(self.peek(), Some(Tok::Sep) | None)
+    }
+    pub(super) fn skip_separators(&mut self) {
+        while self.eat(&Tok::Sep) {}
+    }
+
+    pub(super) fn expr(&mut self) -> Result<E, ()> {
+        let c = self.binary(0)?;
+        if self.eat_op("?") {
+            let a = self.expr()?;
+            if !self.eat_op(":") {
+                return Err(());
+            }
+            let b = self.expr()?;
+            return Ok(E::Cond(Box::new(c), Box::new(a), Box::new(b)));
+        }
+        Ok(c)
+    }
+
+    pub(super) fn binary(&mut self, min: u8) -> Result<E, ()> {
+        let mut left = self.unary()?;
+        while let Some(Tok::Op(o)) = self.peek().cloned() {
+            let prec = match o.as_str() {
+                "||" => 1,
+                "&&" => 2,
+                "==" | "!=" | "===" | "!==" => 3,
+                "<" | ">" | "<=" | ">=" => 4,
+                "+" | "-" => 5,
+                "*" | "/" | "%" => 6,
+                _ => break,
+            };
+            if prec < min {
+                break;
+            }
+            self.i += 1;
+            let right = self.binary(prec + 1)?;
+            left = E::Bin(o, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    pub(super) fn unary(&mut self) -> Result<E, ()> {
+        if self.eat_op("!") {
+            return Ok(E::Not(Box::new(self.unary()?)));
+        }
+        if self.eat_op("-") {
+            return Ok(E::Neg(Box::new(self.unary()?)));
+        }
+        let mut e = self.primary()?;
+        while self.eat_op(".") {
+            let Some(Tok::Word(m)) = self.next() else {
+                return Err(());
+            };
+            if self.eat_op("(") {
+                e = E::Method(Box::new(e), m, self.args()?);
+            } else {
+                e = E::Prop(Box::new(e), m);
+            }
+        }
+        Ok(e)
+    }
+
+    pub(super) fn args(&mut self) -> Result<Vec<E>, ()> {
+        let mut v = Vec::new();
+        if self.eat_op(")") {
+            return Ok(v);
+        }
+        loop {
+            v.push(self.expr()?);
+            if self.eat_op(")") {
+                return Ok(v);
+            }
+            if !self.eat_op(",") {
+                return Err(());
+            }
+        }
+    }
+
+    pub(super) fn primary(&mut self) -> Result<E, ()> {
+        match self.next() {
+            Some(Tok::Num(n)) => Ok(E::Num(n)),
+            Some(Tok::Str(s)) => Ok(E::Str(s)),
+            Some(Tok::Regex(pattern, global)) => Ok(E::Regex(pattern, global)),
+            Some(Tok::Op(o)) if o == "(" => {
+                let e = self.expr()?;
+                if self.eat_op(")") { Ok(e) } else { Err(()) }
+            }
+            Some(Tok::Word(w)) => match w.as_str() {
+                "true" => Ok(E::Lit("true")),
+                "false" => Ok(E::Lit("false")),
+                "null" | "undefined" => Ok(E::Lit("null")),
+                "new" | "function" => Err(()),
+                _ if self.eat_op("(") => Ok(E::Call(w, self.args()?)),
+                _ => Ok(E::Word(w)),
+            },
+            _ => Err(()),
+        }
+    }
+
+    pub(super) fn emit_condition(&mut self, e: &E) -> Result<String, String> {
+        match e {
+            E::Method(value, name, args) if name == "match" => {
+                let [E::Regex(pattern, false)] = args.as_slice() else {
+                    return Err("a match condition needs a supported regex literal".into());
+                };
+                Ok(format!(
+                    "regex_match({}, {})",
+                    self.emit(value)?.0,
+                    quote(pattern)?
+                ))
+            }
+            E::Bin(op, a, b) if op == "&&" || op == "||" => Ok(format!(
+                "({}) {} ({})",
+                self.emit_condition(a)?,
+                if op == "&&" { "and" } else { "or" },
+                self.emit_condition(b)?
+            )),
+            E::Not(a) => Ok(format!("not ({})", self.emit_condition(a)?)),
+            _ => self.emit(e).map(|(text, _)| text),
+        }
+    }
+
+    /// Hoppin text for `e`, and whether it is text (for `+`).
+    pub(super) fn emit(&mut self, e: &E) -> Result<(String, bool), String> {
+        Ok(match e {
+            E::Num(n) => (n.clone(), false),
+            E::Str(s) => (quote(s)?, true),
+            E::Regex(_, _) => {
+                return Err("a regex literal is supported only in a match condition".into());
+            }
+            E::Lit(l) => (l.to_string(), false),
+            E::Word(w) => match self.vars.iter().find(|(n, _)| n == w) {
+                Some((_, x)) => (format!("({x})"), false),
+                None => (column(w), false),
+            },
+            E::Not(x) => (format!("not ({})", self.emit(x)?.0), false),
+            E::Neg(x) => (format!("-({})", self.emit(x)?.0), false),
+            E::Cond(c, a, b) => {
+                let (a, at) = self.emit(a)?;
+                let (b, bt) = self.emit(b)?;
+                (
+                    format!(
+                        "case when {} then {a} else {b} end",
+                        self.emit_condition(c)?
+                    ),
+                    at || bt,
+                )
+            }
+            E::Bin(o, a, b) => {
+                if matches!(o.as_str(), "==" | "!=")
+                    && (matches!(**a, E::Lit("null")) || matches!(**b, E::Lit("null")))
+                {
+                    let value = if matches!(**a, E::Lit("null")) { b } else { a };
+                    return Ok((
+                        format!(
+                            "{} is {}null",
+                            self.emit(value)?.0,
+                            if o == "!=" { "not " } else { "" }
+                        ),
+                        false,
+                    ));
+                }
+                let (x, xt) = self.emit(a)?;
+                let (y, yt) = self.emit(b)?;
+                let op = match o.as_str() {
+                    "+" if xt || yt => "||",
+                    "+" => {
+                        if !matches!(**a, E::Num(_)) && !matches!(**b, E::Num(_)) {
+                            self.notes.push(
+                                "`+` adds numbers; if the values are text, join them with ||"
+                                    .into(),
+                            );
+                        }
+                        "+"
+                    }
+                    "==" | "===" => "=",
+                    "!=" | "!==" => "<>",
+                    "&&" => "and",
+                    "||" => "or",
+                    other => other,
+                };
+                (format!("{x} {op} {y}"), op == "||")
+            }
+            E::Prop(x, p) if p == "length" => {
+                (format!("hop_js_length({})", self.emit(x)?.0), false)
+            }
+            E::Method(x, m, args) => {
+                let (s, _) = self.emit(x)?;
+                if m == "replace"
+                    && let [E::Regex(pattern, global), E::Str(replacement)] = args.as_slice()
+                    && replacement.is_empty()
+                    && ((*global && pattern == ",") || (!global && pattern == r"\.0$"))
+                {
+                    return Ok((format!("regex_replace({s}, {}, '')", quote(pattern)?), true));
+                }
+                let a = args
+                    .iter()
+                    .map(|a| self.emit(a).map(|r| r.0))
+                    .collect::<Result<Vec<_>, _>>()?;
+                match (m.as_str(), a.as_slice()) {
+                    ("toUpperCase", []) => (format!("upper({s})"), true),
+                    ("toLowerCase", []) => (format!("lower({s})"), true),
+                    ("trim", []) => (format!("trim({s})"), true),
+                    ("toString", []) => (format!("to_text({s})"), true),
+                    ("replace", [from, to]) if matches!(args[0], E::Str(_)) => {
+                        (format!("hop_js_replace({s}, {from}, {to})"), true)
+                    }
+                    ("substring" | "slice" | "charAt", _)
+                        if a.len() <= if m == "charAt" { 1 } else { 2 } =>
+                    {
+                        let f = match m.as_str() {
+                            "substring" => "hop_js_substring",
+                            "slice" => "hop_js_slice",
+                            _ => "hop_js_char_at",
+                        };
+                        (
+                            format!(
+                                "{f}({s}{})",
+                                a.iter().map(|x| format!(", {x}")).collect::<String>()
+                            ),
+                            true,
+                        )
+                    }
+                    ("indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith", _)
+                        if (1..=2).contains(&a.len()) =>
+                    {
+                        let f = match m.as_str() {
+                            "indexOf" => "hop_js_index_of",
+                            "lastIndexOf" => "hop_js_last_index_of",
+                            "includes" => "hop_js_includes",
+                            "startsWith" => "hop_js_starts_with",
+                            _ => "hop_js_ends_with",
+                        };
+                        (
+                            format!(
+                                "{f}({s}{})",
+                                a.iter().map(|x| format!(", {x}")).collect::<String>()
+                            ),
+                            false,
+                        )
+                    }
+                    _ => {
+                        if let E::Word(obj) = &**x
+                            && obj == "Math"
+                        {
+                            return self.math(m, &a);
+                        }
+                        return Err(format!("`.{m}()` is not translated; rewrite it"));
+                    }
+                }
+            }
+            E::Call(f, args) => {
+                let a = args
+                    .iter()
+                    .map(|a| self.emit(a).map(|r| r.0))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let one = |name: &str| -> Result<String, String> {
+                    match a.as_slice() {
+                        [x] => Ok(format!("{name}({x})")),
+                        _ => Err(format!(
+                            "{f}() with {} arguments is not translated",
+                            a.len()
+                        )),
+                    }
+                };
+                match f.as_str() {
+                    "upper" => (one("upper")?, true),
+                    "lower" => (one("lower")?, true),
+                    "trim" => (one("trim")?, true),
+                    "ltrim" | "rtrim" => (one(f)?, true),
+                    "String" => match a.as_slice() {
+                        [x] => (
+                            format!("case when {x} is null then 'null' else to_text({x}) end"),
+                            true,
+                        ),
+                        _ => return Err("String needs one argument".into()),
+                    },
+                    "num2str" => match a.as_slice() {
+                        [x] => (format!("to_text({x})"), true),
+                        _ => return Err(
+                            "num2str with a format is not translated; use to_text or format_date"
+                                .into(),
+                        ),
+                    },
+                    "str2num" | "Number" | "parseFloat" | "parseInt" => (one("to_number")?, false),
+                    "isNull" => match a.as_slice() {
+                        [x] => (format!("{x} is null"), false),
+                        _ => return Err("isNull takes one value".into()),
+                    },
+                    "replace" if a.len() == 3 => {
+                        (format!("replace({}, {}, {})", a[0], a[1], a[2]), true)
+                    }
+                    "getVariable" => match args.as_slice() {
+                        [E::Str(n)] => (quote(&format!("${{{n}}}"))?, true),
+                        [E::Str(n), E::Str(d)] => (quote(&format!("${{{n}:-{d}}}"))?, true),
+                        _ => return Err("getVariable needs a fixed name".into()),
+                    },
+                    _ => return Err(format!("the function {f}() is not translated; rewrite it")),
+                }
+            }
+            E::Prop(_, p) => return Err(format!("`.{p}` is not translated; rewrite it")),
+        })
+    }
+
+    pub(super) fn math(&mut self, m: &str, a: &[String]) -> Result<(String, bool), String> {
+        let f = match m {
+            "round" => {
+                self.notes.push(
+                    "Math.round rounds .5 up (toward +∞); Hoppin's round rounds away from zero, which differs for negative values".into(),
+                );
+                "round"
+            }
+            "floor" => "floor",
+            "ceil" => "ceil",
+            "abs" => "abs",
+            _ => return Err(format!("Math.{m}() is not translated; rewrite it")),
+        };
+        match a {
+            [x] => Ok((format!("{f}({x})"), false)),
+            _ => Err(format!("Math.{m}() takes one value")),
+        }
+    }
+}
+
+pub(super) fn quote(s: &str) -> Result<String, String> {
+    if !s.contains('\'') {
+        Ok(format!("'{s}'"))
+    } else if !s.contains('"') {
+        Ok(format!("\"{s}\""))
+    } else {
+        Ok(format!("'{}'", s.replace('\'', "''")))
+    }
+}
+
+/// A column name; with backquotes when it is not a plain name.
+pub(super) fn column(w: &str) -> String {
+    if w.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        w.to_string()
+    } else {
+        format!("`{w}`")
+    }
+}

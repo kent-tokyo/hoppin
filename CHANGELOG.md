@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Internal
 
 - Split the engine's aggregation, JSON, join, per-row query and unit test code into modules; behavior is unchanged.
+- Split the Hop script translation, Snowflake staged loading, load plan SQL and CSV comparison into modules, and broke up `replace-plan`, `hop import` and `hop analyze` into smaller functions; behavior is unchanged.
 
 ## [0.8.13] - 2026-12-24
 
