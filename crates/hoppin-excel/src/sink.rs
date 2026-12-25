@@ -111,12 +111,20 @@ fn exact_number(s: &str) -> Option<f64> {
     s.parse::<f64>().ok().filter(|f| f.is_finite())
 }
 
+/// Excel's serial of 9999-12-31.
+const LAST_DAY: f64 = 2_958_465.0;
+
 /// The cell for a value, or why it can't be written.
 fn variant(v: &Value) -> Result<Variant, String> {
     Ok(match v {
         Value::Null => Variant::Empty,
         Value::Bool(b) => Variant::Boolean(*b),
-        Value::Int(i) => Variant::Integer(*i),
+        // Excel keeps 15 digits: a longer number is written as text.
+        Value::Int(i) if i.unsigned_abs() < 1_000_000_000_000_000 => Variant::Integer(*i),
+        Value::Int(i) => match exact_number(&i.to_string()) {
+            Some(_) => Variant::Integer(*i),
+            None => Variant::Str(i.to_string().into()),
+        },
         Value::Float(f) if f.is_finite() => Variant::Float(*f),
         Value::Float(f) => return Err(format!("{f} can't be stored in Excel")),
         Value::Decimal(s) => match exact_number(s) {
@@ -133,7 +141,11 @@ fn variant(v: &Value) -> Result<Variant, String> {
             None => Variant::Str(d.to_string().into()),
         },
         Value::Timestamp(t) => match serial(&t.date) {
-            Some(n) => Variant::Float(n as f64 + time_fraction(t)),
+            // The last instant of year 9999 must not round up to a day
+            // Excel does not have.
+            Some(n) => Variant::Float(
+                (n as f64 + time_fraction(t)).min(LAST_DAY + 86_399_999.0 / 86_400_000.0),
+            ),
             None => Variant::Str(t.to_string().into()),
         },
     })
@@ -319,6 +331,14 @@ mod tests {
         assert_eq!(exact_number("1234567890.12345"), Some(1234567890.12345));
         assert_eq!(exact_number("12345678901234567"), None);
         assert_eq!(
+            variant(&Value::Int(9_007_199_254_740_993)),
+            Ok(Variant::Str("9007199254740993".into()))
+        );
+        assert_eq!(
+            variant(&Value::Int(123_456_789)),
+            Ok(Variant::Integer(123_456_789))
+        );
+        assert_eq!(
             variant(&Value::Decimal("0.1234567890123456789".into())),
             Ok(Variant::Str("0.1234567890123456789".into()))
         );
@@ -331,6 +351,17 @@ mod tests {
         assert_eq!(serial(&d(1970, 1, 1)), Some(25_569));
         assert_eq!(serial(&d(2026, 11, 1)), Some(46_327));
         assert_eq!(serial(&d(1900, 2, 28)), None);
+        let last = Timestamp {
+            date: d(9999, 12, 31),
+            hour: 23,
+            minute: 59,
+            second: 59,
+            nanos: 999_999_999,
+        };
+        let Ok(Variant::Float(serial_number)) = variant(&Value::Timestamp(last)) else {
+            panic!("a number cell");
+        };
+        assert!(crate::cell::serial_to_timestamp(serial_number, false).is_some());
         assert_eq!(
             variant(&Value::Date(d(1899, 12, 31))),
             Ok(Variant::Str("1899-12-31".into()))
