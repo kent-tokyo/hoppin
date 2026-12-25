@@ -52,6 +52,7 @@
   import FindPanel from './editor/FindPanel.svelte';
   import FilePicker from './editor/FilePicker.svelte';
   import ConfirmDialog from './editor/ConfirmDialog.svelte';
+  import { parseMissingColumn, renameColumn } from './columnFix';
   import SaveAsDialog from './editor/SaveAsDialog.svelte';
   import { access, openAllowed } from './access.svelte';
   import ShortcutsHelp from './editor/ShortcutsHelp.svelte';
@@ -273,6 +274,55 @@
     } finally {
       saving = false;
     }
+  }
+
+  // --- A column that is not there -------------------------------------------
+
+  /** The step's settings with the meant column, when it can be offered. */
+  function columnRepair(step: string | null, message: string) {
+    const missing = parseMissingColumn(message);
+    const s = p.steps.find((x) => x.name === step);
+    if (!missing || !s) return null;
+    const fields = missing.meant && !locked(s.type) ? renameColumn(s.fields, missing.name, missing.meant) : null;
+    return { ...missing, step: s.name, fields: fields && Object.fromEntries(fields.map((f) => [f.key, f.value])) };
+  }
+
+  function applyRepair(step: string, fields: Record<string, string>) {
+    setFields(step, fields);
+    sel = { kind: 'step', name: step };
+    runResult = null;
+    preview = null;
+  }
+
+  // --- Picking column names -------------------------------------------------
+
+  /** The setting that was being typed in: a column chip goes there. */
+  let lastField: HTMLInputElement | HTMLTextAreaElement | null = null;
+
+  function rememberField(e: FocusEvent) {
+    const el = e.target;
+    if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.closest('.setting')) {
+      lastField = el.closest('.setting-note') ? null : el;
+    }
+  }
+
+  function insertColumn(name: string) {
+    const el = lastField?.isConnected ? lastField : null;
+    if (!el) return;
+    const at = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? at;
+    // A raw setting is TOML: the name goes in as a string, into the list.
+    if (el.classList.contains('raw')) {
+      const quoted = JSON.stringify(name);
+      const v = el.value.trimEnd();
+      if (!v) el.value = `[${quoted}]`;
+      else if (v.endsWith(']')) el.value = `${v.slice(0, -1)}${/\[\s*\]$/.test(v) ? '' : ', '}${quoted}]`;
+      else el.setRangeText(quoted, at, end, 'end');
+    } else {
+      el.setRangeText(name, at, end, 'end');
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.focus();
   }
 
   /** Set while a name is being asked for; told whether the file was written. */
@@ -1906,6 +1956,7 @@
       <TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong>
         <span class="mono">{rp.message}</span></span>
     </button>
+    {@render columnProblem(rp.step, rp.message)}
     {@const from = failedAction(runResult)}
     <div class="retry">
       {#if from && runId !== null}
@@ -2249,6 +2300,7 @@
             <p class="note">{t('pe.preview.blocked')}</p>
           {:else if pv.problem}
             <p class="note bad mono">{pv.problem.message}</p>
+            {@render columnProblem(pv.problem.step, pv.problem.message)}
           {:else}
             {#if pv.routes.length > 1}
               <div class="tabs" role="tablist">
@@ -2472,7 +2524,7 @@
           {@const ar = actionResults.get(s.name)!}
           <p class="action-result mono" class:neg={!ar.ok}>{ar.message}</p>
         {/if}
-        <fieldset class="step-settings" disabled={debugActive || debugBusy || locked(s.type)}>
+        <fieldset class="step-settings" disabled={debugActive || debugBusy || locked(s.type)} onfocusin={rememberField}>
         <label class="field">
           <span>{t('pe.stepName')}</span>
           <input
@@ -2483,6 +2535,22 @@
           {#if nameError}<span class="err">{nameError}</span>{/if}
         </label>
         <h2>{t('pe.settings')} <span class="mono muted small">{s.type}</span></h2>
+        {#if inputOf(p, s.name) && s.type !== 'calc' && s.type !== 'join' && s.type !== 'lookup' && !COLUMN_STEPS[s.type]}
+          {@const columns = incoming[s.name]}
+          <div class="column-pick">
+            {#if columns}
+              <p class="muted small">{t('pe.col.hint')}</p>
+              <div class="chips">
+                {#each columns as c (c.name)}
+                  <button type="button" class="chip mono" title={c.type} onmousedown={(e) => e.preventDefault()} onclick={() => insertColumn(c.name)}>{c.name}</button>
+                {/each}
+              </div>
+            {:else}
+              <button type="button" class="link" disabled={readingColumns === s.name} onclick={() => readColumns(s.name)}>{t('pe.col.read')}</button>
+            {/if}
+            {#if incomingError[s.name]}<p class="err small">{incomingError[s.name]}</p>{/if}
+          </div>
+        {/if}
         {#if s.type === 'calc'}
           {@const upstream = p.steps.find((step) => step.name === inputOf(p, s.name))}
           {#if upstream && (upstream.type === 'join' || upstream.type === 'lookup')}
@@ -2923,6 +2991,19 @@
   {#if help}
     <ShortcutsHelp onclose={() => (help = false)} />
   {/if}
+
+  {#snippet columnProblem(step: string | null, message: string)}
+    {@const c = columnRepair(step, message)}
+    {#if c}
+      <div class="column-problem">
+        <span>{t('pe.col.missing', { step: c.step, name: c.name })}</span>
+        {#if c.fields}
+          <button type="button" class="btn sm" onclick={() => applyRepair(c.step, c.fields!)}>{t('pe.col.fix', { to: c.meant! })}</button>
+        {/if}
+        <span class="muted small">{t('pe.col.list', { names: c.columns.join(', ') })}</span>
+      </div>
+    {/if}
+  {/snippet}
 
   {#if naming}
     <SaveAsDialog initial={fileName(p)} onsave={writeNew} onclose={() => named(false)} />
@@ -3473,6 +3554,41 @@
     text-align: center;
     pointer-events: none;
   }
+  .column-problem {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 2px;
+    font-size: 14px;
+  }
+
+  .column-pick .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-height: 96px;
+    overflow: auto;
+  }
+
+  .column-pick p {
+    margin: 0 0 4px;
+  }
+
+  .chip {
+    padding: 2px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .chip:hover {
+    border-color: var(--accent);
+  }
+
   .starters {
     display: flex;
     flex-wrap: wrap;
