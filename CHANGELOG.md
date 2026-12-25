@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Excel output writes whole numbers longer than 15 digits as text, so Excel does not round them.
+- The last instant of 9999-12-31 is read back from Excel as a date, not a serial number.
+- SQLite `NUMERIC` values with an exponent (`1e-08`) are read as numbers, not text.
+- Imported Hop workflows keep leading and trailing spaces in Set variables values and in Simple evaluation's compare value.
+- Importing a Simple evaluation that orders dates with a mask that does not start with the year (`dd/MM/yyyy`) now stops with an error. The dates were compared as text and could give the wrong result.
+
 ## [0.8.15] - 2026-12-25
 
 ### Added
