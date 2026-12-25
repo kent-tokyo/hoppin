@@ -400,6 +400,39 @@ test('a schedule can run at several times or repeat within hours', async ({ page
   await expect(panel).toContainText('No schedules yet');
 });
 
+test('a schedule can be monthly by weekday or a cron expression', async ({ page }) => {
+  await openWith(page, FILTER);
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: 'Schedules' }).click();
+  const panel = page.locator('section.schedules');
+  await panel.getByRole('button', { name: 'Add schedule' }).click();
+  await panel.getByLabel('Name').fill('締め処理');
+  await panel.getByLabel('Repeat').selectOption('month');
+  await panel.getByLabel('Choose days by').selectOption('weekday');
+  await panel.getByLabel(/^Week(?!day)/).selectOption('-1');
+  await panel.getByLabel(/^Weekday/).selectOption('5');
+  await expect(panel.locator('.next li')).toHaveCount(5);
+  await expect(panel.locator('.next')).toContainText('last Fri of each month 07:00');
+
+  // The same as a cron expression.
+  await panel.getByLabel('Repeat').selectOption('cron');
+  const expr = panel.getByLabel('Cron expression (minute');
+  await expect(expr).toHaveValue('0 7 * * 5L');
+  await expr.fill('0 25 * * *');
+  await expect(panel.locator('.next')).toContainText('The hour part “25” is not valid');
+  await panel.getByRole('button', { name: 'weekdays at 9' }).click();
+  await expect(expr).toHaveValue('0 9 * * 1-5');
+  await expect(panel.locator('.next li')).toHaveCount(5);
+  await panel.getByRole('button', { name: 'Save schedule' }).click();
+  const row = panel.locator('tbody tr').first();
+  await expect(row).toContainText('cron 0 9 * * 1-5');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await expect(expr).toHaveValue('0 9 * * 1-5');
+  await panel.getByRole('button', { name: 'Cancel' }).click();
+  await row.getByRole('button', { name: 'Delete' }).click();
+  await expect(panel).toContainText('No schedules yet');
+});
+
 test('a connection saved in one pipeline can be used in another', async ({ page }) => {
   await openWith(page, FILTER);
   page.on('dialog', (d) => d.accept());

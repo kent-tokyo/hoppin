@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `shell` actions take a `timeout` in seconds: the program or batch file is stopped with everything it started, and the action fails. Cancelling a run now stops a running `shell` action too.
 - Workflow action `check-system`: fails when the CPU, memory or disk use of the computer running Hoppin reaches a limit, so a `failure` hop to `notify` can report it with the measured numbers. [Notify when the computer is overloaded](docs/workflows.md#notify-when-the-computer-is-overloaded).
 - AI chat on the pipeline page of the Web UI: Claude or OpenAI explains the open pipeline or workflow and proposes changes, shown as a diff to apply or discard. The model is chosen in the chat; API keys are set on the new Settings page and kept in the credential store. Data rows are not sent, and secrets written into the definition are hidden. `hoppin serve --no-ai` turns it off. See [AI chat](docs/ai-chat.md).
+- Schedules take cron expressions (`minute hour day month weekday`, with lists, ranges, steps, month and weekday names, `@daily` and friends, `L` for the last day, `5L` for the last Friday and `1#2` for the second Monday). A mistake names the field and what it accepts.
+- Monthly schedules can run on several days, on the nth or last weekday, and in chosen months only.
+- The schedule form shows the next 5 starts before saving (`POST /api/schedules/preview`), has example cron expressions and labels each part, and turns the chosen times into a cron expression when one can say them. Schedules using these new settings are not shown by 0.8.13 or earlier.
 
 ### Changed
 
