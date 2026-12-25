@@ -130,6 +130,81 @@ pub(crate) fn wildcard(p: &str, s: &str) -> bool {
     i == p.len()
 }
 
+/// The file `pattern` names (as in [`matching`]) that was changed last, and
+/// when. `None` when there is none; a folder that cannot be read is an error.
+pub(super) fn newest_file(
+    pattern: &Path,
+) -> Result<Option<(PathBuf, std::time::SystemTime)>, String> {
+    if !pattern.is_dir() && !checked_files(pattern, false)? {
+        return Ok(None);
+    }
+    let mut newest: Option<(PathBuf, std::time::SystemTime)> = None;
+    for path in matching(pattern)? {
+        let changed = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if newest.as_ref().is_none_or(|(_, t)| changed > *t) {
+            newest = Some((path, changed));
+        }
+    }
+    Ok(newest)
+}
+
+/// Reads a length of time: `90s`, `30m`, `24h`, `2d`, or several together
+/// (`1d12h`).
+pub(super) fn parse_age(s: &str) -> Result<Duration, String> {
+    let bad = || {
+        format!(
+            "max-age = \"{s}\": write a number and a unit, such as \"30m\", \"24h\" or \"2d\" (s, m, h, d)"
+        )
+    };
+    let mut total = 0u64;
+    let mut number = String::new();
+    for c in s.chars().filter(|c| !c.is_whitespace()) {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        let unit = match c {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86400,
+            _ => return Err(bad()),
+        };
+        total = number
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_mul(unit))
+            .and_then(|n| n.checked_add(total))
+            .ok_or_else(bad)?;
+        number.clear();
+    }
+    if total == 0 || !number.is_empty() {
+        return Err(bad());
+    }
+    Ok(Duration::from_secs(total))
+}
+
+/// The two largest units of a length of time: `2d 3h`, `5m 10s`, `0s`.
+pub(super) fn age_text(age: Duration) -> String {
+    let s = age.as_secs();
+    let parts = [
+        (s / 86400, "d"),
+        (s / 3600 % 24, "h"),
+        (s / 60 % 60, "m"),
+        (s % 60, "s"),
+    ];
+    let first = parts.iter().position(|(n, _)| *n > 0).unwrap_or(3);
+    parts[first..]
+        .iter()
+        .take(2)
+        .filter(|(n, _)| *n > 0 || first == 3)
+        .map(|(n, unit)| format!("{n}{unit}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Count regular files or their bytes; a direct file ignores the wildcard, as Hop does.
 pub(super) fn file_metrics(
     source: &Path,

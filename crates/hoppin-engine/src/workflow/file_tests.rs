@@ -240,3 +240,77 @@ fn copy_failures() {
     assert!(dir.join("del/sub/c.txt").exists() && !dir.join("del/sub/b.csv").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn file_fresh_checks_the_newest_change() {
+    let dir = std::env::temp_dir().join(format!("hoppin-wf-fresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let put = |name: &str, hours: u64| {
+        let f = std::fs::File::create(dir.join(name)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(hours * 3600))
+            .unwrap();
+    };
+    put("in/a_1.csv", 50);
+    put("in/a_2.csv", 5);
+    put("in/b.csv", 27);
+    let act = |file: &str, rest: &str| {
+        format!("[[actions]]\nname='f'\ntype='file-fresh'\nfile='{file}'\n{rest}\n")
+    };
+    let check = |file: &str, rest: &str| {
+        let a = run_toml(&dir, &act(file, rest)).actions[0].clone();
+        (a.ok, a.message)
+    };
+    let (ok, m) = check("in/b.csv", "max-age='24h'");
+    assert!(!ok && m.contains("1d 3h ago (max-age 1d)"), "{m}");
+    assert!(check("in/b.csv", "max-age='1d4h'").0);
+    // The newest of several files counts, also for a folder.
+    let (ok, m) = check("in/a_*.csv", "max-age='6h'");
+    assert!(ok && m.contains("a_2.csv"), "{m}");
+    assert!(!check("in/a_*.csv", "max-age='300m'").0);
+    assert!(check("in", "max-age='6h'").0);
+    let (ok, m) = check("in/none.csv", "max-age='6h'");
+    assert!(!ok && m.contains("does not exist"), "{m}");
+    let r = run_toml(&dir, &act("in/none*", "max-age='6h'\nallow-missing=true"));
+    assert!(r.ok && r.actions[0].missing);
+    assert!(!check("nowhere/x.csv", "max-age='6h'\nallow-missing=true").0);
+    // A time in the future is new.
+    let f = std::fs::File::create(dir.join("later.csv")).unwrap();
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+    assert!(check("later.csv", "max-age='1s'").0);
+    // From a parameter, and a mistake in it is reported when it runs.
+    for (value, good) in [("2d", true), ("soon", false)] {
+        let toml = format!(
+            "[parameters]\nAGE='{value}'\n{}",
+            act("in/b.csv", "max-age='${AGE}'")
+        );
+        assert_eq!(run_toml(&dir, &toml).ok, good, "{value}");
+    }
+    // Only an old file takes the failure route.
+    for (age, reached) in [("24h", true), ("2d", false)] {
+        let toml = format!(
+            "{}[[actions]]\nname='tell'\ntype='log'\ntext='old'\n[[hops]]\nfrom='f'\nto='tell'\nwhen='failure'\n",
+            act("in/b.csv", &format!("max-age='{age}'"))
+        );
+        let r = run_toml(&dir, &toml);
+        assert!(r.ok);
+        assert_eq!(r.actions.len() == 2, reached, "{age}");
+    }
+    let def = parse(&act("a", "max-age='1d 12h'\nallow-missing=true")).unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap(), def);
+    for bad in [
+        "24",
+        "",
+        "0h",
+        "h",
+        "-1h",
+        "1.5h",
+        "1w",
+        "99999999999999999d",
+    ] {
+        let e = parse(&act("a", &format!("max-age='{bad}'"))).unwrap_err();
+        assert!(e.contains("24h"), "{bad}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

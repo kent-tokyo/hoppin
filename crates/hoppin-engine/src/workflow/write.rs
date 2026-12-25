@@ -167,6 +167,16 @@ impl WorkflowDef {
                         let _ = writeln!(o, "allow-missing = true");
                     }
                 }
+                ActionKind::FileFresh {
+                    file,
+                    max_age,
+                    allow_missing,
+                } => {
+                    let _ = writeln!(o, "file = {}\nmax-age = {}", q(file), q(max_age));
+                    if *allow_missing {
+                        let _ = writeln!(o, "allow-missing = true");
+                    }
+                }
                 ActionKind::FolderEmpty {
                     folder,
                     regex,

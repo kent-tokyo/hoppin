@@ -363,6 +363,7 @@ const ja: Dict = {
   'st.sql': 'SQL 実行',
   'st.snowflake-warehouse': 'Snowflake ウェアハウスの管理',
   'st.file-exists': 'ファイルの確認',
+  'st.file-fresh': 'ファイルの更新日時の確認',
   'st.run-each': "行ごとに実行",
   'st.run-tests': "テストを実行",
   'st.yaml-fields': 'YAML フィールドを抽出',
