@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Apache Hop Metadata Injection is imported for more targets (checksum, analytic query, coalesce, string cut, replace in string, field splitter, flattener, row denormaliser, merge rows, get variables, set constant value, group by, data grid, constants, database lookup, combination lookup, Excel input and writer, JSON output settings). Injected values may also be constants or Generate rows values, and the template may hand rows to a Dummy.
 - Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
 - Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
 - The web UI's "every few minutes" interval can also be given in hours.
