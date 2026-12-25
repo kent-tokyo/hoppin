@@ -19,6 +19,7 @@ test('previews and refreshes a later step from cached input without writing outp
     await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
     await page.locator('.node[data-name="東京"]').click();
     const cache = page.locator('section[aria-label="Cached input rows"]');
+    await page.locator('.inspect-tools > summary').click();
     await cache.getByRole('button', { name: 'Cache input rows' }).click();
     await expect(cache).toContainText('売上: 4');
     writeFileSync(file, '店舗,商品,金額\n東京,変更後,99\n');

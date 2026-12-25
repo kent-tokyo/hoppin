@@ -2482,6 +2482,9 @@
           <p class="muted small">{t('pe.preview.hint')}</p>
           {/if}
           {#if !file && inputOf(p, s.name)}
+            <!-- Tools for finding out why, seldom needed. -->
+            <details class="inspect-tools" open={debugActive || cachedInputs?.step === s.name}>
+            <summary title={t('pe.inspect.hint')}>{t('pe.inspect')}</summary>
             <section class="cache-controls" aria-label={t('pe.cache.title')}>
               <h3>{t('pe.cache.title')}</h3>
               <p class="muted small">{t('pe.cache.hint')}</p>
@@ -2538,6 +2541,7 @@
                 {/if}
               {/if}
             </section>
+            </details>
           {/if}
         {:else if actionResults.get(s.name)}
           {@const ar = actionResults.get(s.name)!}
@@ -4093,6 +4097,7 @@
   .lineage button { color: var(--accent); background: none; border: 0; padding: 2px; text-align: left; cursor: pointer; text-decoration: underline; }
   .cache-controls { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
   .cache-controls h3 { margin: 0; font-size: .8125rem; }
+  .inspect-tools > summary { cursor: pointer; font-size: 13px; font-weight: 500; padding: 4px 0; }
   .debug-row { overflow-x: auto; }
   .debug-row table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
   .debug-row th, .debug-row td { text-align: left; border-bottom: 1px solid var(--line); padding: 4px; overflow-wrap: anywhere; }
