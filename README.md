@@ -213,6 +213,8 @@ Developing the UI: see [web/README.md](web/README.md).
 
 Server [health and readiness endpoints](docs/server-readiness.md) report HTTP availability and configured history-store read readiness.
 
+The pipeline page also has an [AI chat](docs/ai-chat.md): Claude or OpenAI explains the open pipeline and proposes changes, which you review as a diff and apply. Add your API key under **Settings**.
+
 ## AI clients (MCP)
 
 `hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input / output, so Claude and other AI clients can inspect files, convert them, plan loads, check and run pipelines and workflows, and analyze and import Apache Hop projects with Hoppin. Claude Desktop (`claude_desktop_config.json`):

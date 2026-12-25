@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AI chat on the pipeline page of the Web UI: Claude or OpenAI explains the open pipeline or workflow and proposes changes, shown as a diff to apply or discard. The model is chosen in the chat; API keys are set on the new Settings page and kept in the credential store. Data rows are not sent, and secrets written into the definition are hidden. `hoppin serve --no-ai` turns it off. See [AI chat](docs/ai-chat.md).
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.

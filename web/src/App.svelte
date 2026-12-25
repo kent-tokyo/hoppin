@@ -11,14 +11,16 @@
   import Recovery from './lib/Recovery.svelte';
   import OutputCompare from './lib/OutputCompare.svelte';
   import VerifyMigration from './lib/VerifyMigration.svelte';
+  import AiSettings from './lib/AiSettings.svelte';
+  import { Settings } from '@lucide/svelte';
   import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
 
   const t = i18n.t;
 
   let version = $state('');
   // The hash lets each tool be opened directly or restored on reload.
-  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : 'inspect';
-  let view = $state<'inspect' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery'>(viewFromHash());
+  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : 'inspect';
+  let view = $state<'inspect' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings'>(viewFromHash());
   let file = $state<File | null>(null);
   let preview = $state<Preview | null>(null);
   let error = $state('');
@@ -145,6 +147,9 @@
           {/each}
         </select>
       </label>
+      <a class="gear" href="#/settings" title={t('nav.settings')} aria-label={t('nav.settings')} aria-current={view === 'settings' ? 'page' : undefined}>
+        <Settings size={18} strokeWidth={1.5} />
+      </a>
       {#if version}<span class="version mono">v{version}</span>{/if}
     </div>
   </header>
@@ -157,6 +162,8 @@
     {:else if view === 'output-compare'}
       <OutputCompare />
       <VerifyMigration />
+    {:else if view === 'settings'}
+      <AiSettings />
     {:else if view === 'hop-report'}
       <HopReport />
     {:else if view === 'replace'}
@@ -248,6 +255,18 @@
     background: var(--card);
     color: var(--text);
     box-shadow: var(--shadow-sm);
+  }
+
+  .gear {
+    display: inline-flex;
+    padding: 6px;
+    border-radius: var(--radius);
+    color: var(--muted);
+  }
+  .gear:hover,
+  .gear[aria-current='page'] {
+    color: var(--text);
+    background: var(--raised);
   }
 
   main.wide {

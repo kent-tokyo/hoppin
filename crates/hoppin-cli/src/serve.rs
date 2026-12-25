@@ -10,7 +10,7 @@ hoppin serve: open the Hoppin web UI in a browser
 
 Usage:
   hoppin serve [--port N] [--host ADDR] [--open] [--folder DIR]
-               [--history FILE] [--keep-days N] [--no-history] [--no-keychain]
+               [--history FILE] [--keep-days N] [--no-history] [--no-keychain] [--no-ai]
                [--no-auth]
 
 Options:
@@ -29,6 +29,7 @@ Options:
   --keep-days N     delete runs older than N days (default 90; 0 keeps all)
   --no-history      keep runs only until hoppin serve stops (and keep no
                     schedules or saved connections)
+  --no-ai           turn off the AI chat of the editor
   --no-keychain     never read or keep database passwords in this
                     computer's credential store (Keychain, Credential
                     Manager, Secret Service)
@@ -53,6 +54,7 @@ pub struct Args {
     pub no_history: bool,
     pub keep_days: u32,
     pub no_keychain: bool,
+    pub no_ai: bool,
     pub no_auth: bool,
     pub folder: Option<PathBuf>,
 }
@@ -66,6 +68,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         no_history: false,
         keep_days: hoppin_server::history::DEFAULT_KEEP_DAYS,
         no_keychain: false,
+        no_ai: false,
         no_auth: false,
         folder: None,
     };
@@ -90,6 +93,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             "--history" => a.history = Some(PathBuf::from(value(arg)?)),
             "--no-history" => a.no_history = true,
             "--no-keychain" => a.no_keychain = true,
+            "--no-ai" => a.no_ai = true,
             "--no-auth" => a.no_auth = true,
             "--folder" => a.folder = Some(PathBuf::from(value(arg)?)),
             "--keep-days" => {
@@ -178,6 +182,11 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             planner: Some(std::sync::Arc::new(plan_view)),
             any_host: !a.host.is_loopback(),
             token,
+            no_ai: a.no_ai,
+            ai_urls: hoppin_server::ai::Urls {
+                anthropic: std::env::var("ANTHROPIC_BASE_URL").unwrap_or_default(),
+                openai: std::env::var("OPENAI_BASE_URL").unwrap_or_default(),
+            },
         };
         hoppin_server::serve_with_history(listener, options, !a.no_history)
             .await

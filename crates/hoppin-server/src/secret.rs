@@ -13,6 +13,9 @@ use std::sync::{Mutex, OnceLock};
 use crate::pipeline::Pipeline;
 
 const SERVICE: &str = "hoppin";
+/// A service of its own for AI API keys: no `${NAME}` in a pipeline can
+/// reach them through [`get`].
+const AI_SERVICE: &str = "hoppin-ai";
 
 enum Backend {
     /// The operating system's store.
@@ -64,6 +67,72 @@ pub fn get(name: &str) -> Option<String> {
         Backend::Memory(m) => m.lock().ok()?.get(name).cloned(),
         Backend::Off => None,
     }
+}
+
+/// The AI API key kept for `provider`, if any. May block.
+pub(crate) fn ai_get(provider: &str) -> Option<String> {
+    match backend() {
+        Backend::Os => {
+            if !available() {
+                return None;
+            }
+            keyring::Entry::new(AI_SERVICE, provider)
+                .ok()?
+                .get_password()
+                .ok()
+        }
+        Backend::Memory(m) => m.lock().ok()?.get(&ai_slot(provider)).cloned(),
+        Backend::Off => None,
+    }
+}
+
+/// Keeps an AI API key in the credential store; false when there is none.
+pub(crate) fn ai_set(provider: &str, key: &str) -> Result<bool, String> {
+    match backend() {
+        Backend::Os => {
+            if !available() {
+                return Ok(false);
+            }
+            keyring::Entry::new(AI_SERVICE, provider)
+                .and_then(|e| e.set_password(key))
+                .map_err(|e| format!("could not keep the API key: {e}"))?;
+            Ok(true)
+        }
+        Backend::Memory(m) => {
+            m.lock()
+                .map_err(|e| e.to_string())?
+                .insert(ai_slot(provider), key.into());
+            Ok(true)
+        }
+        Backend::Off => Ok(false),
+    }
+}
+
+/// Forgets the AI API key of `provider` (none kept is fine). May block.
+pub(crate) fn ai_delete(provider: &str) -> Result<(), String> {
+    match backend() {
+        Backend::Os => {
+            if !available() {
+                return Ok(());
+            }
+            match keyring::Entry::new(AI_SERVICE, provider).and_then(|e| e.delete_credential()) {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(format!("could not remove the API key: {e}")),
+            }
+        }
+        Backend::Memory(m) => {
+            m.lock()
+                .map_err(|e| e.to_string())?
+                .remove(&ai_slot(provider));
+            Ok(())
+        }
+        Backend::Off => Ok(()),
+    }
+}
+
+/// Parameter names cannot hold a NUL, so no pipeline can ask for this slot.
+fn ai_slot(provider: &str) -> String {
+    format!("\0{AI_SERVICE}\0{provider}")
 }
 
 /// Keeps `password` for `name`. May block.
