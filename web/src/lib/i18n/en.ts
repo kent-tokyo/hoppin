@@ -375,6 +375,7 @@ const en = {
   'act.join': "Wait for branches",
   'st.db-query': "Database query per row",
   'st.download': "Download a file",
+  'st.check-site': 'Check a website',
   'act.repeat': "Repeat",
   'st.end-repeat': "End repeat",
   'st.kafka-input': "Kafka input",

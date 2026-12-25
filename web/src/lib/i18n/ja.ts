@@ -377,6 +377,7 @@ const ja: Dict = {
   'act.join': "分岐の合流を待つ",
   'st.db-query': "行ごとのデータベース照会",
   'st.download': "ファイルをダウンロード",
+  'st.check-site': 'サイトの確認',
   'act.repeat': "繰り返し",
   'st.end-repeat': "繰り返しの終了",
   'st.kafka-input': "Kafka 入力",

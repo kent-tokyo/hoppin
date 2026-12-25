@@ -62,6 +62,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "run-tests",
     "shell",
     "download",
+    "check-site",
     "repeat",
     "end-repeat",
 ];
@@ -423,6 +424,9 @@ pub enum ActionKind {
     },
     /// Saves what a URL answers (HTTP GET) to a file.
     Download(Box<Download>),
+    /// Succeeds when every site answers as expected and its certificate is
+    /// not about to expire.
+    CheckSite(CheckSite),
     /// Runs a pipeline or workflow again and again until a value is set,
     /// an `end-repeat` action in it runs, or it fails.
     Repeat(Box<Repeat>),
@@ -519,6 +523,7 @@ impl ActionKind {
             ActionKind::CreateFile { .. } => "create-file",
             ActionKind::WriteFile { .. } => "write-file",
             ActionKind::Download(_) => "download",
+            ActionKind::CheckSite(_) => "check-site",
             ActionKind::Repeat(_) => "repeat",
             ActionKind::EndRepeat => "end-repeat",
             ActionKind::SetVariables { .. } => "set-variables",
@@ -685,6 +690,20 @@ pub struct Download {
     pub proxy: Option<String>,
     /// Accept any TLS certificate (self-signed test servers).
     pub insecure: bool,
+}
+
+/// A `check-site` action's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckSite {
+    pub urls: Vec<String>,
+    /// HTTP statuses that are fine (none: any 2xx, after redirects).
+    pub status: Vec<u16>,
+    /// Fails when the certificate has fewer days than this left.
+    pub cert_days: Option<u32>,
+    /// Seconds to wait for a site.
+    pub timeout: Option<u64>,
+    /// Gets the message (what is wrong, or what was found).
+    pub result_variable: Option<String>,
 }
 
 /// Only an absent entry in a readable directory is treated as missing.
