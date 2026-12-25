@@ -56,6 +56,7 @@
 //! - `GET /api/schedules`, `POST /api/schedules` (add or change),
 //!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
 //!   runs `hoppin serve` starts on a timetable (see [`schedule`])
+//! - `POST /api/schedules/preview` (`{when}`): the next 5 starts
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
 //!
@@ -67,6 +68,7 @@ pub mod auth;
 mod column_lineage;
 mod compare_csv;
 pub mod connections;
+pub mod cron;
 pub mod db;
 pub mod excel;
 pub mod files;
@@ -222,6 +224,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
             axum::routing::delete(connection_delete),
         )
         .route("/api/schedules", get(schedules_list).post(schedules_save))
+        .route("/api/schedules/preview", post(schedules_preview))
         .route(
             "/api/schedules/{id}",
             get(schedule_pipeline).delete(schedule_delete),
@@ -872,6 +875,26 @@ async fn schedules_save(Json(r): Json<schedule::ScheduleRequest>) -> Response {
     match schedule::save(r).await {
         Ok(s) => Json(s).into_response(),
         Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SchedulePreview {
+    when: schedule::When,
+}
+
+async fn schedules_preview(Json(r): Json<SchedulePreview>) -> Response {
+    match schedule::preview(&r.when, history::now_millis(), 5) {
+        Ok(next) => Json(serde_json::json!({ "next": next })).into_response(),
+        Err(p) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: p.message,
+                code: Some(p.code),
+                params: p.params,
+            }),
+        )
+            .into_response(),
     }
 }
 

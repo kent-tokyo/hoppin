@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Schedules take cron expressions (`minute hour day month weekday`, with lists, ranges, steps, month and weekday names, `@daily` and friends, `L` for the last day, `5L` for the last Friday and `1#2` for the second Monday). A mistake names the field and what it accepts.
+- Monthly schedules can run on several days, on the nth or last weekday, and in chosen months only.
+- The schedule form shows the next 5 starts before saving (`POST /api/schedules/preview`), has example cron expressions and labels each part, and turns the chosen times into a cron expression when one can say them. Schedules using these new settings are not shown by 0.8.13 or earlier.
 - Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
 - Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
 - The web UI's "every few minutes" interval can also be given in hours.

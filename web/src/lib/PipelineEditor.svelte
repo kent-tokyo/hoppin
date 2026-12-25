@@ -2845,6 +2845,10 @@
     border: 1px solid var(--line);
     background: var(--card);
   }
+  /* The schedule form needs more room than a list of rows. */
+  .stage > :global(.history.schedules:has(form)) {
+    max-height: 78%;
+  }
   .preview header,
   .stage > :global(.history.preview header),
   .tabs,

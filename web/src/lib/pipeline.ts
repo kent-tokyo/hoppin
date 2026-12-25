@@ -352,7 +352,15 @@ export type Timetable =
   | { every: 'minutes'; minutes: number }
   | ({ every: 'day' } & At)
   | ({ every: 'week'; days: number[] } & At)
-  | ({ every: 'month'; day: number } & At);
+  | ({ every: 'month'; months?: number[] } & MonthOn & At)
+  | { every: 'cron'; expr: string };
+
+/** One day of a month (31: its last), several, or the `week`th (-1: last)
+ *  `weekday` (1 Monday … 7 Sunday). */
+export type MonthOn =
+  | { day: number; days?: undefined; week?: undefined; weekday?: undefined }
+  | { days: number[]; day?: undefined; week?: undefined; weekday?: undefined }
+  | { week: number; weekday: number; day?: undefined; days?: undefined };
 
 /** The starts within a day: one time, several, or every `minutes` from `from`
  *  to `to` (a `to` before `from` is on the next day). */
@@ -399,6 +407,8 @@ export const schedules = () => call<Schedule[]>('/api/schedules', {});
 export const saveSchedule = (r: ScheduleRequest) => call<Schedule>('/api/schedules', json(r));
 export const deleteSchedule = (id: number) =>
   call<{ deleted: boolean }>(`/api/schedules/${id}`, { method: 'DELETE' });
+/** The next starts of a timetable, in milliseconds since 1970. */
+export const previewSchedule = (when: Timetable) => call<{ next: number[] }>('/api/schedules/preview', json({ when }));
 export const pipelineOfSchedule = (id: number) => call<Pipeline>(`/api/schedules/${id}`, {});
 
 export const cancelRun = (id: number) =>

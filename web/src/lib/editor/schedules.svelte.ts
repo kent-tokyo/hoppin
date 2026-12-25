@@ -1,9 +1,11 @@
 // Scheduled runs: the list and the form to add or change one.
 // Opening a schedule's pipeline stays with the editor, which owns the pipeline.
 
+import { ApiError } from '../api';
 import { i18n } from '../i18n.svelte';
 import {
   deleteSchedule,
+  previewSchedule,
   saveSchedule,
   schedules as listSchedules,
   type CatchUp,
@@ -11,37 +13,20 @@ import {
   type Schedule,
   type Timetable,
 } from '../pipeline';
-import { atOf, timeForm, toInterval, toMinutes, type TimeForm } from '../scheduleTime';
+import { DEFAULT_CRON, ruleOf, timetableOf, toCron, toInterval, type Rule } from '../scheduleTime';
 import { failure } from './failure';
 
 const t = i18n.t;
 
 /** A new schedule (id null) or a change to one. */
-export interface ScheduleForm {
+export interface ScheduleForm extends Rule {
   id: number | null;
   name: string;
   enabled: boolean;
-  every: Timetable['every'];
-  /** Days of the week (1 Monday … 7 Sunday). */
-  days: number[];
-  /** Day of the month. */
-  day: number;
-  at: TimeForm;
   catch_up: CatchUp;
   replace: boolean;
-}
-
-function timetable(f: ScheduleForm): Timetable {
-  switch (f.every) {
-    case 'minutes':
-      return { every: f.every, minutes: toMinutes(f.at.interval) };
-    case 'day':
-      return { every: f.every, ...atOf(f.at) };
-    case 'week':
-      return { every: f.every, days: f.days, ...atOf(f.at) };
-    case 'month':
-      return { every: f.every, day: f.day, ...atOf(f.at) };
-  }
+  /** Switched to cron from times one expression cannot say. */
+  notAsCron: boolean;
 }
 
 export class Schedules {
@@ -49,9 +34,17 @@ export class Schedules {
   list = $state<Schedule[]>([]);
   form = $state<ScheduleForm | null>(null);
   error = $state('');
+  /** The next starts of the form's timetable, or what is wrong with it. */
+  next = $state<number[]>([]);
+  problem = $state('');
+  #asked = 0;
   /** Short weekday names, Monday first, in the page's language. */
   weekdays = $derived(
     [1, 2, 3, 4, 5, 6, 7].map((d) => new Date(2024, 0, d).toLocaleDateString(i18n.locale, { weekday: 'short' })),
+  );
+  /** Short month names, January first. */
+  months = $derived(
+    Array.from({ length: 12 }, (_, m) => new Date(2024, m, 1).toLocaleDateString(i18n.locale, { month: 'short' })),
   );
   #pipeline: () => Pipeline;
   #isWorkflow: () => boolean;
@@ -76,12 +69,10 @@ export class Schedules {
       id: null,
       name: this.#pipeline().name || t(this.#isWorkflow() ? 'pe.untitledWf' : 'pe.untitled'),
       enabled: true,
-      every: 'day',
-      days: [1, 2, 3, 4, 5],
-      day: 1,
-      at: timeForm(),
+      ...ruleOf(),
       catch_up: 'once',
       replace: true,
+      notAsCron: false,
     };
   };
 
@@ -91,14 +82,50 @@ export class Schedules {
       id: x.id,
       name: x.name,
       enabled: x.enabled,
-      every: x.when.every,
-      days: x.when.every === 'week' ? [...x.when.days] : [1, 2, 3, 4, 5],
-      day: x.when.every === 'month' ? x.when.day : 1,
-      at: timeForm($state.snapshot(x.when)),
+      ...ruleOf($state.snapshot(x.when)),
       catch_up: x.catch_up,
       replace: false,
+      notAsCron: false,
     };
   };
+
+  /** Switches the kind of repeat; cron starts from what the form said. */
+  setEvery = (every: Rule['every']) => {
+    const f = this.form;
+    if (!f) return;
+    if (every === 'cron' && f.every !== 'cron') {
+      const expr = toCron(timetableOf($state.snapshot(f)));
+      f.expr = expr ?? DEFAULT_CRON;
+      f.notAsCron = expr === null;
+    }
+    f.every = every;
+  };
+
+  /** Asks for the next starts of `when` (null: nothing to show). */
+  preview = async (when: Timetable | null) => {
+    const asked = ++this.#asked;
+    if (!when) {
+      this.next = [];
+      this.problem = '';
+      return;
+    }
+    try {
+      const { next } = await previewSchedule(when);
+      if (asked !== this.#asked) return;
+      this.next = next;
+      this.problem = '';
+    } catch (e) {
+      if (asked !== this.#asked) return;
+      this.next = [];
+      this.problem = this.#why(e);
+    }
+  };
+
+  #why(e: unknown): string {
+    if (!(e instanceof ApiError) || !e.code || e.code === 'sch_invalid') return failure(e);
+    const field = e.params.field ? t(`sch.cron.field.${e.params.field}`) : '';
+    return t(`err.${e.code}`, { ...e.params, field });
+  }
 
   submit = async () => {
     if (!this.form) return;
@@ -108,7 +135,7 @@ export class Schedules {
         id: f.id ?? undefined,
         name: f.name,
         enabled: f.enabled,
-        when: timetable(f),
+        when: timetableOf(f),
         catch_up: f.catch_up,
         pipeline: f.id === null || f.replace ? $state.snapshot(this.#pipeline()) : undefined,
       });
@@ -151,6 +178,7 @@ export class Schedules {
 
   describe(w: Timetable): string {
     if (w.every === 'minutes') return this.#every(w.minutes);
+    if (w.every === 'cron') return t('sch.desc.cron', { expr: w.expr });
     const time =
       'from' in w
         ? t('sch.desc.between', {
@@ -166,9 +194,30 @@ export class Schedules {
         return t('sch.desc.day', { time });
       case 'week':
         return t('sch.desc.week', { days: w.days.map((d) => this.weekdays[d - 1]).join(' '), time });
-      case 'month':
-        return t('sch.desc.month', { day: i18n.number(w.day), time });
+      case 'month': {
+        const months = w.months?.length
+          ? w.months.map((m) => this.months[m - 1]).join(', ')
+          : t('sch.desc.everyMonth');
+        let day: string;
+        if (w.week !== undefined && w.weekday !== undefined) {
+          day = `${this.weekName(w.week)} ${this.weekdays[w.weekday - 1]}`;
+        } else {
+          const days = w.days ?? [w.day ?? 1];
+          const numbered = days.filter((d) => d !== 31);
+          day = [
+            numbered.length ? t('sch.desc.days', { days: numbered.map((d) => i18n.number(d)).join(', ') }) : '',
+            days.includes(31) ? t('sch.lastDay') : '',
+          ]
+            .filter(Boolean)
+            .join(', ');
+        }
+        return t('sch.desc.month', { months, day, time });
+      }
     }
+  }
+
+  weekName(week: number): string {
+    return t(week < 0 ? 'sch.week.last' : `sch.week.${week}`);
   }
 
   #every(minutes: number): string {
