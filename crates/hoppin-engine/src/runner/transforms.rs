@@ -387,6 +387,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             }
             Some(Box::new(Chain(chain)))
         }
+        StepKind::SftpUpload(u) => Some(Box::new(crate::sftp_upload::SftpUpload::new(
+            &step.name,
+            (**u).clone(),
+        ))),
         StepKind::RunEach(r) => Some(Box::new(crate::run_each::RunEach::new(
             &step.name,
             (**r).clone(),

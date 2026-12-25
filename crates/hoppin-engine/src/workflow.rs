@@ -298,6 +298,14 @@ pub enum ActionKind {
         /// Check that a selected fallback child retains its safety settings.
         fallback_check: Option<String>,
     },
+    /// Runs a pipeline once for each result row, one after another, with
+    /// that row as its `from-result` rows.
+    PipelineEachRow {
+        file: String,
+        params: Vec<(String, String)>,
+        /// Parameters taken from a column of the row: (parameter, column).
+        row_params: Vec<(String, String)>,
+    },
     /// Publish one already validated local file at a new S3 key.
     PublishS3 {
         file: String,
@@ -501,6 +509,7 @@ impl ActionKind {
     pub fn type_name(&self) -> &'static str {
         match self {
             ActionKind::Pipeline { .. } => "pipeline",
+            ActionKind::PipelineEachRow { .. } => "pipeline-each-row",
             ActionKind::Workflow { .. } => "workflow",
             ActionKind::Sql { .. } => "sql",
             ActionKind::PublishS3 { .. } => "publish-s3",

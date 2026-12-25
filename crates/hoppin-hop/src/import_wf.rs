@@ -19,6 +19,7 @@ use crate::xml::Element;
 
 mod action;
 use action::action;
+pub(crate) use action::sftp_server;
 
 pub(crate) const ASYNC_CHILD_NOTE: &str = "Hop starts this child without waiting; verify background side effects, result propagation and host-process lifetime";
 pub(crate) const CHILD_TIMEOUT_NOTE: &str = "child timeout cancellation is cooperative in Hoppin; verify partial result propagation and external side effects";
@@ -417,7 +418,9 @@ pub fn convert(
     for a in &mut actions {
         each_text(&mut a.kind, &here);
         let f = match &mut a.kind {
-            ActionKind::Pipeline { file: f, .. } | ActionKind::Workflow { file: f, .. } => Some(f),
+            ActionKind::Pipeline { file: f, .. }
+            | ActionKind::PipelineEachRow { file: f, .. }
+            | ActionKind::Workflow { file: f, .. } => Some(f),
             ActionKind::Repeat(r) => Some(&mut r.file),
             _ => None,
         };
@@ -643,6 +646,12 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             if let ChildWait::Timeout(value) = wait {
                 g(value);
             }
+            for (_, v) in params {
+                g(v);
+            }
+        }
+        ActionKind::PipelineEachRow { file, params, .. } => {
+            g(file);
             for (_, v) in params {
                 g(v);
             }

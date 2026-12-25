@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.14] - 2026-12-25
+
 ### Added
 
 - `check-site` workflow action: checks that web sites answer with the expected HTTP status and that their TLS certificates are not about to expire. With a failure hop to `notify`, a webhook is told what is wrong.
+- `sftp-upload` step: sends each row's file to an SFTP server, optionally deleting or moving it afterwards. Hop's SFTP Put transform is imported.
+- Workflow action `pipeline-each-row`: runs a pipeline once for each result row, taking parameters from the row's columns. Hop's "execute for every result row" on pipeline actions is imported.
 - Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
 - Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
 - The web UI's "every few minutes" interval can also be given in hours.
@@ -44,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
 - Output of `shell` actions that is not UTF-8, such as the CP932 output of batch files on Japanese Windows, is no longer garbled. `encoding` sets the encoding when it is not recognized.
 - Hop's Microsoft Excel input names its columns by position from the step's field list, as Hop does, instead of using the sheet's header texts. `excel-input` has a new `columns` setting for this.
+
+### Security
+
+- The AI chat also keeps webhook addresses and passphrases from the AI service.
 
 ## [0.8.13] - 2026-12-24
 
@@ -1050,7 +1058,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...HEAD
+[0.8.14]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/kent-tokyo/hoppin/compare/v0.8.12...v0.8.13
 [0.8.12]: https://github.com/kent-tokyo/hoppin/compare/v0.8.11...v0.8.12
 [0.8.11]: https://github.com/kent-tokyo/hoppin/compare/v0.8.10...v0.8.11
