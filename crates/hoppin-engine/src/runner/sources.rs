@@ -438,6 +438,7 @@ pub(super) fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSou
             xlsx_calamine,
             header_row,
             range,
+            columns,
             ..
         } => {
             let range = range
@@ -456,7 +457,13 @@ pub(super) fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSou
                 },
                 ..ExcelOptions::default()
             };
-            Box::new(ExcelSource::open(path, options).map_err(|e| err(e.to_string()))?)
+            let source: Box<dyn RecordSource> =
+                Box::new(ExcelSource::open(path, options).map_err(|e| err(e.to_string()))?);
+            if columns.is_empty() {
+                source
+            } else {
+                Box::new(crate::multi::NamedSource::new(source, columns).map_err(err)?)
+            }
         }
         StepKind::JsonInput {
             format,
@@ -531,6 +538,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
         },
         StepKind::ExcelOutput { .. } => StepKind::ExcelInput {
             headers: Vec::new(),
+            columns: Vec::new(),
             file: String::new(),
             xlsx_calamine: false,
             sheet: None,

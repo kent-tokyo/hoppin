@@ -1,7 +1,8 @@
 //! Scheduled runs: `hoppin serve` runs a saved copy of a pipeline or
 //! workflow every N minutes, every day, on chosen weekdays or on a day of
 //! the month, by this computer's clock: at one or more times of that day, or
-//! every N minutes between two times.
+//! every N minutes between two times; or when a cron expression says (see
+//! [`crate::cron`]).
 //!
 //! Schedules are kept in the history file, so they need one (not
 //! `--no-history`), and they run only while `hoppin serve` runs. A
@@ -21,6 +22,7 @@ use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveTime, Time
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
+use crate::cron::{Cron, Problem};
 use crate::history::{self, Store, now_millis};
 use crate::pipeline::Pipeline;
 use crate::run;
@@ -42,12 +44,91 @@ pub enum When {
         #[serde(flatten)]
         at: At,
     },
-    /// On `day` of each month (1–31; a shorter month: its last day).
+    /// On days of each month, or of the months listed.
     Month {
-        day: u8,
+        #[serde(flatten)]
+        on: MonthOn,
+        /// 1 to 12; empty: every month.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        months: Vec<u8>,
         #[serde(flatten)]
         at: At,
     },
+    /// When the cron expression `expr` says.
+    Cron { expr: String },
+}
+
+/// The days of a month a schedule runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MonthOn {
+    /// The `week`th (1–5, or -1: the last) `weekday` (1 Monday … 7 Sunday).
+    Weekday { week: i8, weekday: u8 },
+    /// Each of `days` (1–31; a shorter month: its last day).
+    Days { days: Vec<u8> },
+    /// On `day` (1–31; a shorter month: its last day).
+    Day { day: u8 },
+}
+
+impl MonthOn {
+    fn check(&self) -> Result<(), String> {
+        let day_ok = |d: u8| {
+            if (1..=31).contains(&d) {
+                Ok(())
+            } else {
+                Err(format!("day {d} of the month: use 1 to 31"))
+            }
+        };
+        match self {
+            MonthOn::Day { day } => day_ok(*day),
+            MonthOn::Days { days } if days.is_empty() => {
+                Err("choose at least one day of the month".into())
+            }
+            MonthOn::Days { days } => days.iter().try_for_each(|&d| day_ok(d)),
+            MonthOn::Weekday { week, weekday } => {
+                if !matches!(week, -1 | 1..=5) {
+                    Err(format!("week {week}: use 1 to 5, or -1 for the last"))
+                } else if !(1..=7).contains(weekday) {
+                    Err(format!("weekday {weekday}: use 1 (Monday) to 7 (Sunday)"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    /// The days it names in the month starting on `first`, in order.
+    fn in_month(&self, first: NaiveDate) -> Vec<NaiveDate> {
+        let Some(last) = first
+            .checked_add_months(Months::new(1))
+            .and_then(|d| d.pred_opt())
+            .map(|d| d.day())
+        else {
+            return Vec::new();
+        };
+        let mut days: Vec<u32> = match self {
+            MonthOn::Day { day } => vec![u32::from(*day).min(last)],
+            MonthOn::Days { days } => days.iter().map(|&d| u32::from(d).min(last)).collect(),
+            MonthOn::Weekday { week, weekday } => {
+                let matching: Vec<u32> = (1..=last)
+                    .filter(|&d| {
+                        first.with_day(d).is_some_and(|x| {
+                            x.weekday().number_from_monday() == u32::from(*weekday)
+                        })
+                    })
+                    .collect();
+                let found = if *week < 0 {
+                    matching.last()
+                } else {
+                    matching.get((*week as usize).saturating_sub(1))
+                };
+                found.copied().into_iter().collect()
+            }
+        };
+        days.sort_unstable();
+        days.dedup();
+        days.into_iter().filter_map(|d| first.with_day(d)).collect()
+    }
 }
 
 /// The starts within a day a schedule runs on.
@@ -231,6 +312,10 @@ fn time_of(s: &str) -> Result<NaiveTime, String> {
         .map_err(|_| format!("invalid time `{s}`: use HH:MM, like 07:30"))
 }
 
+/// How far ahead a start is looked for, in days: a fifth Sunday in February
+/// comes once in 28 years.
+const HORIZON_DAYS: u32 = 29 * 366;
+
 impl When {
     /// Checks the values; the message says which one is wrong.
     pub fn check(&self) -> Result<(), String> {
@@ -243,59 +328,72 @@ impl When {
                 }
                 at.check()
             }
-            When::Month { day, at } => {
-                if !(1..=31).contains(day) {
-                    return Err(format!("day {day} of the month: use 1 to 31"));
+            When::Month { on, months, at } => {
+                on.check()?;
+                if months.iter().any(|m| !(1..=12).contains(m)) {
+                    return Err("months are 1 to 12".into());
                 }
-                at.check()
+                at.check()?;
+                if self.next_after(&Local::now()).is_none() {
+                    return Err("this never runs: the chosen months have no such day".into());
+                }
+                Ok(())
             }
+            When::Cron { expr } => Cron::parse(expr).map(|_| ()).map_err(|p| p.message),
         }
     }
 
     fn at(&self) -> Option<&At> {
         match self {
-            When::Minutes { .. } => None,
+            When::Minutes { .. } | When::Cron { .. } => None,
             When::Day { at } | When::Week { at, .. } | When::Month { at, .. } => Some(at),
         }
     }
 
     /// The days it runs on, in order, from the day before `today` (whose
-    /// hours can go past midnight) until after its next one.
-    fn dates(&self, today: NaiveDate) -> Vec<NaiveDate> {
+    /// hours can go past midnight) on. Not for cron expressions.
+    fn dates<'a>(&'a self, today: NaiveDate) -> Box<dyn Iterator<Item = NaiveDate> + 'a> {
         let Some(yesterday) = today.pred_opt() else {
-            return Vec::new();
+            return Box::new(std::iter::empty());
         };
-        let near = |n: u64| (0..n).filter_map(move |d| yesterday.checked_add_days(Days::new(d)));
+        let days = (0..HORIZON_DAYS)
+            .filter_map(move |d| yesterday.checked_add_days(Days::new(u64::from(d))));
         match self {
-            When::Minutes { .. } => Vec::new(),
-            When::Day { .. } => near(4).collect(),
-            When::Week { days, .. } => near(10)
-                .filter(|date| days.contains(&(date.weekday().number_from_monday() as u8)))
-                .collect(),
-            When::Month { day, .. } => (0..4u32)
-                .filter_map(|m| {
-                    let month = yesterday.with_day(1)?.checked_add_months(Months::new(m))?;
-                    // The day, or the month's last day.
-                    let last = month.checked_add_months(Months::new(1))?.pred_opt()?.day();
-                    month.with_day(u32::from(*day).min(last))
-                })
-                .filter(|date| *date >= yesterday)
-                .collect(),
+            When::Minutes { .. } | When::Cron { .. } => Box::new(std::iter::empty()),
+            When::Day { .. } => Box::new(days),
+            When::Week { days: chosen, .. } => {
+                Box::new(days.filter(move |date| {
+                    chosen.contains(&(date.weekday().number_from_monday() as u8))
+                }))
+            }
+            When::Month { on, months, .. } => Box::new(
+                (0..HORIZON_DAYS / 30)
+                    .filter_map(move |m| yesterday.with_day(1)?.checked_add_months(Months::new(m)))
+                    .filter(move |first| {
+                        months.is_empty() || months.contains(&(first.month() as u8))
+                    })
+                    .flat_map(move |first| on.in_month(first))
+                    .filter(move |date| *date >= yesterday),
+            ),
         }
     }
 
     /// The first start after `after`.
     pub fn next_after<Tz: TimeZone>(&self, after: &DateTime<Tz>) -> Option<DateTime<Tz>> {
-        if let When::Minutes { minutes } = self {
-            return Some(after.clone() + chrono::Duration::minutes(i64::from(*minutes)));
+        let today = after.date_naive();
+        match self {
+            When::Minutes { minutes } => {
+                Some(after.clone() + chrono::Duration::minutes(i64::from(*minutes)))
+            }
+            When::Cron { expr } => {
+                let cron = Cron::parse(expr).ok()?;
+                let dates = (0..HORIZON_DAYS)
+                    .filter_map(|d| today.checked_add_days(Days::new(u64::from(d))))
+                    .filter(|date| cron.matches(*date));
+                first_start(dates, &cron.times, after)
+            }
+            _ => first_start(self.dates(today), &self.at()?.starts(), after),
         }
-        let tz = after.timezone();
-        let starts = self.at()?.starts();
-        self.dates(after.date_naive())
-            .into_iter()
-            .flat_map(|date| starts.iter().map(move |&m| (date, m)))
-            .filter_map(|(date, m)| local(&tz, date, m))
-            .find(|x| x > after)
     }
 
     /// Whether a late start may still run at `now`: always, unless the
@@ -305,11 +403,61 @@ impl When {
             return true;
         };
         let tz = now.timezone();
-        self.dates(now.date_naive()).into_iter().any(|date| {
-            local(&tz, date, from).is_some_and(|x| x <= *now)
-                && local(&tz, date, to).is_some_and(|x| *now <= x)
-        })
+        let today = now.date_naive();
+        self.dates(today)
+            .take_while(|date| *date <= today)
+            .any(|date| {
+                local(&tz, date, from).is_some_and(|x| x <= *now)
+                    && local(&tz, date, to).is_some_and(|x| *now <= x)
+            })
     }
+}
+
+/// The first of `times` (minutes of the day) on `dates` that is after
+/// `after`.
+fn first_start<Tz: TimeZone>(
+    dates: impl Iterator<Item = NaiveDate>,
+    times: &[u32],
+    after: &DateTime<Tz>,
+) -> Option<DateTime<Tz>> {
+    if times.is_empty() {
+        return None;
+    }
+    let tz = after.timezone();
+    // Local times well before `after` need no time zone lookup.
+    let floor = after.naive_local() - chrono::Duration::hours(3);
+    for date in dates {
+        let midnight = date.and_time(NaiveTime::MIN);
+        let skip = (floor - midnight).num_minutes();
+        let from = times.partition_point(|&m| i64::from(m) < skip);
+        let found = times[from..]
+            .iter()
+            .filter_map(|&m| local(&tz, date, m))
+            .find(|x| x > after);
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// The next `count` starts of `when` after `now`, in milliseconds since 1970.
+pub fn preview(when: &When, now: u64, count: usize) -> Result<Vec<u64>, Problem> {
+    if let When::Cron { expr } = when {
+        Cron::parse(expr)?;
+    }
+    when.check()
+        .map_err(|m| Problem::new("sch_invalid", &[("message", &m)], m.clone()))?;
+    let mut starts = Vec::new();
+    let mut at = now;
+    while starts.len() < count {
+        let Some(next) = next_millis(when, at).filter(|&n| n > at) else {
+            break;
+        };
+        starts.push(next);
+        at = next;
+    }
+    Ok(starts)
 }
 
 fn next_millis(when: &When, after_ms: u64) -> Option<u64> {
@@ -735,7 +883,8 @@ mod tests {
         );
         // Day 31 in February: its last day.
         let month = When::Month {
-            day: 31,
+            on: MonthOn::Day { day: 31 },
+            months: vec![],
             at: At::Time {
                 time: "06:00".into(),
             },
@@ -833,7 +982,8 @@ mod tests {
             assert_eq!(next(&week, after), expected);
         }
         let month = When::Month {
-            day: 31,
+            on: MonthOn::Day { day: 31 },
+            months: vec![],
             at: between,
         };
         assert_eq!(
@@ -844,6 +994,115 @@ mod tests {
             next(&month, "2027-01-01T02:00:00+09:00"),
             "2027-01-31T22:00:00+09:00"
         );
+    }
+
+    fn monthly(on: MonthOn, months: &[u8]) -> When {
+        When::Month {
+            on,
+            months: months.to_vec(),
+            at: At::Time {
+                time: "06:00".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn days_of_the_month() {
+        let after = "2027-01-10T00:00:00+09:00";
+        for (w, expected) in [
+            (
+                monthly(MonthOn::Days { days: vec![25, 5] }, &[]),
+                "2027-01-25",
+            ),
+            (
+                monthly(MonthOn::Days { days: vec![5] }, &[4, 10]),
+                "2027-04-05",
+            ),
+            (
+                monthly(MonthOn::Days { days: vec![30, 31] }, &[2]),
+                "2027-02-28",
+            ),
+            (
+                monthly(
+                    MonthOn::Weekday {
+                        week: 2,
+                        weekday: 1,
+                    },
+                    &[],
+                ),
+                "2027-01-11",
+            ),
+            (
+                monthly(
+                    MonthOn::Weekday {
+                        week: -1,
+                        weekday: 5,
+                    },
+                    &[],
+                ),
+                "2027-01-29",
+            ),
+            // A fifth Monday in February: 2044.
+            (
+                monthly(
+                    MonthOn::Weekday {
+                        week: 5,
+                        weekday: 1,
+                    },
+                    &[2],
+                ),
+                "2044-02-29",
+            ),
+        ] {
+            assert_eq!(
+                next(&w, after),
+                format!("{expected}T06:00:00+09:00"),
+                "{w:?}"
+            );
+        }
+        assert!(
+            monthly(MonthOn::Days { days: vec![] }, &[])
+                .check()
+                .is_err()
+        );
+        assert!(monthly(MonthOn::Day { day: 1 }, &[13]).check().is_err());
+        assert!(
+            monthly(
+                MonthOn::Weekday {
+                    week: 0,
+                    weekday: 1
+                },
+                &[]
+            )
+            .check()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cron_starts() {
+        let w = When::Cron {
+            expr: "30 9,17 * * MON-FRI".into(),
+        };
+        for (after, expected) in [
+            // Friday 18 December 2026.
+            ("2026-12-18T09:30:00+09:00", "2026-12-18T17:30:00+09:00"),
+            ("2026-12-18T17:30:00+09:00", "2026-12-21T09:30:00+09:00"),
+        ] {
+            assert_eq!(next(&w, after), expected);
+        }
+        let every = When::Cron {
+            expr: "* * * * *".into(),
+        };
+        assert_eq!(
+            next(&every, "2026-12-31T23:59:30+09:00"),
+            "2027-01-01T00:00:00+09:00"
+        );
+        assert_eq!(preview(&w, 1_800_000_000_000, 5).unwrap().len(), 5);
+        let bad = When::Cron {
+            expr: "0 25 * * *".into(),
+        };
+        assert_eq!(preview(&bad, 0, 5).unwrap_err().code, "cron_value");
     }
 
     #[test]
@@ -871,6 +1130,9 @@ mod tests {
             r#"{"every":"day","time":"07:30"}"#,
             r#"{"every":"week","days":[1,3],"time":"09:00"}"#,
             r#"{"every":"month","day":31,"time":"06:00"}"#,
+            r#"{"every":"month","days":[1,15],"months":[4,10],"time":"06:00"}"#,
+            r#"{"every":"month","week":-1,"weekday":5,"times":["06:00","18:00"]}"#,
+            r#"{"every":"cron","expr":"0 9 * * 1-5"}"#,
             r#"{"every":"day","times":["09:00","13:00"]}"#,
             r#"{"every":"week","days":[1],"from":"09:00","to":"18:00","minutes":60}"#,
         ] {
@@ -939,7 +1201,8 @@ mod tests {
         );
         assert!(
             When::Month {
-                day: 0,
+                on: MonthOn::Day { day: 0 },
+                months: vec![],
                 at: At::Time {
                     time: "09:00".into()
                 },
@@ -949,7 +1212,8 @@ mod tests {
         );
         assert!(
             When::Month {
-                day: 31,
+                on: MonthOn::Day { day: 31 },
+                months: vec![],
                 at: At::Time {
                     time: "09:00".into()
                 },

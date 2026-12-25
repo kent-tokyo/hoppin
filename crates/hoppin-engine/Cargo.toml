@@ -28,6 +28,8 @@ chrono.workspace = true
 chrono-tz.workspace = true
 csv.workspace = true
 fastrand = "2"
+fs4 = "1"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tempfile = "3"
 rusqlite = { version = "0.41", default-features = false }
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
@@ -40,6 +42,9 @@ sha2.workspace = true
 crc32fast.workspace = true
 quick-xml.workspace = true
 ureq.workspace = true
+rustls = { version = "0.23.40", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+base64 = "0.22"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precision"] }
 serde-saphyr = { workspace = true }

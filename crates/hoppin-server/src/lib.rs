@@ -9,6 +9,8 @@
 //!
 //! - `POST /api/compare-csv`: stream two CSV files for field or key comparison
 //! - `GET  /api/health`: version
+//! - `GET /api/ai/status`, `POST /api/ai/key`, `GET /api/ai/models`,
+//!   `POST /api/ai/chat`: the AI chat of the editor (see [`ai`])
 //! - `POST /api/verify-migration` (`{path}`): run a `verify-migration`
 //!   checks file in the folder `hoppin serve` was started in
 //! - `GET  /metrics`: process-local Prometheus run metrics
@@ -56,6 +58,7 @@
 //! - `GET /api/schedules`, `POST /api/schedules` (add or change),
 //!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
 //!   runs `hoppin serve` starts on a timetable (see [`schedule`])
+//! - `POST /api/schedules/preview` (`{when}`): the next 5 starts
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
 //!
@@ -63,10 +66,12 @@
 //! another name that points here), and bodies with JSON need the JSON
 //! content type, so other web sites cannot use the API.
 
+pub mod ai;
 pub mod auth;
 mod column_lineage;
 mod compare_csv;
 pub mod connections;
+pub mod cron;
 pub mod db;
 pub mod excel;
 pub mod files;
@@ -118,6 +123,10 @@ pub struct Options {
     pub token: Option<String>,
     /// Runs a `verify-migration` checks file (the CLI provides it).
     pub verifier: Option<Verifier>,
+    /// Turns the AI chat off (`hoppin serve --no-ai`).
+    pub no_ai: bool,
+    /// Other addresses for the AI services.
+    pub ai_urls: ai::Urls,
 }
 
 /// Runs the checks file at a path and returns its report.
@@ -168,6 +177,13 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
             post(move |Json(request): Json<verify::Request>| {
                 verify::run(verifier.clone(), request)
             }),
+        )
+        .route("/api/ai/status", get(ai::status))
+        .route("/api/ai/key", post(ai::set_key))
+        .route("/api/ai/models", get(ai::models))
+        .route(
+            "/api/ai/chat",
+            post(ai::chat).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route("/api/inspect", post(inspect))
         .route("/api/excel", post(excel_preview))
@@ -222,6 +238,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
             axum::routing::delete(connection_delete),
         )
         .route("/api/schedules", get(schedules_list).post(schedules_save))
+        .route("/api/schedules/preview", post(schedules_preview))
         .route(
             "/api/schedules/{id}",
             get(schedule_pipeline).delete(schedule_delete),
@@ -875,6 +892,26 @@ async fn schedules_save(Json(r): Json<schedule::ScheduleRequest>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct SchedulePreview {
+    when: schedule::When,
+}
+
+async fn schedules_preview(Json(r): Json<SchedulePreview>) -> Response {
+    match schedule::preview(&r.when, history::now_millis(), 5) {
+        Ok(next) => Json(serde_json::json!({ "next": next })).into_response(),
+        Err(p) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: p.message,
+                code: Some(p.code),
+                params: p.params,
+            }),
+        )
+            .into_response(),
+    }
+}
+
 async fn schedule_pipeline(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
     match schedule::pipeline(id).await {
         Ok(Some(p)) => Json(p).into_response(),
@@ -1333,6 +1370,7 @@ mod tests {
             planner: None,
             any_host: true,
             verifier: None,
+            ..Options::default()
         })
         .oneshot(
             Request::get("/api/health")

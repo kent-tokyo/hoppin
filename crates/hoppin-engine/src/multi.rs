@@ -255,6 +255,55 @@ impl RecordSource for MultiSource {
     }
 }
 
+/// Names a source's columns by position: only the named columns are kept,
+/// and ones past the source's last are empty.
+pub struct NamedSource {
+    inner: Box<dyn RecordSource>,
+    schema: Schema,
+}
+
+impl NamedSource {
+    pub fn new(inner: Box<dyn RecordSource>, names: &[String]) -> Result<Self, String> {
+        let have = &inner.schema().fields;
+        let mut fields: Vec<Field> = Vec::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
+            if fields.iter().any(|f| &f.name == name) {
+                return Err(format!("`columns` names `{name}` twice"));
+            }
+            fields.push(match have.get(i) {
+                Some(f) => Field {
+                    name: name.clone(),
+                    ..f.clone()
+                },
+                None => Field::new(name.clone(), DataType::String),
+            });
+        }
+        Ok(NamedSource {
+            inner,
+            schema: Schema::new(fields),
+        })
+    }
+}
+
+impl RecordSource for NamedSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let mut item = self.inner.next_item()?;
+        if let Some(Item::Row(row)) = &mut item {
+            row.values
+                .resize(self.schema.fields.len(), hoppin_core::data::Value::Null);
+        }
+        Ok(item)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+}
+
 /// Adds a first column that numbers one file's rows from 1.
 pub struct NumberedSource {
     inner: Box<dyn RecordSource>,

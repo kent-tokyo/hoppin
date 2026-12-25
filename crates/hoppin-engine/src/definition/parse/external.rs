@@ -246,6 +246,17 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 update: cols("update")?,
                 update_all: cols("update-all")?,
                 key: s("key")?,
+                new_key: match (opt("technical-key")?, opt("key-from")?) {
+                    (None, None) => crate::dimension::NewKey::TableMax,
+                    (None, Some(c)) => crate::dimension::NewKey::Column(c),
+                    (Some(k), None) if k == "max" => crate::dimension::NewKey::TableMax,
+                    (Some(k), None) if k == "uuid" => crate::dimension::NewKey::Uuid,
+                    _ => {
+                        return Err(format!(
+                            "{what}: set `technical-key` to max or uuid, or `key-from` to a column, not both"
+                        ));
+                    }
+                },
                 output: opt("output")?,
                 version: opt("version")?,
                 valid_from: opt("valid-from")?.unwrap_or_else(|| "date_from".into()),

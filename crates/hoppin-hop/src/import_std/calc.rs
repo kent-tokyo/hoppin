@@ -247,6 +247,18 @@ pub(super) fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
         if txt(f, "value_type") == Some("5") {
             expr = format!("to_integer(floor(({expr}) + 0.5))");
         }
+        // A Number result is a floating-point value, even when the formula
+        // works on whole numbers.
+        if txt(f, "value_type") == Some("1")
+            && !hoppin_engine::expr::parse(&expr).is_ok_and(|e| {
+                matches!(
+                    e.data_type(),
+                    hoppin_core::data::DataType::Boolean | hoppin_core::data::DataType::String
+                )
+            })
+        {
+            expr = format!("to_float({expr})");
+        }
         // Hop Date and Timestamp outputs both carry a time; represent a
         // statically known date at midnight so comparisons use the same type.
         if matches!(txt(f, "value_type"), Some("3" | "9"))

@@ -9,13 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `check-site` workflow action: checks that web sites answer with the expected HTTP status and that their TLS certificates are not about to expire. With a failure hop to `notify`, a webhook is told what is wrong.
 - Workflow action `file-fresh`: fails when a file has not been changed for `max-age` (`"24h"`, `"2d"`) or longer, so a `failure` hop to `notify` can report a file that stopped being updated. [Notify when a file is old](docs/workflows.md#notify-when-a-file-is-old).
 - Schedules can start at several times of a day, or repeat every N minutes or hours between two times (for example every 2 hours from 09:00 to 18:00; the end may be after midnight). This works for every day, chosen weekdays and a day of the month. Nothing new starts after the end time, missed starts included. Existing schedules keep working unchanged. A schedule saved with several times or hours is not shown by 0.8.13 or earlier.
 - The web UI's "every few minutes" interval can also be given in hours.
 - `shell` actions take a `timeout` in seconds: the program or batch file is stopped with everything it started, and the action fails. Cancelling a run now stops a running `shell` action too.
+- Workflow action `check-system`: fails when the CPU, memory or disk use of the computer running Hoppin reaches a limit, so a `failure` hop to `notify` can report it with the measured numbers. [Notify when the computer is overloaded](docs/workflows.md#notify-when-the-computer-is-overloaded).
+- AI chat on the pipeline page of the Web UI: Claude or OpenAI explains the open pipeline or workflow and proposes changes, shown as a diff to apply or discard. The model is chosen in the chat; API keys are set on the new Settings page and kept in the credential store. Data rows are not sent, and secrets written into the definition are hidden. `hoppin serve --no-ai` turns it off. See [AI chat](docs/ai-chat.md).
+- Schedules take cron expressions (`minute hour day month weekday`, with lists, ranges, steps, month and weekday names, `@daily` and friends, `L` for the last day, `5L` for the last Friday and `1#2` for the second Monday). A mistake names the field and what it accepts.
+- Monthly schedules can run on several days, on the nth or last weekday, and in chosen months only.
+- The schedule form shows the next 5 starts before saving (`POST /api/schedules/preview`), has example cron expressions and labels each part, and turns the chosen times into a cron expression when one can say them. Schedules using these new settings are not shown by 0.8.13 or earlier.
+- `dimension` steps can make the technical key from a UUID (`technical-key = "uuid"`) or take it from a row column (`key-from`), and Hop's Dimension lookup / update with those key creation methods is imported.
+- Apache Hop Metadata Injection is imported for more targets (checksum, analytic query, coalesce, string cut, replace in string, field splitter, flattener, row denormaliser, merge rows, get variables, set constant value, group by, data grid, constants, database lookup, combination lookup, Excel input and writer, JSON output settings). Injected values may also be constants or Generate rows values, and the template may hand rows to a Dummy.
+
+### Changed
+
+- Pipelines that write a UTF-8 CSV, JSON, Parquet or XML file now write it on a second thread, using a few MB more memory; output is unchanged (on 1M-row tests: CSV about 1.2-1.4x as fast, JSON 1.5x, Parquet 1.6x, XML 1.8x).
+- Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
+- Faster: `sort` orders large inputs on several CPUs (about 1.1–1.2x for the whole run at 1M rows), column steps that keep every column in place pass rows through (about 1.1x for imported group, lookup and filter pipelines), and `.xlsx` files are read with elixcee 1.3.0 (`inspect` about 1.2x). Outputs are unchanged.
 
 ### Fixed
 
+- The web editor writes the `urls` setting of `check-db` as a list.
 - More results match Apache Hop 2.20, each saved as a test:
   - Select values writes numbers with the step's mask (`#,##0.00`, `000000`), and Concat fields applies number and date formats (a `Number` without one is `7.0`).
   - Hop-compatible CSV output writes booleans as `Y` / `N`.
@@ -23,13 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - InitCap and digit extraction (also full-width digits) follow Hop.
   - Text such as `2026/1/5` with `yyyy/MM/dd`, and `1,234.50` with a grouped number mask, are read instead of rejected.
   - A `#` mask writes `0` for zero instead of nothing.
+  - Date masks with month and weekday names (`dd-MMM-yyyy`, `EEE`), day of year, `hh`, `kk`, `KK` and `a` are applied. `MMM` wrote the month number before.
+  - Formula compares as Hop does: text without letter case, numbers before text, and an empty field equal to empty text but to no number. `MOD` takes the divisor's sign, `ROUND`, `ABS`, `INT`, `MOD` and `LEN` read an empty field as zero, and a `Number` result is a number with decimals (`7.0`).
+  - The median of whole numbers in Group by is a number with decimals (`7.0`).
 - Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
 - Output of `shell` actions that is not UTF-8, such as the CP932 output of batch files on Japanese Windows, is no longer garbled. `encoding` sets the encoding when it is not recognized.
-
-### Changed
-
-- Pipelines that write a UTF-8 CSV, JSON, Parquet or XML file now write it on a second thread, using a few MB more memory; output is unchanged (on 1M-row tests: CSV about 1.2-1.4x as fast, JSON 1.5x, Parquet 1.6x, XML 1.8x).
-- Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
+- Hop's Microsoft Excel input names its columns by position from the step's field list, as Hop does, instead of using the sheet's header texts. `excel-input` has a new `columns` setting for this.
 
 ## [0.8.13] - 2026-12-24
 

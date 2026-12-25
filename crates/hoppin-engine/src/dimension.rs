@@ -22,6 +22,18 @@ use crate::transform::{Commit, Outcome, Transform};
 pub const START: &str = "1900-01-01 00:00:00";
 pub const END: &str = "2199-12-31 23:59:59";
 
+/// Where the technical key of a new version comes from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum NewKey {
+    /// The table's largest key plus one.
+    #[default]
+    TableMax,
+    /// A random UUID.
+    Uuid,
+    /// The value of this column of the row.
+    Column(String),
+}
+
 /// What a `dimension` step does (column pairs are stream column, table
 /// column).
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +50,7 @@ pub struct DimensionSpec {
     pub update_all: Vec<(String, String)>,
     /// Technical key column of the table.
     pub key: String,
+    pub new_key: NewKey,
     /// Column the rows get the technical key in (`key` when `None`).
     pub output: Option<String>,
     pub version: Option<String>,
@@ -73,7 +86,7 @@ fn norm(s: Option<&str>) -> Option<String> {
 
 /// One version of a natural key.
 struct Current {
-    key: i64,
+    key: Value,
     version: i64,
     from: String,
     to: String,
@@ -89,9 +102,10 @@ struct Changes {
     /// fields, update and update-all columns.
     inserts: Vec<Vec<Value>>,
     /// Versions to close: key, valid to.
-    closes: Vec<(i64, String)>,
-    /// Current versions to overwrite: key, new values of `update`.
-    updates: HashMap<i64, Vec<Value>>,
+    closes: Vec<(Value, String)>,
+    /// Current versions to overwrite: (key as SQL → key, new values of
+    /// `update`).
+    updates: HashMap<String, (Value, Vec<Value>)>,
     /// Natural keys whose versions all get new `update_all` values.
     /// (natural key → its stream values, new values).
     updates_all: HashMap<String, (Vec<Value>, Vec<Value>)>,
@@ -105,6 +119,9 @@ pub struct Dimension {
     /// Versions of each natural key, oldest first.
     current: Option<HashMap<String, Vec<Current>>>,
     next_key: i64,
+    key_column: Option<usize>,
+    /// Type of the technical key column added to the rows.
+    key_type: DataType,
     run_date: String,
     /// The validity columns hold dates without a time.
     date_only: bool,
@@ -120,6 +137,8 @@ impl Dimension {
             date_idx: None,
             current: None,
             next_key: 0,
+            key_column: None,
+            key_type: DataType::Integer,
             run_date: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             date_only: false,
             changes: Changes::default(),
@@ -133,6 +152,21 @@ impl Dimension {
             .iter()
             .chain(&self.spec.update)
             .chain(&self.spec.update_all)
+    }
+
+    /// The technical key for a new version of this row.
+    fn make_key(&mut self, row: &Row) -> Option<Value> {
+        match self.spec.new_key {
+            NewKey::TableMax => {
+                self.next_key += 1;
+                Some(Value::Int(self.next_key))
+            }
+            NewKey::Uuid => Some(Value::Text(crate::funcs::uuid())),
+            NewKey::Column(_) => self
+                .key_column
+                .map(|i| row.values[i].clone())
+                .filter(|v| *v != Value::Null),
+        }
     }
 
     fn date(&self, d: String) -> String {
@@ -217,6 +251,14 @@ impl Dimension {
         };
         self.next_key = max.first().and_then(|r| r.first()).map_or(0, int);
         self.date_only = date_only;
+        let key_type = self.key_type;
+        let tk = |s: &Option<String>| -> Value {
+            match (s, key_type) {
+                (None, _) => Value::Null,
+                (Some(_), DataType::Integer) => Value::Int(int(s)),
+                (Some(t), _) => Value::Text(t.clone()),
+            }
+        };
         // Columns: key, version?, valid from, valid to, natural keys,
         // compared.
         let has_version = self.spec.version.is_some();
@@ -226,7 +268,7 @@ impl Dimension {
         for r in rows {
             let natural = natural_key(r[base..base + nk].iter().map(|v| norm(v.as_deref())));
             current.entry(natural).or_default().push(Current {
-                key: int(&r[0]),
+                key: tk(&r[0]),
                 version: if has_version { int(&r[1]) } else { 0 },
                 from: r[base - 2].clone().unwrap_or_default(),
                 to: r[base - 1].clone().unwrap_or_default(),
@@ -235,7 +277,13 @@ impl Dimension {
             });
         }
         for v in current.values_mut() {
-            v.sort_by(|a, b| (a.version, &a.from, a.key).cmp(&(b.version, &b.from, b.key)));
+            let order = |v: &Value| match v {
+                Value::Int(i) => (*i, String::new()),
+                v => (0, text_of(v).unwrap_or_default()),
+            };
+            v.sort_by(|a, b| {
+                (a.version, &a.from, order(&a.key)).cmp(&(b.version, &b.from, order(&b.key)))
+            });
         }
         self.current = Some(current);
         Ok(())
@@ -287,6 +335,14 @@ impl Transform for Dimension {
             .map(|(s, _)| find(s))
             .collect::<Result<_, _>>()?;
         self.date_idx = self.spec.date.as_deref().map(find).transpose()?;
+        (self.key_column, self.key_type) = match &self.spec.new_key {
+            NewKey::TableMax => (None, DataType::Integer),
+            NewKey::Uuid => (None, DataType::String),
+            NewKey::Column(c) => {
+                let i = find(c)?;
+                (Some(i), input.fields[i].ty)
+            }
+        };
         let out = self.spec.output.as_ref().unwrap_or(&self.spec.key);
         if input.index_of(out).is_some() {
             return Err(error(format!(
@@ -294,7 +350,7 @@ impl Transform for Dimension {
             )));
         }
         let mut fields = input.fields.clone();
-        fields.push(Field::new(out.clone(), DataType::Integer));
+        fields.push(Field::new(out.clone(), self.key_type));
         Ok(Schema::new(fields))
     }
 
@@ -332,19 +388,42 @@ impl Transform for Dimension {
         };
         let keys = stream(&row, &self.key_idx);
         let compared = stream(&row, &self.field_idx);
-        let insert = |key: i64, version: i64, from: String, to: String| -> Vec<Value> {
-            let mut v = vec![
-                Value::Int(key),
-                Value::Int(version),
-                Value::Text(from),
-                Value::Text(to),
-            ];
+        let insert = |key: Value, version: i64, from: String, to: String| -> Vec<Value> {
+            let mut v = vec![key, Value::Int(version), Value::Text(from), Value::Text(to)];
             v.extend(keys.iter().cloned());
             v.extend(compared.iter().cloned());
             v
         };
         let start = self.date(self.spec.start.clone());
         let end = self.date(self.spec.end.clone());
+        // Made only when a new version is needed, as `make_key` borrows self.
+        let needs_key = match self
+            .current
+            .as_ref()
+            .and_then(|c| c.get(&natural))
+            .and_then(|v| v.last())
+        {
+            None => true,
+            Some(cur) => (0..nf).any(|k| cur.values[k] != values[k]),
+        };
+        let new_key = if needs_key {
+            match self.make_key(&row) {
+                Some(k) => Some(k),
+                None => {
+                    let column = match &self.spec.new_key {
+                        NewKey::Column(c) => Some(c.clone()),
+                        _ => None,
+                    };
+                    return Ok(Outcome::Reject {
+                        column,
+                        reason: "the technical key is empty".into(),
+                        row,
+                    });
+                }
+            }
+        } else {
+            None
+        };
         let current = self.current.as_mut().expect("loaded");
         let versions = current.get_mut(&natural).filter(|v| !v.is_empty());
         // A row dated within an older version that it matches (a file
@@ -357,20 +436,19 @@ impl Transform for Dimension {
             })
             && v.values[..n] == values[..]
         {
-            row.values.push(Value::Int(v.key));
+            row.values.push(v.key.clone());
             return Ok(Outcome::Keep(row));
         }
         let tk = match versions {
             None => {
-                self.next_key += 1;
-                let key = self.next_key;
+                let key = new_key.expect("a new natural key has a key");
                 self.changes
                     .inserts
-                    .push(insert(key, 1, start.clone(), end.clone()));
+                    .push(insert(key.clone(), 1, start.clone(), end.clone()));
                 current.insert(
                     natural,
                     vec![Current {
-                        key,
+                        key: key.clone(),
                         version: 1,
                         from: start,
                         to: end,
@@ -401,17 +479,19 @@ impl Transform for Dimension {
                 if versioned {
                     match cur.pending {
                         Some(i) => self.changes.inserts[i][3] = Value::Text(date.clone()),
-                        None => self.changes.closes.push((cur.key, date.clone())),
+                        None => self.changes.closes.push((cur.key.clone(), date.clone())),
                     }
                     cur.to = date.clone();
                     let version = cur.version + 1;
-                    self.next_key += 1;
-                    let key = self.next_key;
-                    self.changes
-                        .inserts
-                        .push(insert(key, version, date.clone(), end.clone()));
+                    let key = new_key.expect("a changed version has a key");
+                    self.changes.inserts.push(insert(
+                        key.clone(),
+                        version,
+                        date.clone(),
+                        end.clone(),
+                    ));
                     vs.push(Current {
-                        key,
+                        key: key.clone(),
                         version,
                         from: date,
                         to: end,
@@ -428,16 +508,18 @@ impl Transform for Dimension {
                                 self.changes.inserts[i].splice(at..at + nu, new);
                             }
                             None => {
-                                self.changes.updates.insert(cur.key, new);
+                                self.changes
+                                    .updates
+                                    .insert(format!("{:?}", cur.key), (cur.key.clone(), new));
                             }
                         }
                     }
                     cur.values = values;
-                    cur.key
+                    cur.key.clone()
                 }
             }
         };
-        row.values.push(Value::Int(tk));
+        row.values.push(tk);
         Ok(Outcome::Keep(row))
     }
 
@@ -462,6 +544,14 @@ struct DimensionWrite {
     changes: Changes,
 }
 
+/// A technical key in a condition: numbers unquoted.
+fn key_literal(d: Dialect, v: &Value) -> String {
+    match v {
+        Value::Int(i) => i.to_string(),
+        v => literal(d, v),
+    }
+}
+
 fn literal(d: Dialect, v: &Value) -> String {
     match text_of(v) {
         None => "NULL".into(),
@@ -482,10 +572,11 @@ impl Commit for DimensionWrite {
                 let mut sql = Vec::new();
                 for (key, to) in &changes.closes {
                     sql.push(format!(
-                        "UPDATE {t} SET {} = {} WHERE {} = {key}",
+                        "UPDATE {t} SET {} = {} WHERE {} = {}",
                         q(&spec.valid_to),
                         d.quote_str(to),
-                        q(&spec.key)
+                        q(&spec.key),
+                        key_literal(d, key)
                     ));
                 }
                 let set = |cols: &[(String, String)], values: &[Value]| -> String {
@@ -495,11 +586,12 @@ impl Commit for DimensionWrite {
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
-                for (key, values) in &changes.updates {
+                for (key, values) in changes.updates.values() {
                     sql.push(format!(
-                        "UPDATE {t} SET {} WHERE {} = {key}",
+                        "UPDATE {t} SET {} WHERE {} = {}",
                         set(&spec.update, values),
-                        q(&spec.key)
+                        q(&spec.key),
+                        key_literal(d, key)
                     ));
                 }
                 for (keys, values) in changes.updates_all.values() {

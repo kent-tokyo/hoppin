@@ -173,6 +173,9 @@ pub enum StepKind {
         sheet: Option<String>,
         /// 1-based header row (`None`: detect; 0: no header).
         header_row: Option<u32>,
+        /// Column names by position, replacing the sheet's; only these
+        /// columns are read. Empty: keep the sheet's names.
+        columns: Vec<String>,
         /// Cells to read, `B3:F200` (`None`: the whole sheet).
         range: Option<String>,
         /// Request headers when `file` is an https:// URL.

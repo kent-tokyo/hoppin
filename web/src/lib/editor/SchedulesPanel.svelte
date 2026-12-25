@@ -2,7 +2,14 @@
   import type { Schedules } from './schedules.svelte';
   import type { Schedule } from '../pipeline';
   import { CalendarClock, Plus, Trash2, X } from '@lucide/svelte';
-  import { withUnit, type TimeMode, type Unit } from '../scheduleTime';
+  import {
+    ALL_MONTHS,
+    timetableOf,
+    withUnit,
+    type Rule,
+    type TimeMode,
+    type Unit,
+  } from '../scheduleTime';
   import { i18n } from '../i18n.svelte';
 
   let {
@@ -26,6 +33,29 @@
   } = $props();
 
   const t = i18n.t;
+
+  const examples = [
+    ['weekdays', '0 9 * * 1-5'],
+    ['quarter', '*/15 9-17 * * 1-5'],
+    ['monthEnd', '0 23 L * *'],
+    ['monday2', '0 8 * * 1#2'],
+    ['lastFriday', '0 18 * * 5L'],
+    ['first', '30 6 1 * *'],
+  ] as const;
+  const cronFields = ['minute', 'hour', 'day', 'month', 'weekday'] as const;
+
+  const toggled = (all: number[], n: number, on: boolean) =>
+    on ? [...all, n].sort((a, b) => a - b) : all.filter((x) => x !== n);
+  const checked = (e: Event) => (e.currentTarget as HTMLInputElement).checked;
+  const value = (e: Event) => (e.currentTarget as HTMLSelectElement).value;
+
+  // The next starts follow the form, a moment after the last change.
+  const shown = $derived(sch.form ? JSON.stringify(timetableOf(sch.form)) : null);
+  $effect(() => {
+    const when = shown;
+    const timer = setTimeout(() => sch.preview(when ? JSON.parse(when) : null), 250);
+    return () => clearTimeout(timer);
+  });
 </script>
 
 <section class="preview history schedules" aria-label={t('sch.title')}>
@@ -61,12 +91,14 @@
           <span>{t('sch.every')}</span>
           <select
             class="select"
-            bind:value={f.every}
+            value={f.every}
+            onchange={(e) => sch.setEvery(value(e) as Rule['every'])}
           >
             <option value="minutes">{t('sch.kind.minutes')}</option>
             <option value="day">{t('sch.kind.day')}</option>
             <option value="week">{t('sch.kind.week')}</option>
             <option value="month">{t('sch.kind.month')}</option>
+            <option value="cron">{t('sch.kind.cron')}</option>
           </select>
         </label>
         {#if f.every === 'week'}
@@ -87,11 +119,99 @@
           </fieldset>
         {:else if f.every === 'month'}
           <label class="field">
-            <span>{t('sch.day')}</span>
-            <input class="input mono" type="number" min="1" max="31" bind:value={f.day} required />
+            <span>{t('sch.monthBy')}</span>
+            <select class="select" value={f.monthBy} onchange={(e) => (f.monthBy = value(e) as Rule['monthBy'])}>
+              <option value="date">{t('sch.monthBy.date')}</option>
+              <option value="weekday">{t('sch.monthBy.weekday')}</option>
+            </select>
           </label>
+          {#if f.monthBy === 'weekday'}
+            <label class="field">
+              <span>{t('sch.week')}</span>
+              <select class="select" value={f.week} onchange={(e) => (f.week = Number(value(e)))}>
+                {#each [1, 2, 3, 4, 5, -1] as n (n)}
+                  <option value={n}>{sch.weekName(n)}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="field">
+              <span>{t('sch.weekday')}</span>
+              <select class="select" value={f.weekday} onchange={(e) => (f.weekday = Number(value(e)))}>
+                {#each sch.weekdays as name, i (i)}
+                  <option value={i + 1}>{name}</option>
+                {/each}
+              </select>
+            </label>
+          {:else}
+            <fieldset class="field days wide">
+              <legend>{t('sch.monthDays')}</legend>
+              <span class="grid">
+                {#each { length: 30 } as _, i (i)}
+                  <label class="day">
+                    <input
+                      type="checkbox"
+                      checked={f.monthDays.includes(i + 1)}
+                      onchange={(e) => (f.monthDays = toggled(f.monthDays, i + 1, checked(e)))}
+                    />{i + 1}
+                  </label>
+                {/each}
+              </span>
+              <label class="day">
+                <input
+                  type="checkbox"
+                  checked={f.monthDays.includes(31)}
+                  onchange={(e) => (f.monthDays = toggled(f.monthDays, 31, checked(e)))}
+                />{t('sch.lastDay')}
+              </label>
+            </fieldset>
+          {/if}
+          <fieldset class="field days wide">
+            <legend>{t('sch.months')}</legend>
+            <label class="day">
+              <input
+                type="checkbox"
+                checked={f.months.length === 12}
+                onchange={(e) => (f.months = checked(e) ? [...ALL_MONTHS] : [])}
+              />{t('sch.desc.everyMonth')}
+            </label>
+            {#each sch.months as name, i (i)}
+              <label class="day">
+                <input
+                  type="checkbox"
+                  checked={f.months.includes(i + 1)}
+                  onchange={(e) => (f.months = toggled(f.months, i + 1, checked(e)))}
+                />{name}
+              </label>
+            {/each}
+            {#if !f.months.length}<span class="caution small">{t('sch.noMonths')}</span>{/if}
+          </fieldset>
+        {:else if f.every === 'cron'}
+          <label class="field cron">
+            <span>{t('sch.cron')}</span>
+            <input class="input mono" bind:value={f.expr} spellcheck="false" autocomplete="off" required />
+          </label>
+          <div class="wide cron-help">
+            <ol class="parts" aria-label={t('sch.cron.parts')}>
+              {#each cronFields as name, i (name)}
+                <li>
+                  <span class="mono">{f.expr.startsWith('@') ? '' : (f.expr.trim().split(/\s+/)[i] ?? '')}</span>
+                  <span class="muted small">{t(`sch.cron.field.${name}`)}</span>
+                </li>
+              {/each}
+            </ol>
+            <p class="muted small">{t('sch.cron.help')}</p>
+            {#if f.notAsCron}<p class="caution small">{t('sch.cron.notAsCron')}</p>{/if}
+            <p class="examples">
+              <span class="muted small">{t('sch.cron.examples')}</span>
+              {#each examples as [key, expr] (key)}
+                <button class="link" type="button" title={expr} onclick={() => (f.expr = expr)}>
+                  {t(`sch.cron.example.${key}`)}
+                </button>
+              {/each}
+            </p>
+          </div>
         {/if}
-        {#if f.every !== 'minutes'}
+        {#if f.every !== 'minutes' && f.every !== 'cron'}
           <label class="field">
             <span>{t('sch.mode')}</span>
             <select
@@ -143,7 +263,7 @@
             </label>
           {/if}
         {/if}
-        {#if f.every === 'minutes' || f.at.mode === 'between'}
+        {#if f.every === 'minutes' || (f.every !== 'cron' && f.at.mode === 'between')}
           {@const hours = f.at.interval.unit === 'hours'}
           <label class="field">
             <span>{t('sch.interval')}</span>
@@ -169,7 +289,7 @@
             </select>
           </label>
         {/if}
-        {#if f.every !== 'minutes' && f.at.mode === 'between'}
+        {#if f.every !== 'minutes' && f.every !== 'cron' && f.at.mode === 'between'}
           <p class="muted small">{t('sch.betweenHint')}</p>
         {/if}
         <label class="field">
@@ -186,9 +306,22 @@
         {:else}
           <p class="muted small">{t('sch.what', { name: p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled') })}</p>
         {/if}
+        <div class="wide next" role="status">
+          {#if sch.problem}
+            <p class="note bad">{sch.problem}</p>
+          {:else if sch.next.length}
+            <p class="small"><strong>{sch.describe(timetableOf(f))}</strong></p>
+            <p class="muted small">{t(f.every === 'minutes' ? 'sch.nextRunsAbout' : 'sch.nextRuns')}</p>
+            <ol class="mono small">
+              {#each sch.next as ms (ms)}
+                <li>{sch.nextAt(ms)}</li>
+              {/each}
+            </ol>
+          {/if}
+        </div>
         <div class="sch-acts">
           <button class="btn" type="button" onclick={() => (sch.form = null)}>{t('sch.cancel')}</button>
-          <button class="btn" type="submit"><CalendarClock size={16} strokeWidth={1.5} />{t('sch.save')}</button>
+          <button class="btn" type="submit" disabled={f.every === 'month' && !f.months.length}><CalendarClock size={16} strokeWidth={1.5} />{t('sch.save')}</button>
         </div>
       </form>
     {/if}
@@ -245,3 +378,56 @@
     {/if}
   </div>
 </section>
+
+<style>
+  .wide {
+    flex-basis: 100%;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: 4px;
+    width: 100%;
+    max-width: 440px;
+  }
+  .cron {
+    flex: 1 1 240px;
+  }
+  .cron-help p {
+    margin: 6px 0 0;
+  }
+  .parts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .parts li {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 64px;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .examples {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: baseline;
+  }
+  .next p {
+    margin: 0 0 4px;
+  }
+  .next ol {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+</style>

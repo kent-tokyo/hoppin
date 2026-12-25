@@ -155,10 +155,12 @@ pub fn sort_rows(keys: &[Key], rows: &mut [Row]) {
         .collect();
     drop(ranks);
     // The row's position breaks ties, which keeps the sort stable.
+    let threads = sort_threads(order.len());
     if complete {
-        order.sort_unstable();
+        sort_in_parts(&mut order, threads, Ord::cmp);
     } else {
-        order.sort_unstable_by(|a, b| {
+        let rows: &[Row] = rows;
+        sort_in_parts(&mut order, threads, |a, b| {
             (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| {
                 cmp_rows(keys, &rows[a.2 as usize].values, &rows[b.2 as usize].values)
                     .then(a.2.cmp(&b.2))
@@ -178,6 +180,37 @@ pub fn sort_rows(keys: &[Key], rows: &mut [Row]) {
             at = from;
         }
     }
+}
+
+/// Rows below this are sorted on the calling thread.
+const PARALLEL_ROWS: usize = 50_000;
+
+fn sort_threads(rows: usize) -> usize {
+    if rows < PARALLEL_ROWS {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// Sorts `items` in place on up to `threads` threads: the items are split
+/// around the middle one, and each side is sorted on its own. `cmp` must not
+/// call two items equal, so that the result does not depend on `threads`.
+fn sort_in_parts<T: Send>(
+    items: &mut [T],
+    threads: usize,
+    cmp: impl Fn(&T, &T) -> std::cmp::Ordering + Copy + Send,
+) {
+    if threads < 2 || items.len() < 2 {
+        items.sort_unstable_by(cmp);
+        return;
+    }
+    let left_threads = threads / 2;
+    let at = items.len() * left_threads / threads;
+    let (left, _, right) = items.select_nth_unstable_by(at, cmp);
+    std::thread::scope(|scope| {
+        scope.spawn(move || sort_in_parts(left, left_threads, cmp));
+        sort_in_parts(right, threads - left_threads, cmp);
+    });
 }
 
 /// Distinct values a key may have and still be packed as a rank.
@@ -647,6 +680,25 @@ impl<'a> Merge<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_sort_like_one() {
+        // Many ties on the first value; the second is the position.
+        let mut x = 1u64;
+        let items: Vec<(u64, u32)> = (0..10_007)
+            .map(|i| {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (x >> 56, i)
+            })
+            .collect();
+        let mut want = items.clone();
+        want.sort_unstable();
+        for threads in [1, 2, 3, 8] {
+            let mut got = items.clone();
+            sort_in_parts(&mut got, threads, Ord::cmp);
+            assert_eq!(got, want, "{threads} threads");
+        }
+    }
 
     #[test]
     fn rows_round_trip() {

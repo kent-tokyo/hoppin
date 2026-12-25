@@ -350,6 +350,33 @@ impl WorkflowDef {
                         let _ = writeln!(o, "insecure = true");
                     }
                 }
+                ActionKind::CheckSite(c) => {
+                    if let [u] = c.urls.as_slice() {
+                        let _ = writeln!(o, "url = {}", q(u));
+                    } else {
+                        let items: Vec<String> = c.urls.iter().map(|u| q(u)).collect();
+                        let _ = writeln!(o, "urls = [{}]", items.join(", "));
+                    }
+                    match c.status.as_slice() {
+                        [] => {}
+                        [one] => {
+                            let _ = writeln!(o, "status = {one}");
+                        }
+                        many => {
+                            let many: Vec<String> = many.iter().map(u16::to_string).collect();
+                            let _ = writeln!(o, "status = {}", q(&many.join(", ")));
+                        }
+                    }
+                    if let Some(n) = c.cert_days {
+                        let _ = writeln!(o, "cert-days = {n}");
+                    }
+                    if let Some(n) = c.timeout {
+                        let _ = writeln!(o, "timeout = {n}");
+                    }
+                    if let Some(name) = &c.result_variable {
+                        let _ = writeln!(o, "result-variable = {}", q(name));
+                    }
+                }
                 ActionKind::WriteFile { file, text, append } => {
                     let _ = writeln!(o, "file = {}\ntext = {}", q(file), q(text));
                     if *append {
@@ -407,6 +434,20 @@ impl WorkflowDef {
                     } else {
                         let items: Vec<String> = urls.iter().map(|u| q(u)).collect();
                         let _ = writeln!(o, "urls = [{}]", items.join(", "));
+                    }
+                }
+                ActionKind::CheckSystem(c) => {
+                    for (key, value) in [
+                        ("max-cpu", &c.max_cpu),
+                        ("max-memory", &c.max_memory),
+                        ("max-disk", &c.max_disk),
+                        ("folder", &c.folder),
+                        ("seconds", &c.seconds),
+                        ("result-variable", &c.result_variable),
+                    ] {
+                        if let Some(v) = value {
+                            let _ = writeln!(o, "{key} = {}", q(v));
+                        }
                     }
                 }
                 ActionKind::Shell {

@@ -4,6 +4,8 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
+# The guides the AI chat reads are built into the UI.
+COPY docs/pipelines.md docs/workflows.md ../docs/
 RUN npm run build
 
 FROM rust:1-bookworm AS build

@@ -86,10 +86,12 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `check` | `value`, `is`、`to`, `as` | `value`（ふつうは `"${COUNT}"`）を `to` と `is` の方法で比べ、成り立てば成功です: `equal`、`not-equal`、`less`、`less-or-equal`、`greater`、`greater-or-equal`、`contains`、`not-contains`、`starts-with`、`ends-with`、`empty`、`not-empty`、`in`、`not-in`（`to` はカンマ区切りの一覧）。`as = "number"` で数値として比べます（指定がなければ、両方が数値なら数値、それ以外は文字列として比べます）。 |
 | `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
 | `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
+| `check-system` | `max-cpu`、`max-memory`、`max-disk`（%）。`folder`、`seconds`、`result-variable` | Hoppin を実行しているコンピューターの使用率が、指定したすべての上限を下回っていれば成功します。上限を 1 つも指定しなければ、3 つとも 90 で確認します。CPU 使用率は `seconds` 秒間（既定 10）の平均です。`max-disk` は `folder`（既定はワークフローのフォルダー）があるディスクを確認します。`result-variable` に名前を書くと、測った値をその名前で後の `notify` などに渡せます。[コンピューターの負荷を通知する](#コンピューターの負荷を通知する)を参照してください。 |
 | `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
 | `shell` | `command`、または `program` と `arguments`、`folder`、`timeout`（秒）、`encoding` | コマンド、プログラム、バッチファイルを実行します（[プログラムの実行](#プログラムの実行)）。`command` は `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
 | `success` | | ワークフローを成功で終えます。 |
 | `download` | `url`、`file`。`headers`（`{ Accept = "text/csv" }`）、`append`、`proxy`（`http://host:port`。なければ `HTTP_PROXY` / `HTTPS_PROXY`）、`insecure`（テスト用サーバー向けに、どの証明書も受け入れる） | URL の応答（HTTP GET）をファイルに保存します。2xx 以外の応答は失敗です。 |
+| `check-site` | `url` か `urls`。`status`（`200` や `"200, 401"`）、`cert-days`（既定 14）、`timeout`（秒。既定 30）、`result-variable` | すべてのサイトが期待する HTTP ステータスを返し、証明書が信頼でき、期限まで `cert-days` 日以上あれば成功です。[サイトの監視](#サイトの監視)を参照。 |
 | `repeat` | `file`、`params`。`until`、`until-value`、`wait`（実行の間の秒数）、`max`（既定 10,000） | パイプラインまたはワークフローを繰り返し実行します。`end-repeat` アクションが動いた回、または `until` に値が入った回（`until-value` があればその値と等しいとき）の後で成功として止まります。実行が失敗したとき、`max` に達したときは失敗です。 |
 | `end-repeat` | | このワークフローを実行している `repeat` アクションに、今回で止まるよう伝えます。 |
 | `join` | | 並列の分岐が合流する場所。すべての分岐が終わるまで待ち、その後 1 回だけ先へ進みます。入ってくるホップの元のアクションがすべてここへ到達したときに成功します（`success` のホップの元が失敗した分岐があれば失敗）。 |
@@ -143,6 +145,77 @@ when = "failure"
 ```
 
 Web UI のスケジュールや cron で定期的に実行します。ファイルが古い間は、確認のたびに通知します。
+
+## サイトの監視
+
+`check-site` は、サイトが応答しない、期待と違うステータスを返す、証明書の期限が近い、のどれかで失敗します。失敗のホップで `notify` につなぐと、Webhook に通知できます。
+
+```toml
+name = "サイト監視"
+
+[parameters]
+WEBHOOK_URL = ""
+
+[[actions]]
+name = "確認"
+type = "check-site"
+urls = ["https://example.com/", "https://shop.example.com/health"]
+cert-days = 30
+result-variable = "RESULT"
+retries = 2
+retry-wait = 10
+
+[[actions]]
+name = "通知"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "${RESULT}"
+
+[[hops]]
+from = "確認"
+to = "通知"
+when = "failure"
+```
+
+定期的に実行するには、Web 画面の **スケジュール**（`hoppin serve` の起動中に動きます）に登録するか、cron やタスク スケジューラから `hoppin run` を呼び出します。
+
+- `status`: 指定しなければ、2xx の応答を正常とし、リダイレクトは転送先までたどります。3xx を含めて指定すると、リダイレクトをたどりません。
+- `cert-days`: 証明書の残り日数がこれより少ないと失敗します。`0` なら、期限が切れたときだけ失敗します。確認するのは URL のホストの証明書で、リダイレクト先の証明書の残り日数は見ません。期限切れの証明書、ホスト名が違う証明書、公的な認証局のものではない証明書（自己署名や社内の認証局）は、必ず失敗します。
+- `result-variable`: メッセージを入れる変数です。後のアクションで `${RESULT}` として使えます。失敗したときは問題のあるサイトだけが入ります（例: `https://example.com/: the certificate expires on 2027-01-10 (9 days left)`）。日付は UTC です。
+- 問題が続いている間は、実行のたびに通知します。
+- `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` に従います。証明書を確認できるプロキシは `http://` のものだけです。
+
+## コンピューターの負荷を通知する
+
+`check-system` は、CPU、メモリ、ディスクのどれかの使用率が上限に達すると失敗します。そこから `failure` のホップで `notify` へ進むと、測った値を Webhook で送ります。
+
+```toml
+name = "このコンピューターの監視"
+
+[[actions]]
+name = "負荷の確認"
+type = "check-system"
+max-cpu = 90
+max-memory = 90
+max-disk = 85
+seconds = 30
+result-variable = "STATUS"
+
+[[actions]]
+name = "通知"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "負荷が高くなっています: ${STATUS}"
+
+[[hops]]
+from = "負荷の確認"
+to = "通知"
+when = "failure"
+```
+
+通知の本文は `負荷が高くなっています: CPU 97.2% (limit 90%), memory 41.0%, disk 62.3%` のようになります。Web UI のスケジュールや cron で定期的に実行します。上限に達している間は、確認のたびに通知します。`負荷の確認` に `retries = 2` と `retry-wait = 60` を足すと、3 回続けて上限に達したときだけ通知します。
+
+コンテナの中では、CPU とメモリはコンテナの割り当てではなくホスト全体の値です。ディスクのうちシステム用に予約された領域は、使用中として数えます。
 
 ## パラメーター
 
