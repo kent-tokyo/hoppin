@@ -92,7 +92,10 @@ mod tests {
         let top = list(&base, "").unwrap();
         let names: Vec<_> = top.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["data"]);
-        assert_eq!(list(&base, "data").unwrap().entries[0].path, "data/売上.csv");
+        assert_eq!(
+            list(&base, "data").unwrap().entries[0].path,
+            "data/売上.csv"
+        );
         for bad in ["..", "data/../..", "/", "missing"] {
             assert!(list(&base, bad).is_err(), "{bad}");
         }
