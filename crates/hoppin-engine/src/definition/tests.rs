@@ -362,3 +362,21 @@ fn substitution_and_types() {
     );
     assert!(parse_type("decimal(2,5)").is_err());
 }
+
+#[test]
+fn tags_are_read_checked_and_written() {
+    let steps = "[[steps]]\nname='in'\ntype='csv-input'\nfile='a'\n[[steps]]\nname='o'\ntype='csv-output'\nfile='o'\n";
+    let def = parse(&format!("tags = [' 月次 ', '経理', '月次']\n{steps}")).unwrap();
+    assert_eq!(def.tags, ["月次", "経理"]);
+    assert_eq!(parse(&def.to_toml()).unwrap().tags, def.tags);
+    assert!(!parse(steps).unwrap().to_toml().contains("tags"));
+    for (bad, says) in [
+        ("'月次'", "list of texts"),
+        ("[1]", "list of texts"),
+        ("['']", "empty"),
+        ("[\"a\\nb\"]", "line break"),
+    ] {
+        let e = parse(&format!("tags = {bad}\n{steps}")).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+}

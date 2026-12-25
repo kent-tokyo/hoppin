@@ -27,6 +27,8 @@ pub struct Pipeline {
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
     pub parameters: Vec<(String, String)>,
     #[serde(default)]
     pub steps: Vec<Step>,
@@ -224,6 +226,10 @@ fn model(root: &Table) -> Pipeline {
         description: root.get("description").map(text_of),
         fail_on_rejected: root.get("fail-on-rejected") == Some(&Value::Boolean(true)),
         keep_failures: root.get("keep-failures") == Some(&Value::Boolean(true)),
+        tags: root
+            .get("tags")
+            .and_then(|v| definition::parse_tags(v).ok())
+            .unwrap_or_default(),
         ..Pipeline::default()
     };
     if let Some(Value::Table(t)) = root.get("parameters") {
@@ -435,6 +441,7 @@ pub fn compose(p: &Pipeline) -> Answer {
     if p.keep_failures {
         let _ = writeln!(o, "keep-failures = true");
     }
+    definition::write_tags(&mut o, &p.tags);
     if !p.parameters.is_empty() {
         let _ = writeln!(o, "\n[parameters]");
         for (k, v) in &p.parameters {

@@ -33,6 +33,8 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
     const TOP: &[&str] = &[
         "format",
         "name",
+        "description",
+        "tags",
         "parameters",
         "actions",
         "hops",
@@ -57,6 +59,15 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
             Some(v) => text(v, "name")?,
             None => String::new(),
         },
+        description: root
+            .get("description")
+            .map(|v| text(v, "description"))
+            .transpose()?,
+        tags: root
+            .get("tags")
+            .map(definition::parse_tags)
+            .transpose()?
+            .unwrap_or_default(),
         keep_failures: root
             .get("keep-failures")
             .map(|v| v.as_bool().ok_or("keep-failures must be true or false"))

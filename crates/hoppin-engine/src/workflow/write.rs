@@ -28,6 +28,10 @@ impl WorkflowDef {
         if !self.name.is_empty() {
             let _ = writeln!(o, "name = {}", q(&self.name));
         }
+        if let Some(d) = &self.description {
+            let _ = writeln!(o, "description = {}", q(d));
+        }
+        definition::write_tags(&mut o, &self.tags);
         if self.keep_failures {
             let _ = writeln!(o, "keep-failures = true");
         }

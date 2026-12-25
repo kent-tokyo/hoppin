@@ -84,6 +84,14 @@ pub(super) fn hdrs(o: &mut String, v: &[(String, String)]) {
     }
 }
 
+/// Writes `tags = [...]`, or nothing without tags.
+pub fn write_tags(out: &mut String, tags: &[String]) {
+    if !tags.is_empty() {
+        let list: Vec<String> = tags.iter().map(|t| q(t)).collect();
+        let _ = writeln!(out, "tags = [{}]", list.join(", "));
+    }
+}
+
 impl PipelineDef {
     /// The definition as TOML text (the format [`parse`] reads).
     pub fn to_toml(&self) -> String {
@@ -100,6 +108,7 @@ impl PipelineDef {
         if let Some(d) = &self.description {
             let _ = writeln!(o, "description = {}", q(d));
         }
+        write_tags(&mut o, &self.tags);
         if !self.parameters.is_empty() {
             let _ = writeln!(o, "\n[parameters]");
             for (k, v) in &self.parameters {

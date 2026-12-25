@@ -3,6 +3,7 @@
 
 import { ApiError, postJson } from './api';
 import { i18n } from './i18n.svelte';
+import type { LastRun } from './library';
 import type { Pipeline, PreviewAnswer, Problem } from './pipeline';
 
 export interface Me {
@@ -42,7 +43,10 @@ export interface WorkflowFile {
   path: string;
   name: string;
   description: string;
+  tags: string[];
   kind: 'pipeline' | 'workflow';
+  modified: number;
+  last_run: LastRun | null;
   can: Can;
   parameters: [string, string][];
   problem: string | null;

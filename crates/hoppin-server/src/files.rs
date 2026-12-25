@@ -16,9 +16,9 @@ use crate::pipeline::{Answer, import_hop, parse_text};
 /// Most files listed.
 pub const MAX_FILES: usize = 500;
 /// Most folder levels searched below the start folder.
-const MAX_DEPTH: usize = 6;
+pub(crate) const MAX_DEPTH: usize = 6;
 /// Folders never searched.
-const SKIP: &[&str] = &["node_modules", "target", "__pycache__"];
+pub(crate) const SKIP: &[&str] = &["node_modules", "target", "__pycache__"];
 
 /// One file found.
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +27,7 @@ pub struct Found {
     pub path: String,
     pub name: String,
     pub description: String,
+    pub tags: Vec<String>,
     /// `pipeline` or `workflow`.
     pub kind: String,
     /// `hoppin` or `hop`.
@@ -78,7 +79,7 @@ fn candidates(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn is_hop(path: &str) -> bool {
+pub(crate) fn is_hop(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".hpl") || lower.ends_with(".hwf")
 }
@@ -133,6 +134,7 @@ pub(crate) fn describe(base: &Path, path: &Path) -> Option<Found> {
             p.name.clone()
         },
         description: p.description.clone().unwrap_or_default(),
+        tags: p.tags.clone(),
         kind: if p.is_workflow() || (p.kind.is_empty() && workflow_file) {
             "workflow"
         } else {
@@ -165,13 +167,14 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
-/// Whether every word of `q` is in the file's path, name, description,
+/// Whether every word of `q` is in the file's path, name, description, tags,
 /// step names or step types (case, width and kana do not matter).
 fn matches(f: &Found, q: &str) -> bool {
     let hay = [
         f.path.as_str(),
         f.name.as_str(),
         f.description.as_str(),
+        &f.tags.join("\n"),
         &f.steps.join("\n"),
         &f.types.join("\n"),
     ]
@@ -183,6 +186,11 @@ fn matches(f: &Found, q: &str) -> bool {
 /// Pipelines and workflows under `base` matching `q` (all when empty),
 /// newest first.
 pub fn find(base: &Path, q: &str) -> FindAnswer {
+    find_upto(base, q, MAX_FILES)
+}
+
+/// Like [`find`], with at most `limit` files.
+pub(crate) fn find_upto(base: &Path, q: &str, limit: usize) -> FindAnswer {
     let mut paths = Vec::new();
     candidates(base, 0, &mut paths);
     let mut files: Vec<Found> = paths
@@ -191,8 +199,8 @@ pub fn find(base: &Path, q: &str) -> FindAnswer {
         .filter(|f| matches(f, q))
         .collect();
     files.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
-    let more = files.len() > MAX_FILES;
-    files.truncate(MAX_FILES);
+    let more = files.len() > limit;
+    files.truncate(limit);
     FindAnswer {
         folder: base.display().to_string(),
         files,
@@ -218,6 +226,13 @@ pub fn open(base: &Path, rel: &str) -> Result<Answer, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
         Ok(parse_text(&text))
     }
+}
+
+/// Held while a definition is read, compared and replaced or moved, so that
+/// two changes at once do not undo each other.
+pub(crate) fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Replaces the file `path` with `text`: written next to it first, so a

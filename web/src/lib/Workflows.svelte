@@ -14,9 +14,16 @@
   } from './access.svelte';
   import PipelineEditor from './PipelineEditor.svelte';
 
+  import { COL, everything, folderTree, narrow, sorted, tagCounts, type ResultFilter } from './library';
+
   const t = i18n.t;
   let files = $state<WorkflowFile[] | null>(null);
   let runs = $state<FileRun[]>([]);
+  let by = $state(everything());
+  let order = $state<keyof typeof COL>('name');
+  const shown = $derived(sorted(narrow(files ?? [], by), { col: COL[order], dir: order === 'name' ? 'asc' : 'desc' }, i18n.locale));
+  const folders = $derived(folderTree(files ?? [], files ?? [], i18n.locale));
+  const tags = $derived(tagCounts(files ?? [], [], i18n.locale));
   let error = $state('');
   let opened = $state<OpenedFile | null>(null);
   /** The file about to run, while its parameters are asked for. */
@@ -109,15 +116,42 @@
     {#if files && !files.length}
       <p class="muted">{t('wf.none')}</p>
     {:else if files}
-      <ul class="files">
-        {#each files as f (f.path)}
+      <div class="tools">
+        <input class="input" type="search" bind:value={by.query} placeholder={t('wf.search')} aria-label={t('wf.search')} />
+        {#if folders.length}
+          <select class="select" aria-label={t('lib.folders')} bind:value={by.folder}>
+            <option value={null}>{t('lib.folders.all')}</option>
+            {#each folders as d (d.path)}<option value={d.path}>{d.path}</option>{/each}
+          </select>
+        {/if}
+        {#if tags.length}
+          <select class="select" aria-label={t('lib.tags')} value={by.tags[0] ?? ''} onchange={(e) => (by.tags = e.currentTarget.value ? [e.currentTarget.value] : [])}>
+            <option value="">{t('wf.tags.all')}</option>
+            {#each tags as g (g.tag)}<option value={g.tag}>{g.tag}</option>{/each}
+          </select>
+        {/if}
+        <select class="select" aria-label={t('lib.result')} bind:value={by.result}>
+          <option value="">{t('lib.result.all')}</option>
+          {#each ['ok', 'failed', 'cancelled', 'running', 'never'] satisfies ResultFilter[] as r (r)}<option value={r}>{t(`lib.result.${r}`)}</option>{/each}
+        </select>
+        <select class="select" aria-label={t('wf.sort')} bind:value={order}>
+          <option value="name">{t('wf.sort.name')}</option>
+          <option value="run">{t('wf.sort.run')}</option>
+          <option value="modified">{t('wf.sort.modified')}</option>
+        </select>
+      </div>
+      {#if !shown.length}<p class="muted">{t('pe.find.none')}</p>{/if}
+      <ul class="files" hidden={!shown.length}>
+        {#each shown as f (f.path)}
           <li>
             <div class="line">
               <div class="what">
                 <strong>{f.name}</strong>
                 <span class="badge">{t(f.kind === 'workflow' ? 'pe.workflow' : 'pe.pipeline')}</span>
+                {#each f.tags as g (g)}<span class="badge secondary">{g}</span>{' '}{/each}
                 <span class="mono muted small">{f.path}</span>
                 {#if f.description}<p>{f.description}</p>{/if}
+                {#if f.last_run}<p class="small">{t('lib.lastRun')}: {t(`lib.result.${f.last_run.result}`)} · {when(f.last_run.at)}</p>{/if}
                 {#if f.problem}<p class="error small">{f.problem}</p>{/if}
               </div>
               <div class="acts">
@@ -196,6 +230,9 @@
   h1, h2, p { margin: 0; }
   h1 { font-size: 20px; }
   h2 { font-size: 16px; margin-top: 16px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tools .input { flex: 1 1 240px; }
+  .files[hidden] { display: none; }
   .files { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow-sm); }
   .files li { padding: 12px 16px; }
   .files li + li { border-top: 1px solid var(--line); }

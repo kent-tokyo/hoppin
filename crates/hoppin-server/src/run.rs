@@ -36,7 +36,9 @@ pub use jobs::{
 pub(crate) use jobs::{STARTED_BY, file_running, start_file, start_scheduled};
 use listing::kind_of;
 pub(crate) use listing::of_files;
-pub use listing::{RunEntry, RunList, again, history, history_upto, pipeline_of, resume, runs_csv};
+pub use listing::{
+    RunEntry, RunList, again, history, history_upto, latest, pipeline_of, resume, runs_csv,
+};
 pub use preview::{
     Column, PREVIEW_ROWS, PreviewAnswer, PreviewRequest, RouteRows, preview, preview_local,
 };

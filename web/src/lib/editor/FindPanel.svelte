@@ -53,6 +53,7 @@
             <tr>
               <td class="what" title={f.description}>
                 {f.name}
+                {#each f.tags as g (g)}<span class="badge secondary">{g}</span>{/each}
                 <span class="muted small mono">{f.path}</span>
                 {#if f.problem}<span class="neg small mono">{f.problem}</span>{/if}
               </td>

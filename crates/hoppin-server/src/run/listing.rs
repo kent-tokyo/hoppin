@@ -143,6 +143,18 @@ pub(crate) async fn of_files(limit: usize, id: Option<u64>) -> Vec<RunEntry> {
     runs
 }
 
+/// The latest run of each definition (name, kind and version) and file,
+/// newest first: from the history file, or since `hoppin serve` started.
+pub async fn latest() -> Vec<RunEntry> {
+    let live: Vec<Arc<Job>> = jobs().lock().expect("not poisoned").clone();
+    if let Some(store) = history::store()
+        && let Ok(list) = store.latest().await
+    {
+        return list.into_iter().map(entry_of).collect();
+    }
+    live.iter().rev().map(|j| j.entry()).collect()
+}
+
 /// Marks each partly written run with the first later run that finished
 /// and makes it good: a run of the same definition, or a repeat of it
 /// (run again or resumed, following repeats of repeats).

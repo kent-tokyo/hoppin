@@ -36,7 +36,7 @@ test.beforeAll(async () => {
   rmSync(work, { recursive: true, force: true });
   mkdirSync(join(work, 'sales'), { recursive: true });
   writeFileSync(join(work, 'in.csv'), 'amount\n1\n2\n3\n');
-  writeFileSync(join(work, 'sales/monthly.hoppin.toml'), def('monthly'));
+  writeFileSync(join(work, 'sales/monthly.hoppin.toml'), def('monthly').replace('[parameters]', 'tags = ["closing"]\n[parameters]'));
   writeFileSync(join(work, 'payroll.hoppin.toml'), def('payroll'));
   writeFileSync(join(work, 'rates.hoppin.toml'), def('rates'));
   const out = execFileSync(bin, ['users', 'add', 'boss', '--admin', '--folder', work]).toString();
@@ -98,6 +98,22 @@ test('an administrator gives a role, and its user can do that and no more', asyn
   await monthly.getByRole('button', { name: 'Run now' }).click();
   await expect(t.getByRole('row', { name: /monthly.*tanaka/ })).toContainText('Finished', { timeout: 15_000 });
   expect(readFileSync(join(work, 'monthly-202612.csv'), 'utf8')).toContain('3');
+
+  // Their list can be searched and filtered, without giving steps away.
+  await expect(monthly).toContainText('Last run: Finished');
+  await t.getByRole('searchbox').fill('filter');
+  await expect(t.getByText('Nothing matches')).toBeVisible();
+  await t.getByRole('searchbox').fill('');
+  await t.getByLabel('Tags').selectOption('closing');
+  await expect(t.locator('.files li')).toHaveCount(1);
+  await t.getByLabel('Tags').selectOption('');
+  expect((await t.request.get('/api/library')).status()).toBe(403);
+  for (const [url, data] of [
+    ['tags', { path: 'rates.hoppin.toml', tags: ['x'] }],
+    ['move', { path: 'rates.hoppin.toml', folder: 'sales', confirm: true }],
+  ] as const) {
+    expect((await t.request.post(`/api/pipeline/files/${url}`, { data })).status()).toBe(403);
+  }
 
   // Edit without running: the steps on rows, not the files.
   const rates = t.locator('.files li', { hasText: 'rates' });

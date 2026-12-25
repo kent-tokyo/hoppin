@@ -31,6 +31,7 @@
   import AiChat from './AiChat.svelte';
   import DesignCheck from './DesignCheck.svelte';
   import { checkDesign } from './designCheck';
+  import { readTags } from './library';
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
@@ -142,7 +143,12 @@
 
   /** A file of the folder, opened with the rights of the user's roles: what
    * those do not allow is left out here and refused by the server. */
-  const { limited = null, onclose = () => {} }: { limited?: OpenedFile | null; onclose?: () => void } = $props();
+  const {
+    limited = null,
+    onclose = () => {},
+    openPath = null,
+    onopened = () => {},
+  }: { limited?: OpenedFile | null; onclose?: () => void; openPath?: string | null; onopened?: () => void } = $props();
   // The file does not change while the editor is open.
   // svelte-ignore state_referenced_locally
   const file = limited;
@@ -318,6 +324,9 @@
 
   onMount(() => {
     if (!file) loadLibrary();
+    if (openPath) {
+      openFound({ path: openPath } as FoundFile).finally(onopened);
+    }
     stepTypes()
       .then((x) => (types = x))
       .catch(() => (loadError = t('error.server')));
@@ -2374,6 +2383,16 @@
             value={p.description ?? ''}
             onchange={(e) => (p.description = (e.currentTarget as HTMLTextAreaElement).value || null)}
           ></textarea>
+        </label>
+        <label class="field">
+          <span>{t('lib.tags')}</span>
+          <input
+            class="input"
+            disabled={readOnly}
+            value={(p.tags ?? []).join(', ')}
+            placeholder={t('lib.tags.example')}
+            onchange={(e) => (p.tags = readTags((e.currentTarget as HTMLInputElement).value))}
+          />
         </label>
         <fieldset class="step-settings" disabled={readOnly || (!!file && !file.trusted)}>
         <h2>{t('pe.db.title')}</h2>

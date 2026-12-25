@@ -55,6 +55,43 @@ pub(super) fn pairs(v: &Value, what: &str) -> Result<Vec<(String, String)>, Stri
     }
 }
 
+/// Most tags on one definition, and most characters in one.
+const MAX_TAGS: usize = 20;
+const MAX_TAG_CHARS: usize = 50;
+
+/// Reads `tags = ["monthly", "sales"]`: trimmed, each one once.
+pub fn parse_tags(value: &Value) -> Result<Vec<String>, String> {
+    let shape = "tags must be a list of texts, like tags = [\"monthly\", \"sales\"]";
+    let Value::Array(items) = value else {
+        return Err(shape.into());
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for item in items {
+        let tag = item.as_str().ok_or(shape)?.trim();
+        if tag.is_empty() {
+            return Err("tags: a tag is empty".into());
+        }
+        if tag.chars().any(char::is_control) {
+            return Err(format!(
+                "tags: `{}` has a line break or control character",
+                tag.escape_debug()
+            ));
+        }
+        if tag.chars().count() > MAX_TAG_CHARS {
+            return Err(format!(
+                "tags: `{tag}` is longer than {MAX_TAG_CHARS} characters"
+            ));
+        }
+        if !tags.iter().any(|t| t == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    if tags.len() > MAX_TAGS {
+        return Err(format!("tags: {} tags; use up to {MAX_TAGS}", tags.len()));
+    }
+    Ok(tags)
+}
+
 /// Parses definition text.
 pub fn parse(src: &str) -> Result<PipelineDef, String> {
     let root: Table = src.parse().map_err(|e: toml::de::Error| {
@@ -70,6 +107,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "format",
         "name",
         "description",
+        "tags",
         "fail-on-rejected",
         "parameters",
         "steps",
@@ -98,6 +136,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         .get("description")
         .map(|v| text(v, "description"))
         .transpose()?;
+    let tags = root
+        .get("tags")
+        .map(parse_tags)
+        .transpose()?
+        .unwrap_or_default();
     let parameters = root
         .get("parameters")
         .map(|v| pairs(v, "parameters"))
@@ -205,6 +248,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
     Ok(PipelineDef {
         name,
         description,
+        tags,
         fail_on_rejected: root
             .get("fail-on-rejected")
             .map(|v| v.as_bool().ok_or("fail-on-rejected must be true or false"))

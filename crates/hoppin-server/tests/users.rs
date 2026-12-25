@@ -139,7 +139,7 @@ async fn roles_decide_what_a_user_may_do() {
         "shared/told.toml",
         DEF.replace(
             "name = \"Sales\"",
-            "name = \"Sales\"\ndescription = \"log in with s3cret-value\"",
+            "name = \"Sales\"\ndescription = \"log in with s3cret-value\"\ntags = [\"monthly\", \"s3cret-value\"]",
         )
         .replace("\"out\"\nDB", "\"s3cret-value\"\nDB")
         .replace("amount > 1", "amount > 's3cret-value"),
@@ -239,7 +239,22 @@ async fn roles_decide_what_a_user_may_do() {
     assert_eq!(list[0]["parameters"], json!([["MONTH", "202611"]]));
     assert_eq!(list[5]["parameters"], json!([]));
     assert_eq!(list[4]["description"], "log in with __HIDDEN__");
+    assert_eq!(list[4]["tags"], json!(["monthly", "__HIDDEN__"]));
+    assert!(list[4].get("steps").is_none());
     assert!(!list.to_string().contains("s3cret-value"), "{list}");
+    // Organizing the folder is for administrators.
+    for (url, body) in [
+        ("tags", json!({"path": "all.toml", "tags": ["x"]})),
+        (
+            "move",
+            json!({"path": "all.toml", "folder": "shared", "confirm": true}),
+        ),
+    ] {
+        let (status, _) = t.post(&format!("/api/pipeline/files/{url}"), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (status, _) = t.get("/api/library").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     // A file that is no definition is closed, whatever the folder.
     let (status, _) = t.get("/api/allowed/file?path=shared/settings.toml").await;
     assert_eq!(status, StatusCode::FORBIDDEN);

@@ -200,6 +200,8 @@ hoppin serve --open        # http://localhost:4580/
 
 界面开发方法见 [web/README.md](web/README.md)（英文）。
 
+[列表](docs/library.md)（文档为英文）页面列出文件夹中的所有流程和工作流：可以搜索，按文件夹、标签或上次运行结果筛选，排序，添加标签以及移动文件。
+
 流程页面还提供 [AI 对话](docs/ai-chat.md)（文档为英文）：由 Claude 或 OpenAI 解释当前流程并提出修改，查看差异后再应用。API 密钥在 **设置** 页面登记。
 
 ## AI 客户端（MCP）

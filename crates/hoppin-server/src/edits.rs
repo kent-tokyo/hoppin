@@ -142,6 +142,7 @@ fn hide(p: &Pipeline, secrets: &[String]) -> Pipeline {
         serde_json::to_value(&p.canvas_notes).unwrap_or_default(),
         serde_json::to_value(&p.setting_notes).unwrap_or_default(),
         serde_json::to_value(&p.source_comments).unwrap_or_default(),
+        serde_json::to_value(&p.tags).unwrap_or_default(),
     ]);
     walk(&mut texts, secrets);
     let mut take = |i: usize| texts[i].take();
@@ -149,6 +150,7 @@ fn hide(p: &Pipeline, secrets: &[String]) -> Pipeline {
     p.canvas_notes = serde_json::from_value(take(1)).unwrap_or_default();
     p.setting_notes = serde_json::from_value(take(2)).unwrap_or_default();
     p.source_comments = serde_json::from_value(take(3)).unwrap_or_default();
+    p.tags = serde_json::from_value(take(4)).unwrap_or_default();
     p
 }
 
@@ -202,6 +204,9 @@ pub(crate) fn restored(old: &Pipeline, new: &Pipeline) -> Result<Pipeline, Strin
         )
     };
     let (description, canvas, setting, source) = notes(&seen);
+    if p.tags == seen.tags {
+        p.tags.clone_from(&old.tags);
+    }
     if p.description == description {
         p.description.clone_from(&old.description);
     }

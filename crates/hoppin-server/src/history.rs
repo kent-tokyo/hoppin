@@ -301,24 +301,21 @@ impl Store {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
-        Ok(rows
-            .iter()
-            .map(|r| Record {
-                id: r.get::<i64, _>("id") as u64,
-                name: r.get("name"),
-                kind: r.get("kind"),
-                started_at: r.get::<i64, _>("started_at") as u64,
-                again_of: r.get::<Option<i64>, _>("again_of").map(|x| x as u64),
-                answer: r
-                    .get::<Option<String>, _>("answer")
-                    .and_then(|a| serde_json::from_str(&a).ok()),
-                steps: r.get::<i64, _>("steps") as usize,
-                version: r.get("version"),
-                trigger: r.get("trigger"),
-                started_by: r.get("started_by"),
-                file: r.get("file"),
-            })
-            .collect())
+        Ok(rows.iter().map(record).collect())
+    }
+
+    /// The latest run of each definition (name, kind and version) and file,
+    /// newest first.
+    pub async fn latest(&self) -> Result<Vec<Record>, String> {
+        let rows = sqlx::query(
+            "SELECT id, name, kind, started_at, again_of, steps, version, answer, trigger, started_by, file \
+             FROM runs WHERE id IN (SELECT MAX(id) FROM runs GROUP BY name, kind, version, file) \
+             ORDER BY id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(rows.iter().map(record).collect())
     }
 
     /// The pipeline run `id` ran.
@@ -399,10 +396,38 @@ fn holds_secret(name: &str) -> bool {
         .any(|end| n.ends_with(end))
 }
 
+/// A row of `runs`, without its pipeline.
+fn record(r: &sqlx::sqlite::SqliteRow) -> Record {
+    Record {
+        id: r.get::<i64, _>("id") as u64,
+        name: r.get("name"),
+        kind: r.get("kind"),
+        started_at: r.get::<i64, _>("started_at") as u64,
+        again_of: r.get::<Option<i64>, _>("again_of").map(|x| x as u64),
+        answer: r
+            .get::<Option<String>, _>("answer")
+            .and_then(|a| serde_json::from_str(&a).ok()),
+        steps: r.get::<i64, _>("steps") as usize,
+        version: r.get("version"),
+        trigger: r.get("trigger"),
+        started_by: r.get("started_by"),
+        file: r.get("file"),
+    }
+}
+
 /// Fingerprint of the definition `p` describes: FNV-1a over the TOML the
-/// editor would save, so runs of the same definition share it.
+/// editor would save, so runs of the same definition share it. Tags are left
+/// out: they do not change what runs.
 pub fn version(p: &Pipeline) -> String {
-    let text = compose(p).toml;
+    let text = if p.tags.is_empty() {
+        compose(p).toml
+    } else {
+        let untagged = Pipeline {
+            tags: Vec::new(),
+            ..p.clone()
+        };
+        compose(&untagged).toml
+    };
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.as_bytes() {
         h ^= u64::from(*b);

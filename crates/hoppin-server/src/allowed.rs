@@ -9,6 +9,7 @@
 //! since a value is put into SQL, paths and commands as it is. What they
 //! may change in a definition is in [`crate::edits`].
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use sha2::{Digest, Sha256};
 use crate::ai::mask::secrets;
 use crate::auth::{self, Who};
 use crate::history::mask_urls;
+use crate::library::LastRun;
 use crate::pipeline::{self, Pipeline, Problem};
 use crate::run::{self, RunEntry, RunState};
 use crate::users::{Allowed, Can, Refused, Role, Users, allowed};
@@ -323,7 +325,12 @@ struct Workflow {
     path: String,
     name: String,
     description: String,
+    tags: Vec<String>,
     kind: String,
+    /// Milliseconds since 1970.
+    modified: u64,
+    /// Of the runs the sender may see.
+    last_run: Option<LastRun>,
     can: Can,
     /// Name and default of each parameter that may be given in a run.
     parameters: Vec<(String, String)>,
@@ -355,6 +362,14 @@ async fn workflows(State(o): State<Options>, Extension(who): Extension<Who>) -> 
         Ok(s) => s,
         Err(e) => return *e,
     };
+    let mut last = HashMap::new();
+    // Only runs of the file itself: one known by its name alone could be of
+    // a file the sender may not know of.
+    for r in run::latest().await {
+        if let Some(file) = &r.file {
+            last.entry(file.clone()).or_insert_with(|| LastRun::of(&r));
+        }
+    }
     let list = tokio::task::spawn_blocking(move || {
         let base = base_dir();
         covered(&base, &scope)
@@ -373,6 +388,13 @@ async fn workflows(State(o): State<Options>, Extension(who): Extension<Who>) -> 
                         Vec::new()
                     },
                     running: run::file_running(&path),
+                    last_run: last.remove(&path).filter(|_| can.view || can.run),
+                    tags: found
+                        .tags
+                        .iter()
+                        .map(|t| edits::hide_text(t, &hidden))
+                        .collect(),
+                    modified: found.modified,
                     path,
                     name: found.name,
                     description: edits::hide_text(&found.description, &hidden),
@@ -592,9 +614,8 @@ async fn save_file(
         Err(e) => return *e,
     };
     // One at a time, so the version compared is the one replaced.
-    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let saved = blocking(move || {
-        let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let _changing = files::changing();
         let s = saved(&scope, &r.path, |c| c.edit)?;
         if s.version != r.version {
             return Err(No::Changed);

@@ -6,6 +6,7 @@
   import Result from './lib/Result.svelte';
   import ReplaceReview from './lib/ReplaceReview.svelte';
   import ExcelResult from './lib/ExcelResult.svelte';
+  import LibraryView from './lib/LibraryView.svelte';
   import PipelineEditor from './lib/PipelineEditor.svelte';
   import HopReport from './lib/HopReport.svelte';
   import Recovery from './lib/Recovery.svelte';
@@ -23,8 +24,8 @@
 
   let version = $state('');
   // The hash lets each tool be opened directly or restored on reload.
-  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : location.hash === '#/workflows' ? 'workflows' : 'inspect';
-  let view = $state<'inspect' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings' | 'workflows'>(viewFromHash());
+  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#/library' ? 'library' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : location.hash === '#/workflows' ? 'workflows' : 'inspect';
+  let view = $state<'inspect' | 'library' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings' | 'workflows'>(viewFromHash());
   const me = $derived(access.me);
   const signedOut = $derived(!!me?.users && (!me.name || access.expired));
   /** Users who are not administrators have one page. */
@@ -37,6 +38,12 @@
     await signOut();
     localStorage.removeItem('hoppin.pipeline');
     location.href = '/';
+  }
+  /** Picked in the library, for the editor to open. */
+  let toOpen = $state<string | null>(null);
+  function openInEditor(path: string) {
+    toOpen = path;
+    location.hash = '#pipeline';
   }
   let file = $state<File | null>(null);
   let preview = $state<Preview | null>(null);
@@ -154,6 +161,7 @@
       {#if me.users}<a href="#/workflows" aria-current={view === 'workflows' ? 'page' : undefined}>{t('wf.title')}</a>{/if}
       <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
       <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
+      <a href="#/library" aria-current={view === 'library' ? 'page' : undefined}>{t('nav.library')}</a>
       <a href="#pipeline" aria-current={view === 'pipeline' ? 'page' : undefined}>{t('nav.pipeline')}</a>
       <a href="#/recovery" aria-current={view === 'recovery' ? 'page' : undefined}>{t('recovery.nav')}</a>
       <a href="#/output-compare" aria-current={view === 'output-compare' ? 'page' : undefined}>{t('outputDiff.nav')}</a>
@@ -196,7 +204,9 @@
     {#if page === 'workflows'}
       <Workflows />
     {:else if page === 'pipeline'}
-      <PipelineEditor />
+      <PipelineEditor openPath={toOpen} onopened={() => (toOpen = null)} />
+    {:else if page === 'library'}
+      <LibraryView onopen={openInEditor} />
     {:else if page === 'recovery'}
       <Recovery />
     {:else if page === 'output-compare'}

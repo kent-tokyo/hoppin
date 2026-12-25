@@ -73,6 +73,7 @@ export interface Pipeline {
   kind?: Kind;
   name: string;
   description: string | null;
+  tags?: string[];
   parameters: [string, string][];
   steps: Step[];
   hops: Hop[];
@@ -327,6 +328,7 @@ export interface FoundFile {
   path: string;
   name: string;
   description: string;
+  tags: string[];
   kind: Kind;
   format: 'hoppin' | 'hop';
   steps: string[];

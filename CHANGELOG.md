@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web editor's palette has the `join` workflow action.
 - Users and roles for `hoppin serve`: people sign in with a user name and a password, and roles say which pipelines, workflows and folders they may view, run and edit, each switched on and off separately. People who are not administrators get a Workflows page with their files only. Off until the first user is added with `hoppin users add NAME --admin`; nothing changes without users. See [Users and roles](docs/users.md).
 - The run history shows who started a run (`started_by` in the CSV and JSON exports).
+- Web UI: a Library page lists every pipeline and workflow in the folder `hoppin serve` was started in. Search by name, description, tag, step or folder; filter by folder, tags, kind and last run result; sort by name, last run or change date. See [Library](docs/library.md).
+- Tags: `tags = ["monthly", "sales"]` at the top of a pipeline or workflow, set in the file, in the editor or on the Library page (which keeps the rest of the file, comments included). They do not change what runs. Hoppin 0.8.14 and earlier refuse files with `tags`.
+- The Library page moves a file to another folder with its incremental state file. It never overwrites, and first shows the files that name it and the relative paths in it.
+- Workflow files can have a `description`, as pipelines can.
+
+### Fixed
+
+- A workflow with a description typed in the web editor could not be checked, saved or run.
 
 ### Changed
 

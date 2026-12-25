@@ -215,6 +215,8 @@ Developing the UI: see [web/README.md](web/README.md).
 
 Server [health and readiness endpoints](docs/server-readiness.md) report HTTP availability and configured history-store read readiness.
 
+The [Library](docs/library.md) page lists every pipeline and workflow in the folder: search, filter by folder, tag or last result, sort, tag and move them.
+
 The pipeline page also has an [AI chat](docs/ai-chat.md): Claude or OpenAI explains the open pipeline and proposes changes, which you review as a diff and apply. Add your API key under **Settings**.
 
 ## AI clients (MCP)

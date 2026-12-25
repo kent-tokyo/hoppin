@@ -467,6 +467,8 @@ pub fn convert(
         definition: WorkflowDef {
             keep_failures: false,
             name: file.name.clone(),
+            description: None,
+            tags: Vec::new(),
             parameters,
             actions,
             hops,
