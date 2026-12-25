@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.8.14"
+version = "0.8.15"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -12,15 +12,15 @@ homepage = "https://deepwiki.com/kent-tokyo/hoppin"
 authors = ["Hoppin contributors"]
 
 [workspace.dependencies]
-hoppin-core = { path = "crates/hoppin-core", version = "0.8.14" }
-hoppin-engine = { path = "crates/hoppin-engine", version = "0.8.14" }
-hoppin-hop = { path = "crates/hoppin-hop", version = "0.8.14" }
-hoppin-excel = { path = "crates/hoppin-excel", version = "0.8.14" }
-hoppin-db = { path = "crates/hoppin-db", version = "0.8.14" }
-hoppin-csv = { path = "crates/hoppin-csv", version = "0.8.14" }
-hoppin-encoding = { path = "crates/hoppin-encoding", version = "0.8.14" }
-hoppin-snowflake = { path = "crates/hoppin-snowflake", version = "0.8.14" }
-hoppin-server = { path = "crates/hoppin-server", version = "0.8.14" }
+hoppin-core = { path = "crates/hoppin-core", version = "0.8.15" }
+hoppin-engine = { path = "crates/hoppin-engine", version = "0.8.15" }
+hoppin-hop = { path = "crates/hoppin-hop", version = "0.8.15" }
+hoppin-excel = { path = "crates/hoppin-excel", version = "0.8.15" }
+hoppin-db = { path = "crates/hoppin-db", version = "0.8.15" }
+hoppin-csv = { path = "crates/hoppin-csv", version = "0.8.15" }
+hoppin-encoding = { path = "crates/hoppin-encoding", version = "0.8.15" }
+hoppin-snowflake = { path = "crates/hoppin-snowflake", version = "0.8.15" }
+hoppin-server = { path = "crates/hoppin-server", version = "0.8.15" }
 
 calamine = "0.40"
 office-crypto = "0.4"

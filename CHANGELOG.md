@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.15] - 2026-12-25
+
 ### Added
 
 - TLA+ models of incremental loads, recovery, schedules, the step graph and Snowflake staged replacement in `formal/tla/`, checked in CI together with deliberately broken designs.
@@ -25,11 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Faster reading: `.xml` input about 1.4x, `json-input` (JSON Lines) about 1.3x and SQLite `db-input` about 1.2x on 200k-row tests. Outputs are unchanged.
 - Faster: CSV output in a non-UTF-8 encoding such as CP932 (about 1.1x), and `group-by` and join pipelines (up to about 1.05x). Outputs are unchanged.
+- Imported Apache Hop pipelines keep a field's number or date format up to Text File Output (and when Select values turns it into text), so dates and numbers are written as Hop writes them. A Date without a format is written as `yyyy/MM/dd HH:mm:ss.SSS`.
+- Imported CSV File Input and Constant steps read typed values (numbers, booleans, dates) with their format instead of keeping text.
 
 ### Fixed
 
+- A workflow with a description typed in the web editor could not be checked, saved or run.
 - `hoppin serve` no longer starts the same scheduled turn twice when it cannot save the schedule, stops right after starting the run, or two servers share one history file.
 - Opening a definition in the web editor no longer drops `fail-on-rejected = true` (pipelines) or `keep-failures = true` (workflows).
+- Imported Hop pipelines: two-digit years, checksum of non-text values, value mapping of booleans and numbers, Field Splitter trimming and types, and dates with `hh` and `a` now match Apache Hop.
 
 ### Internal
 
@@ -65,15 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Imported Apache Hop pipelines keep a field's number or date format up to Text File Output (and when Select values turns it into text), so dates and numbers are written as Hop writes them. A Date without a format is written as `yyyy/MM/dd HH:mm:ss.SSS`.
-- Imported CSV File Input and Constant steps read typed values (numbers, booleans, dates) with their format instead of keeping text.
 - Pipelines that write a UTF-8 CSV, JSON, Parquet or XML file now write it on a second thread, using a few MB more memory; output is unchanged (on 1M-row tests: CSV about 1.2-1.4x as fast, JSON 1.5x, Parquet 1.6x, XML 1.8x).
 - Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 - Faster: `sort` orders large inputs on several CPUs (about 1.1–1.2x for the whole run at 1M rows), column steps that keep every column in place pass rows through (about 1.1x for imported group, lookup and filter pipelines), and `.xlsx` files are read with elixcee 1.3.0 (`inspect` about 1.2x). Outputs are unchanged.
 
 ### Fixed
 
-- Imported Hop pipelines: two-digit years, checksum of non-text values, value mapping of booleans and numbers, Field Splitter trimming and types, and dates with `hh` and `a` now match Apache Hop.
 - The web editor writes the `urls` setting of `check-db` as a list.
 - More results match Apache Hop 2.20, each saved as a test:
   - Select values writes numbers with the step's mask (`#,##0.00`, `000000`), and Concat fields applies number and date formats (a `Number` without one is `7.0`).
@@ -1098,7 +1101,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.15...HEAD
+[0.8.15]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...v0.8.15
 [0.8.14]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/kent-tokyo/hoppin/compare/v0.8.12...v0.8.13
 [0.8.12]: https://github.com/kent-tokyo/hoppin/compare/v0.8.11...v0.8.12
