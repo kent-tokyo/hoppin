@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Design check: rows added by a single `INSERT ... VALUES` in a `sql` action are reported as a note when a retry or a rerun would add them again.
+- `accept-findings = ["code@name"]` in a pipeline or workflow file accepts a finding that is meant. Files with it cannot be read by 0.8.16 or earlier.
+- `hoppin run --check --strict` (or `--strict=notes`) exits with status 3 when findings are left.
+
 ## [0.8.16] - 2026-12-26
 
 ### Added

@@ -84,6 +84,8 @@ export interface Pipeline {
   /** `fail-on-rejected` and `keep-failures`, kept as the file has them. */
   fail_on_rejected?: boolean;
   keep_failures?: boolean;
+  /** `accept-findings`, kept as the file has them. */
+  accept_findings?: string[];
 }
 
 export interface Problem {

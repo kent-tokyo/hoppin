@@ -32,6 +32,7 @@ impl WorkflowDef {
             let _ = writeln!(o, "description = {}", q(d));
         }
         definition::write_tags(&mut o, &self.tags);
+        definition::write_accept_findings(&mut o, &self.accept_findings);
         if self.keep_failures {
             let _ = writeln!(o, "keep-failures = true");
         }

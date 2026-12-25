@@ -562,6 +562,7 @@ fn convert_with_year_guards(
             description: None,
             tags: Vec::new(),
             fail_on_rejected: false,
+            accept_findings: Vec::new(),
             parameters,
             steps,
             hops,

@@ -32,7 +32,11 @@ fn definition(p: &Pipeline) -> Option<Definition> {
 /// Nothing for a definition that is not valid (yet).
 pub fn check(p: &Pipeline, base_dir: &Path) -> Vec<Finding> {
     definition(p)
-        .map(|d| d.check(&options(base_dir)))
+        .map(|d| {
+            let mut found = d.check(&options(base_dir));
+            found.retain(|f| !f.accepted);
+            found
+        })
         .unwrap_or_default()
 }
 
