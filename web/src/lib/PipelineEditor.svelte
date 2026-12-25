@@ -35,6 +35,7 @@
     Keyboard,
     Copy,
     Diff,
+    Save,
   } from '@lucide/svelte';
   import AiChat from './AiChat.svelte';
   import { settingLabel } from './editor/settingLabels';
@@ -47,6 +48,8 @@
   import TestsPanel from './editor/TestsPanel.svelte';
   import FindPanel from './editor/FindPanel.svelte';
   import FilePicker from './editor/FilePicker.svelte';
+  import ConfirmDialog from './editor/ConfirmDialog.svelte';
+  import { access, openAllowed } from './access.svelte';
   import ShortcutsHelp from './editor/ShortcutsHelp.svelte';
   import { copySteps, insertOnHop, pasteSteps, type Clip } from './editor/canvas';
   import { failure } from './editor/failure';
@@ -184,6 +187,98 @@
   let sel = $state<{ kind: 'step'; name: string } | { kind: 'hop'; index: number } | { kind: 'conn' } | null>(null);
   let savedText = $state(JSON.stringify(initial));
   const unsaved = $derived(!!file && !readOnly && JSON.stringify(p) !== savedText);
+
+  // --- The file in the folder that is being edited ---------------------------
+
+  /** An administrator's file, opened from the folder: saving writes it back. */
+  interface Linked {
+    path: string;
+    /** As read: saving fails if someone else changed it since. */
+    version: string;
+    /** The definition as the file has it. */
+    saved: string;
+    /** Whether rewriting the file was agreed to. */
+    agreed?: boolean;
+  }
+  const LINK_KEY = 'hoppin.pipeline.file';
+  function loadLink(): Linked | null {
+    if (file) return null;
+    try {
+      return JSON.parse(localStorage.getItem(LINK_KEY) ?? 'null');
+    } catch {
+      return null;
+    }
+  }
+  let linked = $state<Linked | null>(loadLink());
+  const dirty = $derived(!!linked && JSON.stringify(p) !== linked.saved);
+  $effect(() => {
+    if (file) return;
+    try {
+      if (linked) localStorage.setItem(LINK_KEY, JSON.stringify(linked));
+      else localStorage.removeItem(LINK_KEY);
+    } catch {
+      // Without it, a reload only forgets which file this is.
+    }
+  });
+
+  interface Question {
+    message: string;
+    choices: { id: string; label: string }[];
+    answer: (id: string | null) => void;
+  }
+  let question = $state<Question | null>(null);
+  function ask(message: string, choices: Question['choices']): Promise<string | null> {
+    return new Promise((done) => {
+      question = {
+        message,
+        choices,
+        answer: (id) => {
+          question = null;
+          done(id);
+        },
+      };
+    });
+  }
+
+  /** Writes the opened file; false when it was not. */
+  async function saveLinked(): Promise<boolean> {
+    if (!linked || saving) return false;
+    if (!linked.agreed) {
+      const yes = await ask(t('pe.overwrite', { path: linked.path }), [{ id: 'save', label: t('wf.save') }]);
+      if (!yes || !linked) return false;
+      linked.agreed = true;
+    }
+    const snapshot = $state.snapshot(p);
+    const to = linked;
+    saving = true;
+    loadError = '';
+    try {
+      const { version } = await saveAllowed(to.path, to.version, snapshot);
+      to.version = version;
+      to.saved = JSON.stringify(snapshot);
+      savedNote = true;
+      return true;
+    } catch (e) {
+      loadError = failure(e);
+      return false;
+    } finally {
+      saving = false;
+    }
+  }
+
+  /** Whether what is in the editor may be replaced, saving it first if wanted. */
+  async function replaceOk(message = t('pe.newConfirm')): Promise<boolean> {
+    if (linked) {
+      if (!dirty) return true;
+      const id = await ask(t('pe.unsaved', { path: linked.path }), [
+        { id: 'save', label: t('pe.saveThenGo') },
+        { id: 'discard', label: t('pe.dontSave') },
+      ]);
+      return id === 'save' ? saveLinked() : id === 'discard';
+    }
+    if (!p.steps.length) return true;
+    return (await ask(message, [{ id: 'discard', label: t('pe.discard') }])) === 'discard';
+  }
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
   let notes = $state<string[]>([]);
@@ -273,7 +368,8 @@
   let profile = $state<Profile>('default');
   let profileValues = $state(emptyProfiles());
   const profileNames: Profile[] = ['default', 'development', 'test', 'production'];
-  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); }
+  /** Also lets go of the file: what comes next is not it. */
+  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); linked = null; savedNote = false; }
   function setProfileValue(name: string, value: string) {
     if (profile === 'default') return;
     const selected = profile as NamedProfile;
@@ -350,8 +446,19 @@
     const stop = file ? () => {} : listenForDrops(open, () => {});
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
-      if (target.closest('input, textarea, select')) return;
       const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        // The browser would save the page.
+        e.preventDefault();
+        if (document.querySelector('dialog[open]')) return;
+        if (file) {
+          if (unsaved && !problem && !checking) void saveFile();
+        } else if (linked) {
+          if (dirty) void saveLinked();
+        } else download();
+        return;
+      }
+      if (target.closest('input, textarea, select')) return;
       // Keys belong to an open dialog, not to the canvas.
       if (document.querySelector('dialog[open]')) return;
       const lower = e.key.toLowerCase();
@@ -446,7 +553,7 @@
 
   // --- Undo -----------------------------------------------------------------
 
-  const changes = new Changes();
+  let changes = new Changes();
   /** Counts drags, so the moves of one drag are undone together. */
   let drags = 0;
   let canUndo = $state(false);
@@ -474,6 +581,7 @@
 
   /** Adds a step: at `at`, into the hop `into`, or after the selected step. */
   function addStep(ty: string, at?: [number, number], into?: number) {
+    if (locked(ty)) return;
     const name = freeName(p, label(ty));
     const hop = into ?? (!at && sel?.kind === 'hop' ? sel.index : undefined);
     // Only a step with an input and an output fits into a hop.
@@ -521,6 +629,7 @@
 
   function paste(from: Clip | null = clip) {
     if (!from || (from.kind ?? 'pipeline') !== (p.kind ?? 'pipeline')) return;
+    if (from.steps.some((s) => locked(s.type))) return;
     let offset = 32;
     while (Object.values(layout).some(([x, y]) => Object.values(from.layout).some(([a, b]) => a + offset === x && b + offset === y))) offset += 32;
     const out = pasteSteps($state.snapshot({ ...p, layout }), $state.snapshot(from), offset);
@@ -860,6 +969,8 @@
 
   async function open(f: File) {
     loadError = '';
+    // An opened file replaces what is there; only unsaved changes are worth asking about.
+    if (dirty && !(await replaceOk())) return;
     try {
       const a = /\.(hpl|hwf)$/i.test(f.name) ? await importHop(f) : await parseToml(await f.text());
       if (!a.pipeline) {
@@ -881,9 +992,9 @@
   let paletteQuery = $state('');
 
   /** Starts from a template, after asking when the editor has steps. */
-  function startFrom(id: TemplateId) {
+  async function startFrom(id: TemplateId) {
     newMenu = false;
-    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    if (!(await replaceOk())) return;
     p = template(id, t);
       resetProfiles();
     preview = null;
@@ -897,15 +1008,20 @@
   // --- Finding pipelines in the folder -----------------------------------
 
   async function openFound(f: FoundFile) {
-    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    if (!(await replaceOk())) return;
     try {
       const a = await openFile(f.path);
       if (!a.pipeline) {
         loadError = a.problem?.message ?? 'error';
         return;
       }
+      // Only a definition of Hoppin's own can be written back.
+      const saved = /\.toml$/i.test(f.path) ? await openAllowed(f.path).catch(() => null) : null;
+      // Undo must not bring another file's steps into this one.
+      changes = new Changes();
       p = a.pipeline;
       resetProfiles();
+      if (saved) linked = { path: saved.path, version: saved.version, saved: JSON.stringify(a.pipeline) };
       notes = a.notes ?? [];
       answer = a;
       sel = null;
@@ -923,9 +1039,9 @@
     if (tf.pipeline_path) openFound({ path: tf.pipeline_path } as FoundFile);
   }
 
-  function startNew(kind: Kind) {
+  async function startNew(kind: Kind) {
     newMenu = false;
-    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    if (!(await replaceOk())) return;
     p = emptyPipeline(kind);
       resetProfiles();
     preview = null;
@@ -1197,7 +1313,7 @@
     try {
       const old = await pipelineOfRun(e.id);
       const same = JSON.stringify({ ...old, layout: {}, canvas_notes: [], setting_notes: [], source_comments: [] }) === JSON.stringify({ ...$state.snapshot(p), layout: {}, canvas_notes: [], setting_notes: [], source_comments: [] });
-      if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
+      if (!same && !(await replaceOk(t('pe.history.replace', { name: e.name || t('pe.untitled') })))) return;
       if (!same) {
         p = old;
       resetProfiles();
@@ -1225,7 +1341,7 @@
   async function openRun(e: RunEntry) {
     try {
       const old = await pipelineOfRun(e.id);
-      if (p.steps.length && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
+      if (!(await replaceOk(t('pe.history.replace', { name: e.name || t('pe.untitled') })))) return;
       p = old;
       resetProfiles();
       sel = null;
@@ -1238,7 +1354,7 @@
   async function openSchedule(x: Schedule) {
     try {
       const old = await pipelineOfSchedule(x.id);
-      if (p.steps.length && !confirm(t('pe.history.replace', { name: x.pipeline || t('pe.untitled') }))) return;
+      if (!(await replaceOk(t('pe.history.replace', { name: x.pipeline || t('pe.untitled') })))) return;
       p = old;
       resetProfiles();
       sel = null;
@@ -1495,6 +1611,12 @@
   <header class="toolbar">
     <div class="title">
       <h1>{p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled')}</h1>
+      {#if linked}
+        <span class="file-state" role="status" title={linked.path}>
+          <span class="mono path">{linked.path}</span>
+          {#if dirty}<span class="unsaved">● {t('pe.notSaved')}</span>{:else if savedNote}<span>{t('wf.saved')}</span>{/if}
+        </span>
+      {/if}
       {#if p.steps.length}
         <span
           class="status"
@@ -1668,6 +1790,11 @@
       {:else}
         <button class="btn primary" onclick={runNow} disabled={!answer || !!problem || running || checking}>
           <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
+        </button>
+      {/if}
+      {#if linked}
+        <button class="btn save-file" onclick={saveLinked} disabled={!dirty || !!problem || saving} title={`${t('wf.save')}: ${linked.path} (Ctrl+S)`}>
+          <Save size={16} strokeWidth={1.5} /><span class="lbl">{t('wf.save')}</span>
         </button>
       {/if}
       <button class="btn" onclick={download} disabled={!answer} title={t('pe.save')}>
@@ -1995,6 +2122,16 @@
           <div class="empty">
             <h2>{isWf ? t('pe.empty.wfTitle') : t('pe.empty.title')}</h2>
             <p>{isWf ? t('pe.empty.wfBody') : t('pe.empty.body')}</p>
+            {#if !file}
+              <div class="starters">
+                <button type="button" class="btn" onclick={() => { finder.show = true; finder.search(true); }}><Search size={16} strokeWidth={1.5} />{t('pe.empty.find')}</button>
+                {#if !isWf}
+                  {#each TEMPLATE_IDS as id (id)}
+                    <button type="button" class="btn" title={t(`tpl.${id}Hint`)} onclick={() => startFrom(id)}>{t(`tpl.${id}`)}</button>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
           </div>
         {/if}
       </div>
@@ -2457,6 +2594,7 @@
                   title={t(k === 'folder' ? 'pick.folder' : 'pick.file')}
                   aria-label={t(k === 'folder' ? 'pick.folder' : 'pick.file')}
                   onclick={() => (picking = { step: s.name, key: k, value: plain ?? '' })}
+                  hidden={!!file && !access.me?.admin}
                 >
                   <FolderOpen size={16} strokeWidth={1.5} />
                 </button>
@@ -2722,6 +2860,10 @@
     <ShortcutsHelp onclose={() => (help = false)} />
   {/if}
 
+  {#if question}
+    <ConfirmDialog message={question.message} choices={question.choices} onpick={question.answer} />
+  {/if}
+
   {#if picking}
     {@const target = picking}
     <FilePicker
@@ -2783,6 +2925,8 @@
     .actions .btn .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .actions > .btn:has(.lbl), .actions .more-menu > .btn { width: 36px; padding: 0; justify-content: center; }
     .editor.with-ai .actions { flex-wrap: wrap; }
+    /* The name stays readable; the file's path is in the tooltip. */
+    .file-state .path { display: none; }
   }
 
   .title {
@@ -3261,6 +3405,36 @@
     text-align: center;
     pointer-events: none;
   }
+  .starters {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 12px;
+    pointer-events: auto;
+  }
+
+  .file-state {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .file-state .path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 16ch;
+  }
+
+  .unsaved {
+    color: var(--text);
+    white-space: nowrap;
+  }
+
   .empty h2 {
     font-size: 20px;
     font-weight: 600;
@@ -3268,6 +3442,7 @@
   .empty p {
     color: var(--text-2);
     max-width: 32rem;
+    margin-inline: auto;
   }
 
   .preview,

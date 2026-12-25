@@ -500,6 +500,8 @@ test('every template starts a valid definition', async ({ page }) => {
   for (const name of names) {
     await page.locator('.menu-wrap > .btn').click();
     await page.locator('.menu button', { hasText: name }).click();
+    // Every one after the first replaces the one before, after asking.
+    if (name !== names[0]) await page.getByRole('dialog').getByRole('button', { name: 'Discard and continue' }).click();
     await expect(page.locator('h1')).toHaveText(name);
     await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
   }
