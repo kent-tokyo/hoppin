@@ -289,7 +289,7 @@ add_months(first_day(売上日), 1)
 regex_replace(電話, '[^0-9]', '')
 ```
 
-Imported Hop steps also use functions that follow Hop where it differs from the ones below: `hop_divide(a, b)` (two integers divide without a fraction), `hop_round(x[, places])` (Calculator ROUND: a half goes up, so `-2.5` is `-2`), `hop_to_integer(x)` (a floating-point value is rounded half up, a decimal is cut), `hop_to_string(x, mask)` (a date in a Java-style pattern) and `hop_working_diff(a, b)` (Calculator working days).
+Imported Hop steps also use functions that follow Hop where it differs from the ones below: `hop_divide(a, b)` (two integers divide without a fraction), `hop_round(x[, places])` (Calculator ROUND: a half goes up, so `-2.5` is `-2`), `hop_to_integer(x)` (a floating-point value is rounded half up, a decimal is cut), `hop_to_string(x, mask)` (a date in a Java-style pattern, or a number with a `#,##0.00` style mask), `hop_to_date(s, pattern)` and `hop_to_datetime(s, pattern)` (like Java, `2026/1/5` is read by `yyyy/MM/dd`), `hop_init_cap(s)` (a new word only after a space, `,`, `-`, `:`, `;` or `_`) and `hop_working_diff(a, b)` (Calculator working days).
 
 Imported Hop String Operations use `hop_escape_xml10(s)` for XML 1.0 escaping and `hop_xml_cdata(s)` for CDATA wrapping. Like Hop, CDATA wrapping leaves an embedded `]]>` unchanged, and empty values stay empty. Other escaping modes are not yet imported.
 
@@ -438,7 +438,7 @@ The web UI's pipeline editor keeps where it draws each step in a `[layout]` sect
 
 In the web editor, **Environment** provides session-only development, test, and production overrides for declared parameters. Choose a profile and enter its values; blank entries use normal resolution. The selected profile overrides editor-entered connection secrets for the same declared name. It applies to the current pipeline or workflow run, previews, and debug/cache operations, but not schedules, tests, connection tests, or retries of past runs. Values are not stored in the definition or browser storage; opening another definition or reloading clears them. Values used in output paths, data, or errors may appear in run results or history. Profiles do not provide persistent environment management.
 
-`${NAME}` works in every text setting. The value comes from, in this order:
+`${NAME}` works in every text setting (`${1}`, digits only, is a regular expression group and stays as it is). The value comes from, in this order:
 
 1. `--param NAME=VALUE`
 2. the environment variable `NAME`

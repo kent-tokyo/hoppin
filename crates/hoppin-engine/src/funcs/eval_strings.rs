@@ -29,6 +29,7 @@ impl Func {
             F::Upper => c.s(&|t| t.to_uppercase())?,
             F::Lower => c.s(&|t| t.to_lowercase())?,
             F::InitCap => c.s(&initcap)?,
+            F::HopInitCap => c.s(&hop_init_cap)?,
             F::Length => match c.text(0)? {
                 Some(t) => Value::Int(t.chars().count() as i64),
                 None => Value::Null,

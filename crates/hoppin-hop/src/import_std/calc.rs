@@ -121,12 +121,12 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
                 }
             }
         }
-        "INIT_CAP" => f1("initcap")?,
+        "INIT_CAP" => f1("hop_init_cap")?,
         "UPPER_CASE" => f1("upper")?,
         "LOWER_CASE" => f1("lower")?,
         "STRING_LEN" => f1("length")?,
-        "GET_ONLY_DIGITS" => f1("only_digits")?,
-        "REMOVE_DIGITS" => f1("remove_digits")?,
+        "GET_ONLY_DIGITS" => format!("regex_replace({}, '\\P{{Nd}}', '')", a()?),
+        "REMOVE_DIGITS" => format!("regex_replace({}, '\\p{{Nd}}', '')", a()?),
         "REMOVE_CR" => strip(r"\r")?,
         "REMOVE_LF" => strip(r"\n")?,
         "REMOVE_CRLF" => strip(r"[\r\n]")?,
