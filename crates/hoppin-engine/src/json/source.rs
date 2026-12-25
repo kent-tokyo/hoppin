@@ -137,6 +137,8 @@ pub(super) enum Records {
     Lines {
         reader: Box<dyn BufRead + Send>,
         line: u64,
+        /// The current line, reused.
+        buf: Vec<u8>,
     },
     Array(std::vec::IntoIter<(u64, J)>),
     /// Pages fetched one after another (`rest-input`); rows numbered across
@@ -211,7 +213,11 @@ impl JsonSource {
                             .into(),
                     );
                 }
-                Records::Lines { reader, line: 0 }
+                Records::Lines {
+                    reader,
+                    line: 0,
+                    buf: Vec::new(),
+                }
             }
             JsonFormat::Yaml | JsonFormat::HopYaml => {
                 let mut text = String::new();
@@ -299,11 +305,15 @@ impl JsonSource {
 /// The next object (flattened) or the reason a record is not one.
 pub(super) fn next_record(records: &mut Records) -> Result<Option<Record>, String> {
     let (n, v) = match records {
-        Records::Lines { reader, line } => loop {
-            let mut s = String::new();
+        Records::Lines { reader, line, buf } => loop {
+            buf.clear();
             let read = reader
-                .read_line(&mut s)
+                .read_until(b'\n', buf)
                 .map_err(|e| format!("line {}: {e}", *line + 1))?;
+            // Checked with SIMD: `read_line`'s check is a large share of
+            // the parsing time.
+            let s = simdutf8::basic::from_utf8(buf)
+                .map_err(|_| format!("line {}: stream did not contain valid UTF-8", *line + 1))?;
             if read == 0 {
                 return Ok(None);
             }
@@ -335,6 +345,14 @@ pub(super) fn next_record(records: &mut Records) -> Result<Option<Record>, Strin
     Ok(Some((
         n,
         match v {
+            // Nothing nested: the map is already what flattening makes.
+            J::Object(m)
+                if !m
+                    .values()
+                    .any(|v| matches!(v, J::Object(o) if !o.is_empty())) =>
+            {
+                Ok(m)
+            }
             J::Object(m) => {
                 let mut flat = Map::new();
                 flatten("", m, &mut flat);
@@ -506,8 +524,15 @@ impl RecordSource for JsonSource {
             Err(e) => return reject(loc, e, String::new()),
         };
         let mut values = Vec::with_capacity(self.schema.len());
+        // Records mostly list their keys in the columns' order: try the
+        // next key before hashing the name.
+        let mut in_order = m.iter();
         for f in &self.schema.fields {
-            match m.get(&f.name) {
+            let v = match in_order.next() {
+                Some((k, v)) if *k == f.name => Some(v),
+                _ => m.get(&f.name),
+            };
+            match v {
                 None => values.push(Value::Null),
                 Some(v) => match fit(v, f.ty) {
                     Ok(x) => values.push(x),

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Faster reading: `.xml` input about 1.4x, `json-input` (JSON Lines) about 1.3x and SQLite `db-input` about 1.2x on 200k-row tests. Outputs are unchanged.
 - Faster: CSV output in a non-UTF-8 encoding such as CP932 (about 1.1x), and `group-by` and join pipelines (up to about 1.05x). Outputs are unchanged.
 
 ### Fixed

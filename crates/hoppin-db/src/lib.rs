@@ -411,54 +411,49 @@ impl Db {
         sink.begin(&schema).map_err(data_err)?;
         let mut report = CopyReport::default();
         let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
+        let mut emit = |values: Vec<Value>, report: &mut CopyReport| {
+            report.rows += 1;
+            let row = Row {
+                row: report.rows,
+                values,
+            };
+            if let Some(reason) = sink.write(&row).map_err(data_err)? {
+                report.rejected.push((report.rows, reason));
+            }
+            Ok::<_, DbError>(())
+        };
         // `seen`: the storage class of each value, for SQLite columns whose
         // declared type the driver does not map (e.g. `DECIMAL(14,2)`).
-        let mut emit =
-            |texts: Vec<Option<Vec<u8>>>, seen: Option<Vec<DataType>>, report: &mut CopyReport| {
-                report.rows += 1;
-                let values = texts
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, t)| {
-                        let ty = match (&seen, types[i]) {
-                            (Some(seen), DataType::String) => seen[i],
-                            (_, ty) => ty,
-                        };
-                        value::from_text(ty, t)
-                    })
-                    .collect();
-                let row = Row {
-                    row: report.rows,
-                    values,
-                };
-                if let Some(reason) = sink.write(&row).map_err(data_err)? {
-                    report.rejected.push((report.rows, reason));
-                }
-                Ok::<_, DbError>(())
-            };
+        let typed = |texts: Vec<Option<Vec<u8>>>, seen: Option<Vec<DataType>>| {
+            texts
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let ty = match (&seen, types[i]) {
+                        (Some(seen), DataType::String) => seen[i],
+                        (_, ty) => ty,
+                    };
+                    value::from_text(ty, t)
+                })
+                .collect::<Vec<Value>>()
+        };
         match &mut self.conn {
             Conn::Ora(c) => {
                 c.for_each_row(sql, |texts| {
-                    emit(
-                        texts
-                            .into_iter()
-                            .map(|t| t.map(String::into_bytes))
-                            .collect(),
-                        None,
-                        &mut report,
-                    )
+                    let texts = texts
+                        .into_iter()
+                        .map(|t| t.map(String::into_bytes))
+                        .collect();
+                    emit(typed(texts, None), &mut report)
                 })?;
             }
             Conn::Ms(c) => {
                 mssql::for_each_row(c, sql, |texts| {
-                    emit(
-                        texts
-                            .into_iter()
-                            .map(|t| t.map(String::into_bytes))
-                            .collect(),
-                        None,
-                        &mut report,
-                    )
+                    let texts = texts
+                        .into_iter()
+                        .map(|t| t.map(String::into_bytes))
+                        .collect();
+                    emit(typed(texts, None), &mut report)
                 })
                 .await?;
             }
@@ -471,7 +466,7 @@ impl Db {
                                 .map(|v| v.map(String::into_bytes))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                    emit(texts, None, &mut report)?;
+                    emit(typed(texts, None), &mut report)?;
                 }
             }
             Conn::My(c) => {
@@ -480,7 +475,7 @@ impl Db {
                     let texts = (0..r.len())
                         .map(|i| r.try_get_unchecked::<Option<Vec<u8>>, _>(i))
                         .collect::<Result<Vec<_>, _>>()?;
-                    emit(texts, None, &mut report)?;
+                    emit(typed(texts, None), &mut report)?;
                 }
             }
             Conn::Lite(_)
@@ -488,11 +483,7 @@ impl Db {
                     .lite
                     .as_ref()
                     .and_then(lite::Reader::open)
-                    .map(|r| {
-                        r.for_each_row(sql, types.len(), |texts, seen| {
-                            emit(texts, Some(seen), &mut report)
-                        })
-                    })
+                    .map(|r| r.for_each_row(sql, &types, |values| emit(values, &mut report)))
                     .transpose()?
                     == Some(true) => {}
             Conn::Lite(c) => {
@@ -517,7 +508,7 @@ impl Db {
                             })
                         })
                         .collect::<Result<Vec<_>, sqlx::Error>>()?;
-                    emit(texts, Some(seen), &mut report)?;
+                    emit(typed(texts, Some(seen)), &mut report)?;
                 }
             }
         }

@@ -39,7 +39,12 @@ impl Node {
 
 /// Whether an element name matches a path step (`ns:a` also matches `a`).
 fn matches(name: &str, step: &str) -> bool {
-    step == "*" || name == step || name.rsplit(':').next() == Some(step)
+    // The part after the last `:`, compared without searching for it.
+    step == "*"
+        || name == step
+        || name
+            .strip_suffix(step)
+            .is_some_and(|prefix| prefix.ends_with(':') && !step.contains(':'))
 }
 
 /// A field path, checked when the definition is read.
@@ -216,11 +221,13 @@ impl XmlSource {
     /// Reads the rest of the element that `start` opened.
     fn read_node(&mut self, start: Node) -> Result<Node, String> {
         let mut open = vec![start];
+        // Events borrow the buffer, so it is taken out of `self` meanwhile:
+        // copying each event costs more than parsing it.
+        let mut buf = std::mem::take(&mut self.buf);
         loop {
-            self.buf.clear();
-            let ev = self.reader.read_event_into(&mut self.buf);
-            let ev = match ev {
-                Ok(ev) => ev.into_owned(),
+            buf.clear();
+            let ev = match self.reader.read_event_into(&mut buf) {
+                Ok(ev) => ev,
                 Err(e) => return Err(self.err(e)),
             };
             match ev {
@@ -233,7 +240,10 @@ impl XmlSource {
                     let n = open.pop().expect("open");
                     match open.last_mut() {
                         Some(p) => p.children.push(n),
-                        None => return Ok(n),
+                        None => {
+                            self.buf = buf;
+                            return Ok(n);
+                        }
                     }
                 }
                 Event::Text(t) => open
@@ -259,16 +269,18 @@ impl XmlSource {
     }
 
     fn next_node(&mut self) -> Result<Option<Node>, String> {
+        let mut buf = std::mem::take(&mut self.buf);
         loop {
-            self.buf.clear();
-            let ev = match self.reader.read_event_into(&mut self.buf) {
-                Ok(ev) => ev.into_owned(),
+            buf.clear();
+            let ev = match self.reader.read_event_into(&mut buf) {
+                Ok(ev) => ev,
                 Err(e) => return Err(self.err(e)),
             };
             match ev {
                 Event::Start(e) => {
                     let n = node(&e).map_err(|e| self.err(e))?;
                     if self.is_loop(&n.name) {
+                        self.buf = buf;
                         return self.read_node(n).map(Some);
                     }
                     self.stack.push(n.name);
@@ -276,13 +288,17 @@ impl XmlSource {
                 Event::Empty(e) => {
                     let n = node(&e).map_err(|e| self.err(e))?;
                     if self.is_loop(&n.name) {
+                        self.buf = buf;
                         return Ok(Some(n));
                     }
                 }
                 Event::End(_) => {
                     self.stack.pop();
                 }
-                Event::Eof => return Ok(None),
+                Event::Eof => {
+                    self.buf = buf;
+                    return Ok(None);
+                }
                 _ => {}
             }
         }

@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use hoppin_core::data::DataType;
+use hoppin_core::data::{DataType, Value};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use sqlx::sqlite::SqliteConnectOptions;
 
-use crate::DbError;
+use crate::{DbError, value};
 
 /// The file a `sqlite:` URL opens; `None` for an in-memory database (a
 /// second connection would see another one) or a URL sqlx can't read.
@@ -45,50 +45,55 @@ impl Reader {
         Some(Reader { conn })
     }
 
-    /// Calls `row` for every row of `sql` with each value's text (as
-    /// `sqlite3_column_text` gives it) and storage class: INTEGER is
-    /// [`DataType::Integer`], REAL [`DataType::Decimal`], anything else
-    /// [`DataType::String`]. `Ok(false)`: the statement can't be run this
-    /// way (several statements, a column count other than `columns`) and
-    /// nothing was read.
+    /// Calls `row` for every row of `sql` with its values, converted as the
+    /// text the driver gives (`sqlite3_column_text`) would be to the column's
+    /// type in `types`; a column typed [`DataType::String`] takes each
+    /// value's storage class instead (INTEGER, REAL as a decimal).
+    /// `Ok(false)`: the statement can't be run this way (several statements,
+    /// a column count other than `types`) and nothing was read.
     pub(crate) fn for_each_row(
         &self,
         sql: &str,
-        columns: usize,
-        mut row: impl FnMut(Vec<Option<Vec<u8>>>, Vec<DataType>) -> Result<(), DbError>,
+        types: &[DataType],
+        mut row: impl FnMut(Vec<Value>) -> Result<(), DbError>,
     ) -> Result<bool, DbError> {
         let Ok(mut stmt) = self.conn.prepare(sql) else {
             return Ok(false);
         };
-        if stmt.column_count() != columns || !stmt.readonly() {
+        if stmt.column_count() != types.len() || !stmt.readonly() {
             return Ok(false);
         }
         // SQLite's text of a REAL (`%!.17g` with its round-trip rules).
         let mut real_text = self.conn.prepare("SELECT CAST(?1 AS TEXT)").map_err(err)?;
         let mut rows = stmt.raw_query();
         while let Some(r) = rows.next().map_err(err)? {
-            let mut texts = Vec::with_capacity(columns);
-            let mut seen = Vec::with_capacity(columns);
-            for i in 0..columns {
-                let (text, ty) = match r.get_ref(i).map_err(err)? {
-                    ValueRef::Null => (None, DataType::String),
-                    ValueRef::Integer(n) => (Some(n.to_string().into_bytes()), DataType::Integer),
+            let mut values = Vec::with_capacity(types.len());
+            for (i, &declared) in types.iter().enumerate() {
+                let column = |seen: DataType| match declared {
+                    DataType::String => seen,
+                    ty => ty,
+                };
+                values.push(match r.get_ref(i).map_err(err)? {
+                    ValueRef::Null => Value::Null,
+                    ValueRef::Integer(n) => match column(DataType::Integer) {
+                        // No need to write the number and read it back.
+                        DataType::Integer => Value::Int(n),
+                        ty => value::from_text(ty, Some(n.to_string().into_bytes())),
+                    },
                     ValueRef::Real(f) => {
                         let t: String = real_text.query_row([f], |r| r.get(0)).map_err(err)?;
-                        (
-                            Some(t.into_bytes()),
-                            DataType::Decimal {
-                                precision: 38,
-                                scale: 0,
-                            },
-                        )
+                        let ty = column(DataType::Decimal {
+                            precision: 38,
+                            scale: 0,
+                        });
+                        value::from_text(ty, Some(t.into_bytes()))
                     }
-                    ValueRef::Text(b) | ValueRef::Blob(b) => (Some(b.to_vec()), DataType::String),
-                };
-                texts.push(text);
-                seen.push(ty);
+                    ValueRef::Text(b) | ValueRef::Blob(b) => {
+                        value::from_text(declared, Some(b.to_vec()))
+                    }
+                });
             }
-            row(texts, seen)?;
+            row(values)?;
         }
         Ok(true)
     }
