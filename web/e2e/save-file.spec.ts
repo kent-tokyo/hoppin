@@ -17,7 +17,6 @@ test('saves the opened file back, and asks before unsaved work is replaced', asy
   await page.evaluate(() => {
     localStorage.setItem('hoppin.locale', 'en');
     localStorage.removeItem('hoppin.pipeline');
-    localStorage.removeItem('hoppin.pipeline.file');
   });
   await page.reload();
   await page.getByRole('button', { name: 'Find in this folder' }).click();
@@ -35,6 +34,10 @@ test('saves the opened file back, and asks before unsaved work is replaced', asy
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('.file-state')).toContainText('Saved');
   expect(readFileSync(file, 'utf8').match(/\[\[steps\]\]/g)).toHaveLength(2);
+
+  // The link to the file stays over a reload, and goes with another definition.
+  await page.reload();
+  await expect(page.locator('.file-state')).toContainText('上書き.toml');
 
   // Unsaved work: Cancel keeps it.
   await page.locator('.node[data-name="read 2"]').click();
