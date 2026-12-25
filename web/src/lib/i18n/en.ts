@@ -647,6 +647,7 @@ const en = {
   'pe.param.value': 'Default value',
   'pe.param.remove': 'Remove parameter {name}',
   'pe.stepName': 'Step name',
+  'pe.moreSettings': 'More settings ({n})',
   'pe.settings': 'Settings',
   'pe.raw': 'TOML',
   'pe.delete': 'Delete',
