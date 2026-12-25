@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Users and roles for `hoppin serve`: people sign in with a user name and a password, and roles say which pipelines, workflows and folders they may view, run and edit, each switched on and off separately. People who are not administrators get a Workflows page with their files only. Off until the first user is added with `hoppin users add NAME --admin`; nothing changes without users. See [Users and roles](docs/users.md).
+- The run history shows who started a run (`started_by` in the CSV and JSON exports).
+
 ## [0.8.14] - 2026-12-25
 
 ### Added

@@ -25,6 +25,10 @@ pub struct RunEntry {
     pub version: String,
     /// What started it besides the editor: `schedule <name>`.
     pub trigger: Option<String>,
+    /// The user who started it, where users sign in.
+    pub started_by: Option<String>,
+    /// The file it ran, when it was run as saved in the folder.
+    pub file: Option<String>,
     /// How it ended for what it writes (none: going, or before 0.6.2).
     pub state: Option<RunState>,
     pub output_states: Vec<OutputStatus>,
@@ -77,6 +81,8 @@ pub(super) fn entry_of(r: history::Record) -> RunEntry {
         steps: r.steps,
         version: r.version,
         trigger: r.trigger,
+        started_by: r.started_by,
+        file: r.file,
     }
 }
 
@@ -110,6 +116,31 @@ pub async fn history_upto(limit: usize) -> RunList {
         runs: recovered(runs),
         store: Some(store.info().clone()),
     }
+}
+
+/// The latest runs of files as saved in the folder, newest first; with
+/// `id`, only that run.
+pub(crate) async fn of_files(limit: usize, id: Option<u64>) -> Vec<RunEntry> {
+    let live: Vec<RunEntry> = {
+        let jobs = jobs().lock().expect("not poisoned").clone();
+        jobs.iter()
+            .rev()
+            .filter(|j| j.origin.file.is_some() && id.is_none_or(|id| id == j.id))
+            .map(|j| j.entry())
+            .collect()
+    };
+    let kept = match history::store() {
+        Some(s) => s.of_files(limit, id).await.unwrap_or_default(),
+        None => return live,
+    };
+    let mut runs: Vec<RunEntry> = kept
+        .into_iter()
+        .filter(|r| !live.iter().any(|l| l.id == r.id))
+        .map(entry_of)
+        .collect();
+    runs.extend(live);
+    runs.sort_by_key(|r| std::cmp::Reverse(r.id));
+    runs
 }
 
 /// Marks each partly written run with the first later run that finished
@@ -225,7 +256,7 @@ pub fn runs_csv(runs: &[RunEntry]) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     };
     let mut out = String::from(
-        "\u{feff}id,started,name,kind,state,seconds,read,written,rejected,outputs,trigger,again_of,recovered_by,version,problem\r\n",
+        "\u{feff}id,started,name,kind,state,seconds,read,written,rejected,outputs,trigger,again_of,recovered_by,version,problem,started_by\r\n",
     );
     for r in runs {
         let started = Local
@@ -269,6 +300,7 @@ pub fn runs_csv(runs: &[RunEntry]) -> String {
                     .map(|p| p.message.as_str())
                     .unwrap_or_default(),
             ),
+            text(r.started_by.as_deref().unwrap_or_default()),
         ];
         out.push_str(&fields.join(","));
         out.push_str("\r\n");

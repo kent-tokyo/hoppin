@@ -59,6 +59,19 @@
 //!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
 //!   runs `hoppin serve` starts on a timetable (see [`schedule`])
 //! - `POST /api/schedules/preview` (`{when}`): the next 5 starts
+//! - `GET /api/me`, `POST /api/sign-in` (`{name, password}`),
+//!   `POST /api/sign-out`, `POST /api/password` (`{old, new}`), and for
+//!   administrators `GET`/`POST /api/users`, `DELETE /api/users/{name}`,
+//!   `POST /api/users/{name}/password`, `POST /api/roles`,
+//!   `DELETE /api/roles/{name}`: who may do what (see [`users`])
+//! - `GET /api/allowed/workflows`, `GET /api/allowed/file?path=REL`,
+//!   `POST /api/allowed/file` (`{path, version, pipeline}`: save),
+//!   `POST /api/allowed/preview` (`{path, pipeline, step}`),
+//!   `POST /api/allowed/run` (`{path, parameters}`), `GET
+//!   /api/allowed/runs`, `GET /api/allowed/runs/{id}`, `POST
+//!   /api/allowed/runs/{id}/cancel`: seeing, changing and running the files
+//!   a user's roles list, for users who are not administrators (see
+//!   [`allowed`])
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
 //!
@@ -67,12 +80,14 @@
 //! content type, so other web sites cannot use the API.
 
 pub mod ai;
+mod allowed;
 pub mod auth;
 mod column_lineage;
 mod compare_csv;
 pub mod connections;
 pub mod cron;
 pub mod db;
+mod edits;
 pub mod excel;
 pub mod files;
 pub mod history;
@@ -88,6 +103,7 @@ pub mod schedule;
 mod schedule_notify;
 pub mod secret;
 pub mod unit_tests;
+pub mod users;
 mod verify;
 
 use std::fs::File;
@@ -121,6 +137,8 @@ pub struct Options {
     pub any_host: bool,
     /// Asked of every API request (see [`auth`]).
     pub token: Option<String>,
+    /// Asks for a name and a password instead (see [`users`]).
+    pub users: Option<std::sync::Arc<users::Users>>,
     /// Runs a `verify-migration` checks file (the CLI provides it).
     pub verifier: Option<Verifier>,
     /// Turns the AI chat off (`hoppin serve --no-ai`).
@@ -143,10 +161,15 @@ pub fn router_with(options: Options) -> Router {
 
 fn router_with_history(options: Options, history_required: bool) -> Router {
     let any_host = options.any_host;
-    let token: Option<std::sync::Arc<str>> = options.token.as_deref().map(Into::into);
+    let access = match (&options.users, &options.token) {
+        (Some(users), _) => auth::Access::Users(users.clone()),
+        (None, Some(token)) => auth::Access::Token(token.as_str().into()),
+        (None, None) => auth::Access::Open,
+    };
     let reject_sessions = std::sync::Arc::new(reject_sessions::Registry::default());
     let verifier = options.verifier.clone();
     Router::new()
+        .merge(allowed::routes())
         .route("/api/recovery/sessions", post(reject_sessions::open))
         .route(
             "/api/recovery/sessions/{id}",
@@ -252,7 +275,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .fallback(static_file)
         .with_state(options)
         .layer(axum::Extension(reject_sessions))
-        .layer(axum::middleware::from_fn_with_state(token, auth::protect))
+        .layer(axum::middleware::from_fn_with_state(access, auth::protect))
         .layer(axum::middleware::from_fn_with_state(
             any_host,
             local_host_only,

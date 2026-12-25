@@ -196,6 +196,8 @@ hoppin serve --open        # http://localhost:4580/
 
 若要在无人启动时也运行定时任务，`hoppin service install --folder DIR` 会让 `hoppin serve` 随计算机以你的账户启动：Linux 为 systemd 用户单元，macOS 为 launchd 代理，Windows 为开机时的任务计划程序任务（`--dry-run` 显示将要设置的内容，`hoppin service uninstall` 删除）。`hoppin serve --folder DIR` 在 DIR 而不是当前文件夹中工作。
 
+多人共用一个 `hoppin serve` 时，可用 `hoppin users add NAME --admin` 启用用户名和密码登录。然后通过角色按管道、工作流或文件夹分别设置查看、运行和编辑权限。请参阅[用户和角色](docs/users.md)（英文）。
+
 界面开发方法见 [web/README.md](web/README.md)（英文）。
 
 流程页面还提供 [AI 对话](docs/ai-chat.md)（文档为英文）：由 Claude 或 OpenAI 解释当前流程并提出修改，查看差异后再应用。API 密钥在 **设置** 页面登记。

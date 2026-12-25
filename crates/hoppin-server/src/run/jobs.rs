@@ -2,6 +2,11 @@
 
 use super::*;
 
+tokio::task_local! {
+    /// The user whose request is being answered (see [`crate::auth`]).
+    pub(crate) static STARTED_BY: Option<String>;
+}
+
 /// A run started from the editor, watched by polling.
 pub(super) struct Job {
     pub(super) id: u64,
@@ -9,10 +14,7 @@ pub(super) struct Job {
     pub(super) pipeline: Pipeline,
     /// Milliseconds since 1970 when it started.
     pub(super) started_at: u64,
-    /// The run this one repeats.
-    pub(super) again_of: Option<u64>,
-    /// What started it besides the editor (`schedule <name>`).
-    pub(super) trigger: Option<String>,
+    pub(super) origin: history::Origin,
     pub(super) progress: Arc<Progress>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) started: Instant,
@@ -27,7 +29,7 @@ impl Job {
             name: self.pipeline.name.clone(),
             kind: kind_of(&self.pipeline).into(),
             started_at: self.started_at,
-            again_of: self.again_of,
+            again_of: self.origin.again_of,
             done: a.is_some(),
             ok: a.as_ref().is_some_and(|a| a.problem.is_none()),
             millis: a
@@ -45,7 +47,9 @@ impl Job {
             problem: a.and_then(|a| a.problem),
             steps: self.pipeline.steps.len(),
             version: history::version(&self.pipeline),
-            trigger: self.trigger.clone(),
+            trigger: self.origin.trigger.clone(),
+            started_by: self.origin.started_by.clone(),
+            file: self.origin.file.clone(),
         }
     }
 }
@@ -99,7 +103,7 @@ pub async fn start_profiled(
         None,
         RunSettings {
             profile_steps,
-            completion: None,
+            ..RunSettings::default()
         },
     )
     .await
@@ -120,6 +124,35 @@ pub async fn start_triggered(p: Pipeline, base_dir: PathBuf, trigger: String) ->
     .await
 }
 
+/// Starts `p`, read from `file` in the folder, with values for parameters.
+pub(crate) async fn start_file(
+    p: Pipeline,
+    parameters: Vec<(String, String)>,
+    base_dir: PathBuf,
+    file: String,
+) -> u64 {
+    start_job(
+        p,
+        parameters,
+        base_dir,
+        None,
+        None,
+        None,
+        RunSettings {
+            file: Some(file),
+            ..RunSettings::default()
+        },
+    )
+    .await
+}
+
+/// Whether a run of `file` is going.
+pub(crate) fn file_running(file: &str) -> bool {
+    jobs().lock().expect("not poisoned").iter().any(|j| {
+        j.origin.file.as_deref() == Some(file) && j.answer.lock().expect("not poisoned").is_none()
+    })
+}
+
 /// Start a scheduled run and return its completion independently of the
 /// bounded list of recently active jobs. A dropped sender means the worker
 /// ended without producing a result.
@@ -137,8 +170,8 @@ pub(crate) async fn start_scheduled(
         Some(trigger),
         None,
         RunSettings {
-            profile_steps: false,
             completion: Some(tx),
+            ..RunSettings::default()
         },
     )
     .await;
@@ -154,6 +187,8 @@ pub fn is_running(id: u64) -> bool {
 pub(super) struct RunSettings {
     pub(super) profile_steps: bool,
     pub(super) completion: Option<tokio::sync::oneshot::Sender<RunAnswer>>,
+    /// The file in the folder that runs.
+    pub(super) file: Option<String>,
 }
 
 pub(super) async fn start_job(
@@ -168,13 +203,17 @@ pub(super) async fn start_job(
     let RunSettings {
         profile_steps,
         completion,
+        file,
     } = settings;
+    let origin = history::Origin {
+        again_of,
+        trigger,
+        started_by: STARTED_BY.try_with(Clone::clone).ok().flatten(),
+        file,
+    };
     let started_at = history::now_millis();
     let stored = match history::store() {
-        Some(s) => s
-            .begin(&p, started_at, again_of, trigger.as_deref())
-            .await
-            .ok(),
+        Some(s) => s.begin(&p, started_at, &origin).await.ok(),
         None => None,
     };
     let mut list = jobs().lock().expect("not poisoned");
@@ -183,8 +222,7 @@ pub(super) async fn start_job(
         id,
         pipeline: p.clone(),
         started_at,
-        again_of,
-        trigger,
+        origin,
         progress: Arc::new(if profile_steps {
             Progress::profiled()
         } else {

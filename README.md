@@ -209,6 +209,8 @@ The editor can [suggest column renames](docs/column-suggestions.md) against a us
 
 To keep `hoppin serve` running so schedules run without anyone starting it, `hoppin service install --folder DIR` starts it with the computer under your account: a systemd user unit on Linux, a launchd agent on macOS, a Task Scheduler task at boot on Windows (`--dry-run` shows what it would set up; `hoppin service uninstall` removes it). `hoppin serve --folder DIR` works in DIR instead of the current folder.
 
+When several people use one `hoppin serve`, `hoppin users add NAME --admin` turns on sign-in with a user name and a password. Roles then say, per pipeline, workflow or folder, who may view, run and edit; each is switched on and off separately. See [Users and roles](docs/users.md).
+
 Developing the UI: see [web/README.md](web/README.md).
 
 Server [health and readiness endpoints](docs/server-readiness.md) report HTTP availability and configured history-store read readiness.

@@ -110,6 +110,8 @@ export class ApiError extends Error {
     readonly params: Record<string, string> = {},
   ) {
     super(message);
+    // The session ended: the page asks to sign in again.
+    if (code === 'sign_in' && typeof window !== 'undefined') window.dispatchEvent(new Event('hoppin:sign-in'));
   }
 }
 
@@ -202,7 +204,7 @@ export interface PlanAnswer {
   command_execute: string;
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
+export async function postJson<T>(url: string, body: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -214,7 +216,7 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
     throw new ApiError('offline', true);
   }
   const json = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(json?.error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(json?.error ?? `HTTP ${res.status}`, false, json?.code, json?.params ?? {});
   return json as T;
 }
 
