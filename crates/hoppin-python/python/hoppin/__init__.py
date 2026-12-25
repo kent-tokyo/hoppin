@@ -28,6 +28,7 @@ from __future__ import annotations
 import itertools
 import os
 import tempfile
+import warnings
 from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
 from . import _hoppin
@@ -37,6 +38,7 @@ __all__ = [
     "HopImport",
     "HoppinError",
     "Pipeline",
+    "RejectedRowsWarning",
     "Table",
     "__version__",
     "analyze_hop",
@@ -60,6 +62,28 @@ __all__ = [
 PathLike = Union[str, "os.PathLike[str]"]
 
 
+class RejectedRowsWarning(UserWarning):
+    """A run finished, but some rows were rejected and not written."""
+
+
+def _on_rejected(on_rejected: str) -> str:
+    if on_rejected not in ("warn", "ignore", "raise"):
+        raise ValueError(f'on_rejected is "warn", "ignore" or "raise", not {on_rejected!r}')
+    return on_rejected
+
+
+def _rejected(r: Optional[dict], on_rejected: str) -> None:
+    """Warns or raises when a finished run left rows out."""
+    n = (r or {}).get("rows_rejected", 0)
+    if not n or on_rejected == "ignore":
+        return
+    first = next((f": {x['where']}: {x['reason']}" for x in r.get("rejects", [])), "")
+    message = f"{n} rows were rejected{first}"
+    if on_rejected == "raise":
+        raise HoppinError(message)
+    warnings.warn(message, RejectedRowsWarning, stacklevel=3)
+
+
 def _params(params: Optional[Mapping[str, Any]]) -> Optional[list]:
     if params is None:
         return None
@@ -72,6 +96,7 @@ def run(
     env_file: Optional[PathLike] = None,
     full: bool = False,
     check: bool = True,
+    on_rejected: str = "warn",
 ) -> dict:
     """Runs a pipeline or workflow definition file, like ``hoppin run``.
 
@@ -82,12 +107,20 @@ def run(
     outcome (workflows). A failed run raises :class:`HoppinError`; with
     ``check=False`` a failed workflow returns its result with ``ok`` false
     instead.
+
+    The result's ``status`` is ``"success"``, ``"rejected_rows"`` (finished,
+    but some rows were not written) or ``"failed"``. ``on_rejected`` says
+    what else rejected rows do: ``"warn"`` (a :class:`RejectedRowsWarning`),
+    ``"ignore"``, or ``"raise"``. With ``"raise"`` a pipeline writes nothing;
+    a workflow raises after it ran, and what it wrote stays.
     """
-    r = _hoppin.run_file(os.fspath(path), _params(params), _fspath(env_file), full)
+    strict = _on_rejected(on_rejected) == "raise"
+    r = _hoppin.run_file(os.fspath(path), _params(params), _fspath(env_file), full, strict)
     if check and not r["ok"]:
         failed = [a for a in r.get("actions", []) if not a["ok"]]
         detail = f": {failed[-1]['name']}: {failed[-1]['message']}" if failed else ""
         raise HoppinError(f"the workflow {os.fspath(path)} failed{detail}")
+    _rejected(r, on_rejected)
     return r
 
 
@@ -586,9 +619,13 @@ class Pipeline:
 
     # -- running ------------------------------------------------------------
 
-    def run(self, params: Optional[Mapping[str, Any]] = None) -> dict:
-        """Runs the pipeline as it is (it should end in an output step)."""
-        return _hoppin.run_toml(self.to_toml(), self._base, _params(params))
+    def run(self, params: Optional[Mapping[str, Any]] = None, on_rejected: str = "warn") -> dict:
+        """Runs the pipeline as it is (it should end in an output step).
+        ``on_rejected``: as in :func:`run`."""
+        strict = _on_rejected(on_rejected) == "raise"
+        r = _hoppin.run_toml(self.to_toml(), self._base, _params(params), strict)
+        _rejected(r, on_rejected)
+        return r
 
     def collect(self, params: Optional[Mapping[str, Any]] = None) -> Table:
         """Runs the pipeline and returns the rows of its last step. The rows
@@ -599,10 +636,13 @@ class Pipeline:
         if _pyarrow() is not None:
             stream = self.arrow_stream(params)
             table = _read_all(stream)
-            return Table._of_arrow(table, stream.types, stream.report())
+            report = stream.report()
+            _rejected(report, "warn")
+            return Table._of_arrow(table, stream.types, report)
         p = self._collector()
         columns, types, rows, report = _hoppin.collect_toml(
             p.to_toml(), self._base, "__hoppin_collect", _params(params))
+        _rejected(report, "warn")
         return Table(columns, types, rows, report)
 
     def _collector(self) -> "Pipeline":
@@ -894,20 +934,24 @@ class HopImport:
         self._saved = True
         return self.file
 
-    def run(self, params: Optional[Mapping[str, Any]] = None, check: bool = True) -> dict:
+    def run(self, params: Optional[Mapping[str, Any]] = None, check: bool = True,
+            on_rejected: str = "warn") -> dict:
         """Runs the converted pipeline (in memory; relative paths are
         relative to the Hop file's folder) or workflow (which runs the
         files it names, so :meth:`save` it first). Returns what the run did,
         like :func:`run`."""
         if self.kind == "pipeline":
-            return _hoppin.run_toml(self.toml, _folder(self.path), _params(params))
+            strict = _on_rejected(on_rejected) == "raise"
+            r = _hoppin.run_toml(self.toml, _folder(self.path), _params(params), strict)
+            _rejected(r, on_rejected)
+            return r
         if not self._saved:
             raise HoppinError(
                 f"{os.path.basename(self.path)} is a workflow, and a workflow runs the "
                 "definition files it names: call save() first to write them next to the "
                 "Hop files, then run()"
             )
-        return run(self.file, params=params, check=check)
+        return run(self.file, params=params, check=check, on_rejected=on_rejected)
 
     def __repr__(self) -> str:
         extra = f", {len(self.files) - 1} more files" if len(self.files) > 1 else ""

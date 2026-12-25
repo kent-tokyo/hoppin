@@ -60,13 +60,14 @@ enum Outcome {
 
 /// Runs a pipeline or workflow definition file (`hoppin run`).
 #[pyfunction]
-#[pyo3(signature = (path, params=None, env_file=None, full=false))]
+#[pyo3(signature = (path, params=None, env_file=None, full=false, fail_on_rejected=false))]
 fn run_file(
     py: Python<'_>,
     path: PathBuf,
     params: Option<Vec<(String, String)>>,
     env_file: Option<PathBuf>,
     full: bool,
+    fail_on_rejected: bool,
 ) -> PyResult<Py<PyAny>> {
     let outcome = py
         .detach(|| -> Result<Outcome, String> {
@@ -77,7 +78,8 @@ fn run_file(
                 let def = workflow::parse(&src).map_err(|e| format!("{}: {e}", path.display()))?;
                 return workflow::run(&def, &opts).map(Outcome::Workflow);
             }
-            let def = definition::read(&path)?;
+            let mut def = definition::read(&path)?;
+            def.fail_on_rejected |= fail_on_rejected;
             let opts = RunOptions {
                 state_file: Some(hoppin_engine::checkpoint::state_file(&path)),
                 ..opts
@@ -94,16 +96,18 @@ fn run_file(
 /// Runs a pipeline definition given as TOML text; relative paths are
 /// relative to `base_dir`.
 #[pyfunction]
-#[pyo3(signature = (src, base_dir, params=None))]
+#[pyo3(signature = (src, base_dir, params=None, fail_on_rejected=false))]
 fn run_toml(
     py: Python<'_>,
     src: String,
     base_dir: PathBuf,
     params: Option<Vec<(String, String)>>,
+    fail_on_rejected: bool,
 ) -> PyResult<Py<PyAny>> {
     let r = py
         .detach(|| -> Result<RunResult, String> {
-            let def = definition::parse(&src)?;
+            let mut def = definition::parse(&src)?;
+            def.fail_on_rejected |= fail_on_rejected;
             runner::run(&def, &options(base_dir, params, None, false)?)
         })
         .map_err(err)?;
@@ -319,11 +323,22 @@ impl Converter {
     }
 }
 
+/// `success`, `rejected_rows` (finished, but some rows were left out) or
+/// `failed`.
+fn status(ok: bool, rejected: u64) -> &'static str {
+    match (ok, rejected) {
+        (false, _) => "failed",
+        (true, 0) => "success",
+        _ => "rejected_rows",
+    }
+}
+
 pub(crate) fn pipeline_result(py: Python<'_>, r: &RunResult) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     let rep = &r.report;
     d.set_item("ok", true)?;
     d.set_item("kind", "pipeline")?;
+    d.set_item("status", status(true, rep.rejected))?;
     d.set_item("rows_read", rep.read)?;
     d.set_item("rows_written", rep.written)?;
     d.set_item("rows_skipped", rep.skipped)?;
@@ -373,6 +388,14 @@ fn workflow_result(py: Python<'_>, r: &WorkflowResult) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     d.set_item("ok", r.ok)?;
     d.set_item("kind", "workflow")?;
+    let rejected: u64 = r
+        .actions
+        .iter()
+        .filter_map(|a| a.counts.as_ref())
+        .map(|c| c.rejected)
+        .sum();
+    d.set_item("status", status(r.ok, rejected))?;
+    d.set_item("rows_rejected", rejected)?;
     d.set_item("seconds", r.elapsed.as_secs_f64())?;
     let actions = PyList::empty(py);
     for a in &r.actions {
@@ -382,6 +405,10 @@ fn workflow_result(py: Python<'_>, r: &WorkflowResult) -> PyResult<Py<PyAny>> {
         x.set_item("ok", a.ok)?;
         x.set_item("message", &a.message)?;
         x.set_item("seconds", a.elapsed.as_secs_f64())?;
+        if let Some(c) = &a.counts {
+            x.set_item("rows_read", c.read)?;
+            x.set_item("rows_rejected", c.rejected)?;
+        }
         actions.append(x)?;
     }
     d.set_item("actions", actions)?;

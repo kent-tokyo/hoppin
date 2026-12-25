@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Python: run results have a `status` (`success`, `rejected_rows`, `failed`), rejected rows raise a `RejectedRowsWarning` by default, and `on_rejected="raise"` turns them into an error. Workflow results also report rejected rows.
 - Design check: rows added by a single `INSERT ... VALUES` in a `sql` action are reported as a note when a retry or a rerun would add them again.
 - `accept-findings = ["code@name"]` in a pipeline or workflow file accepts a finding that is meant. Files with it cannot be read by 0.8.16 or earlier.
 - `hoppin run --check --strict` (or `--strict=notes`) exits with status 3 when findings are left.
