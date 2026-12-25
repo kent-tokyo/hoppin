@@ -20,7 +20,9 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::ai::mask::secrets;
 use crate::auth::{self, Who};
+use crate::history::mask_urls;
 use crate::pipeline::{self, Pipeline, Problem};
 use crate::run::{self, RunEntry, RunState};
 use crate::users::{Allowed, Can, Refused, Role, Users, allowed};
@@ -302,10 +304,13 @@ impl Scope {
     /// The parameters of `p`, saved at `path`, that may be given in a run.
     fn parameters(&self, path: &str, p: &Pipeline) -> Vec<(String, String)> {
         let names = self.on(path).parameters;
+        let hidden = secrets(p);
         p.parameters
             .iter()
             .filter(|(k, _)| self.all() || names.contains(k))
             .filter(|(k, _)| !secret::is_password(k))
+            // Nor one whose value holds a password, such as an address.
+            .filter(|(_, v)| self.all() || edits::hide_text(v, &hidden) == *v)
             .cloned()
             .collect()
     }
@@ -356,7 +361,10 @@ async fn workflows(State(o): State<Options>, Extension(who): Extension<Who>) -> 
             .into_iter()
             .filter_map(|path| {
                 let found = files::describe(&base, &base.join(&path))?;
-                let p = files::open(&base, &path).ok()?.pipeline.unwrap_or_default();
+                let read = files::open(&base, &path).ok()?.pipeline;
+                let readable = read.is_some();
+                let p = read.unwrap_or_default();
+                let hidden = if scope.all() { Vec::new() } else { secrets(&p) };
                 let can = scope.on(&path).can;
                 Some(Workflow {
                     parameters: if can.run {
@@ -367,12 +375,13 @@ async fn workflows(State(o): State<Options>, Extension(who): Extension<Who>) -> 
                     running: run::file_running(&path),
                     path,
                     name: found.name,
-                    description: found.description,
+                    description: edits::hide_text(&found.description, &hidden),
                     kind: found.kind,
                     can,
                     problem: found.problem.map(|p| {
-                        if can.view {
-                            p
+                        // Without a definition its secrets are not known.
+                        if can.view && (readable || scope.all()) {
+                            edits::hide_text(&p, &hidden)
                         } else {
                             "the definition has a mistake".into()
                         }
@@ -398,7 +407,16 @@ struct Saved {
     allowed: Allowed,
     /// The sender sees secrets and may change everything.
     all: bool,
+    /// What they do not see, for others.
+    hidden: Vec<String>,
     may_give: Vec<(String, String)>,
+}
+
+impl Saved {
+    /// A message about the definition, without its secrets.
+    fn bad(&self, message: String) -> No {
+        No::Bad(edits::hide_text(&message, &self.hidden))
+    }
 }
 
 /// Why a file is not used.
@@ -427,8 +445,8 @@ impl From<No> for Response {
     }
 }
 
-/// Reads `path` if `may` says so. Only a path exactly as listed: no links,
-/// `..` or other spellings.
+/// Reads `path` if `may` says so. Only a path exactly as listed (no links,
+/// `..` or other spellings), and only a definition.
 fn saved(scope: &Scope, path: &str, may: fn(Can) -> bool) -> Result<Saved, No> {
     let base = base_dir();
     let allowed = scope.on(path);
@@ -437,21 +455,30 @@ fn saved(scope: &Scope, path: &str, may: fn(Can) -> bool) -> Result<Saved, No> {
     }
     let text =
         std::fs::read_to_string(base.join(path)).map_err(|e| No::Bad(format!("{path}: {e}")))?;
+    if !files::is_definition(&text) {
+        return Err(No::Closed(path.into()));
+    }
     let answer = pipeline::parse_text(&text);
     let Some(p) = answer.pipeline else {
+        // The message can quote a secret, not known without a definition.
         let why = answer.problem.map(|p| p.message).unwrap_or_default();
-        return Err(No::Bad(if allowed.can.view {
+        return Err(No::Bad(if scope.all() {
             format!("{path}: {why}")
         } else {
             format!("{path}: the definition has a mistake")
         }));
     };
+    let hidden = if scope.all() { Vec::new() } else { secrets(&p) };
     Ok(Saved {
         path: path.into(),
         version: fingerprint(&text),
         may_give: scope.parameters(path, &p),
+        problem: answer.problem.map(|mut p| {
+            p.message = edits::hide_text(&p.message, &hidden);
+            p
+        }),
+        hidden,
         pipeline: p,
-        problem: answer.problem,
         allowed,
         all: scope.all(),
     })
@@ -530,19 +557,19 @@ fn accepted(s: &Saved, new: &Pipeline) -> Result<Pipeline, No> {
     if s.all {
         return Ok(new.clone());
     }
-    let p = edits::restored(&s.pipeline, new).map_err(No::Bad)?;
+    let p = edits::restored(&s.pipeline, new).map_err(|e| s.bad(e))?;
     // Judged as it will be read: a setting is TOML text, which could hold
     // a line break and another step, or `$` written as an escape.
     let written = pipeline::compose(&p);
     if let Some(problem) = written.problem {
-        return Err(No::Bad(problem.message));
+        return Err(s.bad(problem.message));
     }
     let read = pipeline::parse_text(&written.toml);
     let p = read
         .pipeline
         .ok_or_else(|| No::Bad("the definition cannot be read back".into()))?;
     if !s.allowed.trusted {
-        edits::check(&s.pipeline, &p).map_err(No::Bad)?;
+        edits::check(&s.pipeline, &p).map_err(|e| s.bad(e))?;
     }
     Ok(p)
 }
@@ -574,7 +601,7 @@ async fn save_file(
         }
         let answer = pipeline::compose(&accepted(&s, &r.pipeline)?);
         if let Some(problem) = answer.problem {
-            return Err(No::Bad(problem.message));
+            return Err(s.bad(problem.message));
         }
         files::save_text(&base_dir().join(&s.path), &answer.toml).map_err(No::Bad)?;
         Ok(fingerprint(&answer.toml))
@@ -607,7 +634,13 @@ async fn preview_file(
         let s = saved(&scope, &r.path, |c| c.edit && c.run)?;
         let p = accepted(&s, &r.pipeline)?;
         let secrets = secret::fill(&p, &[]);
-        Ok(run::preview(&p, &r.step, &secrets, &base_dir()))
+        let mut answer = run::preview(&p, &r.step, &secrets, &base_dir());
+        if let Some(problem) = answer.problem.as_mut().filter(|_| !s.all) {
+            let mut hidden = s.hidden;
+            hidden.extend(secrets.into_iter().map(|(_, v)| v));
+            problem.message = edits::hide_text(&mask_urls(&problem.message), &hidden);
+        }
+        Ok(answer)
     });
     match answer.await {
         Ok(a) => Json(a).into_response(),
@@ -719,6 +752,19 @@ fn may_cancel(who: &Who, r: &RunEntry) -> bool {
     !r.done && (who.admin() || who.0.as_ref().map(|u| &u.name) == r.started_by.as_ref())
 }
 
+/// The message of a run of `file`, without the secrets of the definition.
+fn told(scope: &Scope, file: Option<&str>, message: String) -> String {
+    if scope.all() {
+        return message;
+    }
+    let hidden = file
+        .and_then(|f| std::fs::read_to_string(base_dir().join(f)).ok())
+        .and_then(|text| pipeline::parse_text(&text).pipeline)
+        .map(|p| secrets(&p))
+        .unwrap_or_default();
+    edits::hide_text(&mask_urls(&message), &hidden)
+}
+
 async fn seen(o: &Options, who: &Who, id: Option<u64>) -> Result<Vec<Run>, Box<Response>> {
     let scope = Scope::of(o, who).await?;
     Ok(run::of_files(SEARCHED, id)
@@ -733,7 +779,7 @@ async fn seen(o: &Options, who: &Who, id: Option<u64>) -> Result<Vec<Run>, Box<R
             can_cancel: may_cancel(who, &r),
             id: r.id,
             name: r.name,
-            file: r.file.unwrap_or_default(),
+            file: r.file.clone().unwrap_or_default(),
             started_at: r.started_at,
             started_by: r.started_by,
             done: r.done,
@@ -744,7 +790,10 @@ async fn seen(o: &Options, who: &Who, id: Option<u64>) -> Result<Vec<Run>, Box<R
             written: r.written,
             rejected: r.rejected,
             // The message can quote the definition.
-            problem: r.problem.map(|p| p.message).filter(|_| can.view),
+            problem: r
+                .problem
+                .filter(|_| can.view)
+                .map(|p| told(&scope, r.file.as_deref(), p.message)),
         })
         .collect())
 }

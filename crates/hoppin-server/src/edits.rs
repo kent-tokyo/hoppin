@@ -75,54 +75,67 @@ const ROW_STEPS: &[&str] = &[
 /// The same for the actions of a workflow.
 const PLAIN_ACTIONS: &[&str] = &["success", "fail", "log", "wait"];
 
-/// Steps that can take from the rows what they run, call or write to.
-const LED_BY_ROWS: &[&str] = &[
-    "db-query",
-    "http",
-    "run-each",
-    "sftp-upload",
-    "kafka-output",
-    "set-variables",
-    "to-result",
+/// Steps that use files, connections or services, but only those their
+/// settings name. Any other step (`db-query` with the statement in a column,
+/// `http` with the address, `file-exists` with the path) could be steered by
+/// a change to the steps before it, so a type missing here and in
+/// [`ROW_STEPS`] closes the definition.
+const FIXED_STEPS: &[&str] = &[
+    "csv-input",
+    "excel-input",
+    "csv-output",
+    "excel-output",
+    "json-input",
+    "json-output",
+    "json-group-output",
+    "xml-output",
+    "xml-input",
+    "parquet-input",
+    "parquet-output",
+    "rest-input",
+    "db-input",
+    "db-output",
+    "db-sync",
+    "db-lookup",
+    "dimension",
+    "delay",
+    "delay-fields",
+    "from-result",
+    "file-list",
+    "properties-input",
+    "kafka-input",
 ];
+
+/// `text` with `secrets` hidden, as written and as inside a TOML string.
+pub(crate) fn hide_text(text: &str, secrets: &[String]) -> String {
+    let mut text = text.to_string();
+    for s in secrets.iter().filter(|s| !s.is_empty()) {
+        let quoted = Value::from(s.as_str()).to_string();
+        for form in [&quoted[1..quoted.len() - 1], s] {
+            if text.contains(form) {
+                text = text.replace(form, HIDDEN);
+            }
+        }
+    }
+    text
+}
 
 /// Replaces `secrets` in every text of `p`.
 fn hide(p: &Pipeline, secrets: &[String]) -> Pipeline {
-    fn walk(v: &mut Value, secrets: &[(String, String)]) {
+    fn walk(v: &mut Value, secrets: &[String]) {
         match v {
-            Value::String(s) => {
-                for (plain, escaped) in secrets {
-                    for form in [escaped, plain] {
-                        if s.contains(form.as_str()) {
-                            *s = s.replace(form.as_str(), HIDDEN);
-                        }
-                    }
-                }
-            }
+            Value::String(s) => *s = hide_text(s, secrets),
             Value::Array(a) => a.iter_mut().for_each(|v| walk(v, secrets)),
             Value::Object(o) => o.values_mut().for_each(|v| walk(v, secrets)),
             _ => {}
         }
     }
-    // As written, and as inside a TOML string.
-    let forms: Vec<(String, String)> = secrets
-        .iter()
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let quoted = Value::from(s.as_str()).to_string();
-            (s.clone(), quoted[1..quoted.len() - 1].to_string())
-        })
-        .collect();
     let mut p = p.clone();
     for (_, v) in &mut p.parameters {
-        let mut value = Value::from(std::mem::take(v));
-        walk(&mut value, &forms);
-        *v = value.as_str().unwrap_or_default().to_string();
+        *v = hide_text(v, secrets);
     }
     for f in p.steps.iter_mut().flat_map(|s| &mut s.fields) {
-        let mut value = Value::from(std::mem::take(&mut f.value));
-        walk(&mut value, &forms);
-        f.value = value.as_str().unwrap_or_default().to_string();
+        f.value = hide_text(&f.value, secrets);
     }
     let mut texts = Value::from(vec![
         serde_json::to_value(&p.description).unwrap_or_default(),
@@ -130,7 +143,7 @@ fn hide(p: &Pipeline, secrets: &[String]) -> Pipeline {
         serde_json::to_value(&p.setting_notes).unwrap_or_default(),
         serde_json::to_value(&p.source_comments).unwrap_or_default(),
     ]);
-    walk(&mut texts, &forms);
+    walk(&mut texts, secrets);
     let mut take = |i: usize| texts[i].take();
     p.description = serde_json::from_value(take(0)).unwrap_or_default();
     p.canvas_notes = serde_json::from_value(take(1)).unwrap_or_default();
@@ -167,7 +180,12 @@ pub(crate) fn restored(old: &Pipeline, new: &Pipeline) -> Result<Pipeline, Strin
             .or_else(|| seen.steps.iter().position(|x| same_settings(x, s)));
         if let Some(i) = whole {
             s.fields = old.steps[i].fields.clone();
-        } else if let Some(i) = seen.steps.iter().position(|x| x.name == s.name) {
+        } else if let Some(i) = seen
+            .steps
+            .iter()
+            // Another type could show the setting in the rows.
+            .position(|x| x.name == s.name && x.ty == s.ty)
+        {
             for f in &mut s.fields {
                 if let Some(j) = seen.steps[i].fields.iter().position(|x| x == f) {
                     *f = old.steps[i].fields[j].clone();
@@ -217,11 +235,10 @@ pub(crate) fn free_types(p: &Pipeline) -> &'static [&'static str] {
 
 /// Whether someone whose role is not trusted may change `p` at all.
 pub(crate) fn open_to_changes(p: &Pipeline) -> Result<(), String> {
-    match p
-        .steps
-        .iter()
-        .find(|s| !p.is_workflow() && LED_BY_ROWS.contains(&s.ty.as_str()))
-    {
+    match p.steps.iter().find(|s| {
+        let ty = s.ty.as_str();
+        !p.is_workflow() && !ROW_STEPS.contains(&ty) && !FIXED_STEPS.contains(&ty)
+    }) {
         Some(s) => Err(format!(
             "step `{}` ({}) can take what it does from the rows, so only an administrator, or a role that may change files, connections and commands, can change this definition",
             s.name, s.ty
@@ -323,6 +340,12 @@ file = "out.csv"
         // A hidden password cannot be sent to another host.
         p.parameters[0].1 = "postgres://app:__HIDDEN__@evil/x".into();
         assert!(restored(&old, &p).is_err());
+        // Nor be moved to a step that puts it into the rows.
+        let mut old = old;
+        *field(&mut old, 0, "url") = "\"postgres://app:s3cret@db/x\"".into();
+        let mut p = shown(&old);
+        p.steps[0].ty = "constant".into();
+        assert!(restored(&old, &p).is_err());
     }
 
     #[test]
@@ -359,14 +382,16 @@ file = "out.csv"
     #[test]
     fn steps_led_by_rows_close_the_definition() {
         let mut old = def(OLD);
-        old.steps[0].ty = "db-query".into();
-        assert!(check(&old, &old).is_err());
+        for ty in ["db-query", "http", "file-exists", "a-step-of-tomorrow"] {
+            old.steps[0].ty = ty.into();
+            assert!(check(&old, &old).is_err(), "{ty}");
+        }
     }
 
     #[test]
     fn listed_types_exist() {
         use hoppin_engine::{definition::STEP_TYPES, workflow::ACTION_TYPES};
-        for t in ROW_STEPS.iter().chain(LED_BY_ROWS) {
+        for t in ROW_STEPS.iter().chain(FIXED_STEPS) {
             assert!(STEP_TYPES.contains(t), "{t}");
         }
         for t in PLAIN_ACTIONS {

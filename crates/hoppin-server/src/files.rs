@@ -83,6 +83,13 @@ fn is_hop(path: &str) -> bool {
     lower.ends_with(".hpl") || lower.ends_with(".hwf")
 }
 
+/// Whether `text` is a definition: other TOML files (settings, lock files)
+/// are not listed.
+pub(crate) fn is_definition(text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .is_ok_and(|t| t.contains_key("steps") || t.contains_key("actions"))
+}
+
 pub(crate) fn describe(base: &Path, path: &Path) -> Option<Found> {
     let rel = path.strip_prefix(base).ok()?;
     let rel = rel
@@ -100,9 +107,7 @@ pub(crate) fn describe(base: &Path, path: &Path) -> Option<Found> {
         import_hop(path)
     } else {
         let text = std::fs::read_to_string(path).ok()?;
-        // Other TOML files (settings, lock files) are not listed.
-        let table: toml::Table = text.parse().ok()?;
-        if !table.contains_key("steps") && !table.contains_key("actions") {
+        if !is_definition(&text) {
             return None;
         }
         parse_text(&text)

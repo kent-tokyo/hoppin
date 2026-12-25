@@ -515,13 +515,8 @@ impl Users {
 
     /// Whether `password` is the password of `name`, slowing down guesses.
     async fn check(&self, name: &str, password: &str) -> Result<User, Refused> {
-        let now = now_millis();
-        {
-            let waiting = self.waiting.lock().expect("not poisoned");
-            if let Some((_, until)) = waiting.get(name).filter(|(_, until)| *until > now) {
-                return Err(Refused::Wait((until - now).div_ceil(1000)));
-            }
-        }
+        // Before anything slow, for those who have to wait anyway.
+        self.may_try(name)?;
         let row = sqlx::query(
             "SELECT name, admin, roles, must_change, password FROM users WHERE name = ?",
         )
@@ -537,6 +532,9 @@ impl Users {
                 .acquire()
                 .await
                 .map_err(|e| Refused::Failed(e.to_string()))?;
+            // Counted before it is compared: of many guesses sent at once,
+            // no more are looked at than of guesses sent one by one.
+            self.count_try(name)?;
             tokio::task::spawn_blocking(move || {
                 if given.len() > MAX_PASSWORD {
                     return false;
@@ -553,20 +551,41 @@ impl Users {
             .await
             .map_err(|e| Refused::Failed(e.to_string()))?
         };
-        let mut waiting = self.waiting.lock().expect("not poisoned");
-        if let (true, Some(row)) = (right, row) {
-            waiting.remove(name);
-            return Ok(user_of(&row));
+        match row {
+            Some(row) if right => {
+                self.waiting.lock().expect("not poisoned").remove(name);
+                Ok(user_of(&row))
+            }
+            _ => Err(Refused::Wrong),
         }
+    }
+
+    /// Refuses `name` while it has to wait.
+    fn may_try(&self, name: &str) -> Result<(), Refused> {
+        let now = now_millis();
+        let waiting = self.waiting.lock().expect("not poisoned");
+        match waiting.get(name) {
+            Some((_, until)) if *until > now => Err(Refused::Wait((until - now).div_ceil(1000))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Counts a try as a wrong one, which a right password takes back.
+    fn count_try(&self, name: &str) -> Result<(), Refused> {
+        let now = now_millis();
+        let mut waiting = self.waiting.lock().expect("not poisoned");
         if waiting.len() >= MAX_WAITING {
             waiting.retain(|_, (_, until)| *until > now);
         }
         let (tries, until) = waiting.entry(name.to_string()).or_default();
+        if *until > now {
+            return Err(Refused::Wait((*until - now).div_ceil(1000)));
+        }
         *tries += 1;
         if *tries >= TRIES {
-            *until = now_millis() + WAIT_MILLIS;
+            *until = now + WAIT_MILLIS;
         }
-        Err(Refused::Wrong)
+        Ok(())
     }
 
     async fn begin_session(&self, name: &str) -> Result<String, String> {
@@ -861,5 +880,25 @@ mod tests {
             .await
             .unwrap();
         assert!(u.sign_in("admin", "another password").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn guesses_sent_at_once_have_to_wait_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let u = Users::open(&default_path(dir.path())).await.unwrap();
+        u.add("admin", true, &[], "first password").await.unwrap();
+        let u = std::sync::Arc::new(u);
+        let mut all = tokio::task::JoinSet::new();
+        for _ in 0..20 {
+            let u = u.clone();
+            all.spawn(async move { u.sign_in("admin", "guess").await.err() });
+        }
+        let answers = all.join_all().await;
+        let looked_at = answers.iter().filter(|a| **a == Some(Refused::Wrong));
+        assert_eq!(looked_at.count(), TRIES as usize);
+        assert!(matches!(
+            u.sign_in("admin", "first password").await,
+            Err(Refused::Wait(_))
+        ));
     }
 }

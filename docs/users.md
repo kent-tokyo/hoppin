@@ -27,6 +27,8 @@ A role has three separate switches for each pipeline or workflow, for a folder w
 | Run | Run the saved file, and stop that run |
 | Edit | Change and save the file (includes View) |
 
+Only pipelines and workflows are covered. Other `.toml` files in a folder stay closed. Relative paths in a definition are read from the folder `hoppin serve` works in, also when the definition is in a subfolder, as everywhere in the Web UI.
+
 They can be combined as needed. For example:
 
 - **Run only**: the name and the result are shown, but not the definition. When a run fails, the reason is not shown either, as it can quote the definition.
@@ -45,11 +47,11 @@ A definition can read and write files, use connections and run commands with the
 
 - Steps that only work on rows (filter, calc, sort, join and so on) can be added, changed and removed.
 - Other steps can be moved, renamed or removed, not changed or added. Parameters stay as they are, and new `${…}` references are refused.
-- A definition with a step that takes a statement, an address or a file name from the rows cannot be changed.
+- A definition with a step that takes a statement, an address or a file name from the rows (such as `db-query`, `http` or `file-exists`) cannot be changed.
 
 Turn the option on only for people you would also trust as administrators.
 
-Passwords and tokens written into a definition are shown as `__HIDDEN__` to everyone but administrators, and put back on saving. If the file was changed by someone else in the meantime, saving is refused; open it again.
+Passwords and tokens written into a definition are shown as `__HIDDEN__` to everyone but administrators, in error messages as well, and put back on saving. If the file was changed by someone else in the meantime, saving is refused; open it again.
 
 ## Administrators only
 

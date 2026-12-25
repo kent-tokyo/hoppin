@@ -131,6 +131,21 @@ async fn roles_decide_what_a_user_may_do() {
     }
     std::fs::write("broken.toml", DEF.replace("in.csv", "missing-secret.csv")).unwrap();
 
+    // In a folder open to them: a settings file, and a definition with its
+    // secret in other places too.
+    std::fs::create_dir("shared").unwrap();
+    std::fs::write("shared/settings.toml", "[server]\nkey = \"k3y\"\n").unwrap();
+    std::fs::write(
+        "shared/told.toml",
+        DEF.replace(
+            "name = \"Sales\"",
+            "name = \"Sales\"\ndescription = \"log in with s3cret-value\"",
+        )
+        .replace("\"out\"\nDB", "\"s3cret-value\"\nDB")
+        .replace("amount > 1", "amount > 's3cret-value"),
+    )
+    .unwrap();
+
     let users = Users::open(&default_path(dir.path())).await.unwrap();
     users.add("boss", true, &[], FIRST).await.unwrap();
     let app = router_with(Options {
@@ -166,6 +181,7 @@ async fn roles_decide_what_a_user_may_do() {
             grant("broken.toml", false, true, false),
             grant("edit.toml", false, false, true),
             grant("all.toml", true, true, true),
+            grant("shared/**", true, true, true),
         ],
         "parameters": ["MONTH", "DB_PASSWORD"],
     });
@@ -215,12 +231,26 @@ async fn roles_decide_what_a_user_may_do() {
             "broken.toml",
             "edit.toml",
             "run.toml",
+            "shared/told.toml",
             "view.toml"
         ]
     );
     // Parameters only where they may run, and never a password.
     assert_eq!(list[0]["parameters"], json!([["MONTH", "202611"]]));
-    assert_eq!(list[4]["parameters"], json!([]));
+    assert_eq!(list[5]["parameters"], json!([]));
+    assert_eq!(list[4]["description"], "log in with __HIDDEN__");
+    assert!(!list.to_string().contains("s3cret-value"), "{list}");
+    // A file that is no definition is closed, whatever the folder.
+    let (status, _) = t.get("/api/allowed/file?path=shared/settings.toml").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let over = json!({"path": "shared/settings.toml", "version": "", "pipeline": {"steps": []}});
+    let (status, _) = t.post("/api/allowed/file", over).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, told) = t.get("/api/allowed/file?path=shared/told.toml").await;
+    assert!(
+        !told["problem"].is_null() && !told.to_string().contains("s3cret-value"),
+        "{told}"
+    );
 
     // Seeing.
     for (path, seen) in [
