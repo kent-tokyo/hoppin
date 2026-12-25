@@ -29,6 +29,11 @@
     Sparkles,
     MessageSquareText,
     Ellipsis,
+    ZoomIn,
+    ZoomOut,
+    Maximize,
+    Keyboard,
+    Copy,
     Diff,
   } from '@lucide/svelte';
   import AiChat from './AiChat.svelte';
@@ -42,6 +47,8 @@
   import TestsPanel from './editor/TestsPanel.svelte';
   import FindPanel from './editor/FindPanel.svelte';
   import FilePicker from './editor/FilePicker.svelte';
+  import ShortcutsHelp from './editor/ShortcutsHelp.svelte';
+  import { copySteps, insertOnHop, pasteSteps, type Clip } from './editor/canvas';
   import { failure } from './editor/failure';
   import { Finder } from './editor/finder.svelte';
   import { Schedules } from './editor/schedules.svelte';
@@ -311,6 +318,13 @@
     return untrack(() => new Set(p.steps.find((x) => x.name === name)?.fields.map((f) => f.key) ?? []));
   });
   let moreSettings = $state(false);
+  /** Steps selected together (two or more). */
+  let group = $state<string[]>([]);
+  let clip: Clip | null = null;
+  let zoom = $state(1);
+  let help = $state(false);
+  /** The selection rectangle being drawn on the background. */
+  let box = $state<{ x: number; y: number; w: number; h: number } | null>(null);
   /** The setting a file or folder is being picked for. */
   let picking = $state<{ step: string; key: string; value: string } | null>(null);
   const selectedHop = $derived(sel?.kind === 'hop' ? p.hops[sel.index] ?? null : null);
@@ -338,15 +352,32 @@
       const target = e.target as HTMLElement;
       if (target.closest('input, textarea, select')) return;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+      // Keys belong to an open dialog, not to the canvas.
+      if (document.querySelector('dialog[open]')) return;
+      const lower = e.key.toLowerCase();
+      if (mod && !e.altKey && lower === 'c') {
+        // Selected text on the page is copied as usual.
+        if (!window.getSelection()?.toString() && chosen().length) copy();
+      } else if (mod && !e.altKey && lower === 'v') {
+        if (clip) { e.preventDefault(); paste(); }
+      } else if (mod && !e.altKey && lower === 'd') {
+        e.preventDefault();
+        duplicate();
+      } else if (mod && !e.altKey && lower === 'a') {
+        e.preventDefault();
+        selectAll();
+      } else if (!mod && e.key === '?') {
+        help = true;
+      } else if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
         e.preventDefault();
         if (e.key === 'y' || e.shiftKey) redo();
         else undo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && (sel || group.length)) {
         e.preventDefault();
         deleteSelection();
       } else if (e.key === 'Escape') {
         sel = null;
+        group = [];
       }
     };
     window.addEventListener('keydown', key);
@@ -441,11 +472,21 @@
 
   // --- Steps and hops -----------------------------------------------------
 
-  function addStep(ty: string) {
+  /** Adds a step: at `at`, into the hop `into`, or after the selected step. */
+  function addStep(ty: string, at?: [number, number], into?: number) {
     const name = freeName(p, label(ty));
-    const after = selectedStep;
-    const next: Pipeline = { ...p, steps: [...p.steps, { name, type: ty, fields: [] }], layout: { ...layout } };
-    if (after && roleOf(after.type) !== 'output' && roleOf(ty) !== 'input') {
+    const hop = into ?? (!at && sel?.kind === 'hop' ? sel.index : undefined);
+    // Only a step with an input and an output fits into a hop.
+    const fits = hop !== undefined && p.hops[hop] && roleOf(ty) !== 'input' && roleOf(ty) !== 'output';
+    const after = at ? null : selectedStep;
+    let next: Pipeline = { ...p, steps: [...p.steps, { name, type: ty, fields: [] }], layout: { ...layout } };
+    if (fits) {
+      const [mx, my] = middle(p.hops[hop].from, p.hops[hop].to);
+      next.layout[name] = at ?? free(next.layout, Math.max(0, Math.round((mx - NODE_W / 2) / 8) * 8), Math.round((my - NODE_H / 2) / 8) * 8);
+      next = insertOnHop(next, hop, name);
+    } else if (at) {
+      next.layout[name] = at;
+    } else if (after && roleOf(after.type) !== 'output' && roleOf(ty) !== 'input') {
       next.hops = [...p.hops, { from: after.name, to: name, when: firstRoute }];
       const [x, y] = layout[after.name];
       next.layout[name] = free(next.layout, x + NODE_W + 72, y);
@@ -455,7 +496,40 @@
       next.layout[name] = free(next.layout, x, 48);
     }
     update(next);
+    group = [];
     sel = { kind: 'step', name };
+  }
+
+  // --- Several steps at once ----------------------------------------------
+
+  /** The steps that are selected, one or more. */
+  function chosen(): string[] {
+    const names = group.length ? group : sel?.kind === 'step' ? [sel.name] : [];
+    return names.filter((n) => p.steps.some((x) => x.name === n));
+  }
+
+  function selectGroup(names: string[]) {
+    group = names.length > 1 ? names : [];
+    sel = names.length ? { kind: 'step', name: names[names.length - 1] } : null;
+  }
+
+  const selectAll = () => selectGroup(p.steps.map((x) => x.name));
+
+  function copy() {
+    clip = copySteps($state.snapshot(p), chosen(), $state.snapshot(layout));
+  }
+
+  function paste(from: Clip | null = clip) {
+    if (!from || (from.kind ?? 'pipeline') !== (p.kind ?? 'pipeline')) return;
+    let offset = 32;
+    while (Object.values(layout).some(([x, y]) => Object.values(from.layout).some(([a, b]) => a + offset === x && b + offset === y))) offset += 32;
+    const out = pasteSteps($state.snapshot({ ...p, layout }), $state.snapshot(from), offset);
+    update(out.pipeline);
+    selectGroup(out.names);
+  }
+
+  function duplicate() {
+    paste(copySteps($state.snapshot(p), chosen(), $state.snapshot(layout)));
   }
 
   /** The first spot at or below (x, y) that no step covers. */
@@ -469,8 +543,10 @@
 
   function deleteSelection() {
     if (sel?.kind === 'conn') return;
-    if (sel?.kind === 'step') update(removeStep(p, sel.name));
+    if (group.length > 1) update(chosen().reduce(removeStep, p));
+    else if (sel?.kind === 'step') update(removeStep(p, sel.name));
     else if (sel?.kind === 'hop') update({ ...p, hops: p.hops.filter((_, i) => i !== (sel as { index: number }).index) });
+    group = [];
     sel = null;
   }
 
@@ -556,7 +632,7 @@
   }
 
   function addNote() {
-    const note: CanvasNote = { text: '', x: canvas.scrollLeft + 40, y: canvas.scrollTop + 40, width: 240, height: 140 };
+    const note: CanvasNote = { text: '', x: Math.round(canvas.scrollLeft / zoom) + 40, y: Math.round(canvas.scrollTop / zoom) + 40, width: 240, height: 140 };
     const index = (p.canvas_notes ?? []).length;
     update({ ...p, canvas_notes: [...(p.canvas_notes ?? []), note] });
     requestAnimationFrame(() => focusNote(index));
@@ -590,7 +666,7 @@
   function moveNote(e: PointerEvent) {
     if (!movingNote) return;
     const { index, x, y, width, height, startX, startY, resize } = movingNote;
-    const dx = Math.round(e.clientX - startX), dy = Math.round(e.clientY - startY);
+    const dx = Math.round((e.clientX - startX) / zoom), dy = Math.round((e.clientY - startY) / zoom);
     setNote(index, resize ? { width: Math.max(120, width + dx), height: Math.max(80, height + dy) } : { x: Math.max(0, x + dx), y: Math.max(0, y + dy) });
   }
 
@@ -614,22 +690,28 @@
 
   // --- Dragging -----------------------------------------------------------
 
-  let moving: { name: string; dx: number; dy: number; moved: boolean } | null = null;
+  let moving: { name: string; dx: number; dy: number; moved: boolean; from: Pipeline['layout'] } | null = null;
   let linking = $state<{ from: string; x: number; y: number } | null>(null);
 
   function point(e: PointerEvent): [number, number] {
     const r = canvas.getBoundingClientRect();
-    return [e.clientX - r.left + canvas.scrollLeft, e.clientY - r.top + canvas.scrollTop];
+    return [(e.clientX - r.left + canvas.scrollLeft) / zoom, (e.clientY - r.top + canvas.scrollTop) / zoom];
   }
 
   function nodeDown(e: PointerEvent, name: string) {
     if (e.button !== 0) return;
+    nameError = '';
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      const now = chosen();
+      selectGroup(now.includes(name) ? now.filter((n) => n !== name) : [...now, name]);
+      return;
+    }
     const [x, y] = point(e);
     const [nx, ny] = layout[name];
-    moving = { name, dx: x - nx, dy: y - ny, moved: false };
+    moving = { name, dx: x - nx, dy: y - ny, moved: false, from: $state.snapshot(layout) };
     drags++;
+    if (!group.includes(name)) group = [];
     sel = { kind: 'step', name };
-    nameError = '';
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up, { once: true });
   }
@@ -653,7 +735,12 @@
       const [ox, oy] = layout[moving.name];
       if (at[0] !== ox || at[1] !== oy) {
         moving.moved = true;
-        p.layout = { ...layout, [moving.name]: at };
+        const from = moving.from;
+        const names = group.includes(moving.name) ? group : [moving.name];
+        // The group keeps its shape: it stops when one of them reaches an edge.
+        const mx = Math.max(at[0] - from[moving.name][0], -Math.min(...names.map((n) => from[n][0])));
+        const my = Math.max(at[1] - from[moving.name][1], -Math.min(...names.map((n) => from[n][1])));
+        p.layout = { ...layout, ...Object.fromEntries(names.map((n) => [n, [from[n][0] + mx, from[n][1] + my] as [number, number]])) };
       }
     }
   }
@@ -673,6 +760,84 @@
       }
     }
     moving = null;
+  }
+
+  /** On the background: drag to scroll, shift-drag to select a rectangle. */
+  function backgroundDown(e: PointerEvent) {
+    const target = e.target as Element;
+    // The lines' layer covers the sheet: anything that is not a thing on it is background.
+    if (e.button !== 0 || target.closest('.node, .canvas-note, .route, .hit, button')) return;
+    // Dragging must not select the page's text; a field being edited is left first.
+    e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur();
+    const select = e.shiftKey;
+    const [sx, sy] = point(e);
+    const start = { x: e.clientX, y: e.clientY, left: canvas.scrollLeft, top: canvas.scrollTop };
+    if (!select) {
+      sel = null;
+      group = [];
+    }
+    const drag = (ev: PointerEvent) => {
+      if (select) {
+        const [x, y] = point(ev);
+        box = { x: Math.min(x, sx), y: Math.min(y, sy), w: Math.abs(x - sx), h: Math.abs(y - sy) };
+      } else {
+        canvas.scrollLeft = start.left - (ev.clientX - start.x);
+        canvas.scrollTop = start.top - (ev.clientY - start.y);
+      }
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', drag);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      const b = box;
+      if (b) selectGroup(p.steps.map((x) => x.name).filter((n) => {
+        const [x, y] = layout[n];
+        return x < b.x + b.w && x + NODE_W > b.x && y < b.y + b.h && y + NODE_H > b.y;
+      }));
+      box = null;
+    };
+    window.addEventListener('pointermove', drag);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }
+
+  // --- Zoom ----------------------------------------------------------------
+
+  const ZOOMS = [0.4, 1.5];
+  function setZoom(z: number) {
+    zoom = Math.min(ZOOMS[1], Math.max(ZOOMS[0], Math.round(z * 20) / 20));
+  }
+
+  /** Shrinks (never enlarges) until every step is on screen. */
+  function fit() {
+    const all = Object.values(layout);
+    if (!all.length) return setZoom(1);
+    const w = Math.max(...all.map(([x]) => x)) + NODE_W + 48;
+    const h = Math.max(...all.map(([, y]) => y)) + NODE_H + 48;
+    setZoom(Math.min(1, Math.floor(Math.min(canvas.clientWidth / w, canvas.clientHeight / h) * 20) / 20));
+    canvas.scrollTo(0, 0);
+  }
+
+  function wheel(e: WheelEvent) {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    setZoom(zoom + (e.deltaY < 0 ? 0.1 : -0.1));
+  }
+
+  // --- Dragging from the step list -----------------------------------------
+
+  const STEP_DRAG = 'application/x-hoppin-step';
+
+  function dropStep(e: DragEvent) {
+    const ty = e.dataTransfer?.getData(STEP_DRAG);
+    if (!ty) return;
+    e.preventDefault();
+    const [x, y] = point(e as unknown as PointerEvent);
+    const snap = (v: number) => Math.max(0, Math.round(v / 8) * 8);
+    const at: [number, number] = [snap(x - NODE_W / 2), snap(y - NODE_H / 2)];
+    const hop = (e.target as Element).closest<SVGElement>('[data-hop]')?.dataset.hop;
+    addStep(ty, hop === undefined ? at : undefined, hop === undefined ? undefined : Number(hop));
   }
 
   function edge(from: string, to: string): string {
@@ -1657,7 +1822,7 @@
         <ul>
           {#each shown as ty (ty.type)}
             <li>
-              <button type="button" onclick={() => addStep(ty.type)} data-role={role}>
+              <button type="button" draggable="true" ondragstart={(e) => e.dataTransfer?.setData(STEP_DRAG, ty.type)} onclick={() => addStep(ty.type)} data-role={role}>
                 <Plus size={14} strokeWidth={1.5} />
                 <span>{label(ty.type)}</span>
               </button>
@@ -1707,11 +1872,14 @@
         bind:this={canvas}
         role="application"
         aria-label={t('pe.canvas')}
-        onpointerdown={(e) => {
-          if (e.target === e.currentTarget || (e.target as Element).classList.contains('sheet-bg')) sel = null;
-        }}
+        onpointerdown={backgroundDown}
+        onwheel={wheel}
+        ondragover={(e) => { if (e.dataTransfer?.types.includes(STEP_DRAG)) e.preventDefault(); }}
+        ondrop={dropStep}
       >
-        <div class="plane sheet-bg" style:width="{size[0]}px" style:height="{size[1]}px">
+        <div class="zoomer sheet-bg" style:width="{size[0] * zoom}px" style:height="{size[1] * zoom}px">
+        <div class="plane sheet-bg" style:width="{size[0]}px" style:height="{size[1]}px" style:transform="scale({zoom})">
+          {#if box}<div class="select-box" style:left="{box.x}px" style:top="{box.y}px" style:width="{box.w}px" style:height="{box.h}px"></div>{/if}
           <svg class="edges" width={size[0]} height={size[1]} aria-hidden="true">
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
@@ -1722,6 +1890,7 @@
               {@const d = edge(h.from, h.to)}
               {#if d}
                 <g
+                  data-hop={i}
                   class="edge"
                   data-when={h.when}
                   class:selected={sel?.kind === 'hop' && sel.index === i}
@@ -1775,7 +1944,7 @@
               class="node"
               data-name={s.name}
               data-role={role}
-              class:selected={sel?.kind === 'step' && sel.name === s.name}
+              class:selected={(sel?.kind === 'step' && sel.name === s.name) || group.includes(s.name)}
               class:bad={problem?.step === s.name || stoppedAt === s.name}
               class:running
               style:left="{at[0]}px"
@@ -1821,6 +1990,7 @@
             </div>
           {/each}
         </div>
+        </div>
         {#if !p.steps.length && !(p.canvas_notes ?? []).length}
           <div class="empty">
             <h2>{isWf ? t('pe.empty.wfTitle') : t('pe.empty.title')}</h2>
@@ -1828,7 +1998,14 @@
           </div>
         {/if}
       </div>
-      {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
+      <div class="canvas-bar">
+        <p class="canvas-hint">{p.steps.length ? t('pe.connectHint') : ''}</p>
+        <button type="button" class="icon" title={t('pe.zoom.out')} aria-label={t('pe.zoom.out')} onclick={() => setZoom(zoom - 0.1)} disabled={zoom <= ZOOMS[0]}><ZoomOut size={16} strokeWidth={1.5} /></button>
+        <button type="button" class="zoom-now mono" title={t('pe.zoom.reset')} aria-label={t('pe.zoom.reset')} onclick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+        <button type="button" class="icon" title={t('pe.zoom.in')} aria-label={t('pe.zoom.in')} onclick={() => setZoom(zoom + 0.1)} disabled={zoom >= ZOOMS[1]}><ZoomIn size={16} strokeWidth={1.5} /></button>
+        <button type="button" class="icon" title={t('pe.zoom.fit')} aria-label={t('pe.zoom.fit')} onclick={fit}><Maximize size={16} strokeWidth={1.5} /></button>
+        <button type="button" class="icon" title={t('pe.keys.title')} aria-label={t('pe.keys.title')} onclick={() => (help = true)}><Keyboard size={16} strokeWidth={1.5} /></button>
+      </div>
       {#if finder.show}
         <FindPanel {finder} {openFound} {when} onclose={() => (finder.show = false)} />
       {/if}
@@ -1970,7 +2147,18 @@
     </div>
 
     <aside class="inspector">
-      {#if selectedStep}
+      {#if group.length > 1}
+        <div class="insp-head">
+          <span class="kind">{t('pe.group', { n: i18n.number(group.length) })}</span>
+          <button class="icon" title={t('pe.delete')} aria-label={t('pe.delete')} onclick={deleteSelection}>
+            <Trash2 size={16} strokeWidth={1.5} />
+          </button>
+        </div>
+        <button class="btn" onclick={duplicate}><Copy size={16} strokeWidth={1.5} />{t('pe.duplicateSteps')}</button>
+        <ul class="group-list">
+          {#each group as name (name)}<li>{name}</li>{/each}
+        </ul>
+      {:else if selectedStep}
         {@const s = selectedStep}
         {@const ty = typeOf.get(s.type)}
         <div class="insp-head">
@@ -2530,6 +2718,10 @@
     </aside>
   </div>
 
+  {#if help}
+    <ShortcutsHelp onclose={() => (help = false)} />
+  {/if}
+
   {#if picking}
     {@const target = picking}
     <FilePicker
@@ -2808,6 +3000,15 @@
   .source-comments summary { cursor: pointer; }
   .source-comments pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   .setting { position: relative; }
+  .zoomer { overflow: hidden; }
+  .plane { transform-origin: 0 0; }
+  .select-box { position: absolute; z-index: 5; border: 1px dashed var(--accent); background: var(--accent-soft); opacity: 0.6; pointer-events: none; }
+  .canvas-bar { display: flex; align-items: center; gap: 2px; }
+  .canvas-bar .canvas-hint { flex: 1; min-width: 0; }
+  .canvas-bar .icon:disabled { opacity: 0.4; cursor: default; }
+  .zoom-now { min-width: 48px; height: 32px; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); font-size: 12px; cursor: pointer; }
+  .zoom-now:hover { background: var(--raised); }
+  .group-list { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
   .pick-row { display: flex; gap: 4px; }
   .pick-row .btn { flex: none; width: 36px; padding: 0; justify-content: center; }
   .setting-name { padding-right: 24px; }
