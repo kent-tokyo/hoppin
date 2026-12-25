@@ -713,6 +713,7 @@ const zhHans: Dict = {
   'pe.param.value': '默认值',
   'pe.param.remove': '删除参数 {name}',
   'pe.stepName': '步骤名称',
+  'pe.more': '更多',
   'pe.moreSettings': '更多设置（{n} 项）',
   'pe.settings': '设置',
   'pe.raw': 'TOML',

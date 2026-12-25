@@ -575,6 +575,7 @@ test('pipeline tests in the folder run and show what differs', async ({ page }) 
   writeFileSync(join(dir, 'a.test.toml'), testFile('東京の行だけ残る', '期待.csv'));
   writeFileSync(join(dir, 'b.test.toml'), testFile('金額が違う', '誤り.csv'));
   await openWith(page, null);
+  await page.locator('.more-menu > summary').click();
   await page.locator('.toolbar button', { hasText: 'Tests' }).click();
   const panel = page.locator('section.tests');
   await expect(panel.locator('tbody tr')).toHaveCount(2);

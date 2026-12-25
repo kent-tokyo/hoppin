@@ -28,6 +28,8 @@
     ListFilter,
     Sparkles,
     MessageSquareText,
+    Ellipsis,
+    Diff,
   } from '@lucide/svelte';
   import AiChat from './AiChat.svelte';
   import DesignCheck from './DesignCheck.svelte';
@@ -358,9 +360,17 @@
       }
     };
     window.addEventListener('keydown', key);
+    // The toolbar's menus close on a click elsewhere.
+    const outside = (e: PointerEvent) => {
+      for (const menu of document.querySelectorAll<HTMLDetailsElement>('.more-menu[open], .runtime-environments[open]')) {
+        if (!menu.contains(e.target as Node)) menu.open = false;
+      }
+    };
+    window.addEventListener('pointerdown', outside);
     return () => {
       stop();
       window.removeEventListener('keydown', key);
+      window.removeEventListener('pointerdown', outside);
     };
   });
 
@@ -1403,19 +1413,49 @@
           </div>
         {/if}
       </div>
-      <button class="btn" onclick={() => fileInput?.click()}>
-        <FolderOpen size={16} strokeWidth={1.5} />{t('pe.open')}
+      <button class="btn" title={t('pe.open')} onclick={() => fileInput?.click()}>
+        <FolderOpen size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.open')}</span>
       </button>
       <button
         class="btn"
-        aria-pressed={finder.show}
+        title={t('pe.find.button')} aria-pressed={finder.show}
         onclick={() => {
           finder.show = !finder.show;
           if (finder.show) finder.search(true);
         }}
       >
-        <Search size={16} strokeWidth={1.5} />{t('pe.find.button')}
+        <Search size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.find.button')}</span>
       </button>
+      <button class="btn" title={t('ai.button')} aria-pressed={showAi} onclick={() => (showAi = !showAi)}>
+        <Sparkles size={16} strokeWidth={1.5} /><span class="lbl">{t('ai.button')}</span>
+      </button>
+      <button class="btn" title={t('pe.toml')} aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
+        <Code size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.toml')}</span>
+      </button>
+      <button
+        class="btn"
+        title={t('pe.history.button')} aria-pressed={showHistory}
+        onclick={() => {
+          showHistory = !showHistory;
+          if (showHistory) loadRuns();
+        }}
+      >
+        <History size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.history.button')}</span>
+      </button>
+      <button
+        class="btn"
+        title={t('sch.button')} aria-pressed={sch.show}
+        onclick={() => {
+          sch.show = !sch.show;
+          if (sch.show) sch.load();
+        }}
+      >
+        <CalendarClock size={16} strokeWidth={1.5} /><span class="lbl">{t('sch.button')}</span>
+      </button>
+      <details class="more-menu">
+        <summary class="btn"><Ellipsis size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.more')}</span></summary>
+        <!-- A click on an item closes the menu. -->
+        <div class="pop items" role="presentation" onclick={(e) => { if ((e.target as Element).closest('button')) (e.currentTarget as Element).closest('details')!.open = false; }}>
       <button
         class="btn"
         aria-pressed={unit.show}
@@ -1426,35 +1466,42 @@
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
       </button>
-      <button class="btn" aria-pressed={showAi} onclick={() => (showAi = !showAi)}>
-        <Sparkles size={16} strokeWidth={1.5} />{t('ai.button')}
-      </button>
       <button class="btn" aria-pressed={showDiff} onclick={() => (showDiff = !showDiff)}>
-        {t('pe.diff.button')}
+        <Diff size={16} strokeWidth={1.5} />{t('pe.diff.button')}
       </button>
-      <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
-        <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
-      </button>
-      <button
-        class="btn"
-        aria-pressed={showHistory}
-        onclick={() => {
-          showHistory = !showHistory;
-          if (showHistory) loadRuns();
-        }}
-      >
-        <History size={16} strokeWidth={1.5} />{t('pe.history.button')}
-      </button>
-      <button
-        class="btn"
-        aria-pressed={sch.show}
-        onclick={() => {
-          sch.show = !sch.show;
-          if (sch.show) sch.load();
-        }}
-      >
-        <CalendarClock size={16} strokeWidth={1.5} />{t('sch.button')}
-      </button>
+      {#if !isWf}
+        <label class="profile-toggle" title={t('pe.profile.hint')}>
+          <input type="checkbox" bind:checked={profileSteps} disabled={running} /> {t('pe.profile.enable')}
+        </label>
+      {/if}
+        </div>
+      </details>
+      <details class="runtime-environments">
+        <summary class="btn" title={t('env.title')}>{t('env.title')}: {t(`env.${profile}`)}</summary>
+        <div class="pop">
+        <p>{t('env.scope')}</p>
+        <p>{t('env.history')}</p>
+        <label class="env-select">{t('env.title')}
+          <select class="select" value={profile} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing} onchange={(e) => (profile = e.currentTarget.value as Profile)}>
+            {#each profileNames as name}<option value={name}>{t(`env.${name}`)}</option>{/each}
+          </select>
+        </label>
+        {#if profile !== 'default'}
+          <h2>{t('env.overrides')}</h2>
+          <p>{t('env.hint')}</p>
+          {#if !p.parameters.some(([name]) => !!name)}<p>{t('env.empty')}</p>{/if}
+          <div class="env-values">
+            {#each p.parameters.filter(([name]) => !!name) as [name], index (index)}
+              <label>{name}
+                <input type="password" class="input mono" autocomplete="off" aria-label={t('env.value', { name })}
+                  value={profileValues[profile][name] ?? ''} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing}
+                  oninput={(e) => setProfileValue(name, e.currentTarget.value)} />
+              </label>
+            {/each}
+          </div>
+        {/if}
+        </div>
+      </details>
       {#if running && runId !== null}
         <button
           class="btn"
@@ -1471,17 +1518,12 @@
           <Square size={16} strokeWidth={1.5} />{cancelling ? t('pe.cancelling') : t('pe.cancel')}
         </button>
       {:else}
-        <button class="btn" onclick={runNow} disabled={!answer || !!problem || running || checking}>
+        <button class="btn primary" onclick={runNow} disabled={!answer || !!problem || running || checking}>
           <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
         </button>
       {/if}
-      {#if !isWf}
-        <label class="profile-toggle" title={t('pe.profile.hint')}>
-          <input type="checkbox" bind:checked={profileSteps} disabled={running} /> {t('pe.profile.enable')}
-        </label>
-      {/if}
-      <button class="btn primary" onclick={download} disabled={!answer}>
-        <Download size={16} strokeWidth={1.5} />{t('pe.save')}
+      <button class="btn" onclick={download} disabled={!answer} title={t('pe.save')}>
+        <Download size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.save')}</span>
       </button>
       <input
         bind:this={fileInput}
@@ -1504,31 +1546,6 @@
       {#if file.closed}{t('wf.closed')}{:else if readOnly}{t('wf.readOnly')}{:else if !file.trusted}{t('wf.rowsOnly')}{/if}
       {#if savedNote}<span role="status">{t('wf.saved')}</span>{/if}
     </p>
-  {:else}
-  <details class="runtime-environments">
-    <summary>{t('env.title')}: {t(`env.${profile}`)}</summary>
-    <p>{t('env.scope')}</p>
-    <p>{t('env.history')}</p>
-    <label class="env-select">{t('env.title')}
-      <select class="select" value={profile} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing} onchange={(e) => (profile = e.currentTarget.value as Profile)}>
-        {#each profileNames as name}<option value={name}>{t(`env.${name}`)}</option>{/each}
-      </select>
-    </label>
-    {#if profile !== 'default'}
-      <h2>{t('env.overrides')}</h2>
-      <p>{t('env.hint')}</p>
-      {#if !p.parameters.some(([name]) => !!name)}<p>{t('env.empty')}</p>{/if}
-      <div class="env-values">
-        {#each p.parameters.filter(([name]) => !!name) as [name], index (index)}
-          <label>{name}
-            <input type="password" class="input mono" autocomplete="off" aria-label={t('env.value', { name })}
-              value={profileValues[profile][name] ?? ''} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing}
-              oninput={(e) => setProfileValue(name, e.currentTarget.value)} />
-          </label>
-        {/each}
-      </div>
-    {/if}
-  </details>
   {/if}
 
   {#if loadError}
@@ -2560,6 +2577,19 @@
     gap: 16px;
     flex-wrap: wrap;
   }
+  .more-menu, .runtime-environments { position: relative; }
+  .more-menu > summary, .runtime-environments > summary { list-style: none; cursor: pointer; white-space: nowrap; }
+  .more-menu > summary::-webkit-details-marker, .runtime-environments > summary::-webkit-details-marker { display: none; }
+  .pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 220px; max-height: 70vh; overflow: auto; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow-sm); }
+  .pop.items { display: flex; flex-direction: column; gap: 4px; }
+  .pop.items .btn { justify-content: flex-start; border-color: transparent; box-shadow: none; }
+  .runtime-environments .pop { width: min(360px, 80vw); }
+  /* On narrower screens these buttons keep only their icon. */
+  @media (max-width: 1699px) {
+    .actions .btn .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .actions > .btn:has(.lbl), .actions .more-menu > .btn { width: 36px; padding: 0; justify-content: center; }
+    .editor.with-ai .actions { flex-wrap: wrap; }
+  }
 
   .title {
     flex: 1;
@@ -3462,8 +3492,6 @@
     flex-direction: column;
     gap: 12px;
   }
-  .runtime-environments { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
-  .runtime-environments summary { cursor: pointer; font-weight: 600; }
   .runtime-environments p { font-size: .8125rem; margin: 8px 0; }
   .runtime-environments h2 { font-size: .9rem; margin: 12px 0 6px; }
   .env-select, .env-values label { display: grid; gap: 4px; }
