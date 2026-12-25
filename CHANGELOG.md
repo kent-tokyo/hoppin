@@ -7,37 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- A decimal division or average whose result is too small for 28 decimal places is now an error (a rejected row where rows can be rejected) instead of a silent 0.
-
 ### Added
 
-- Schedules: a taken turn and its run history entry are saved together, so a stop can no longer lose a run without a trace. The list shows runs cut off by a stop and starts skipped because the previous run was still going, and the failure webhook reports cut-off runs after a restart.
-- Python: run results have a `status` (`success`, `rejected_rows`, `failed`), rejected rows raise a `RejectedRowsWarning` by default, and `on_rejected="raise"` turns them into an error. Workflow results also report rejected rows.
-- Design check: rows added by a single `INSERT ... VALUES` in a `sql` action are reported as a note when a retry or a rerun would add them again.
-- `accept-findings = ["code@name"]` in a pipeline or workflow file accepts a finding that is meant. Files with it cannot be read by 0.8.16 or earlier.
-- `hoppin run --check --strict` (or `--strict=notes`) exits with status 3 when findings are left.
-
-## [0.8.16] - 2026-12-26
-
-### Added
-
-- Web pipeline editor: step settings are named in the UI language, with the less used ones under "More settings"; the toolbar fits on one row; files for a step can be picked from the folder `hoppin serve` runs in; a checked CSV or Excel file can start a pipeline.
-- Web pipeline editor: the canvas can be zoomed and panned, several steps can be selected, copied, pasted and duplicated, a step dropped on a connection goes into it, and `?` lists the keys.
-- Web pipeline editor: a `.toml` file opened from the folder can be saved back (Ctrl+S), with a mark for unsaved changes and a question before they would be lost. A file changed by someone else in the meantime is not overwritten.
-- Web UI: the header has a theme switch (follow the computer, light or dark), which is remembered.
 - Web pipeline and workflow editor: a new definition can be saved under a name into the folder `hoppin serve` runs in ("Save", or "Save as" for an opened file). An existing file is never overwritten.
 - Web pipeline editor: when a step names a column that does not exist, a button puts in the closest column that does; column names can be picked into the settings of a step.
 - Web pipeline editor: a run is confirmed in the page, which lists the files and tables it will write.
 - Web UI: the pipeline editor and the Library page can be used on a phone screen; on the recovery and migration check pages, server paths can be picked from the folder.
 - Web UI: a file can be run from the Library page, with its parameters asked for and the result shown under its row.
 - Web UI: the files a run wrote inside the folder `hoppin serve` runs in can be looked at and downloaded.
+- Schedules: a taken turn and its run history entry are saved together, so a stop can no longer lose a run without a trace. The list shows runs cut off by a stop and starts skipped because the previous run was still going, and the failure webhook reports cut-off runs after a restart.
+- Python: run results have a `status` (`success`, `rejected_rows`, `failed`), rejected rows raise a `RejectedRowsWarning` by default, and `on_rejected="raise"` turns them into an error. Workflow results also report rejected rows.
+- Design check: rows added by a single `INSERT ... VALUES` in a `sql` action are reported as a note when a retry or a rerun would add them again.
+- `accept-findings = ["code@name"]` in a pipeline or workflow file accepts a finding that is meant. Files with it cannot be read by 0.8.16 or earlier.
+- `hoppin run --check --strict` (or `--strict=notes`) exits with status 3 when findings are left.
+- Hop import: the XML Output transform becomes an `xml-output` step.
+- Each deliberately broken design of the TLA+ models is now tied to a Rust test that puts the code in the same situation (`formal/tla/tests.txt`), and CI fails when a case has no test. New tests cover two resumes at once, a join fed twice from one input, and that what `hoppin run --check` warns about does happen. The models also check three workers at once.
 
 ### Changed
 
 - Web UI: every step and action has a name in all five UI languages, the cache and pause tools of a step are folded under one heading, and the recovery and output comparison pages look like the other pages.
 - Web UI: it starts on the Library page when the folder has files; the recovery, output comparison and Hop migration pages are under "More"; a definition is shown whole when opened; a failed run is one box; the browser tab says what is running or ran.
+- A decimal division or average whose result is too small for 28 decimal places is now an error (a rejected row where rows can be rejected) instead of a silent 0.
 
 ### Fixed
 
@@ -47,6 +37,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dates with a one-digit month, day or time part are read where a separator keeps them unambiguous.
 - BigNumber values without a format are written like Hop writes them (`7.0`, `2.5`).
 - A Row Denormaliser count with no matching rows is 0, not empty.
+- Hop import: a connection with a manual PostgreSQL, MySQL or MariaDB JDBC URL takes its host, port and database from the URL, as Hop does; a "Generic database" connection with such a URL is imported.
+
+## [0.8.16] - 2026-12-26
+
+### Added
+
+- Web pipeline editor: step settings are named in the UI language, with the less used ones under "More settings"; the toolbar fits on one row; files for a step can be picked from the folder `hoppin serve` runs in; a checked CSV or Excel file can start a pipeline.
+- Web pipeline editor: the canvas can be zoomed and panned, several steps can be selected, copied, pasted and duplicated, a step dropped on a connection goes into it, and `?` lists the keys.
+- Web pipeline editor: a `.toml` file opened from the folder can be saved back (Ctrl+S), with a mark for unsaved changes and a question before they would be lost. A file changed by someone else in the meantime is not overwritten.
+- Web UI: the header has a theme switch (follow the computer, light or dark), which is remembered.
+
+### Fixed
+
 - Excel output writes whole numbers longer than 15 digits as text, so Excel does not round them.
 - The last instant of 9999-12-31 is read back from Excel as a date, not a serial number.
 - SQLite `NUMERIC` values with an exponent (`1e-08`) are read as numbers, not text.
