@@ -255,7 +255,7 @@
     display: flex;
     gap: 6px;
     align-items: flex-start;
-    color: var(--danger, #b91c1c);
+    color: var(--negative);
     overflow-wrap: anywhere;
   }
   .warn {
