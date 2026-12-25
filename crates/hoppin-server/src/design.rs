@@ -165,6 +165,8 @@ mod tests {
             last_run: None,
             catch_up: CatchUp::Once,
             missed: None,
+            skipped: None,
+            stopped: false,
             pipeline: p.name.clone(),
             kind: "pipeline".into(),
             needs_env: Vec::new(),

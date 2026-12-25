@@ -409,6 +409,10 @@ export interface Schedule {
   catch_up: CatchUp;
   /** The starts it missed the last time hoppin serve was not running. */
   missed: Missed | null;
+  /** Turns skipped since it was saved because the previous run was still going. */
+  skipped: { count: number; last_at: number } | null;
+  /** Its last run was cut off by a stop of hoppin serve. */
+  stopped: boolean;
   /** Problems with its timing. */
   findings: Finding[];
 }

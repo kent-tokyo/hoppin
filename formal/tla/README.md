@@ -14,7 +14,7 @@ names to check only those: `formal/tla/run.sh Scheduler Graph`.
 | `AtomicIncremental` | `incremental.rs` | No row lost or written twice with stops and two runs of one job; with a lookback, no row of the window lost |
 | `Checkpoint` | `checkpoint.rs`, `runner.rs`, `graph.rs` | The saved mark never passes a row an output does not have; every row arrives once stops end |
 | `Recovery` | `recovery.rs` | Each output is written exactly once, also when resumed twice at once |
-| `Scheduler` | `schedule/tick.rs` | One scheduled turn never starts twice |
+| `Scheduler` | `schedule/tick.rs` | One scheduled turn never starts twice, and none is passed over without a record |
 | `Graph` | `graph.rs` | A join fed twice from one input does not deadlock; nothing is written unless every step succeeded |
 | `SnowflakeReplace` | `snowflake_staged_replace.rs` | The replaced scope is wholly old or wholly new; a lost COMMIT is not called aborted |
 
@@ -37,7 +37,7 @@ model no longer looks at what it claims to.
 - An ordinary incremental run with an appending output can write rows twice
   when it stops after the output and before the state file is saved. Use an
   upsert output, or `--atomic-incremental`.
-- A scheduled turn can be lost, not repeated, when `hoppin serve` stops
-  between taking it and starting the run.
+- When `hoppin serve` stops between taking a scheduled turn and finishing
+  the run, the turn is not repeated; the history shows it as stopped.
 - An incremental run without `lookback` needs rows to arrive in the order of
   the incremental column and key.

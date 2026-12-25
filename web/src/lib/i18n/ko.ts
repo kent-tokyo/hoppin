@@ -622,6 +622,8 @@ const ko: Dict = {
   'sch.missed': "hoppin serve 중지 중 {n}회를 놓쳤습니다({from} – {to}).",
   'sch.caughtUp': "실행 #{id}로 보충했습니다.",
   'sch.notCaughtUp': "보충하지 않았습니다.",
+  'sch.skipped': "이전 실행이 끝나지 않아 {n}회를 건너뛰었습니다(최근: {at}).",
+  'sch.stopped': "마지막 실행은 hoppin serve 중지로 중단되었습니다. 다시 실행하지 않았습니다.",
   'sch.edit': "편집",
   'sch.delete': "삭제",
   'sch.deleteConfirm': "예약 “{name}”을(를) 삭제할까요?",

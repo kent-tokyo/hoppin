@@ -622,6 +622,8 @@ const zhHant: Dict = {
   'sch.missed': "hoppin serve 停止期間錯過了 {n} 次執行（{from} – {to}）。",
   'sch.caughtUp': "已透過執行 #{id} 補上。",
   'sch.notCaughtUp': "未補執行。",
+  'sch.skipped': "上一次執行尚未結束，跳過了 {n} 次（最近: {at}）。",
+  'sch.stopped': "上一次執行因 hoppin serve 停止而中斷，未重新執行。",
   'sch.edit': "編輯",
   'sch.delete': "刪除",
   'sch.deleteConfirm': "刪除排程「{name}」？",

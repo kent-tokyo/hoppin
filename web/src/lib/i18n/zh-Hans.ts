@@ -622,6 +622,8 @@ const zhHans: Dict = {
   'sch.missed': "hoppin serve 停止期间错过了 {n} 次运行（{from} – {to}）。",
   'sch.caughtUp': "已通过运行 #{id} 补上。",
   'sch.notCaughtUp': "未补运行。",
+  'sch.skipped': "上一次运行尚未结束，跳过了 {n} 次（最近: {at}）。",
+  'sch.stopped': "上一次运行因 hoppin serve 停止而中断，未重新运行。",
   'sch.edit': "编辑",
   'sch.delete': "删除",
   'sch.deleteConfirm': "删除定时运行“{name}”？",
