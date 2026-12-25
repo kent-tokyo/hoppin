@@ -2,7 +2,7 @@
 
 English | [Japanese](hop-parity.ja.md)
 
-Why the [roadmap](../ROADMAP.md) puts catching up with Apache Hop first, and how. Based on a review of Hoppin 0.1.3 (source, roadmap, open pull requests) against the Apache Hop user manual on 2026-12-16. This is a static review of features, not a measurement. The table below is the state at 0.1.3; since then 0.3.1–0.5.0 added several inputs and outputs, branches and merges, the standard transforms (calculations, joins, lookups, aggregation, sorting, pivots, validation), workflows, variables and environments, and `.hpl` / `.hwf` import (see the [changelog](../CHANGELOG.md)).
+Why the [roadmap](../../ROADMAP.md) puts catching up with Apache Hop first, and how. Based on a review of Hoppin 0.1.3 (source, roadmap, open pull requests) against the Apache Hop user manual on 2026-12-16. This is a static review of features, not a measurement. The table below is the state at 0.1.3; since then 0.3.1–0.5.0 added several inputs and outputs, branches and merges, the standard transforms (calculations, joins, lookups, aggregation, sorting, pivots, validation), workflows, variables and environments, and `.hpl` / `.hwf` import (see the [changelog](../../CHANGELOG.md)).
 
 ## Where Hoppin stands
 
@@ -114,4 +114,4 @@ flowchart TD
 
 ## Phases, transforms and criteria
 
-The phases, the transform list by priority, the connector list, the GUI scope, the parity criteria and what is deferred are kept in one place: [ROADMAP.md](../ROADMAP.md). Japanese business work especially needs master lookups, aggregation, unpivot and deduplication.
+The phases, the transform list by priority, the connector list, the GUI scope, the parity criteria and what is deferred are kept in one place: [ROADMAP.md](../../ROADMAP.md). Japanese business work especially needs master lookups, aggregation, unpivot and deduplication.

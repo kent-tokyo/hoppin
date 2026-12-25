@@ -184,18 +184,13 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # compare outputs of Hop and Hop
 
 Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: whether each pipeline and workflow is Ready, Ready with warnings, Partial, Planned or Unsupported with this version, each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. `hoppin hop import` converts a pipeline to a [pipeline definition](docs/pipelines.md) and a workflow to a [workflow](docs/workflows.md) (with every pipeline and workflow it runs) that `hoppin run` executes, and `hoppin hop compare` runs it on Hop and on Hoppin and compares the outputs. See [Moving from Apache Hop](docs/hop-migration.md) and how much of Hop's own sample projects Hoppin covers today in the [compatibility report](docs/hop-compat-report.md).
 
-For an initial Pentaho Data Integration migration, `hoppin kettle analyze --json ./project` inventories `.ktr` and `.kjb` files and child references and reports trial-conversion results without writing files. Trial conversion does not establish behavioral equivalence. `hoppin kettle import file.ktr` converts a limited set of transformation steps, including CSV input with migration notes on formats and quoting, static database table input and output with explicit URL parameters, field selection and copying without metadata changes, conditional row routing, and Group By with migration notes on grouping and empty inputs, and `hoppin kettle import file.kjb` also converts supported local child jobs and transformations. Unsupported step types and several unsupported execution settings stop the import, and existing output files are not overwritten. For explicit shared connections, `--shared-objects /path/to/shared.xml` can be passed to `kettle analyze` and `kettle import`; only unambiguous native SQLite connections with a plain absolute path get a URL default, while other connections require a URL supplied at runtime. The generated definitions retain conversion notes; check their behavior against Pentaho before using them. Imports must be written in the input file's folder to preserve relative paths.
+`hoppin kettle analyze` and `hoppin kettle import` take a first step from Pentaho Data Integration (Kettle); they convert a limited set of steps. See [Pentaho import](docs/pentaho.md).
 
+Check a whole project with `hoppin hop import --dry-run --json ./hop-project` before writing converted files. See the [project import guide](docs/hop-project-compatibility.md) and [Snowflake migration guide](docs/hop-snowflake-migration-safety.md).
 
-Check a whole project with `hoppin hop import --dry-run --json ./hop-project` before writing converted files. See the [project import guide](docs/hop-project-compatibility.ja.md) and [Snowflake migration guide](docs/hop-snowflake-migration-safety.ja.md) (Japanese).
-
-For production migration, review the [Hop import policies](docs/hop-migration.md#reviewed-import-policies) and compare the [CSV results](docs/compare-csv.md) and [saved execution reports](docs/compare-runs.md). The [Snowflake migration guide](docs/hop-snowflake-migration-safety.ja.md) covers staged replacements and post-failure checks (Japanese).
+For production migration, review the [Hop import policies](docs/hop-migration.md#reviewed-import-policies) and compare the [CSV results](docs/compare-csv.md) and [saved execution reports](docs/compare-runs.md). The [Snowflake migration guide](docs/hop-snowflake-migration-safety.md) covers staged replacements and post-failure checks.
 
 ## Web UI (preview)
-
-Use **Recovery** to edit rejected rows from a captured run, validate the corrections, and preview output before replay. The [recovery guide](docs/recoverable-runs.md) covers the required inputs and results.
-
-The step palette can search names in any supported UI language, regardless of the display language.
 
 ```sh
 hoppin serve --open        # http://localhost:4580/
@@ -203,67 +198,19 @@ hoppin serve --open        # http://localhost:4580/
 
 ![A CSV file opened in the Web UI: detected as Windows-1252, 1,200 rows and 5 columns, with the type of each column and the first rows](docs/images/check-file.en.png)
 
-To enable [structured HTTP request logs](docs/http-logging.md), start the server with `HOPPIN_HTTP_LOG=json`.
-
-Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. Excel files (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) show the sheet itself with row numbers and column letters: switch sheets with the tabs, pick the header row by clicking its number, and drag over cells to read only that range (`B3:F200`), next to the table as Hoppin reads it.
-
-The **Pipeline** page is a visual editor: add steps from the list, drag them into place, connect them (choosing which rows a hop carries: all, rows that match, rows that do not match, error rows) and fill in each step's settings. It opens Hoppin pipeline files and Apache Hop `.hpl` pipelines (drawn where Hop drew them), checks every change with Hoppin's own parser, and downloads a `.hoppin.toml` file for `hoppin run`. **Preview rows** on a step runs only that step and the steps before it and shows the first rows on each of its hops (nothing is written); **Run** runs the whole pipeline and shows the rows through each step on the canvas as it goes; past runs are listed under **History**, where they can be opened, run again or exported as CSV or JSON; they are kept for 90 days in `.hoppin/history.sqlite` in the folder `hoppin serve` was started in, without passwords (`--history FILE`, `--keep-days N`, `--no-history`). A failed run says whether it was rolled back or partly written (which outputs hold rows, and how a rerun recovers them). **Stop** requests cancellation; check the run history for outputs or external actions that have already completed. A failed workflow can be resumed from the action that failed, and every rejected row can be downloaded as CSV. **Schedules** runs the open pipeline or workflow every few minutes or hours, every day, on chosen weekdays or days of the month, including the nth or last weekday (at one or more times, or repeating between a start and an end time), or as a cron expression such as `0 9 * * 1-5`; the next starts are shown before saving while `hoppin serve` is running (starts missed while it was stopped are run once when it is back, or skipped, as each schedule says, and the schedule shows how many it missed); passwords are not saved with a schedule, so set them as environment variables for `hoppin serve` or keep them in the credential store. Connections can be saved for other pipelines, with their passwords kept in the computer's credential store (Keychain, Credential Manager, Secret Service; `--no-keychain` turns this off). **New** → **Workflow** edits and runs workflows on the same canvas; **New** also offers templates, and **Find** searches the pipelines in the folder; **Tests** lists the pipeline tests (`*.test.toml`) in the folder and runs them, showing the rows and columns that differ. Select, remove, rename and cast steps list the columns coming in, to pick, rename or type them in a table. Calc steps also offer an expression table: read input columns, click or drag them into expressions, insert conversion functions, and opt in to a live row and inferred-type preview; a failed run marks the step it stopped at; changes can be undone and redone (Ctrl+Z / Ctrl+Shift+Z), and the steps can be laid out automatically. Database connections (PostgreSQL, MySQL, MariaDB, SQLite) are set up in the editor with a connection test; passwords stay in the page and are never written to the file. Relative paths are read from the folder `hoppin serve` was started in. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` by default; `--host` can change this. When it listens beyond this computer it asks for an access token: a random one is printed as part of the URL at start, `HOPPIN_SERVE_TOKEN` sets a fixed one (16 or more letters, digits, `-` or `_`; with it set, loopback asks too), and `--no-auth` turns the check off. Programs send it as `Authorization: Bearer <token>`. The connection is plain HTTP, so put a TLS proxy in front of it on a network you do not trust. Pipeline steps may access configured external services. Cached input rows can be used to preview an edited step through a selected downstream step; the preview does not write the user output and stops if an intervening step needs an input outside the cache.
-
-The editor can [suggest column renames](docs/column-suggestions.md) against a user-provided target list.
-
-To keep `hoppin serve` running so schedules run without anyone starting it, `hoppin service install --folder DIR` starts it with the computer under your account: a systemd user unit on Linux, a launchd agent on macOS, a Task Scheduler task at boot on Windows (`--dry-run` shows what it would set up; `hoppin service uninstall` removes it). `hoppin serve --folder DIR` works in DIR instead of the current folder.
-
-When several people use one `hoppin serve`, `hoppin users add NAME --admin` turns on sign-in with a user name and a password. Roles then say, per pipeline, workflow or folder, who may view, run and edit; each is switched on and off separately. See [Users and roles](docs/users.md).
-
-Developing the UI: see [web/README.md](web/README.md).
-
-Server [health and readiness endpoints](docs/server-readiness.md) report HTTP availability and configured history-store read readiness.
-
-The [Library](docs/library.md) page lists every pipeline and workflow in the folder: search, filter by folder, tag or last result, sort, tag and move them.
-
-The pipeline page also has an [AI chat](docs/ai-chat.md): Claude or OpenAI explains the open pipeline and proposes changes, which you review as a diff and apply. Add your API key under **Settings**.
+Check how a CSV, TSV or Excel file is read, build and run pipelines and workflows on a visual canvas, preview rows, follow run history, set schedules, recover rejected rows, and manage users and roles. The UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` by default. See the [Web UI guide](docs/web-ui.md), including [access and network settings](docs/web-ui.md#access-and-network).
 
 ## AI clients (MCP)
 
-`hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input / output, so Claude and other AI clients can inspect files, convert them, plan loads, check and run pipelines and workflows, and analyze and import Apache Hop projects with Hoppin. Claude Desktop (`claude_desktop_config.json`):
+`hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server, so Claude and other AI clients can inspect files, plan loads, check and run pipelines and import Apache Hop projects. Tools that change data are off unless you start it with `--allow-execute`. See [AI clients (MCP)](docs/mcp.md).
 
-```json
-{
-  "mcpServers": {
-    "hoppin": { "command": "hoppin", "args": ["mcp", "--root", "/Users/me/data"] }
-  }
-}
+```sh
+claude mcp add hoppin -- hoppin mcp --root ~/data
 ```
 
-Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
-
-| Tool | What it does |
-| --- | --- |
-| `doctor` | version, encodings, connectors |
-| `inspect` | how a CSV / TSV / Excel file is read (JSON) |
-| `convert` | write a new CSV / .xlsx file (never overwrites) |
-| `replace_plan` | Snowflake period replace, dry run |
-| `db_check` | database settings that lose CJK text |
-| `db_load_plan` | database load, dry run |
-| `pipeline_check` | check a pipeline or workflow without running it (`hoppin run --check`) |
-| `pipeline_preview` | preview a pipeline step using local inputs, with column types, counts and up to 100 sample rows per route |
-| `hop_analyze` | what an Apache Hop project or file takes to move to Hoppin (JSON) |
-| `hop_import` | turn a Hop pipeline, workflow or unit test into Hoppin definitions (new files only) |
-| `pipeline_steps` | list pipeline and workflow types, roles and setting names |
-| `pipeline_validate` | validate unsaved TOML or a structured editor model; optionally check one step with local data |
-| `load_prepare`, `load_execute` | save a load plan for terminal review, then start the approved plan |
-| `load_run_status`, `load_run_history` | read progress and results for reviewed loads |
-| `run_execute`, `test_execute` | run a pipeline, workflow or its tests with `--allow-execute` in a session without `--review-dir` |
-
-For example, call `pipeline_preview` with `{"definition":"sales.hoppin.toml","step":"Monthly totals"}`. It is available without `--allow-execute` and leaves the pipeline's destinations untouched. The preview uses a temporary directory, reads only local inputs within the configured roots, and takes parameter values from `params` and the definition defaults.
-
-Call `pipeline_validate` with `source` (TOML text) or `pipeline` (the editor model). Include a `step` and optionally `base_dir` and `params` to check an actual local step, including warnings and rejected-row counts. A successful response contains the checked TOML. Without a step, validation checks the definition without reading input files.
-
-For reviewed loads, start the server with `--root DATA --review-dir REVIEWS --allow-execute`. Use an existing private directory outside the data roots (on Unix, `chmod 700 REVIEWS`). Call `load_prepare` with `kind: "database"` and the `db_load_plan` arguments, or `kind: "snowflake"` and the `replace_plan` arguments. The operator runs `hoppin mcp review REVIEWS PLAN_ID` in their terminal and enters the plan ID after checking the SQL, input files, destination and affected periods. Then call `load_execute` with `plan_id` to start the load once. The worker verifies the current plan and loads copies of the reviewed input bytes. `load_run_status` and `load_run_history` read durable results, including the last phase and available rejected-row counts. This reviewed-load flow replaces `replace_execute` and `db_load_execute`. If a host stops while a run is in progress, reconcile the target before preparing another plan.
-
-Safe by default: tools that change data are not offered unless the server is started with `--allow-execute`; every option is checked against a list per tool (a client cannot add `--execute`); `convert` and `hop_import` only write new files; `--root DIR` keeps every path inside the given folders, including the files a pipeline, workflow or test names and the definitions it runs (a path whose `${NAME}` is only known during the run is refused); workflows with `shell` actions are not run. Connection settings come only from the environment the client starts the server with (`HOPPIN_DB_URL`, `HOPPIN_SNOWFLAKE_*`, set in its `env`), so passwords stay out of the conversation.
-
 ## Documentation
+
+All guides are listed in the [documentation index](docs/README.md).
 
 For installation, command examples and Rust API links, see the [Hoppin CLI documentation](https://github.com/kent-tokyo/hoppin/blob/main/crates/hoppin-cli/README.md). Hoppin is published on [crates.io](https://crates.io/crates/hoppin).
 

@@ -1,5 +1,0 @@
-# Hop Repeat Fields: indicated values
-
-Hop Repeat Fields can carry values through a group and update them when an indicator matches. For example, company or account attributes from the first row remain available on subsequent monthly detail rows until a marked update arrives. Hoppin imports `current_when_indicated` with the same first-row fallback: the first source value is kept even when its indicator does not match. A new consecutive group starts again from its own first source value.
-
-Imported definitions use `hop-indicator` and `hop-value` in a `repeat` column. The indicator must be a string field; NULL or empty indicators cause an error, as in Hop. Non-string indicators are rejected because Hop's formatting of other types can depend on field metadata. Spaces are significant. Indicator field names can use variables, while the indicator value is compared literally, following Hop. Other Repeat Fields import limitations, including target-column and empty-value handling, remain unchanged; verify migrated output against the source pipeline.

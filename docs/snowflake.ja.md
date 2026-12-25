@@ -44,6 +44,35 @@ NUMBER または BOOLEAN の `count_distinct(column)`、精度 18 以下で出�
 出力に使う中間結果と同じスナップショットから取得する。
 
 
+## パイプラインとワークフローの SQL
+
+ワークフローの `sql` アクションは `url = "snowflake://"` を受け付け、同じ環境変数の設定で SQL を実行する。パイプラインの `db-query` も、`execute = true` を付ければこの URL を使える。`params` の値は SQL の NULL を含め、文に埋め込まず `?` にバインドする。複数の文は順に実行し、それぞれが先頭からパラメーターを使う。ほかの `db-query` と同じく、文は後の出力の確定とは無関係に、パイプラインの実行中に反映される。
+
+Snowflake の `db-query` は、今のところ結果の行や件数を返さず、ドル引用（`$$`）のスクリプトは拒否する。行を作るクエリには `db-input` を使う。
+
+## パイプラインで Snowflake を読む
+
+`db-input` に `url = "snowflake://"` と、`query` か `table` を指定する。接続設定は `HOPPIN_SNOWFLAKE_*` 環境変数を使う。結果の区画はパイプラインが消費するのに合わせて取得する。厳密な数値は 10 進数のまま、SQL の NULL は空文字と区別する。日付・時刻・タイムスタンプ、バイナリ、JSON は文字列で返し、バイナリは大文字の 16 進、タイムゾーン付きのタイムスタンプはオフセットを含む。VECTOR 型は未対応。
+
+```toml
+[[steps]]
+name = "sales"
+type = "db-input"
+url = "snowflake://"
+query = "SELECT MONTH, AMOUNT FROM SALES.PUBLIC.MONTHLY_SALES"
+
+[[steps]]
+name = "export"
+type = "csv-output"
+file = "sales.csv"
+```
+
+## Snowflake の増分読み込み
+
+`db-input` に `incremental = "UPDATED_AT"` を加えると、出力の確定後に読み取り位置を保存する。`incremental-key = ["ID"]` は、同じ値を持つ行を区別する。テーブル入力では宣言された主キーを既定で使う。キーがないと、同じ位置の値で後から届いた行を取りこぼすことがある。位置とキーは Snowflake の NUMBER、VARCHAR、DATE、TIMESTAMP_NTZ に対応する。位置の値が非 NULL でキーが NULL だと実行を止める。タイムゾーン付きタイムスタンプ、FLOAT などの位置は未対応。列名は Snowflake の結果の大文字小文字と一致させる。
+
+位置とキーの列では、DATE と TIMESTAMP_NTZ は型付きの日付・日時になる。文字列の比較は、列に別の照合順序があっても UTF-8 順。`lookback = "10m"` は一定の時間幅を読み直す。データベースに読み直し分を書くときは upsert 出力にする。数値の lookback は、今のところ Rust の `Decimal` の範囲内の値が必要。
+
 ## 接続設定（環境変数）
 
 認証情報はジョブ定義やリポジトリに書かず、環境変数で渡す。
