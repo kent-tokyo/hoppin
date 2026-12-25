@@ -24,6 +24,9 @@ Scheduler           pass            SERVERS={s1,s2} FAULTS=2 BUG=none
 # The order before this check existed: a stop between start and save.
 Scheduler           AtMostOnce      SERVERS={s1} FAULTS=1 BUG=start-then-save
 Scheduler           AtMostOnce      SERVERS={s1,s2} FAULTS=0 BUG=no-compare
+# The order up to 0.8.16: the run row is written after the turn is taken.
+Scheduler           NoSilentLoss    SERVERS={s1} FAULTS=1 BUG=claim-then-record
+Scheduler           NoSilentLoss    SERVERS={s1} FAULTS=0 BUG=skip-unrecorded
 
 Graph               pass            BUG=none
 Graph               deadlock        BUG=keeps-queue-open

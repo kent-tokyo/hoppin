@@ -52,6 +52,10 @@ pub struct Schedule {
     pub catch_up: CatchUp,
     /// The starts it missed the last time `hoppin serve` was not running.
     pub missed: Option<Missed>,
+    /// Turns skipped because the previous run was still going.
+    pub skipped: Option<Skipped>,
+    /// Its last run was cut off by a stop of `hoppin serve`.
+    pub stopped: bool,
     /// Name and kind of what it runs.
     pub pipeline: String,
     pub kind: String,
@@ -60,6 +64,14 @@ pub struct Schedule {
     pub needs_env: Vec<String>,
     /// Problems with its timing (see [`crate::design::schedules`]).
     pub findings: Vec<hoppin_engine::design::Finding>,
+}
+
+/// Turns skipped since the schedule was last saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Skipped {
+    pub count: u32,
+    /// Milliseconds since 1970 of the last one.
+    pub last_at: u64,
 }
 
 /// Body of `POST /api/schedules`: a new schedule (no `id`) or a change.
@@ -116,6 +128,14 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
                     last_at: r.get::<Option<i64>, _>("missed_last").unwrap_or(0) as u64,
                     run: r.get::<Option<i64>, _>("caught_up_run").map(|x| x as u64),
                 }),
+            skipped: r
+                .get::<Option<i64>, _>("skipped")
+                .filter(|&n| n > 0)
+                .map(|n| Skipped {
+                    count: n as u32,
+                    last_at: r.get::<Option<i64>, _>("skipped_last").unwrap_or(0) as u64,
+                }),
+            stopped: false,
             pipeline: p.name.clone(),
             kind: if p.is_workflow() {
                 "workflow"
@@ -149,7 +169,16 @@ async fn all(s: &Store) -> Result<Vec<(Schedule, Pipeline)>, String> {
 /// Every schedule.
 pub async fn list() -> Result<Vec<Schedule>, String> {
     let store = store()?;
-    let all = all(store).await?;
+    let mut all = all(store).await?;
+    for (s, _) in &mut all {
+        if let Some(id) = s.last_run {
+            s.stopped = store
+                .answer(id)
+                .await?
+                .and_then(|a| a.problem)
+                .is_some_and(|p| p.message == history::STOPPED);
+        }
+    }
     let took = crate::design::run_times(store).await;
     let base_dir = crate::base_dir();
     tokio::task::spawn_blocking(move || {
@@ -210,7 +239,7 @@ pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
         }
         Some(id) => {
             let done = sqlx::query(
-                "UPDATE schedules SET name = ?, enabled = ?, spec = ?, next_at = ?, catch_up = ? WHERE id = ?",
+                "UPDATE schedules SET name = ?, enabled = ?, spec = ?, next_at = ?, catch_up = ?, skipped = NULL WHERE id = ?",
             )
             .bind(&name)
             .bind(i64::from(req.enabled))
@@ -355,14 +384,75 @@ mod tests {
         assert!(!dir.path().join("out.csv").exists());
     }
 
+    /// A turn that was taken is in the history before anything starts, so a
+    /// stop right after cannot lose it without a trace.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_taken_turn_is_in_history_and_shows_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.sqlite");
+        let st = Store::open(&path, 30).await.unwrap();
+        let now = 1_800_000_000_000u64;
+        due_schedule(&st, now).await;
+        // The run row cannot be written: the turn stays due.
+        sqlx::query(
+            "CREATE TRIGGER full BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .execute(&st.pool)
+        .await
+        .unwrap();
+        assert!(tick_in(&st, now, dir.path()).await.is_err());
+        let sch = all(&st).await.unwrap()[0].0.clone();
+        assert_eq!((sch.next_at, sch.last_run), (Some(now), None));
+        sqlx::query("DROP TRIGGER full")
+            .execute(&st.pool)
+            .await
+            .unwrap();
+        // This store is not the installed history, so the run's end is not
+        // saved: as when the process stops.
+        let started = tick_in(&st, now, dir.path()).await.unwrap();
+        assert_eq!(all(&st).await.unwrap()[0].0.last_run, Some(started[0]));
+        st.pool.close().await;
+        let st = Store::open(&path, 30).await.unwrap();
+        assert_eq!(st.interrupted, [(started[0], "s".to_string())]);
+        let answer = st.answer(started[0]).await.unwrap().unwrap();
+        assert_eq!(answer.problem.unwrap().message, crate::history::STOPPED);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_skipped_turn_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("h.sqlite"), 30).await.unwrap();
+        let now = 1_800_000_000_000u64;
+        due_schedule(&st, now).await;
+        let p = csv_pipeline();
+        let sch = all(&st).await.unwrap()[0].0.clone();
+        let turn = tick::Turn {
+            at: now,
+            next: Some(now + 3_600_000),
+            now,
+            late: false,
+            run: false,
+            skip: true,
+        };
+        assert_eq!(tick::take(&st, &sch, &p, &turn).await.unwrap(), Some(None));
+        let sch = all(&st).await.unwrap()[0].0.clone();
+        assert_eq!(
+            sch.skipped,
+            Some(Skipped {
+                count: 1,
+                last_at: now
+            })
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn only_one_taker_gets_a_turn() {
         let dir = tempfile::tempdir().unwrap();
         let st = Store::open(&dir.path().join("h.sqlite"), 30).await.unwrap();
         due_schedule(&st, 1000).await;
         let id = all(&st).await.unwrap()[0].0.id;
-        assert!(claim(&st, id, 1000, Some(2000)).await.unwrap());
-        assert!(!claim(&st, id, 1000, Some(2000)).await.unwrap());
+        assert!(claim(&st.pool, id, 1000, Some(2000)).await.unwrap());
+        assert!(!claim(&st.pool, id, 1000, Some(2000)).await.unwrap());
     }
 
     #[tokio::test(flavor = "multi_thread")]

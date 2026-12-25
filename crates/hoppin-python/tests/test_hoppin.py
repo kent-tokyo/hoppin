@@ -535,3 +535,30 @@ def test_dependency_blockers_follow_cycles_and_local_causes():
     assert sole == {"local setting unsupported": 0, "bad plugin": 1}
     with pytest.raises(KeyError):
         a.dependency_blockers("missing")
+
+
+def test_rejected_rows_are_told(tmp_path):
+    (tmp_path / "in.csv").write_text("n\n1\nx\n", encoding="utf-8")
+    definition = tmp_path / "p.toml"
+    definition.write_text(
+        'name = "p"\n'
+        '[[steps]]\nname = "in"\ntype = "csv-input"\nfile = "in.csv"\n'
+        '[[steps]]\nname = "types"\ntype = "cast"\ncolumns = { n = "integer" }\n'
+        '[[steps]]\nname = "out"\ntype = "csv-output"\nfile = "out.csv"\n',
+        encoding="utf-8",
+    )
+    with pytest.warns(hoppin.RejectedRowsWarning):
+        r = hoppin.run(definition)
+    assert r["ok"] and r["status"] == "rejected_rows" and r["rows_rejected"] == 1
+    assert hoppin.run(definition, on_rejected="ignore")["status"] == "rejected_rows"
+    (tmp_path / "out.csv").unlink()
+    with pytest.raises(hoppin.HoppinError):
+        hoppin.run(definition, on_rejected="raise")
+    assert not (tmp_path / "out.csv").exists()
+    with pytest.raises(ValueError):
+        hoppin.run(definition, on_rejected="stop")
+    workflow = tmp_path / "w.toml"
+    workflow.write_text('[[actions]]\nname = "load"\ntype = "pipeline"\nfile = "p.toml"\n', encoding="utf-8")
+    with pytest.warns(hoppin.RejectedRowsWarning):
+        w = hoppin.run(workflow)
+    assert (w["status"], w["rows_rejected"], w["actions"][0]["rows_rejected"]) == ("rejected_rows", 1, 1)

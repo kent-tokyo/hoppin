@@ -662,6 +662,8 @@ const ja: Dict = {
   'sch.missed': "hoppin serve 停止中に {n} 回分を逃しました（{from} – {to}）。",
   'sch.caughtUp': "実行 #{id} で補完しました。",
   'sch.notCaughtUp': "補完していません。",
+  'sch.skipped': "前回の実行が終わっていなかったため {n} 回分を飛ばしました（直近: {at}）。",
+  'sch.stopped': "前回の実行は hoppin serve の停止で中断しました。再実行はしていません。",
   'sch.edit': "編集",
   'sch.delete': "削除",
   'sch.deleteConfirm': "定期実行「{name}」を削除しますか？",

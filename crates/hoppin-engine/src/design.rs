@@ -51,6 +51,9 @@ pub struct Finding {
     pub params: BTreeMap<&'static str, String>,
     /// In English.
     pub message: String,
+    /// Listed in the file's `accept-findings`: meant that way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub accepted: bool,
 }
 
 impl Finding {
@@ -67,7 +70,13 @@ impl Finding {
             at: at.to_string(),
             params: params.iter().map(|(k, v)| (*k, v.to_string())).collect(),
             message,
+            accepted: false,
         }
+    }
+
+    /// How `accept-findings` names it: `code@action-or-step`.
+    pub fn key(&self) -> String {
+        format!("{}@{}", self.code, self.at)
     }
 }
 
@@ -125,7 +134,7 @@ pub fn check_pipeline(def: &PipelineDef, opts: &RunOptions) -> Vec<Finding> {
             ),
         ));
     }
-    done(out)
+    done(out, &def.accept_findings)
 }
 
 /// Checks a workflow. The pipelines, workflows and SQL files it runs are
@@ -159,13 +168,14 @@ pub fn check_workflow(def: &WorkflowDef, opts: &RunOptions) -> Vec<Finding> {
     });
     c.joins(arrived.difference(&ran).copied().collect());
     c.not_told();
-    done(c.out)
+    done(c.out, &def.accept_findings)
 }
 
 /// One finding per code, place and parameters, warnings first.
-fn done(found: Vec<Finding>) -> Vec<Finding> {
+fn done(found: Vec<Finding>, accept: &[String]) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
-    for f in found {
+    for mut f in found {
+        f.accepted = accept.contains(&f.key());
         if !out.contains(&f) {
             out.push(f);
         }
@@ -175,15 +185,26 @@ fn done(found: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// The table of an append that can be in place when the workflow fails.
-fn half_done(def: &WorkflowDef, each: &[Effects]) -> Option<String> {
+fn half_done(def: &WorkflowDef, each: &[Effects]) -> Option<(String, bool)> {
     let g = Graph::new(def);
-    let mut found = None;
+    let mut found: Option<(String, bool)> = None;
     explore::explore(&g, 1, MAX_RUNS, |run| {
-        if found.is_none() && !run.ok && !run.cut {
-            found = left_behind(run, each).map(|(_, a)| a.shown.clone());
+        if found.as_ref().is_none_or(|(_, single)| *single)
+            && !run.ok
+            && !run.cut
+            && let Some((_, a)) = left_behind(run, each)
+        {
+            found = Some((a.shown.clone(), a.single));
         }
     });
-    found.or_else(|| each.iter().find_map(|e| e.half_done.clone()))
+    let within = each
+        .iter()
+        .filter_map(|e| e.half_done.clone())
+        .min_by_key(|(_, single)| *single);
+    match (found, within) {
+        (Some(a), Some(b)) if a.1 && !b.1 => Some(b),
+        (a, b) => a.or(b),
+    }
 }
 
 /// The first append of the run that running everything again adds twice.
@@ -197,17 +218,22 @@ fn left_behind<'e>(run: &Run, each: &'e [Effects]) -> Option<(usize, &'e Append)
             .enumerate()
             .any(|(j, other)| j != i && each[other.action].clears(a))
     };
-    run.ran
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.outcome.ok())
-        .find_map(|(i, r)| {
-            let appends = &each[r.action].appends;
-            appends
-                .iter()
-                .find(|a| !cleared(i, a))
-                .map(|a| (r.action, a))
-        })
+    // A single row written after a failure records that failure.
+    let failed_before = |i: usize| run.ran[..i].iter().any(|r| !r.outcome.ok());
+    let find = |single: bool| {
+        run.ran
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| r.outcome.ok() && !(single && failed_before(*i)))
+            .find_map(|(i, r)| {
+                let appends = &each[r.action].appends;
+                appends
+                    .iter()
+                    .find(|a| a.single == single && !cleared(i, a))
+                    .map(|a| (r.action, a))
+            })
+    };
+    find(false).or_else(|| find(true))
 }
 
 struct Check<'g, 'a> {
@@ -368,17 +394,19 @@ impl Check<'_, '_> {
     fn retries(&mut self) {
         for (i, a) in self.g.def.actions.iter().enumerate() {
             if a.retries > 0
-                && let Some(table) = self.each[i].half_done.clone()
+                && let Some((table, single)) = self.each[i].half_done.clone()
             {
-                self.twice(i, &table);
+                self.twice(i, &table, single);
             }
         }
     }
 
-    fn twice(&mut self, i: usize, table: &str) {
+    /// `single`: a row written in the statement, often a log: only a note.
+    fn twice(&mut self, i: usize, table: &str, single: bool) {
         let a = self.name(i).to_string();
+        let level = if single { Level::Note } else { Level::Warning };
         self.add(
-            Level::Warning,
+            level,
             "retry-adds-again",
             i,
             &[("action", &a), ("table", table)],
@@ -525,9 +553,14 @@ impl Check<'_, '_> {
             }
             if self.in_loop(i) {
                 // A loop for the next month, say, is meant.
-                let table = self.each[i].appends.first().map(|a| a.shown.clone());
-                if let (false, Some(table)) = (self.changes, table) {
-                    self.twice(i, &table);
+                let appends = &self.each[i].appends;
+                let table = appends
+                    .iter()
+                    .find(|a| !a.single)
+                    .or(appends.first())
+                    .map(|a| (a.shown.clone(), a.single));
+                if let (false, Some((table, single))) = (self.changes, table) {
+                    self.twice(i, &table, single);
                 }
             } else if !self.above_loops(i) {
                 let a = self.name(i).to_string();

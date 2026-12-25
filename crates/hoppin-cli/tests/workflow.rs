@@ -1131,3 +1131,32 @@ fn check_warns_about_a_failure_the_result_hides() {
     assert_eq!(code, Some(0), "{out}{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn strict_check_fails_on_findings_until_accepted() {
+    let dir = temp("strict");
+    let actions = "[[actions]]\nname = \"ins\"\ntype = \"sql\"\nurl = \"sqlite:x.db\"\n\
+                   sql = \"INSERT INTO sales VALUES (1)\"\n\
+                   [[actions]]\nname = \"later\"\ntype = \"sql\"\nurl = \"sqlite:x.db\"\n\
+                   sql = \"SELECT 1\"\n[[hops]]\nfrom = \"ins\"\nto = \"later\"\n";
+    std::fs::write(dir.join("w.toml"), actions).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(["run", "w.toml", "--check"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(&[]).status.code(), Some(0));
+    assert_eq!(run(&["--strict"]).status.code(), Some(0));
+    let out = run(&["--strict=notes", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["strict_failed"], true);
+    let accepted = format!("accept-findings = [\"rerun-adds-again@ins\"]\n{actions}");
+    std::fs::write(dir.join("w.toml"), accepted).unwrap();
+    let out = run(&["--strict=notes"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 findings accepted"));
+}

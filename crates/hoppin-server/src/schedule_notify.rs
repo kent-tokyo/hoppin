@@ -57,6 +57,28 @@ fn deliver(url: &str, body: &str) -> Result<(), &'static str> {
     Err("webhook delivery failed")
 }
 
+/// Tells of scheduled runs that a stop of `hoppin serve` cut off, when it
+/// is started again.
+pub(crate) fn interrupted(runs: &[(u64, String)]) {
+    let Some(url) = std::env::var(ENV_NAME)
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+    else {
+        return;
+    };
+    for (id, name) in runs {
+        let (id, url, Some(body)) = (*id, url.clone(), payload(name, *id, None)) else {
+            continue;
+        };
+        tokio::spawn(async move {
+            let delivered = tokio::task::spawn_blocking(move || deliver(&url, &body)).await;
+            if !matches!(delivered, Ok(Ok(()))) {
+                eprintln!("scheduled run {id}: failure notification could not be delivered");
+            }
+        });
+    }
+}
+
 pub(crate) fn watch(name: String, id: u64, url: String, completion: oneshot::Receiver<RunAnswer>) {
     tokio::spawn(async move {
         let result = completion.await.ok();

@@ -30,17 +30,19 @@ print(r["rows_read"], r["rows_written"])
 - `params`: values for `${NAME}`. They come before environment variables, then `env_file`, then the defaults in the file.
 - `env_file`: a file of `NAME=VALUE` lines.
 - `full=True`: makes incremental inputs read every row.
+- `on_rejected`: what rejected rows do besides being counted. `"warn"` (default) issues a `hoppin.RejectedRowsWarning`, `"ignore"` does nothing, `"raise"` raises `HoppinError`. With `"raise"` a pipeline writes nothing; a workflow raises after it ran, and what it wrote stays. `Pipeline.run` takes it too, and `collect()` warns.
 
 It returns a dict, with these keys for a pipeline:
 
 - `ok`, `kind` (`"pipeline"`)
+- `status`: `"success"` or `"rejected_rows"` (the run finished, but some rows were not written; `ok` is still true)
 - `rows_read`, `rows_written`, `rows_skipped`, `rows_rejected`
 - `inputs` and `outputs` (step and target)
 - `steps` (each step's counts)
 - `rejects` (the first rejected rows, with where and why)
 - `variables`
 
-For a workflow, `kind` is `"workflow"` and `actions` gives each action's `ok` and `message`. A failed run raises `hoppin.HoppinError` with the same message the command prints. With `check=False`, a failed workflow returns its result with `ok` false instead.
+For a workflow, `kind` is `"workflow"`, `status` can also be `"failed"`, `rows_rejected` is the total of its pipelines, and `actions` gives each action's `ok` and `message` (pipelines also `rows_read` and `rows_rejected`). A failed run raises `hoppin.HoppinError` with the same message the command prints. With `check=False`, a failed workflow returns its result with `ok` false instead.
 
 ## Import an Apache Hop file
 

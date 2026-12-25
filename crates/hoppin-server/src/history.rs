@@ -36,6 +36,8 @@ pub struct StoreInfo {
 pub struct Store {
     pub(crate) pool: SqlitePool,
     info: StoreInfo,
+    /// Scheduled runs (id, schedule name) found unfinished when opened.
+    pub(crate) interrupted: Vec<(u64, String)>,
 }
 
 /// One stored run.
@@ -89,6 +91,9 @@ pub fn now_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
+
+/// The problem of a run that `hoppin serve` did not see the end of.
+pub(crate) const STOPPED: &str = "hoppin serve stopped while this run was going";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runs (
@@ -162,6 +167,8 @@ impl Store {
             "missed_first INTEGER",
             "missed_last INTEGER",
             "caught_up_run INTEGER",
+            "skipped INTEGER",
+            "skipped_last INTEGER",
         ] {
             let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE schedules ADD COLUMN {col}"
@@ -170,15 +177,29 @@ impl Store {
             .await;
         }
         let store = Store {
+            interrupted: Vec::new(),
             pool,
             info: StoreInfo {
                 path: path.display().to_string(),
                 keep_days,
             },
         };
+        let interrupted = sqlx::query(
+            "SELECT id, trigger FROM runs WHERE answer IS NULL AND trigger IS NOT NULL",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .map_err(what)?
+        .iter()
+        .map(|r| (r.get::<i64, _>("id") as u64, r.get("trigger")))
+        .collect();
+        let store = Store {
+            interrupted,
+            ..store
+        };
         let stopped = RunAnswer {
             problem: Some(Problem {
-                message: "hoppin serve stopped while this run was going".into(),
+                message: STOPPED.into(),
                 step: None,
                 key: None,
                 hop: None,
@@ -211,6 +232,16 @@ impl Store {
         started_at: u64,
         origin: &Origin,
     ) -> Result<u64, String> {
+        Store::insert_run(&self.pool, p, started_at, origin).await
+    }
+
+    /// [`Store::begin`] on `ex`, which may be a transaction.
+    pub(crate) async fn insert_run<'e>(
+        ex: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+        p: &Pipeline,
+        started_at: u64,
+        origin: &Origin,
+    ) -> Result<u64, String> {
         let kept = without_passwords(p);
         let r = sqlx::query(
             "INSERT INTO runs (name, kind, started_at, again_of, steps, version, pipeline, trigger, \
@@ -230,7 +261,7 @@ impl Store {
         .bind(&origin.trigger)
         .bind(&origin.started_by)
         .bind(&origin.file)
-        .execute(&self.pool)
+        .execute(ex)
         .await
         .map_err(|e| e.to_string())?;
         Ok(r.last_insert_rowid() as u64)
