@@ -722,6 +722,15 @@ fn import_definition(
                 for action in &i.definition.actions {
                     if matches!(
                         action.kind,
+                        hoppin_engine::workflow::ActionKind::PipelineEachRow { .. }
+                    ) {
+                        return Err(format!(
+                            "{}: guarded import does not cover a pipeline run once per result row",
+                            action.name
+                        ));
+                    }
+                    if matches!(
+                        action.kind,
                         hoppin_engine::workflow::ActionKind::Pipeline { .. }
                     ) {
                         let output = crate::hop_fallback::action_output_path(

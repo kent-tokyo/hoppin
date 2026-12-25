@@ -758,6 +758,57 @@ pub fn is_secret(name: &str) -> bool {
 #[path = "csv_enclosure_tests.rs"]
 mod csv_enclosure_tests;
 
+/// SFTP Put as an `sftp-upload` step.
+fn sftp_put(s: &Step, notes: &mut Vec<String>, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let yes = |k: &str| t(k).is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+    if yes("inputIsStream") {
+        return Err("sending a field's content rather than a file is not supported yet".into());
+    }
+    let server = crate::import_wf::sftp_server(s, notes, db)?;
+    let after = match t("aftersftpput").unwrap_or("nothing") {
+        v if v.eq_ignore_ascii_case("nothing") => hoppin_engine::sftp_upload::After::Keep,
+        v if v.eq_ignore_ascii_case("delete") => hoppin_engine::sftp_upload::After::Delete,
+        v if v.eq_ignore_ascii_case("move") => hoppin_engine::sftp_upload::After::MoveTo(
+            t("destinationfolderFieldName")
+                .ok_or("no field for the folder to move to")?
+                .to_string(),
+        ),
+        other => return Err(format!("`{other}` after sending is not supported yet")),
+    };
+    if !yes("createRemoteFolder") {
+        notes.push(format!(
+            "{}: missing folders on the server are created",
+            s.name
+        ));
+    }
+    if yes("addFilenameToResult") {
+        notes.push(format!(
+            "{}: sent file names are not added to the workflow result",
+            s.name
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::SftpUpload(Box::new(hoppin_engine::sftp_upload::SftpUploadOptions {
+            host: server.host,
+            port: server.port,
+            user: server.user,
+            password: server.password,
+            source: t("sourceFileFieldName")
+                .ok_or("no field for the file to send")?
+                .to_string(),
+            folder: t("remoteDirectoryFieldName")
+                .ok_or("no field for the folder on the server")?
+                .to_string(),
+            name: t("remoteFilenameFieldName").map(str::to_string),
+            after,
+        })),
+        note: None,
+    }])
+}
+
 fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let one = |kind: StepKind| {
@@ -850,6 +901,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             one(StepKind::Filter { condition })
         }
         "Dummy" => one(StepKind::Pass),
+        "SFTPPut" => sftp_put(s, notes, db),
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
         "SystemInfo" => system_info(s, db.fed.contains(&s.name), &mut note),
         "GetFileNames" => get_file_names(s, &mut note),

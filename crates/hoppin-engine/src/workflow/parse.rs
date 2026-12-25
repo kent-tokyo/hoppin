@@ -155,6 +155,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
             "output-count-variable",
             "fallback-check",
         ],
+        "pipeline-each-row" => &["file", "params", "row-params"],
         "workflow" => &["file", "params", "wait", "timeout-ms"],
         "sql" => &["url", "sql", "file", "variables"],
         "publish-s3" => &["file", "to", "result-variable"],
@@ -362,6 +363,23 @@ pub(super) fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 fallback_check,
             }
         }
+        "pipeline-each-row" => ActionKind::PipelineEachRow {
+            file: req("file")?,
+            params: params()?,
+            row_params: match get("row-params") {
+                None => Vec::new(),
+                Some(Value::Table(p)) => p
+                    .iter()
+                    .map(|(k, v)| Ok((k.clone(), text(v, &format!("row-params.{k}"))?)))
+                    .collect::<Result<_, String>>()
+                    .map_err(|e| format!("{what}: {e}"))?,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: row-params must be a table, for example row-params = {{ YM = \"month\" }}"
+                    ));
+                }
+            },
+        },
         "workflow" => ActionKind::Workflow {
             file: req("file")?,
             params: params()?,

@@ -482,6 +482,34 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             crate::http::check(&o).map_err(|e| format!("{what}: {e}"))?;
             StepKind::Http(Box::new(o))
         }
+        "sftp-upload" => {
+            let s = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
+            let delete = match get("delete-source") {
+                None => false,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `delete-source` must be true or false")),
+            };
+            let after = match (delete, opt("move-to")?) {
+                (false, None) => crate::sftp_upload::After::Keep,
+                (true, None) => crate::sftp_upload::After::Delete,
+                (false, Some(c)) => crate::sftp_upload::After::MoveTo(c),
+                (true, Some(_)) => {
+                    return Err(format!(
+                        "{what}: give `delete-source` or `move-to`, not both"
+                    ));
+                }
+            };
+            StepKind::SftpUpload(Box::new(crate::sftp_upload::SftpUploadOptions {
+                host: s("host")?,
+                port: opt("port")?.unwrap_or_else(|| "22".into()),
+                user: s("user")?,
+                password: opt("password")?,
+                source: s("source")?,
+                folder: s("folder")?,
+                name: opt("name-column")?,
+                after,
+            }))
+        }
         "run-each" => {
             let table = |k: &str, eg: &str| -> Result<Vec<(String, String)>, String> {
                 match get(k) {

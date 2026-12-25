@@ -3326,6 +3326,66 @@ fn dimension_update_takes_the_technical_key_from_a_field_or_a_uuid() {
 }
 
 #[test]
+fn a_pipeline_action_runs_once_for_each_result_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    let rows = r#"<pipeline><info><name>rows</name></info><order><hop><from>in</from><to>give</to><enabled>Y</enabled></hop></order>
+      <transform><name>in</name><type>DataGrid</type><fields><field><name>fld1</name><type>String</type></field></fields><data><line><item>a</item></line><line><item>b c</item></line></data></transform>
+      <transform><name>give</name><type>RowsToResult</type></transform></pipeline>"#;
+    let each = r#"<pipeline><info><name>each</name><parameters><parameter><name>p1</name></parameter></parameters></info><order><hop><from>take</from><to>add</to><enabled>Y</enabled></hop><hop><from>add</from><to>write</to><enabled>Y</enabled></hop></order>
+      <transform><name>take</name><type>RowsFromResult</type><fields><field><name>fld1</name><type>String</type></field></fields></transform>
+      <transform><name>add</name><type>GetVariable</type><fields><field><name>got</name><variable>${p1}</variable><type>String</type></field></fields></transform>
+      <transform><name>write</name><type>TextFileOutput</type><separator>;</separator><header>N</header><format>Unix</format><encoding>UTF-8</encoding>
+      <file><name>${Internal.Entry.Current.Folder}/out_${p1}</name><extention>csv</extention></file><fields/></transform></pipeline>"#;
+    let workflow = r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type></action>
+      <action><name>rows</name><type>PIPELINE</type><filename>${Internal.Entry.Current.Folder}/rows.hpl</filename><run_configuration>local</run_configuration><wait_until_finished>Y</wait_until_finished></action>
+      <action><name>each</name><type>PIPELINE</type><filename>${Internal.Entry.Current.Folder}/each.hpl</filename><run_configuration>local</run_configuration><wait_until_finished>Y</wait_until_finished><exec_per_row>Y</exec_per_row><params_from_previous>Y</params_from_previous><parameters><pass_all_parameters>Y</pass_all_parameters><parameter><name>p1</name><stream_name>fld1</stream_name></parameter></parameters></action>
+      </actions><hops><hop><from>Start</from><to>rows</to><enabled>Y</enabled></hop><hop><from>rows</from><to>each</to><enabled>Y</enabled></hop></hops></workflow>"#;
+    std::fs::write(dir.path().join("rows.hpl"), rows).unwrap();
+    std::fs::write(dir.path().join("each.hpl"), each).unwrap();
+    std::fs::write(dir.path().join("main.hwf"), workflow).unwrap();
+    for f in ["rows.hpl", "each.hpl", "main.hwf"] {
+        let (ok, out, err) = hoppin(&["hop", "import", &p(f)]);
+        assert!(ok, "{out}{err}");
+    }
+    let (ok, out, err) = hoppin(&["run", &p("main.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    let read = |n: &str| std::fs::read_to_string(dir.path().join(n)).unwrap();
+    assert_eq!(read("out_a.csv"), "a;a\n");
+    assert_eq!(read("out_b c.csv"), "b c;b c\n");
+}
+
+#[test]
+fn sftp_put_is_imported_with_its_named_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    std::fs::create_dir_all(dir.path().join("metadata/sftp-connection")).unwrap();
+    std::fs::write(dir.path().join("project-config.json"), "{}").unwrap();
+    std::fs::write(
+        dir.path().join("metadata/sftp-connection/srv.json"),
+        r#"{"name":"srv","serverName":"files.example","serverPort":"2222","username":"etl","password":"Encrypted 2be98"}"#,
+    )
+    .unwrap();
+    let pipeline = r#"<pipeline><info><name>put</name></info><order><hop><from>in</from><to>send</to><enabled>Y</enabled></hop></order>
+      <transform><name>in</name><type>DataGrid</type><fields><field><name>f</name><type>String</type></field><field><name>d</name><type>String</type></field></fields><data><line><item>a</item><item>/in</item></line></data></transform>
+      <transform><name>send</name><type>SFTPPut</type><connection>srv</connection><sourceFileFieldName>f</sourceFileFieldName><remoteDirectoryFieldName>d</remoteDirectoryFieldName><aftersftpput>delete</aftersftpput><createRemoteFolder>Y</createRemoteFolder></transform></pipeline>"#;
+    std::fs::write(dir.path().join("put.hpl"), pipeline).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", &p("put.hpl")]);
+    assert!(ok, "{out}{err}");
+    let text = std::fs::read_to_string(dir.path().join("put.hoppin.toml")).unwrap();
+    for line in [
+        "type = \"sftp-upload\"",
+        "host = \"files.example\"",
+        "port = \"2222\"",
+        "delete-source = true",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("2be98"), "{text}");
+}
+
+#[test]
 fn dimension_lookup_without_update_finds_the_row_valid_now() {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
     let dir = std::env::temp_dir().join(format!("hoppin-hop-dim-{}", std::process::id()));

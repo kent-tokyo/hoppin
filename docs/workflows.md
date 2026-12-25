@@ -85,6 +85,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | Type | Keys | What it does |
 |---|---|---|
 | `pipeline` | `file`, `params` | Runs a pipeline definition. Fails if the pipeline fails. Rows its `to-result` steps hand on go to the next pipeline's `from-result` steps. |
+| `pipeline-each-row` | `file`, `params`, `row-params` (parameter = result column) | Runs a pipeline once for each result row, one after another, with that row as its `from-result` rows. With no rows it does not run. |
 | `workflow` | `file`, `params` | Runs a child workflow. |
 | `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
 | `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize | Shows status or manages a Snowflake warehouse. |

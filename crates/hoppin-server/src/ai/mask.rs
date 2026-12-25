@@ -18,6 +18,7 @@ fn secret_name(name: &str) -> bool {
         || [
             "password",
             "passwd",
+            "passphrase",
             "_pass",
             "_pwd",
             "secret",
@@ -41,7 +42,23 @@ fn open(v: &str) -> bool {
     v.is_empty() || (v.starts_with("${") && v.ends_with('}'))
 }
 
-/// Secrets inside a string: URL passwords and query values, bearer tokens.
+/// Whether the URL itself is the secret, as for incoming webhooks.
+fn webhook(url: &str) -> bool {
+    let (host, path) = url.split_once('/').unwrap_or((url, ""));
+    let host = host.rsplit('@').next().unwrap_or(host).to_ascii_lowercase();
+    let host = host.split(':').next().unwrap_or_default();
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    under("hooks.slack.com")
+        || under("webhook.office.com")
+        || under("logic.azure.com")
+        || under("hooks.zapier.com")
+        || (under("outlook.office.com") && path.starts_with("webhook"))
+        || ((under("discord.com") || under("discordapp.com")) && path.starts_with("api/webhooks"))
+        || (under("chat.googleapis.com") && path.contains("key="))
+}
+
+/// Secrets inside a string: webhook addresses, URL passwords and query
+/// values, bearer tokens.
 fn inside(s: &str, out: &mut Vec<String>) {
     let mut rest = s;
     while let Some(at) = rest.find("://") {
@@ -50,6 +67,14 @@ fn inside(s: &str, out: &mut Vec<String>) {
             .find(|c: char| c == '"' || c == '\'' || c.is_whitespace())
             .unwrap_or(tail.len());
         let url = &tail[..end];
+        if webhook(url) {
+            // What follows the host is what lets anyone post.
+            if let Some((_, path)) = url.split_once('/')
+                && !open(path)
+            {
+                out.push(path.into());
+            }
+        }
         let host_end = url.find(['/', '?', '#']).unwrap_or(url.len());
         if let Some((auth, _)) = url[..host_end].rsplit_once('@') {
             let pw = auth.split_once(':').map_or(auth, |x| x.1);
@@ -120,15 +145,25 @@ fn secrets(p: &Pipeline) -> Vec<String> {
     for (k, v) in &p.parameters {
         walk(k, &Value::String(v.clone()), &mut out);
     }
-    for f in p.steps.iter().flat_map(|s| &s.fields) {
+    for (step, f) in p
+        .steps
+        .iter()
+        .flat_map(|s| s.fields.iter().map(move |f| (s, f)))
+    {
+        // A `notify` action posts to a webhook, whatever the host.
+        let name = if step.ty == "notify" && f.key == "url" {
+            "webhook"
+        } else {
+            &f.key
+        };
         match format!("x = {}", f.value).parse::<Table>() {
             Ok(mut t) => {
                 if let Some(v) = t.remove("x") {
-                    walk(&f.key, &v, &mut out);
+                    walk(name, &v, &mut out);
                 }
             }
             // Not valid yet: judge the text itself.
-            Err(_) => walk(&f.key, &Value::String(f.value.clone()), &mut out),
+            Err(_) => walk(name, &Value::String(f.value.clone()), &mut out),
         }
     }
     out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -237,6 +272,41 @@ mod tests {
             assert!(!masked.contains(secret), "{secret} in {masked}");
         }
         assert!(masked.contains("page=2") && masked.contains("${API_USER}"));
+        assert_eq!(mask.restore(&masked), text);
+    }
+
+    #[test]
+    fn webhook_addresses_are_secrets() {
+        let field = |key: &str, value: &str| Field {
+            key: key.into(),
+            value: value.into(),
+        };
+        let step = |ty: &str, url: &str| Step {
+            name: ty.into(),
+            ty: ty.into(),
+            fields: vec![field("url", url)],
+        };
+        let p = Pipeline {
+            parameters: vec![(
+                "HOOK".into(),
+                "https://hooks.slack.com/services/T0/B0/par4meter".into(),
+            )],
+            steps: vec![
+                step("notify", "\"https://chat.example/hook/n0tify\""),
+                step("http", "\"https://discord.com/api/webhooks/1/d1scord\""),
+                step("http", "\"https://example.com/api/orders\""),
+            ],
+            ..Pipeline::default()
+        };
+        let text = "a = \"https://hooks.slack.com/services/T0/B0/par4meter\"\n\
+                    b = \"https://chat.example/hook/n0tify\"\n\
+                    c = \"https://discord.com/api/webhooks/1/d1scord\"\n\
+                    d = \"https://example.com/api/orders\"\n";
+        let (mask, masked) = Mask::new(&p, text);
+        for secret in ["par4meter", "n0tify", "d1scord"] {
+            assert!(!masked.contains(secret), "{secret} in {masked}");
+        }
+        assert!(masked.contains("example.com/api/orders"));
         assert_eq!(mask.restore(&masked), text);
     }
 }

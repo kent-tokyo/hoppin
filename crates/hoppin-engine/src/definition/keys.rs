@@ -257,6 +257,17 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "regex",
             "exclude-regex",
         ],
+        "sftp-upload" => &[
+            "host",
+            "port",
+            "user",
+            "password",
+            "source",
+            "folder",
+            "name-column",
+            "delete-source",
+            "move-to",
+        ],
         "run-each" => &[
             "file",
             "file-column",

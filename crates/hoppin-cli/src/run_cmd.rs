@@ -513,6 +513,7 @@ fn run_workflow(
         for a in &def.actions {
             let f = match &a.kind {
                 workflow::ActionKind::Pipeline { file: f, .. }
+                | workflow::ActionKind::PipelineEachRow { file: f, .. }
                 | workflow::ActionKind::Workflow { file: f, .. } => Some(f),
                 workflow::ActionKind::Repeat(r) => Some(&r.file),
                 _ => None,
@@ -522,7 +523,8 @@ fn run_workflow(
             {
                 let path = definition::resolve_path(f, &opts.base_dir);
                 let is_pipeline = match &a.kind {
-                    workflow::ActionKind::Pipeline { .. } => true,
+                    workflow::ActionKind::Pipeline { .. }
+                    | workflow::ActionKind::PipelineEachRow { .. } => true,
                     workflow::ActionKind::Repeat(_) => {
                         std::fs::read_to_string(&path).is_ok_and(|src| !workflow::is_workflow(&src))
                     }
