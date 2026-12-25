@@ -49,6 +49,8 @@ hoppin run monthly.toml --param YM=202612
 hoppin run monthly.toml --check   # read the workflow and every pipeline it runs, run nothing
 ```
 
+`--check` also warns about likely mistakes, such as a failure that the result hides; see [Design check](design-check.md).
+
 ## How a workflow runs
 
 - It starts at the actions that no hop leads to, in file order.

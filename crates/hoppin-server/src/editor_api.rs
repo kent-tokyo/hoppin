@@ -20,6 +20,14 @@ pub(super) async fn pipeline_compose(Json(p): Json<pipeline::Pipeline>) -> Json<
     Json(pipeline::compose(&p))
 }
 
+/// Likely mistakes in how the pipeline or workflow is put together.
+pub(super) async fn pipeline_design(Json(p): Json<pipeline::Pipeline>) -> Response {
+    match tokio::task::spawn_blocking(move || design::check(&p, &base_dir())).await {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
 /// Folder that relative paths in pipelines are resolved against.
 pub(super) fn base_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))

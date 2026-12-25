@@ -147,7 +147,7 @@ hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、そ�
 - **変数**: `--param`、環境変数、`--env-file`、ファイルの既定値の順に優先。`${NAME:-既定値}` で代わりの値を指定できます。`hoppin vars` ではパスワードなどを伏せて表示します。
 - **結果**: 終了コードは 0（成功）、2（除外された行あり）、1（エラー）。`--json` で結果を JSON で出力し、スケジューラーやスクリプトから扱えます。
 
-詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。
+詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。`hoppin run --check` と Web の編集画面は、結果に表れない失敗や行の二重登録など、設計の間違いになりそうな箇所も警告します。[設計チェック](docs/design-check.ja.md)を参照してください。
 
 定義ファイル候補の Git 上の変更は `hoppin git status` で確認できます（[詳細](docs/git-status.ja.md)）。
 

@@ -58,6 +58,8 @@ pub struct Schedule {
     /// Parameters that look like passwords and have no default: they must
     /// be set as environment variables for `hoppin serve`.
     pub needs_env: Vec<String>,
+    /// Problems with its timing (see [`crate::design::schedules`]).
+    pub findings: Vec<hoppin_engine::design::Finding>,
 }
 
 /// Body of `POST /api/schedules`: a new schedule (no `id`) or a change.
@@ -122,6 +124,7 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
             }
             .into(),
             needs_env: Vec::new(),
+            findings: Vec::new(),
         },
         p,
     ))
@@ -137,11 +140,16 @@ async fn all(s: &Store) -> Result<Vec<(Schedule, Pipeline)>, String> {
 
 /// Every schedule.
 pub async fn list() -> Result<Vec<Schedule>, String> {
-    let all = all(store()?).await?;
+    let store = store()?;
+    let all = all(store).await?;
+    let took = crate::design::run_times(store).await;
+    let base_dir = crate::base_dir();
     tokio::task::spawn_blocking(move || {
+        let mut found = crate::design::schedules(&all, &took, &base_dir, now_millis());
         all.into_iter()
             .map(|(mut s, p)| {
                 s.needs_env = needs_env(&p);
+                s.findings = found.remove(&s.id).unwrap_or_default();
                 s
             })
             .collect()

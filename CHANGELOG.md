@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - TLA+ models of incremental loads, recovery, schedules, the step graph and Snowflake staged replacement in `formal/tla/`, checked in CI together with deliberately broken designs.
+- Design check: `hoppin run --check` and the web editor warn about likely mistakes in how a pipeline or workflow is put together, such as a failure that the workflow's result hides, rows that a retry adds twice, parallel actions that write the same place, and joins or actions that never run. The Schedules panel warns about runs that take longer than the time between starts, and about two schedules that write the same place at the same time. See [Design check](docs/design-check.md).
+- `hoppin run --check --json` prints its result as JSON.
+- The web editor's palette has the `join` workflow action.
 
 ### Changed
 
@@ -18,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `hoppin serve` no longer starts the same scheduled turn twice when it cannot save the schedule, stops right after starting the run, or two servers share one history file.
+- Opening a definition in the web editor no longer drops `fail-on-rejected = true` (pipelines) or `keep-failures = true` (workflows).
 
 ### Internal
 

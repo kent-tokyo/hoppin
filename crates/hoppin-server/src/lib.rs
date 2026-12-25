@@ -79,7 +79,8 @@ use data_api::{excel_preview, inspect, save_body};
 use editor_api::{
     base_dir, pipeline_cache, pipeline_cache_clear, pipeline_column_lineage, pipeline_compose,
     pipeline_debug_cancel, pipeline_debug_resume, pipeline_debug_start, pipeline_debug_status,
-    pipeline_import_hop, pipeline_parse, pipeline_preview, pipeline_preview_cached, pipeline_steps,
+    pipeline_design, pipeline_import_hop, pipeline_parse, pipeline_preview,
+    pipeline_preview_cached, pipeline_steps,
 };
 use files_api::{
     connection_delete, connections_list, connections_save, db_test, pipeline_file, pipeline_files,
@@ -101,6 +102,7 @@ mod compare_csv;
 pub mod connections;
 pub mod cron;
 pub mod db;
+mod design;
 pub mod excel;
 pub mod files;
 pub mod history;
@@ -218,6 +220,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/steps", get(pipeline_steps))
         .route("/api/pipeline/parse", post(pipeline_parse))
         .route("/api/pipeline/compose", post(pipeline_compose))
+        .route("/api/pipeline/design", post(pipeline_design))
         .route(
             "/api/pipeline/column-lineage",
             post(pipeline_column_lineage),
