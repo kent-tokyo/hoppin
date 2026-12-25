@@ -53,31 +53,30 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0a0a0a;
-    --card: #171717;
-    --raised: #262626;
-    --line: rgb(255 255 255 / 0.1);
-    --line-strong: rgb(255 255 255 / 0.15);
-    --text: #fafafa;
-    --text-2: #d4d4d4;
-    --muted: #a1a1a1;
-    --primary: #e5e5e5;
-    --on-primary: #171717;
-    --ring: #737373;
+/* Set by lib/theme.svelte.ts: the computer's setting, or the one chosen. */
+:root[data-theme='dark'] {
+  --bg: #0a0a0a;
+  --card: #171717;
+  --raised: #262626;
+  --line: rgb(255 255 255 / 0.1);
+  --line-strong: rgb(255 255 255 / 0.15);
+  --text: #fafafa;
+  --text-2: #d4d4d4;
+  --muted: #a1a1a1;
+  --primary: #e5e5e5;
+  --on-primary: #171717;
+  --ring: #737373;
 
-    --accent: #e07a5f;
-    --accent-soft: rgb(224 122 95 / 0.1);
-    --on-accent: #0a0a0a;
-    --negative: #f87171;
-    --negative-soft: rgb(248 113 113 / 0.1);
-    --caution: #fbbf24;
-    --positive: #4ade80;
-    --shadow-xs: none;
-    --shadow-sm: none;
-    color-scheme: dark;
-  }
+  --accent: #e07a5f;
+  --accent-soft: rgb(224 122 95 / 0.1);
+  --on-accent: #0a0a0a;
+  --negative: #f87171;
+  --negative-soft: rgb(248 113 113 / 0.1);
+  --caution: #fbbf24;
+  --positive: #4ade80;
+  --shadow-xs: none;
+  --shadow-sm: none;
+  color-scheme: dark;
 }
 
 /* Each script gets a family drawn for it; `lang` also picks the Han glyph shapes. */
