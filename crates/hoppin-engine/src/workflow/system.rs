@@ -113,6 +113,8 @@ fn memory_percent() -> Result<f64, String> {
 /// Counts space reserved for the system as used: files cannot go there.
 fn disk_percent(folder: &Path) -> Result<f64, String> {
     let failed = |e: String| format!("cannot read the disk use of {}: {e}", folder.display());
+    // Windows answers for the drive even when the folder does not exist.
+    std::fs::metadata(folder).map_err(|e| failed(e.to_string()))?;
     let space = fs4::statvfs(folder).map_err(|e| failed(e.to_string()))?;
     match space.total_space() {
         0 => Err(failed("its size is reported as 0".into())),
