@@ -1,8 +1,8 @@
-//! A CSV output written on its own thread, so that reading and transforming
+//! A file output written on its own thread, so that reading and transforming
 //! do not wait for the encoding.
 //!
-//! Only for outputs whose rows cannot be rejected (see [`never_rejects`]): a
-//! reject has to be reported while its row is at hand.
+//! Only for outputs whose rows cannot be rejected: a reject has to be
+//! reported while its row is at hand.
 
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::thread::JoinHandle;
@@ -18,29 +18,29 @@ enum Message {
     Finish,
 }
 
-type Written = Result<Option<CsvTarget>, DataError>;
+type Written = Result<Option<Pending>, DataError>;
 
-pub(super) struct ThreadedCsvOut {
+/// Makes the output on the thread that writes it (a CSV sink can't move).
+pub(super) type MakeOut = Box<dyn FnOnce() -> Box<dyn FileOut> + Send>;
+
+pub(super) struct ThreadedOut {
     batch: Vec<Row>,
     to_writer: Option<SyncSender<Message>>,
     writer: Option<JoinHandle<Written>>,
-    finished: Option<CsvTarget>,
+    finished: Option<Pending>,
     /// Written batches, so their rows are freed by the thread that made them.
     used: Receiver<Vec<Row>>,
 }
 
-impl ThreadedCsvOut {
+impl ThreadedOut {
     /// Starts the writer, which makes its sink and writes the header.
-    pub(super) fn start(
-        make: impl FnOnce() -> CsvSink<CsvTarget> + Send + 'static,
-        schema: &Schema,
-    ) -> Result<ThreadedCsvOut, DataError> {
+    pub(super) fn start(make: MakeOut, schema: &Schema) -> Result<ThreadedOut, DataError> {
         let schema = schema.clone();
         let (to_writer, rows) = sync_channel::<Message>(QUEUE);
         let (used_tx, used) = channel::<Vec<Row>>();
         let (begun_tx, begun) = sync_channel::<Result<(), DataError>>(1);
         let writer = std::thread::spawn(move || -> Written {
-            let mut out = CsvOut(Some(make()));
+            let mut out = make();
             let result = out.begin(&schema);
             let ok = result.is_ok();
             let _ = begun_tx.send(result);
@@ -59,14 +59,14 @@ impl ThreadedCsvOut {
                     }
                     Message::Finish => {
                         out.finish()?;
-                        return Ok(out.0.take().map(CsvSink::into_inner));
+                        return Ok(out.pending());
                     }
                 }
             }
             // Dropped without finishing: the run failed, nothing is kept.
             Ok(None)
         });
-        let out = ThreadedCsvOut {
+        let out = ThreadedOut {
             batch: Vec::with_capacity(BATCH_ROWS),
             to_writer: Some(to_writer),
             writer: Some(writer),
@@ -111,7 +111,7 @@ fn stopped() -> DataError {
     DataError::new(Location::default(), "the output writer stopped".to_string())
 }
 
-impl FileOut for ThreadedCsvOut {
+impl FileOut for ThreadedOut {
     fn begin(&mut self, _: &Schema) -> Result<(), DataError> {
         Ok(())
     }
@@ -136,11 +136,20 @@ impl FileOut for ThreadedCsvOut {
     }
 
     fn pending(&mut self) -> Option<Pending> {
-        self.finished.take().map(Pending::csv)
+        self.finished.take()
+    }
+
+    fn settle(&mut self) -> Result<(), DataError> {
+        if self.writer.is_none() {
+            return Ok(());
+        }
+        // Without `Finish` the writer keeps nothing.
+        self.flush()?;
+        self.join().map(|_| ())
     }
 }
 
-impl Drop for ThreadedCsvOut {
+impl Drop for ThreadedOut {
     fn drop(&mut self) {
         // Wait, so an unfinished file is removed before the run returns.
         if self.writer.is_some() {
@@ -157,7 +166,7 @@ mod tests {
 
     const ROWS: u64 = 3 * (QUEUE * BATCH_ROWS) as u64 + 7;
 
-    fn start(path: &std::path::Path) -> ThreadedCsvOut {
+    fn start(path: &std::path::Path) -> ThreadedOut {
         let file = OutputFile::create(path).unwrap();
         let name = path.display().to_string();
         let schema = Schema {
@@ -167,14 +176,21 @@ mod tests {
                 nullable: true,
             }],
         };
-        ThreadedCsvOut::start(
-            move || CsvSink::new(CsvTarget::new(file), &ConvertOptions::default(), name),
+        ThreadedOut::start(
+            Box::new(move || {
+                let options = ConvertOptions::default();
+                Box::new(CsvOut(Some(CsvSink::new(
+                    CsvTarget::new(file),
+                    &options,
+                    name,
+                ))))
+            }),
             &schema,
         )
         .unwrap()
     }
 
-    fn write_rows(out: &mut ThreadedCsvOut) {
+    fn write_rows(out: &mut ThreadedOut) {
         for n in 0..ROWS {
             let row = Row {
                 row: n + 1,
@@ -199,6 +215,39 @@ mod tests {
             .chain((0..ROWS).map(|n| format!("{n}\n")))
             .collect();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    }
+
+    struct FailsAt(u64);
+
+    impl FileOut for FailsAt {
+        fn begin(&mut self, _: &Schema) -> Result<(), DataError> {
+            Ok(())
+        }
+        fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+            if row.row == self.0 {
+                return Err(DataError::new(Location::default(), "disk full".to_string()));
+            }
+            Ok(None)
+        }
+        fn finish(&mut self) -> Result<(), DataError> {
+            Ok(())
+        }
+        fn pending(&mut self) -> Option<Pending> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_write_error_is_reported_when_the_run_fails_later() {
+        let schema = Schema { fields: Vec::new() };
+        let mut out = ThreadedOut::start(Box::new(|| Box::new(FailsAt(1))), &schema).unwrap();
+        let row = Row {
+            row: 1,
+            values: Vec::new(),
+        };
+        out.write_owned(row).unwrap();
+        assert!(out.settle().unwrap_err().to_string().contains("disk full"));
+        assert_eq!(out.settle(), Ok(()));
     }
 
     #[test]

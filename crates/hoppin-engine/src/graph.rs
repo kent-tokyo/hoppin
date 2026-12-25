@@ -41,7 +41,7 @@ use outputs::{
 };
 use reject_log::RejectLog;
 use segment::{OutputSpec, Segment, Tail, Unit, run_segment, spawn_input};
-use threaded::ThreadedCsvOut;
+use threaded::{MakeOut, ThreadedOut};
 
 /// Rows per batch sent between steps.
 const BATCH: usize = 1024;
