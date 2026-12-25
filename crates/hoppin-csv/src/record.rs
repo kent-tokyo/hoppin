@@ -141,6 +141,8 @@ pub struct CsvSink<W: Write> {
     name: String,
     /// The text of each value, reused from row to row.
     fields: Vec<String>,
+    /// The encoded Hop-format line, reused likewise.
+    line: Vec<u8>,
 }
 
 /// Appends `v` in decimal, as `{v}` formats it, without the formatter.
@@ -231,6 +233,7 @@ impl<W: Write> CsvSink<W> {
             null_token: options.null_token.clone(),
             name: name.into(),
             fields: Vec::new(),
+            line: Vec::new(),
         }
     }
 
@@ -401,19 +404,14 @@ impl<W: Write> RecordSink for CsvSink<W> {
             }
         }
         if self.hop_format {
-            let mut encoded = Vec::new();
-            if let Err(reason) = self
-                .encoder
-                .write_hop_line(
-                    &self.fields[..row.values.len()],
-                    &self.string_types,
-                    false,
-                    self.hop_fix_disabled,
-                    self.safe_csv,
-                    &mut encoded,
-                )
-                .map_err(|e| self.io(e))?
-            {
+            if let Err(reason) = self.encoder.encode_hop_line(
+                &self.fields[..row.values.len()],
+                &self.string_types,
+                false,
+                self.hop_fix_disabled,
+                self.safe_csv,
+                &mut self.line,
+            ) {
                 return Ok(Some(reason));
             }
             if self.header && !self.header_written && !self.header_fields.is_empty() {
@@ -433,7 +431,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
                     Err(reason) => return Err(DataError::new(Location::file(&self.name), reason)),
                 }
             }
-            self.out.write_all(&encoded).map_err(|e| self.io(e))?;
+            self.out.write_all(&self.line).map_err(|e| self.io(e))?;
             self.wrote_row = true;
             return Ok(None);
         }

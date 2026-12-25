@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - InitCap and digit extraction (also full-width digits) follow Hop.
   - Text such as `2026/1/5` with `yyyy/MM/dd`, and `1,234.50` with a grouped number mask, are read instead of rejected.
   - A `#` mask writes `0` for zero instead of nothing.
+- Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
+
+### Changed
+
+- Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 
 ## [0.8.13] - 2026-12-24
 
