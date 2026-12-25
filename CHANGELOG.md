@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Two outputs of one run that write to the same Oracle table (such as `db-sync`) no longer fail now and then with ORA-00955 because both picked the same stage table name.
 
+### Changed
+
+- Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.
@@ -28,7 +32,6 @@ Some results differ from 0.8.12 because they now match Apache Hop or are exact. 
 
 ### Changed
 
-- Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 - Faster `cast` of text values, and faster writing of integers to CSV (pipelines with typed columns about 1.1-1.6x as fast on a 200k-row test).
 - Faster layout scan of `.xlsx` sheets (merged cells, hidden rows), so `inspect` on large workbooks is about 1.25x as fast on a 200k-row test. Output is unchanged.
 
