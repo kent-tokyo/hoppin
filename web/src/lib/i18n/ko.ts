@@ -493,6 +493,7 @@ const ko: Dict = {
   'act.sftp-put': 'SFTP로 올리기',
   'pe.inspect': '조사하기',
   'pe.inspect.hint': '입력 행 캐시와 일시 정지',
+  'pe.palette.add': '단계 추가',
   'pe.save': '다운로드',
   'pe.toml': 'TOML',
   'pe.valid': '실행 가능',

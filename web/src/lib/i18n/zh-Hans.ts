@@ -493,6 +493,7 @@ const zhHans: Dict = {
   'act.sftp-put': '通过 SFTP 上传',
   'pe.inspect': '排查',
   'pe.inspect.hint': '缓存输入行、按条件暂停',
+  'pe.palette.add': '添加步骤',
   'pe.save': '下载',
   'pe.toml': 'TOML',
   'pe.valid': '可以运行',

@@ -300,4 +300,19 @@
     .columns { grid-template-columns: minmax(0, 1fr); }
     aside { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   }
+
+  /* On a phone each file is a block instead of a table row. */
+  @media (max-width: 700px) {
+    header { flex-wrap: wrap; }
+    table, thead, tbody { display: block; }
+    tr { display: flex; flex-wrap: wrap; align-items: center; border-top: 1px solid var(--line); }
+    thead tr { border-top: 0; }
+    th { padding: 8px 12px; }
+    td { display: block; padding: 4px 12px 8px; border-top: 0; }
+    .what { flex-basis: 100%; min-width: 0; padding-top: 12px; }
+    .acts { margin-left: auto; }
+    .edit td { flex-basis: 100%; }
+    .search { min-width: 0; flex-basis: 100%; }
+    form .input { min-width: 0; }
+  }
 </style>

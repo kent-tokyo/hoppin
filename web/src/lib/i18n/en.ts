@@ -491,6 +491,7 @@ const en = {
   'act.sftp-put': 'Upload by SFTP',
   'pe.inspect': 'Look into this step',
   'pe.inspect.hint': 'Cache input rows, pause on a condition',
+  'pe.palette.add': 'Add a step',
   'pe.save': 'Download',
   'pe.toml': 'TOML',
   'pe.valid': 'Ready to run',

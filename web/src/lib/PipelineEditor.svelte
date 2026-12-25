@@ -1081,6 +1081,8 @@
   }
 
   let newMenu = $state(false);
+  /** On a phone the palette is opened with a button, so the canvas comes first. */
+  let paletteOpen = $state(false);
   /** Filters the step palette. */
   let paletteQuery = $state('');
 
@@ -2056,7 +2058,10 @@
 
   <div class="body" class:read-only={readOnly}>
     {#if !readOnly}
-    <nav class="palette" aria-label={t('pe.palette')}>
+    <button type="button" class="btn palette-toggle" aria-expanded={paletteOpen} onclick={() => (paletteOpen = !paletteOpen)}>
+      <Plus size={16} strokeWidth={1.5} />{t('pe.palette.add')}
+    </button>
+    <nav class="palette" class:open={paletteOpen} aria-label={t('pe.palette')}>
       <p class="hint">{t('pe.paletteHint')}</p>
       <input
         class="input palette-q"
@@ -2073,7 +2078,7 @@
         <ul>
           {#each shown as ty (ty.type)}
             <li>
-              <button type="button" draggable="true" ondragstart={(e) => e.dataTransfer?.setData(STEP_DRAG, ty.type)} onclick={() => addStep(ty.type)} data-role={role}>
+              <button type="button" draggable="true" ondragstart={(e) => e.dataTransfer?.setData(STEP_DRAG, ty.type)} onclick={() => { addStep(ty.type); paletteOpen = false; }} data-role={role}>
                 <Plus size={14} strokeWidth={1.5} />
                 <span>{label(ty.type)}</span>
               </button>
@@ -4242,6 +4247,10 @@
     margin-top: 4px;
   }
 
+  .palette-toggle {
+    display: none;
+  }
+
   @media (max-width: 1100px) {
     .editor {
       height: auto;
@@ -4252,6 +4261,24 @@
     }
     .canvas {
       height: 520px;
+    }
+  }
+
+  /* After the rules above, so that it wins on a phone. */
+  @media (max-width: 700px) {
+    .palette-toggle {
+      display: inline-flex;
+      justify-content: center;
+    }
+    .palette:not(.open) {
+      display: none;
+    }
+    .palette.open {
+      max-height: 55vh;
+      overflow: auto;
+    }
+    .canvas {
+      height: 55vh;
     }
   }
 </style>

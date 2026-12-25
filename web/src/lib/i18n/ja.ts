@@ -493,6 +493,7 @@ const ja: Dict = {
   'act.sftp-put': 'SFTP でアップロード',
   'pe.inspect': '調べる',
   'pe.inspect.hint': '入力行のキャッシュと一時停止',
+  'pe.palette.add': 'ステップを追加',
   'pe.save': 'ダウンロード',
   'pe.toml': 'TOML',
   'pe.valid': '実行できます',

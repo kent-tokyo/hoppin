@@ -493,6 +493,7 @@ const zhHant: Dict = {
   'act.sftp-put': '透過 SFTP 上傳',
   'pe.inspect': '排查',
   'pe.inspect.hint': '快取輸入列、依條件暫停',
+  'pe.palette.add': '新增步驟',
   'pe.save': '下載',
   'pe.toml': 'TOML',
   'pe.valid': '可以執行',
