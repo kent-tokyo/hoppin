@@ -8,6 +8,8 @@ mod dimension_sqlite;
 mod expressions;
 mod parquet_types;
 mod reject_replay;
+#[cfg(unix)]
+mod sftp_stand_in;
 mod workflow_data_actions;
 mod workflow_file_actions;
 mod workflow_parse_errors;
