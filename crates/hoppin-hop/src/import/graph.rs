@@ -1,5 +1,5 @@
-//! Hop's Neo4j transform and actions: connections from
-//! `metadata/neo4j-connection`, the Neo4j Cypher transform as a
+//! Hop's Neo4j transforms and actions: connections from the project
+//! metadata, the Neo4j Cypher transform as a
 //! `neo4j-cypher` step, and Cypher scripts, indexes and constraints as
 //! Cypher statements for a `sql` action on a Neo4j address.
 
@@ -33,17 +33,35 @@ impl DbCtx<'_> {
         if self.urls.iter().any(|(p, _)| *p == param) {
             return Ok(format!("${{{param}}}"));
         }
-        let dir = self.project.metadata_folder.join("neo4j-connection");
-        let found = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "json"))
-            .filter_map(|p| crate::project::read_json(&p).ok())
-            .find(|j| j["name"].as_str() == Some(name));
+        // Hop 2.20 keeps `neo4j-connection`; newer versions keep every graph
+        // database under `graph-database-connection`, by type.
+        let find = |folder: &str| {
+            std::fs::read_dir(self.project.metadata_folder.join(folder))
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .filter_map(|p| crate::project::read_json(&p).ok())
+                .find(|j| j["name"].as_str() == Some(name))
+        };
+        let found = match find("neo4j-connection") {
+            Some(json) => Some(json),
+            None => match find("graph-database-connection") {
+                Some(json) => match json["graphDatabase"].as_object() {
+                    Some(types) if types.contains_key("NEO4J") => Some(types["NEO4J"].clone()),
+                    types => {
+                        let kind = types.and_then(|t| t.keys().next()).map_or("unknown", |k| k);
+                        return Err(format!(
+                            "graph connection `{name}` is {kind}; Hoppin connects to Neo4j only"
+                        ));
+                    }
+                },
+                None => None,
+            },
+        };
         let Some(json) = found else {
             notes.push(format!(
-                "Neo4j connection `{name}` was not found under metadata/neo4j-connection; set {param} (neo4j+http://user:password@host:7474/database)"
+                "Neo4j connection `{name}` was not found in the project metadata; set {param} (neo4j+http://user:password@host:7474/database)"
             ));
             self.urls.push((param.clone(), String::new()));
             return Ok(format!("${{{param}}}"));
@@ -556,6 +574,37 @@ pub(crate) fn schema_script(e: &Element, constraint: bool) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_graph_databases_are_not_neo4j() {
+        let dir = std::env::temp_dir().join(format!("hoppin-graphdb-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("metadata/graph-database-connection")).unwrap();
+        for (file, kind) in [("a", "NEO4J"), ("b", "FALKORDB")] {
+            std::fs::write(
+                dir.join(format!("metadata/graph-database-connection/{file}.json")),
+                format!(r#"{{"name":"{file}","graphDatabase":{{"{kind}":{{"server":"h"}}}}}}"#),
+            )
+            .unwrap();
+        }
+        let project = crate::project::Project::load(&dir);
+        let mut ctx = DbCtx {
+            project: &project,
+            folder: std::path::Path::new(""),
+            urls: vec![],
+            connection_variables: Vec::new(),
+            fed: Default::default(),
+            once_triggers: Default::default(),
+            incoming: Default::default(),
+            integer_fields: Default::default(),
+            formats: Default::default(),
+            mapping_paths: Vec::new(),
+        };
+        ctx.neo4j_url("a", &mut vec![]).unwrap();
+        assert_eq!(ctx.urls[0].1, "neo4j+http://h:7474");
+        let err = ctx.neo4j_url("b", &mut vec![]).unwrap_err();
+        assert!(err.contains("FALKORDB"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn builder_operations_become_cypher() {
