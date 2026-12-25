@@ -766,7 +766,9 @@ pub(super) fn action(
                         "{name}: {n} is set for this workflow and what it runs, not for the workflows that run it"
                     ));
                 }
-                values.push((n, text(f, "variable_value")));
+                // Hop keeps the spaces of a value.
+                let value = f.raw_text_of("variable_value").unwrap_or_default();
+                values.push((n, value.to_string()));
             }
             if values.is_empty() {
                 return Err("no variable to set".into());
@@ -937,7 +939,11 @@ pub(super) fn simple_eval(e: &Element) -> Result<Vec<ActionKind>, String> {
             numbers: false,
         }]);
     }
-    let to = Some(text(e, "comparevalue"));
+    let to = Some(
+        e.raw_text_of("comparevalue")
+            .unwrap_or_default()
+            .to_string(),
+    );
     let check = |is: Compare, to: Option<String>, numbers: bool| ActionKind::Check {
         value: value.clone(),
         is,
@@ -980,6 +986,7 @@ pub(super) fn simple_eval(e: &Element) -> Result<Vec<ActionKind>, String> {
         "inlist" => Compare::In,
         "notinlist" => Compare::NotIn,
         "between" => {
+            check_date_order(e, field_type, Compare::Less)?;
             return Ok(vec![
                 check(Compare::GreaterOrEqual, Some(text(e, "minvalue")), numbers),
                 check(Compare::LessOrEqual, Some(text(e, "maxvalue")), numbers),
@@ -987,7 +994,31 @@ pub(super) fn simple_eval(e: &Element) -> Result<Vec<ActionKind>, String> {
         }
         other => return Err(format!("the condition {other} is not supported yet")),
     };
+    check_date_order(e, field_type, is)?;
     Ok(vec![check(is, to, numbers)])
+}
+
+/// Dates are compared as text, which puts them in order only when the mask
+/// lists year, month, day, hour, minute and second in that order.
+fn check_date_order(e: &Element, field_type: &str, is: Compare) -> Result<(), String> {
+    let ordering = matches!(
+        is,
+        Compare::Less | Compare::LessOrEqual | Compare::Greater | Compare::GreaterOrEqual
+    );
+    let Some(mask) = e
+        .text_of("mask")
+        .filter(|_| field_type == "datetime" && ordering)
+    else {
+        return Ok(());
+    };
+    let letters: String = mask.chars().filter(char::is_ascii_alphabetic).collect();
+    if "yyyyMMddHHmmss".starts_with(&letters) {
+        Ok(())
+    } else {
+        Err(format!(
+            "comparing dates written as `{mask}` is not supported yet; write them year first (yyyy/MM/dd)"
+        ))
+    }
 }
 
 /// `folder` + Hop's wildcard (a regular expression) as a Hoppin file

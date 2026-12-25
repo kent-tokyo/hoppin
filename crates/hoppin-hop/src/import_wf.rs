@@ -1403,6 +1403,25 @@ mod import_tests {
     }
 
     #[test]
+    fn check_keeps_spaces_and_refuses_day_first_dates() {
+        let action = |xml: &str| crate::xml::parse(xml.as_bytes()).unwrap();
+        let spaced = action(
+            "<action><variablename>V</variablename><fieldtype>string</fieldtype><successcondition>equal</successcondition><comparevalue> a </comparevalue></action>",
+        );
+        let ActionKind::Check { to, .. } = &super::action::simple_eval(&spaced).unwrap()[0] else {
+            panic!("a check");
+        };
+        assert_eq!(to.as_deref(), Some(" a "));
+        let day_first = |condition: &str| {
+            super::action::simple_eval(&action(&format!(
+                "<action><variablename>V</variablename><fieldtype>datetime</fieldtype><mask>dd/MM/yyyy</mask><successnumbercondition>{condition}</successnumbercondition></action>"
+            )))
+        };
+        assert!(day_first("smaller").unwrap_err().contains("year first"));
+        assert!(day_first("equal").is_ok());
+    }
+
+    #[test]
     fn checks_variables_and_shell() {
         const W: &str = r#"<workflow><name>w</name>
 <actions>
