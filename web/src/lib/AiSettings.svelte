@@ -127,7 +127,7 @@
     gap: 8px;
   }
   .error {
-    color: var(--danger, #b91c1c);
+    color: var(--negative);
     overflow-wrap: anywhere;
   }
 </style>

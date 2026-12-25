@@ -83,6 +83,7 @@
 //! another name that points here), and bodies with JSON need the JSON
 //! content type, so other web sites cannot use the API.
 
+mod browse;
 mod data_api;
 mod editor_api;
 mod files_api;
@@ -100,8 +101,8 @@ use editor_api::{
     pipeline_preview_cached, pipeline_steps,
 };
 use files_api::{
-    connection_delete, connections_list, connections_save, db_test, pipeline_file, pipeline_files,
-    tests_list, tests_run,
+    browse_folder, connection_delete, connections_list, connections_save, db_test, pipeline_file,
+    pipeline_files, tests_list, tests_run,
 };
 use replace_api::{replace_files, replace_plan};
 use run_api::{
@@ -284,6 +285,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/files/tags", post(library::tags))
         .route("/api/pipeline/files/move", post(library::move_to))
         .route("/api/library", get(library::list))
+        .route("/api/browse", get(browse_folder))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
         .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))
         .route(

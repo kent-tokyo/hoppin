@@ -113,5 +113,5 @@
   .recovery { max-width: 70rem; margin: 2rem auto; padding: 0 1rem; }
   label { display: block; margin: .5rem 0; } input, textarea, select { display: block; max-width: 100%; padding: .4rem; } input:not([type=file]), textarea { width: 100%; }
   button { margin: .3rem; padding: .5rem .8rem; } article { border: 1px solid #bbb; padding: .6rem 1rem; margin: .7rem 0; } article h3 { margin: .2rem 0; }
-  .filters, .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; } .error { color: #b21b1b; white-space: pre-wrap; }
+  .filters, .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; } .error { color: var(--negative); white-space: pre-wrap; }
 </style>

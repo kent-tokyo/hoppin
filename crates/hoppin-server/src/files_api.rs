@@ -91,3 +91,17 @@ pub(super) async fn db_test(Json(mut r): Json<db::DbRequest>) -> Json<db::DbAnsw
     .expect("the password lookup does not panic");
     Json(db::test(r).await)
 }
+
+#[derive(Deserialize)]
+pub(super) struct BrowseQuery {
+    #[serde(default)]
+    dir: String,
+}
+
+pub(super) async fn browse_folder(Query(q): Query<BrowseQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || browse::list(&base_dir(), &q.dir)).await {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}

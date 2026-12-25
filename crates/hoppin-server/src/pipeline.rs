@@ -841,6 +841,31 @@ file = "out.csv"
     }
 
     #[test]
+    fn every_setting_has_a_name_in_the_web_ui() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/src/lib/editor/settingLabels.ts"
+        );
+        // Not part of the published crate.
+        let Ok(labels) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let missing: Vec<String> = step_types()
+            .iter()
+            .flat_map(|s| s.keys.iter().map(move |k| (s.ty, *k)))
+            .filter(|(ty, k)| {
+                !labels.contains(&format!("  '{k}': ["))
+                    && !labels.contains(&format!("  '{ty}.{k}': ["))
+            })
+            .map(|(ty, k)| format!("{ty}.{k}"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "add these to settingLabels.ts: {missing:?}"
+        );
+    }
+
+    #[test]
     fn step_types_have_keys() {
         let t = step_types();
         let excel = t.iter().find(|t| t.ty == "excel-input").unwrap();

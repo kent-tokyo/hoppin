@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Workflow } from '@lucide/svelte';
+  import { startPipeline } from './starter';
   import { onMount } from 'svelte';
   import { FileUp, TriangleAlert, CircleCheck, ListFilter, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
@@ -101,6 +103,16 @@
         {#if loading}<span class="loading">{t('loading')}</span>{/if}
       </p>
     </div>
+    {#if p}
+      <button
+        class="btn primary"
+        title={t('result.makeHint')}
+        onclick={() =>
+          startPipeline('csv-input', t('st.csv-input'), { file: file.name, encoding: p.encoding, delimiter: p.delimiter_char, header: p.header }, () => confirm(t('pe.newConfirm')))}
+      >
+        <Workflow size={16} strokeWidth={1.5} />{t('result.make')}
+      </button>
+    {/if}
     <button class="btn" onclick={onreset}>
       <FileUp size={16} strokeWidth={1.5} />
       {t('result.another')}
