@@ -141,7 +141,7 @@ hoppin vars --env-file prod.env monthly.toml  # 列出运行时使用的每个�
 
 - **步骤**：CSV、Excel 和数据库的输入与输出；`select`、`rename`、`cast`、`filter`、`calc`（精确十进制运算和 50 多个函数）、`map`、`if-null`；`sort`、`group-by`、`unique`；`join`、`lookup`、`db-lookup`；`switch`、`append`；`validate`；`sequence`、`split`、`split-rows`、`json-explode`；`pivot`、`unpivot`；`window`（`lag` / `lead`）；`diff`（相同 / 变更 / 新增 / 删除）；`dimension`（缓慢变化维度，类型 2）。需要缓存行的步骤控制在 `memory`（默认 256 MB）以内，超出部分写入临时文件。
 - **输出检查**：文件和数据库输出会在最终提交前准备和检查。多个输出依次提交，提交途中失败时，先前的输出可能已经写入。工作流动作或外部 API 调用也可能在后续失败前生效；再次运行前请检查运行历史和目标位置。
-- **工作流**：运行管道或子工作流、SQL、检查 / 复制 / 移动 / 删除文件、创建文件夹、日志、等待、Webhook 通知、成功、失败；成功、失败或始终执行的跳转；`retries`、`retry-wait` 重试以及 `parallel = true` 并行分支。
+- **工作流**：运行管道或子工作流、SQL、检查 / 复制 / 移动 / 删除文件、检查网站（状态、证书到期）、创建文件夹、日志、等待、Webhook 通知、成功、失败；成功、失败或始终执行的跳转；`retries`、`retry-wait` 重试以及 `parallel = true` 并行分支。
 - **变量**：优先级依次为 `--param`、环境变量、`--env-file`、文件中的默认值；`${NAME:-默认值}` 可指定备用值。`hoppin vars` 会隐藏密码等敏感值。
 - **结果**：退出码 0（成功）、2（有被拒绝的行）、1（错误）；`--json` 以 JSON 输出结果，便于调度器和脚本处理。
 

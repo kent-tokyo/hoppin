@@ -376,6 +376,7 @@ const zhHans: Dict = {
   'act.join': "等待分支汇合",
   'st.db-query': "逐行数据库查询",
   'st.download': "下载文件",
+  'st.check-site': '检查网站',
   'act.repeat': "重复",
   'st.end-repeat': "结束重复",
   'st.kafka-input': "Kafka 输入",

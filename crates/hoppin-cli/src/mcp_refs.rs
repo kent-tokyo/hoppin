@@ -458,6 +458,7 @@ impl Refs {
                 | ActionKind::Log { .. }
                 | ActionKind::Wait { .. }
                 | ActionKind::Notify { .. }
+                | ActionKind::CheckSite(_)
                 | ActionKind::Success
                 | ActionKind::Join
                 | ActionKind::Fail { .. }

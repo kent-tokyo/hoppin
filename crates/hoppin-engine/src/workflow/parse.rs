@@ -203,6 +203,14 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "create-file" => &["file", "fail-if-exists"],
         "write-file" => &["file", "text", "append"],
         "download" => &["url", "file", "headers", "append", "proxy", "insecure"],
+        "check-site" => &[
+            "url",
+            "urls",
+            "status",
+            "cert-days",
+            "timeout",
+            "result-variable",
+        ],
         "repeat" => &["file", "params", "until", "until-value", "wait", "max"],
         "end-repeat" => &[],
         "set-variables" => &["values"],
@@ -600,6 +608,60 @@ pub(super) fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             proxy: opt("proxy")?,
             insecure: flag("insecure")?,
         })),
+        "check-site" => {
+            let mut urls: Vec<String> = opt("url")?.into_iter().collect();
+            match get("urls") {
+                None => {}
+                Some(Value::Array(a)) => {
+                    for v in a {
+                        urls.push(text(v, "urls").map_err(|e| format!("{what}: {e}"))?);
+                    }
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `urls` is a list, for example urls = [\"https://example.com\"]"
+                    ));
+                }
+            }
+            if urls.is_empty() {
+                return Err(format!("{what}: a check-site action needs `url` or `urls`"));
+            }
+            let mut status = Vec::new();
+            for s in opt("status")?.iter().flat_map(|s| s.split(',')) {
+                match s.trim().parse::<u16>() {
+                    Ok(n) if (100..=599).contains(&n) => status.push(n),
+                    _ => {
+                        return Err(format!(
+                            "{what}: `status` takes HTTP statuses, for example status = 200 or status = \"200, 401\""
+                        ));
+                    }
+                }
+            }
+            let cert_days = opt("cert-days")?
+                .map(|v| {
+                    v.trim().parse::<u32>().map_err(|_| {
+                        format!(
+                            "{what}: `cert-days` is a whole number of days, for example cert-days = 30"
+                        )
+                    })
+                })
+                .transpose()?;
+            let timeout = opt("timeout")?
+                .map(|v| match v.trim().parse::<u64>() {
+                    Ok(n) if n > 0 => Ok(n),
+                    _ => Err(format!(
+                        "{what}: `timeout` is a number of seconds from 1, for example timeout = 30"
+                    )),
+                })
+                .transpose()?;
+            ActionKind::CheckSite(CheckSite {
+                urls,
+                status,
+                cert_days,
+                timeout,
+                result_variable: opt("result-variable")?,
+            })
+        }
         "write-file" => ActionKind::WriteFile {
             file: req("file")?,
             text: req("text")?,

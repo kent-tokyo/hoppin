@@ -742,6 +742,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(p);
             }
         }
+        ActionKind::CheckSite(c) => c.urls.iter_mut().for_each(g),
         ActionKind::SetVariables { values } => {
             for (_, v) in values {
                 g(v);

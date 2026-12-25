@@ -906,3 +906,82 @@ fn download_saves_the_answer() {
         "{\"ok\":true}"
     );
 }
+
+/// A site that answers with an error is told to a webhook, with the reason.
+#[test]
+fn check_site_tells_a_webhook_what_is_wrong() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dir = temp("check-site");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Answers four requests and returns the body posted to /hook.
+    let server = std::thread::spawn(move || {
+        let mut hook = String::new();
+        for _ in 0..4 {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            r.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            r.read_exact(&mut body).unwrap();
+            let answer = match first.split_whitespace().nth(1).unwrap() {
+                "/moved" => "302 Found\r\nLocation: /ok",
+                "/down" => "503 Service Unavailable",
+                "/hook" => {
+                    hook = String::from_utf8(body).unwrap();
+                    "200 OK"
+                }
+                _ => "200 OK",
+            };
+            write!(
+                s,
+                "HTTP/1.1 {answer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        }
+        hook
+    });
+    std::fs::write(
+        dir.join("wf.toml"),
+        format!(
+            r#"
+[[actions]]
+name = "check"
+type = "check-site"
+urls = ["http://127.0.0.1:{port}/moved", "http://127.0.0.1:{port}/down"]
+result-variable = "PROBLEM"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "http://127.0.0.1:{port}/hook"
+text = "${{PROBLEM}}"
+
+[[hops]]
+from = "check"
+to = "tell"
+when = "failure"
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) =
+        common::hoppin_with_token(&["run", dir.join("wf.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let hook = server.join().unwrap();
+    assert!(
+        hook.contains(&format!(
+            "\"text\":\"http://127.0.0.1:{port}/down: answered HTTP 503\""
+        )),
+        "{hook}"
+    );
+}

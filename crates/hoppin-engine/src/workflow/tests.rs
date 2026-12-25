@@ -232,3 +232,22 @@ when = "failure"
         assert!(e.contains(msg), "{src}: {e}");
     }
 }
+
+#[test]
+fn check_site_round_trips() {
+    let one = "[[actions]]\nname = \"a\"\ntype = \"check-site\"\nurl = \"https://example.com/\"\n";
+    let many = "[[actions]]\nname = \"a\"\ntype = \"check-site\"\nurls = [\"https://example.com/\", \"https://example.org/\"]\nstatus = \"200, 401\"\ncert-days = 30\ntimeout = 5\nresult-variable = \"PROBLEM\"\n";
+    for source in [one, many] {
+        let d = parse(source).unwrap();
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+    }
+    for (wrong, says) in [
+        ("status = 42", "`status` takes HTTP statuses"),
+        ("cert-days = -1", "`cert-days` is a whole number"),
+        ("timeout = 0", "`timeout` is a number of seconds"),
+        ("urls = \"x\"", "`urls` is a list"),
+    ] {
+        let e = parse(&format!("{one}{wrong}\n")).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+}

@@ -376,6 +376,7 @@ const ko: Dict = {
   'act.join': "분기 합류 대기",
   'st.db-query': "행마다 데이터베이스 조회",
   'st.download': "파일 다운로드",
+  'st.check-site': '웹사이트 확인',
   'act.repeat': "반복",
   'st.end-repeat': "반복 종료",
   'st.kafka-input': "Kafka 입력",

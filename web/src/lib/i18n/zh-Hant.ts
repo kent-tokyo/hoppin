@@ -376,6 +376,7 @@ const zhHant: Dict = {
   'act.join': "等待分支匯合",
   'st.db-query': "逐列資料庫查詢",
   'st.download': "下載檔案",
+  'st.check-site': '檢查網站',
   'act.repeat': "重複",
   'st.end-repeat': "結束重複",
   'st.kafka-input': "Kafka 輸入",

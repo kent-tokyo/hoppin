@@ -247,6 +247,7 @@ impl Ctx<'_> {
                 let proxy = d.proxy.as_deref().map(|x| self.sub(x)).transpose()?;
                 download(&url, &p, &headers, d.append, proxy.as_deref(), d.insecure)
             }
+            ActionKind::CheckSite(c) => self.check_site_action(c),
             ActionKind::WriteFile { file, text, append } => {
                 self.write_file_action(file, text, append)
             }
@@ -707,6 +708,30 @@ impl Ctx<'_> {
         }
         std::fs::File::create(&p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
         Ok(String::new())
+    }
+
+    fn check_site_action(&mut self, c: &CheckSite) -> Result<String, String> {
+        let urls = c
+            .urls
+            .iter()
+            .map(|u| self.sub(u))
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = crate::site::check(
+            &urls,
+            &crate::site::Expect {
+                status: c.status.clone(),
+                cert_days: c.cert_days,
+                timeout: Duration::from_secs(c.timeout.unwrap_or(30)),
+            },
+        );
+        if let Some(name) = &c.result_variable {
+            let (Ok(message) | Err(message)) = &result;
+            match self.values.iter_mut().find(|(key, _)| key == name) {
+                Some((_, value)) => *value = message.clone(),
+                None => self.values.push((name.clone(), message.clone())),
+            }
+        }
+        result
     }
 
     fn repeat_action(&mut self, r: &Repeat) -> Result<String, String> {
