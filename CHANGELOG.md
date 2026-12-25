@@ -24,12 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Imported Apache Hop pipelines keep a field's number or date format up to Text File Output (and when Select values turns it into text), so dates and numbers are written as Hop writes them. A Date without a format is written as `yyyy/MM/dd HH:mm:ss.SSS`.
+- Imported CSV File Input and Constant steps read typed values (numbers, booleans, dates) with their format instead of keeping text.
 - Pipelines that write a UTF-8 CSV, JSON, Parquet or XML file now write it on a second thread, using a few MB more memory; output is unchanged (on 1M-row tests: CSV about 1.2-1.4x as fast, JSON 1.5x, Parquet 1.6x, XML 1.8x).
 - Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 - Faster: `sort` orders large inputs on several CPUs (about 1.1–1.2x for the whole run at 1M rows), column steps that keep every column in place pass rows through (about 1.1x for imported group, lookup and filter pipelines), and `.xlsx` files are read with elixcee 1.3.0 (`inspect` about 1.2x). Outputs are unchanged.
 
 ### Fixed
 
+- Imported Hop pipelines: two-digit years, checksum of non-text values, value mapping of booleans and numbers, Field Splitter trimming and types, and dates with `hh` and `a` now match Apache Hop.
 - The web editor writes the `urls` setting of `check-db` as a list.
 - More results match Apache Hop 2.20, each saved as a test:
   - Select values writes numbers with the step's mask (`#,##0.00`, `000000`), and Concat fields applies number and date formats (a `Number` without one is `7.0`).

@@ -23,13 +23,14 @@ mod data;
 mod database;
 mod files;
 mod finish;
+mod formats;
 mod guards;
 mod inject;
 mod mapping;
 mod other;
 mod services;
 mod sources;
-mod text;
+pub(crate) mod text;
 use context::replace_text;
 pub(crate) use context::{DbCtx, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
@@ -212,6 +213,7 @@ fn convert_with_year_guards(
             })
             .collect(),
         integer_fields: integer_fields(file),
+        formats: formats::incoming_formats(file),
         mapping_paths: Vec::new(),
     };
     let mut hops: Vec<HopDef> = Vec::new();
@@ -809,7 +811,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     match s.type_id.as_str() {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" | "TextFileOutput" => {
-            text::step(s, notes)
+            text::step(s, notes, db.formats.get(&s.name))
         }
         "JsonInput"
         | "YamlInput"
@@ -834,7 +836,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "Update"
         | "Delete"
         | "SynchronizeAfterMerge" => database::step(s, notes, db),
-        "SelectValues" => select_values(s, notes),
+        "SelectValues" => select_values(s, notes, db.formats.get(&s.name)),
         "JoinRows" => join_rows(s, db),
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "LoadFileInput" => load_file_input(s, notes),
@@ -1677,7 +1679,10 @@ mod tests {
         .unwrap();
         let d = import(&hpl, &[]).unwrap().definition;
         let toml = d.to_toml();
-        assert!(toml.contains(r#"h = "sha256(id, doc)""#), "{toml}");
+        assert!(
+            toml.contains(r#"h = "sha256(hop_to_string(id, 'java'), hop_to_string(doc, 'java'))""#),
+            "{toml}"
+        );
         assert!(!toml.contains("uuid"), "{toml}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1949,14 +1954,9 @@ mod tests {
             "<type>Integer</type><format>0000</format>",
         );
         std::fs::write(&path, source).unwrap();
+        // The format reads the field; it does not need a note.
         let formatted = import(&path, &[]).unwrap();
-        assert!(
-            formatted
-                .notes
-                .iter()
-                .any(|note| note.contains("code") && note.contains("not applied"))
-        );
-        assert!(!formatted.definition.steps.iter().any(|step| matches!(&step.kind, StepKind::Cast { columns } if columns.iter().any(|(name, _)| name == "code"))));
+        assert!(!formatted.notes.iter().any(|n| n.contains("not applied")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2626,6 +2626,7 @@ mod tests {
             once_triggers: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
+            formats: Default::default(),
             mapping_paths: Vec::new(),
         };
         let mut notes = vec![];
