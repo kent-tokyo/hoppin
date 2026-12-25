@@ -391,6 +391,7 @@ const ja: Dict = {
   'st.check': "値のチェック",
   'st.row-count': "行数のチェック",
   'st.check-db': "DB 接続の確認",
+  'st.check-system': 'CPU・メモリ・ディスクの確認',
   'st.shell': "コマンド実行",
   'st.copy-files': 'ファイルのコピー',
   'st.move-files': 'ファイルの移動',

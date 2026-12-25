@@ -391,6 +391,7 @@ const zhHant: Dict = {
   'st.check': "檢查值",
   'st.row-count': "檢查列數",
   'st.check-db': "檢查資料庫連線",
+  'st.check-system': '檢查 CPU、記憶體和磁碟',
   'st.shell': "執行命令",
   'st.copy-files': '複製檔案',
   'st.move-files': '移動檔案',

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Workflow action `check-system`: fails when the CPU, memory or disk use of the computer running Hoppin reaches a limit, so a `failure` hop to `notify` can report it with the measured numbers. [Notify when the computer is overloaded](docs/workflows.md#notify-when-the-computer-is-overloaded).
+
 ## [0.8.13] - 2026-12-24
 
 Some results differ from 0.8.12 because they now match Apache Hop or are exact. Compare the outputs of important pipelines after upgrading.

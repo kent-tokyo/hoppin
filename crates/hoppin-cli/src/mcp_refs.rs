@@ -402,6 +402,11 @@ impl Refs {
                         self.database(url, None, &scope, file);
                     }
                 }
+                ActionKind::CheckSystem(c) => {
+                    if let Some(folder) = &c.folder {
+                        self.path(folder, &base, &scope, file);
+                    }
+                }
                 ActionKind::Download(d) => {
                     self.path(&d.file, &base, &scope, file);
                 }

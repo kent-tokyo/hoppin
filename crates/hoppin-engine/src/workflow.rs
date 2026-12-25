@@ -58,6 +58,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "check",
     "row-count",
     "check-db",
+    "check-system",
     "run-tests",
     "shell",
     "download",
@@ -456,6 +457,9 @@ pub enum ActionKind {
     CheckDb {
         urls: Vec<String>,
     },
+    /// Succeeds while the CPU, memory and disk use of this computer are
+    /// below the limits.
+    CheckSystem(SystemCheck),
     /// Runs a command (`sh -c` on Linux and macOS, `cmd /C` on Windows);
     /// succeeds when it exits with 0.
     Shell {
@@ -511,6 +515,7 @@ impl ActionKind {
             ActionKind::Check { .. } => "check",
             ActionKind::RowCount { .. } => "row-count",
             ActionKind::CheckDb { .. } => "check-db",
+            ActionKind::CheckSystem(_) => "check-system",
             ActionKind::RunTests { .. } => "run-tests",
             ActionKind::Shell { .. } => "shell",
         }
@@ -729,7 +734,10 @@ mod actions;
 mod files;
 mod parse;
 mod run;
+mod system;
 mod write;
+
+pub use system::SystemCheck;
 
 pub(crate) use files::wildcard;
 pub use parse::{action_keys, parse};

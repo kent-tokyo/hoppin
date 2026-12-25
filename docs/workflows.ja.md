@@ -85,6 +85,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `check` | `value`, `is`、`to`, `as` | `value`（ふつうは `"${COUNT}"`）を `to` と `is` の方法で比べ、成り立てば成功です: `equal`、`not-equal`、`less`、`less-or-equal`、`greater`、`greater-or-equal`、`contains`、`not-contains`、`starts-with`、`ends-with`、`empty`、`not-empty`、`in`、`not-in`（`to` はカンマ区切りの一覧）。`as = "number"` で数値として比べます（指定がなければ、両方が数値なら数値、それ以外は文字列として比べます）。 |
 | `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
 | `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
+| `check-system` | `max-cpu`、`max-memory`、`max-disk`（%）。`folder`、`seconds`、`result-variable` | Hoppin を実行しているコンピューターの使用率が、指定したすべての上限を下回っていれば成功します。上限を 1 つも指定しなければ、3 つとも 90 で確認します。CPU 使用率は `seconds` 秒間（既定 10）の平均です。`max-disk` は `folder`（既定はワークフローのフォルダー）があるディスクを確認します。`result-variable` に名前を書くと、測った値をその名前で後の `notify` などに渡せます。[コンピューターの負荷を通知する](#コンピューターの負荷を通知する)を参照してください。 |
 | `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
 | `shell` | `command`、`folder` | コマンドを `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
 | `success` | | ワークフローを成功で終えます。 |
@@ -95,6 +96,38 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
 
 `files` には、最後の部分に `*` と `?` を含められるパス（例: `inbox/売上_*.csv`）か、フォルダー（中のファイルが対象）を指定します。
+
+## コンピューターの負荷を通知する
+
+`check-system` は、CPU、メモリ、ディスクのどれかの使用率が上限に達すると失敗します。そこから `failure` のホップで `notify` へ進むと、測った値を Webhook で送ります。
+
+```toml
+name = "このコンピューターの監視"
+
+[[actions]]
+name = "負荷の確認"
+type = "check-system"
+max-cpu = 90
+max-memory = 90
+max-disk = 85
+seconds = 30
+result-variable = "STATUS"
+
+[[actions]]
+name = "通知"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "負荷が高くなっています: ${STATUS}"
+
+[[hops]]
+from = "負荷の確認"
+to = "通知"
+when = "failure"
+```
+
+通知の本文は `負荷が高くなっています: CPU 97.2% (limit 90%), memory 41.0%, disk 62.3%` のようになります。Web UI のスケジュールや cron で定期的に実行します。上限に達している間は、確認のたびに通知します。`負荷の確認` に `retries = 2` と `retry-wait = 60` を足すと、3 回続けて上限に達したときだけ通知します。
+
+コンテナの中では、CPU とメモリはコンテナの割り当てではなくホスト全体の値です。ディスクのうちシステム用に予約された領域は、使用中として数えます。
 
 ## パラメーター
 
