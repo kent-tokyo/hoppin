@@ -72,7 +72,10 @@ pub(super) fn select_values(
                         .and_then(|f| f.text_of("name"))
                         .or_else(|| m.text_of("name"))
                         .unwrap_or(name);
-                    if let Some(c) = carried.and_then(|all| all.get(source)) {
+                    if let Some(c) = carried
+                        .and_then(|all| all.get(source))
+                        .filter(|c| !c.mask.is_empty())
+                    {
                         dates.push((
                             name.to_string(),
                             format!(

@@ -37,6 +37,7 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
             let mut explode: Option<String> = None;
             let mut keep = Vec::new();
             let mut rename = Vec::new();
+            let mut declared = Vec::new();
             for fld in e
                 .child("fields")
                 .map(|f| f.children_named("field"))
@@ -87,6 +88,7 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                     rename.push((column.clone(), name));
                 }
                 keep.push(column);
+                declared.push(fld);
             }
             if keep.is_empty() {
                 return Err("no fields are set".into());
@@ -98,15 +100,6 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
             }
             if e.text_of("limit").is_some_and(|l| l.trim() != "0") {
                 note("the row limit is not carried over".into());
-            }
-            if e.child("fields").is_some_and(|f| {
-                f.children_named("field")
-                    .any(|x| x.text_of("type").is_some_and(|t| t != "String"))
-            }) {
-                note(
-                    "field types come from the JSON values; add a cast step where a type matters"
-                        .into(),
-                );
             }
             let yaml_format = if yaml && explode.is_none() {
                 "hop-yaml"
@@ -136,6 +129,9 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                     note: None,
                 });
             }
+            out.extend(super::text::declared_conversions(
+                &s.name, &declared, !yaml,
+            )?);
             Ok(out)
         }
         "JsonNormalizeInput" => {
@@ -303,7 +299,15 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                         .collect()
                 })
                 .unwrap_or_default();
-            one(StepKind::ExcelInput {
+            let numbers: Vec<_> = e
+                .child("fields")
+                .into_iter()
+                .flat_map(|f| f.children_named("field"))
+                .filter(|f| f.text_of("type").map(str::trim) == Some("Number"))
+                .filter_map(|f| f.text_of("name"))
+                .map(|n| (n.to_string(), hoppin_core::data::DataType::Float))
+                .collect();
+            let mut out = one(StepKind::ExcelInput {
                 headers: Vec::new(),
                 columns,
                 file,
@@ -311,7 +315,15 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                 sheet,
                 header_row: Some(if header { row } else { 0 }),
                 range,
-            })
+            })?;
+            if !numbers.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "types"),
+                    kind: StepKind::Cast { columns: numbers },
+                    note: None,
+                });
+            }
+            Ok(out)
         }
         "ParquetFileOutput" => {
             let base = e

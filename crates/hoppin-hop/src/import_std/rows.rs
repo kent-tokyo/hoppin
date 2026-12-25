@@ -666,7 +666,13 @@ pub(super) fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Step
             s.name
         ));
     }
-    Ok(vec![StepDef {
+    // Hop counts no rows as 0, not as empty.
+    let counts: Vec<(String, String)> = columns
+        .iter()
+        .filter(|c| c.aggregate == "count")
+        .map(|c| (c.name.clone(), format!("coalesce({}, 0)", column(&c.name))))
+        .collect();
+    let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::HopPivot {
             key: key.to_string(),
@@ -675,7 +681,15 @@ pub(super) fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Step
             memory: None,
         },
         note: None,
-    }])
+    }];
+    if !counts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "counts"),
+            kind: StepKind::Calc { columns: counts },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 pub(super) fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
