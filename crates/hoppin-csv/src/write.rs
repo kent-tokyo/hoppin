@@ -363,7 +363,7 @@ impl LineEncoder {
             out.write_all(&buf)?;
             Ok(())
         } else {
-            let text = std::str::from_utf8(&buf).expect("fields are UTF-8");
+            let text = simdutf8::basic::from_utf8(&buf).expect("fields are UTF-8");
             let text = if self.compat {
                 cp932_compat(text)
             } else {

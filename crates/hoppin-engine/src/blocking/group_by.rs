@@ -1,5 +1,7 @@
 //! Grouping rows and aggregating each group.
 
+use foldhash::fast::RandomState;
+
 use super::*;
 
 /// Groups rows by columns and computes aggregates per group. One row per
@@ -13,7 +15,7 @@ pub struct GroupBy {
     pub(super) keys: Vec<usize>,
     pub(super) cols: Vec<Option<usize>>,
     pub(super) out_types: Vec<DataType>,
-    pub(super) groups: HashMap<String, usize>,
+    pub(super) groups: HashMap<String, usize, RandomState>,
     pub(super) states: Vec<(Vec<Value>, Vec<State>)>,
     /// Buffers reused from row to row.
     pub(super) key_buf: String,
@@ -39,7 +41,7 @@ impl GroupBy {
             keys: Vec::new(),
             cols: Vec::new(),
             out_types: Vec::new(),
-            groups: HashMap::new(),
+            groups: HashMap::default(),
             states: Vec::new(),
             key_buf: String::new(),
             nums: Vec::new(),

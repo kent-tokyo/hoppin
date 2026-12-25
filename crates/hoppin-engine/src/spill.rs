@@ -1,6 +1,7 @@
 //! Rows on temporary disk for sorts and aggregation that do not fit in
 //! memory, and the order values sort in.
 
+use foldhash::fast::RandomState;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::File;
@@ -219,8 +220,8 @@ const MAX_RANKS: usize = 4096;
 /// The position of each distinct value of a text column in sorted order, if
 /// there are few of them. Without it, rows that share the first characters
 /// (a handful of store names, say) would all have to be compared in full.
-fn ranks(rows: &[Row], index: usize) -> Option<HashMap<&str, u16>> {
-    let mut ranks = HashMap::new();
+fn ranks(rows: &[Row], index: usize) -> Option<HashMap<&str, u16, RandomState>> {
+    let mut ranks = HashMap::default();
     for r in rows {
         let Value::Text(s) = &r.values[index] else {
             return None;
@@ -243,7 +244,11 @@ fn ranks(rows: &[Row], index: usize) -> Option<HashMap<&str, u16>> {
 /// The first 16 bytes of the text keys, inverted where a key is descending:
 /// a key with ranks is two bytes, any other is its text ended by a zero
 /// byte. Rows whose prefixes differ are in the same order as the prefixes.
-fn prefix(keys: &[Key], ranks: &[Option<HashMap<&str, u16>>], values: &[Value]) -> (u64, u64) {
+fn prefix(
+    keys: &[Key],
+    ranks: &[Option<HashMap<&str, u16, RandomState>>],
+    values: &[Value],
+) -> (u64, u64) {
     let mut bytes = [0u8; 16];
     let mut n = 0;
     for (k, ranks) in keys.iter().zip(ranks) {

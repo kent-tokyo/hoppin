@@ -1949,6 +1949,7 @@ dependencies = [
  "csv",
  "fastrand",
  "flate2",
+ "foldhash",
  "fs4",
  "hoppin-core",
  "hoppin-csv",

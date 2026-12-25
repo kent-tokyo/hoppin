@@ -28,6 +28,7 @@ cfb = "0.17"
 elixcee = { version = "1.3.0", default-features = false }
 md-5 = "0.10"
 crc32fast = "1"
+foldhash = "0.2"
 memchr = "2"
 simdutf8 = "0.1"
 sha1 = "0.10"

@@ -1,5 +1,7 @@
 //! Looking rows up in a second input.
 
+use foldhash::fast::RandomState;
+
 use super::*;
 
 /// Adds columns from a lookup table (the second input) to every main row,
@@ -20,7 +22,7 @@ pub struct Lookup {
     pub(super) li: Vec<usize>,
     pub(super) vi: Vec<usize>,
     pub(super) fallback: Vec<Value>,
-    pub(super) table: HashMap<String, Vec<Value>>,
+    pub(super) table: HashMap<String, Vec<Value>, RandomState>,
     pub(super) complete: bool,
     pub(super) first: bool,
     pub(super) held: Vec<Row>,
@@ -46,7 +48,7 @@ impl Lookup {
             li: Vec::new(),
             vi: Vec::new(),
             fallback: Vec::new(),
-            table: HashMap::new(),
+            table: HashMap::default(),
             complete: false,
             first: false,
             held: Vec::new(),

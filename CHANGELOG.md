@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Faster: CSV output in a non-UTF-8 encoding such as CP932 (about 1.1x), and `group-by` and join pipelines (up to about 1.05x). Outputs are unchanged.
+
 ### Internal
 
 - Split workflow parsing and TOML writing by task; behavior is unchanged.
