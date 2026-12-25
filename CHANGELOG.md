@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Hop import: the XML Output transform becomes an `xml-output` step.
+
+### Fixed
+
+- Hop import: a connection with a manual PostgreSQL, MySQL or MariaDB JDBC URL takes its host, port and database from the URL, as Hop does; a "Generic database" connection with such a URL is imported.
+
 ## [0.8.16] - 2026-12-26
 
 ### Added
