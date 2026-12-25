@@ -365,6 +365,7 @@ const zhHans: Dict = {
   'st.snowflake-warehouse': '管理 Snowflake 仓库',
   'st.file-exists': '检查文件',
   'st.file-fresh': '检查文件更新时间',
+  'st.sftp-upload': 'SFTP 上传',
   'st.run-each': "逐行运行",
   'st.run-tests': "运行测试",
   'st.yaml-fields': '提取 YAML 字段',

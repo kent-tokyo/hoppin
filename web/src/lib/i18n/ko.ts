@@ -365,6 +365,7 @@ const ko: Dict = {
   'st.snowflake-warehouse': 'Snowflake 웨어하우스 관리',
   'st.file-exists': '파일 확인',
   'st.file-fresh': '파일 수정 시각 확인',
+  'st.sftp-upload': 'SFTP 업로드',
   'st.run-each': "행마다 실행",
   'st.run-tests': "테스트 실행",
   'st.yaml-fields': 'YAML 필드 추출',

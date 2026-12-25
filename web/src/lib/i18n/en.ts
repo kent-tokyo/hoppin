@@ -363,6 +363,7 @@ const en = {
   'st.snowflake-warehouse': 'Manage Snowflake warehouse',
   'st.file-exists': 'Check file',
   'st.file-fresh': 'Check file age',
+  'st.sftp-upload': 'SFTP upload',
   'st.run-each': "Run for each row",
   'st.run-tests': "Run tests",
   'st.yaml-fields': 'Extract YAML fields',

@@ -2,33 +2,21 @@
 
 use super::*;
 
-pub(super) fn sftp_action(
+/// Where and as whom an SFTP action or transform connects.
+pub(crate) struct SftpServer {
+    pub host: String,
+    pub port: String,
+    pub user: String,
+    pub password: Option<String>,
+}
+
+/// The server of `s`, from its named connection or its own settings.
+pub(crate) fn sftp_server(
     s: &Step,
     notes: &mut Vec<String>,
     db: &DbCtx,
-) -> Result<ActionKind, String> {
+) -> Result<SftpServer, String> {
     let e = &s.element;
-    let put = s.type_id == "SFTPPUT";
-    if [
-        "copyprevious",
-        "copypreviousfiles",
-        "remove",
-        "usekeyfilename",
-    ]
-    .iter()
-    .any(|k| yes(e, k))
-    {
-        return Err(
-            "SFTP previous-result, source removal, or per-action key files are not supported yet"
-                .into(),
-        );
-    }
-    if put
-        && e.text_of("aftersftpput")
-            .is_some_and(|v| !v.eq_ignore_ascii_case("nothing"))
-    {
-        return Err("moving or deleting files after SFTP is not supported yet".into());
-    }
     let metadata = if let Some(name) = e.text_of("connection") {
         let name_path = std::path::Path::new(name);
         if name_path.components().count() != 1
@@ -129,16 +117,6 @@ pub(super) fn sftp_action(
         ));
     }
     notes.push(format!("{}: Hoppin requires a verified host key in known_hosts; configure HOPPIN_SFTP_KNOWN_HOSTS when needed", s.name));
-    notes.push(format!(
-        "{}: only regular files are transferred; symbolic links and subfolders are skipped",
-        s.name
-    ));
-    if yes(e, "isaddresult") || yes(e, "addFilenameResut") {
-        notes.push(format!(
-            "{}: transferred file names are not added to the workflow result",
-            s.name
-        ));
-    }
     let password = match get("password", "password") {
         None => None,
         Some(p) if p == "Encrypted" || p.trim() == "Encrypted" => None,
@@ -162,6 +140,57 @@ pub(super) fn sftp_action(
     let host = get("servername", "serverName").ok_or("SFTP server is missing")?;
     let user = get("username", "username").ok_or("SFTP user is missing")?;
     let port = get("serverport", "serverPort").unwrap_or_else(|| "22".into());
+    Ok(SftpServer {
+        host,
+        port,
+        user,
+        password,
+    })
+}
+
+pub(super) fn sftp_action(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &DbCtx,
+) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let put = s.type_id == "SFTPPUT";
+    if [
+        "copyprevious",
+        "copypreviousfiles",
+        "remove",
+        "usekeyfilename",
+    ]
+    .iter()
+    .any(|k| yes(e, k))
+    {
+        return Err(
+            "SFTP previous-result, source removal, or per-action key files are not supported yet"
+                .into(),
+        );
+    }
+    if put
+        && e.text_of("aftersftpput")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("nothing"))
+    {
+        return Err("moving or deleting files after SFTP is not supported yet".into());
+    }
+    let SftpServer {
+        host,
+        port,
+        user,
+        password,
+    } = sftp_server(s, notes, db)?;
+    notes.push(format!(
+        "{}: only regular files are transferred; symbolic links and subfolders are skipped",
+        s.name
+    ));
+    if yes(e, "isaddresult") || yes(e, "addFilenameResut") {
+        notes.push(format!(
+            "{}: transferred file names are not added to the workflow result",
+            s.name
+        ));
+    }
     let spec = Box::new(SftpAction {
         host,
         port,

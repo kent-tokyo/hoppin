@@ -19,6 +19,7 @@ use crate::xml::Element;
 
 mod action;
 use action::action;
+pub(crate) use action::sftp_server;
 
 pub(crate) const ASYNC_CHILD_NOTE: &str = "Hop starts this child without waiting; verify background side effects, result propagation and host-process lifetime";
 pub(crate) const CHILD_TIMEOUT_NOTE: &str = "child timeout cancellation is cooperative in Hoppin; verify partial result propagation and external side effects";

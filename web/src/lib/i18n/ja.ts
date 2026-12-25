@@ -365,6 +365,7 @@ const ja: Dict = {
   'st.snowflake-warehouse': 'Snowflake ウェアハウスの管理',
   'st.file-exists': 'ファイルの確認',
   'st.file-fresh': 'ファイルの更新日時の確認',
+  'st.sftp-upload': 'SFTP アップロード',
   'st.run-each': "行ごとに実行",
   'st.run-tests': "テストを実行",
   'st.yaml-fields': 'YAML フィールドを抽出',

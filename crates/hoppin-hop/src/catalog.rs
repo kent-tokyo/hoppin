@@ -123,6 +123,7 @@ pub fn transform(type_id: &str) -> Support {
         "SetVariable" => eq("set-variables"),
         "getXMLData" => eq("xml-input"),
         "PipelineExecutor" | "WorkflowExecutor" => eq("run-each"),
+        "SFTPPut" => eq("sftp-upload"),
         "SynchronizeAfterMerge" => eq("db-sync"),
         "BlockingTransform" | "BlockUntilTransformsFinish" => {
             eq("not needed (outputs commit at the end)")
@@ -159,7 +160,6 @@ pub fn transform(type_id: &str) -> Support {
         | "SnowflakeBulkLoader"
         | "OraBulkLoader"
         | "RedshiftBulkLoader"
-        | "SFTPPut"
         | "GoogleSheetsInput"
         | "GoogleSheetsOutput"
         | "SQLFileOutput"

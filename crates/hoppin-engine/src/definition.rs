@@ -730,6 +730,8 @@ pub enum StepKind {
     Http(Box<crate::http::HttpOptions>),
     /// Runs a pipeline or workflow once per row (see [`crate::run_each`]).
     RunEach(Box<crate::run_each::RunEachOptions>),
+    /// Send each row's file to an SFTP server.
+    SftpUpload(Box<crate::sftp_upload::SftpUploadOptions>),
     /// Reads the records of a Kafka topic (see [`crate::kafka`]).
     KafkaInput(Box<crate::kafka::KafkaInputOptions>),
     /// Sends rows to a Kafka topic and passes them on.
@@ -845,6 +847,7 @@ pub const STEP_TYPES: &[&str] = &[
     "properties-input",
     "http",
     "run-each",
+    "sftp-upload",
     "kafka-input",
     "kafka-output",
 ];
@@ -860,7 +863,8 @@ impl StepKind {
             | StepKind::DbSync { .. }
             | StepKind::Dimension(_)
             | StepKind::KafkaOutput(_)
-            | StepKind::RunEach(_) => true,
+            | StepKind::RunEach(_)
+            | StepKind::SftpUpload(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::Http(h) => {
                 h.method_column.is_some()
@@ -951,6 +955,7 @@ impl StepKind {
             StepKind::KafkaOutput(_) => "kafka-output",
             StepKind::Http(_) => "http",
             StepKind::RunEach(_) => "run-each",
+            StepKind::SftpUpload(_) => "sftp-upload",
         }
     }
 
@@ -1046,6 +1051,7 @@ impl StepKind {
                 | StepKind::HopYearGuard { .. }
                 | StepKind::Http(_)
                 | StepKind::RunEach(_)
+                | StepKind::SftpUpload(_)
                 | StepKind::KafkaOutput(_)
         ) || matches!(self, StepKind::DbQuery(d) if d.execute)
     }

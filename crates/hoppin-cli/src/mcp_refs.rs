@@ -200,6 +200,11 @@ impl Refs {
             StepKind::FileList { folder, .. } => {
                 self.path(folder, base, scope, file);
             }
+            StepKind::SftpUpload(u) => self.unknown(
+                file,
+                name,
+                &format!("sends the files in column `{}` to a server", u.source),
+            ),
             StepKind::RunEach(o) => {
                 if let Some(column) = &o.file_column {
                     self.unknown(file, name, &format!("runs the file in column `{column}`"));

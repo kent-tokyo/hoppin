@@ -3357,6 +3357,35 @@ fn a_pipeline_action_runs_once_for_each_result_row() {
 }
 
 #[test]
+fn sftp_put_is_imported_with_its_named_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    std::fs::create_dir_all(dir.path().join("metadata/sftp-connection")).unwrap();
+    std::fs::write(dir.path().join("project-config.json"), "{}").unwrap();
+    std::fs::write(
+        dir.path().join("metadata/sftp-connection/srv.json"),
+        r#"{"name":"srv","serverName":"files.example","serverPort":"2222","username":"etl","password":"Encrypted 2be98"}"#,
+    )
+    .unwrap();
+    let pipeline = r#"<pipeline><info><name>put</name></info><order><hop><from>in</from><to>send</to><enabled>Y</enabled></hop></order>
+      <transform><name>in</name><type>DataGrid</type><fields><field><name>f</name><type>String</type></field><field><name>d</name><type>String</type></field></fields><data><line><item>a</item><item>/in</item></line></data></transform>
+      <transform><name>send</name><type>SFTPPut</type><connection>srv</connection><sourceFileFieldName>f</sourceFileFieldName><remoteDirectoryFieldName>d</remoteDirectoryFieldName><aftersftpput>delete</aftersftpput><createRemoteFolder>Y</createRemoteFolder></transform></pipeline>"#;
+    std::fs::write(dir.path().join("put.hpl"), pipeline).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", &p("put.hpl")]);
+    assert!(ok, "{out}{err}");
+    let text = std::fs::read_to_string(dir.path().join("put.hoppin.toml")).unwrap();
+    for line in [
+        "type = \"sftp-upload\"",
+        "host = \"files.example\"",
+        "port = \"2222\"",
+        "delete-source = true",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("2be98"), "{text}");
+}
+
+#[test]
 fn dimension_lookup_without_update_finds_the_row_valid_now() {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
     let dir = std::env::temp_dir().join(format!("hoppin-hop-dim-{}", std::process::id()));
