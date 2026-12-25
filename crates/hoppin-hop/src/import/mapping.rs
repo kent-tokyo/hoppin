@@ -74,13 +74,47 @@ pub(super) fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
                             if t == "Timestamp" {
                                 "hop_to_timestamp"
                             } else if timed {
-                                "to_timestamp"
+                                "hop_to_datetime"
                             } else {
-                                "to_date"
+                                "hop_to_date"
                             },
                             column(name),
                             mask.replace('\'', "''")
                         ),
+                    ));
+                    continue;
+                }
+                // Text with grouped digits (`1,234.50`) read as a number.
+                if matches!(t, "Number" | "BigNumber" | "Integer")
+                    && m.text_of("conversion_mask")
+                        .is_some_and(|mask| mask.contains(','))
+                {
+                    let number = format!("to_number({})", column(name));
+                    let value = match t {
+                        "Number" => format!("to_float({number})"),
+                        "Integer" => format!("to_integer({number})"),
+                        _ => number,
+                    };
+                    dates.push((name.to_string(), value));
+                    continue;
+                }
+                // A number written with a mask (`#,##0.00`, `000000`). Hop
+                // rounds half to even unless the step says otherwise.
+                let symbols = m
+                    .raw_text_of("decimal_symbol")
+                    .is_none_or(|s| s.is_empty() || s == ".")
+                    && m.raw_text_of("grouping_symbol")
+                        .is_none_or(|s| s.is_empty() || s == ",");
+                if t == "String"
+                    && symbols
+                    && m.text_of("roundingType").unwrap_or("half_even") == "half_even"
+                    && let Some(mask) = m.text_of("conversion_mask")
+                    && mask.contains(['#', '0'])
+                    && hoppin_engine::supports_hop_number_mask(mask)
+                {
+                    dates.push((
+                        name.to_string(),
+                        format!("hop_to_string({}, '{mask}')", column(name)),
                     ));
                     continue;
                 }

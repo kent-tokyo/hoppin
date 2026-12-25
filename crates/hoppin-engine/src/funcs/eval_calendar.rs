@@ -237,7 +237,12 @@ impl Func {
                         };
                         Value::Text(format_with(self.pattern.as_deref().unwrap_or(&[]), t))
                     }
-                    v => Value::Text(v.to_string()),
+                    v => {
+                        let mask = c.text(1)?.unwrap_or_default();
+                        let text = crate::hop_number_format::parse(&mask)
+                            .and_then(|p| crate::hop_number_format::format(v, &p, ".", ","));
+                        Value::Text(text.unwrap_or_else(|| v.to_string()))
+                    }
                 }
             }
             F::WorkdaysBetween => {
@@ -265,7 +270,7 @@ impl Func {
                     },
                 )
             }
-            F::ToDate | F::ToTimestamp | F::ToTimestampHop => {
+            F::ToDate | F::ToTimestamp | F::ToTimestampHop | F::HopToDate | F::HopToDatetime => {
                 let v = c.arg(0)?;
                 if v.is_null() {
                     return Ok(Value::Null);
@@ -299,7 +304,7 @@ impl Func {
                         }
                     },
                 };
-                if self.f == F::ToDate {
+                if matches!(self.f, F::ToDate | F::HopToDate) {
                     Value::Date(t.date)
                 } else {
                     Value::Timestamp(t)

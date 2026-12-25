@@ -388,6 +388,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
                 Value::Float(x) if self.hop_format && x.is_finite() => push_hop_number(f, *x),
                 Value::Decimal(d) => f.push_str(d),
                 Value::Int(i) => push_int(f, *i),
+                Value::Bool(b) if self.hop_format => f.push(if *b { 'Y' } else { 'N' }),
                 v => {
                     let _ = write!(f, "{v}");
                 }

@@ -477,7 +477,7 @@ mod tests {
             ))
             .unwrap()
             .1,
-            "remove_digits(hop_escape_xml10(x))"
+            r"regex_replace(hop_escape_xml10(x), '\p{Nd}', '')"
         );
         assert_eq!(
             string_operation(&field("<mask_xml>cdata</mask_xml>"))
