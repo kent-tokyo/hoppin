@@ -780,6 +780,20 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 ..(**k).clone()
             }))
         }
+        StepKind::LdapInput(l) => StepKind::LdapInput(Box::new(crate::ldap::LdapInputOptions {
+            url: f(&l.url),
+            user: f(&l.user),
+            password: f(&l.password),
+            base: f(&l.base),
+            filter: f(&l.filter),
+            ..(**l).clone()
+        })),
+        StepKind::LdapOutput(l) => StepKind::LdapOutput(Box::new(crate::ldap::LdapOutputOptions {
+            url: f(&l.url),
+            user: f(&l.user),
+            password: f(&l.password),
+            ..(**l).clone()
+        })),
         StepKind::Cypher(c) => StepKind::Cypher(Box::new(crate::neo4j::CypherOptions {
             url: f(&c.url),
             query: f(&c.query),

@@ -244,6 +244,8 @@ impl Refs {
             | StepKind::KafkaInput(_)
             | StepKind::KafkaOutput(_)
             | StepKind::Cypher(_)
+            | StepKind::LdapInput(_)
+            | StepKind::LdapOutput(_)
             | StepKind::Select { .. }
             | StepKind::Remove { .. }
             | StepKind::CopyField { .. }

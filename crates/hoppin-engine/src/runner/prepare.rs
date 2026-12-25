@@ -401,6 +401,7 @@ pub(super) fn prepare(
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
             StepKind::KafkaInput(k) => Endpoint::Url(format!("kafka://{}/{}", k.servers, k.topic)),
             StepKind::DataGrid { .. } => Endpoint::Inline,
+            StepKind::LdapInput(l) => Endpoint::Url(l.url.clone()),
             StepKind::PropertiesInput { file, .. } => {
                 if crate::remote::Remote::parse(file).is_some() {
                     return Err(format!(

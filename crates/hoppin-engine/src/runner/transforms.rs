@@ -334,6 +334,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             &step.name,
             (**k).clone(),
         ))),
+        StepKind::LdapOutput(l) => Some(Box::new(crate::ldap::LdapOutput::new(
+            &step.name,
+            (**l).clone(),
+        ))),
         StepKind::Cypher(c) => Some(Box::new(crate::neo4j::Cypher::new(
             &step.name,
             (**c).clone(),

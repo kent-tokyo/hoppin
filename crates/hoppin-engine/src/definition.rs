@@ -640,6 +640,10 @@ pub enum StepKind {
     DbQuery(Box<crate::db_query::DbQueryOptions>),
     /// A Cypher statement on Neo4j per row (Hop's Neo4j Cypher).
     Cypher(Box<crate::neo4j::CypherOptions>),
+    /// The entries of an LDAP search (Hop's LDAP Input).
+    LdapInput(Box<crate::ldap::LdapInputOptions>),
+    /// Rows written to an LDAP directory (Hop's LDAP Output).
+    LdapOutput(Box<crate::ldap::LdapOutputOptions>),
     /// Replace null values according to each field's type.
     IfNullType {
         values: Vec<(String, String)>,
@@ -856,6 +860,8 @@ pub const STEP_TYPES: &[&str] = &[
     "kafka-input",
     "kafka-output",
     "neo4j-cypher",
+    "ldap-input",
+    "ldap-output",
 ];
 
 impl StepKind {
@@ -871,7 +877,8 @@ impl StepKind {
             | StepKind::KafkaOutput(_)
             | StepKind::RunEach(_)
             | StepKind::SftpUpload(_)
-            | StepKind::Cypher(_) => true,
+            | StepKind::Cypher(_)
+            | StepKind::LdapOutput(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::Http(h) => {
                 h.method_column.is_some()
@@ -945,6 +952,8 @@ impl StepKind {
             StepKind::IfNullType { .. } => "if-null-type",
             StepKind::DbQuery(_) => "db-query",
             StepKind::Cypher(_) => "neo4j-cypher",
+            StepKind::LdapInput(_) => "ldap-input",
+            StepKind::LdapOutput(_) => "ldap-output",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
@@ -1036,6 +1045,7 @@ impl StepKind {
                 | StepKind::FileList { .. }
                 | StepKind::PropertiesInput { .. }
                 | StepKind::KafkaInput(_)
+                | StepKind::LdapInput(_)
         )
     }
 
@@ -1062,6 +1072,7 @@ impl StepKind {
                 | StepKind::SftpUpload(_)
                 | StepKind::KafkaOutput(_)
                 | StepKind::Cypher(_)
+                | StepKind::LdapOutput(_)
         ) || matches!(self, StepKind::DbQuery(d) if d.execute)
     }
 

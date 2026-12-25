@@ -166,6 +166,8 @@ impl PipelineDef {
                 | StepKind::KafkaOutput { .. }
                 | StepKind::DbQuery { .. }
                 | StepKind::Cypher(_)
+                | StepKind::LdapInput(_)
+                | StepKind::LdapOutput(_)
                 | StepKind::RunEach { .. }
                 | StepKind::SftpUpload { .. }
                 | StepKind::Http { .. }) => external::step(&mut o, k),

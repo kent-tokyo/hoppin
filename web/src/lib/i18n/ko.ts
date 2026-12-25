@@ -425,6 +425,8 @@ const ko: Dict = {
   'st.repeat': "값 반복(아래로 채우기)",
   'act.join': "분기 합류 대기",
   'st.db-query': "행마다 데이터베이스 조회",
+  'st.ldap-input': "LDAP 검색",
+  'st.ldap-output': "LDAP에 쓰기",
   'st.neo4j-cypher': "행마다 Neo4j Cypher",
   'st.download': "파일 다운로드",
   'st.check-site': '웹사이트 확인',

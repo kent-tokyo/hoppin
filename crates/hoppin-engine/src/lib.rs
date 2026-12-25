@@ -34,6 +34,7 @@ pub mod join;
 pub mod json;
 pub mod json_group;
 pub mod kafka;
+pub mod ldap;
 pub mod mask;
 pub mod memory;
 pub mod multi;

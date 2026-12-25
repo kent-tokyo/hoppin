@@ -15,6 +15,9 @@ readme = "README.md"
 
 [features]
 fault-injection = []
+# Connectors with their own client libraries.
+ldap = ["dep:ldap3"]
+mongodb = ["dep:mongodb"]
 
 [dependencies]
 foldhash.workspace = true
@@ -58,6 +61,8 @@ object_store = { version = "0.14", default-features = false, features = ["aws"] 
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
 rskafka = { version = "0.6", default-features = false }
+ldap3 = { version = "0.12", default-features = false, features = ["sync", "tls-rustls-aws-lc-rs"], optional = true }
+mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls-aws-lc", "dns-resolver"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["signal"] }

@@ -21,6 +21,7 @@ mod amounts;
 mod context;
 mod data;
 mod database;
+mod directory;
 mod files;
 mod finish;
 mod formats;
@@ -896,6 +897,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "Neo4jCypherOutput" => graph::cypher(s, notes, db),
         "Neo4jCypherBuilder" => graph::builder(s, notes, db),
         "Neo4JOutput" => graph::output(s, notes, db),
+        "LDAPInput" => directory::input(s, notes),
+        "LDAPOutput" => directory::output(s, notes, db),
         "Neo4jGraphOutput" => graph::graph_output(s, notes, db),
         "LoadFileInput" => load_file_input(s, notes),
         "PropertyInput" => property_input(s),

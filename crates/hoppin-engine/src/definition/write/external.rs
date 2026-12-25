@@ -287,6 +287,47 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 }
             }
         }
+        StepKind::LdapInput(l) => {
+            login(o, &l.url, &l.user, &l.password);
+            let _ = writeln!(o, "base = {}", q(&l.base));
+            if !l.filter.is_empty() {
+                let _ = writeln!(o, "filter = {}", q(&l.filter));
+            }
+            let _ = writeln!(o, "scope = {}", q(&l.scope));
+            attributes(o, &l.attributes);
+            list(o, "hex", &l.hex);
+            if l.separator != ";" {
+                let _ = writeln!(o, "separator = {}", q(&l.separator));
+            }
+            for (key, n) in [
+                ("page-size", l.page_size),
+                ("limit", l.limit),
+                ("time-limit", l.time_limit),
+            ] {
+                if n > 0 {
+                    let _ = writeln!(o, "{key} = {n}");
+                }
+            }
+        }
+        StepKind::LdapOutput(l) => {
+            login(o, &l.url, &l.user, &l.password);
+            let _ = writeln!(o, "operation = {}", q(l.operation.name()));
+            let _ = writeln!(o, "dn = {}", q(&l.dn));
+            if !l.new_dn.is_empty() {
+                let _ = writeln!(o, "new-dn = {}", q(&l.new_dn));
+            }
+            attributes(o, &l.attributes);
+            list(o, "update", &l.update);
+            if l.separator != ";" {
+                let _ = writeln!(o, "separator = {}", q(&l.separator));
+            }
+            if l.delete_old_rdn {
+                let _ = writeln!(o, "delete-old-rdn = true");
+            }
+            if l.fail_if_missing {
+                let _ = writeln!(o, "fail-if-missing = true");
+            }
+        }
         StepKind::Cypher(c) => {
             let _ = writeln!(o, "url = {}", q(&c.url));
             match &c.query_column {
@@ -422,5 +463,31 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             opt(o, "response-headers", &h.response_headers);
         }
         _ => unreachable!("written elsewhere"),
+    }
+}
+
+fn login(o: &mut String, url: &str, user: &str, password: &str) {
+    let _ = writeln!(o, "url = {}", q(url));
+    for (key, v) in [("user", user), ("password", password)] {
+        if !v.is_empty() {
+            let _ = writeln!(o, "{key} = {}", q(v));
+        }
+    }
+}
+
+fn attributes(o: &mut String, pairs: &[(String, String)]) {
+    if !pairs.is_empty() {
+        let items: Vec<String> = pairs
+            .iter()
+            .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+            .collect();
+        let _ = writeln!(o, "attributes = {{ {} }}", items.join(", "));
+    }
+}
+
+fn list(o: &mut String, key: &str, items: &[String]) {
+    if !items.is_empty() {
+        let items: Vec<String> = items.iter().map(|i| q(i)).collect();
+        let _ = writeln!(o, "{key} = [{}]", items.join(", "));
     }
 }

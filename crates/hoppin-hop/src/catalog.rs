@@ -146,6 +146,8 @@ pub fn transform(type_id: &str) -> Support {
         "Neo4jCypherOutput" | "Neo4jCypherBuilder" | "Neo4JOutput" | "Neo4jGraphOutput" => {
             eq("neo4j-cypher")
         }
+        "LDAPInput" => eq("ldap-input"),
+        "LDAPOutput" => eq("ldap-output"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
         "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"

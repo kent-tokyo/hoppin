@@ -414,6 +414,108 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 },
             }))
         }
+        "ldap-input" | "ldap-output" => {
+            let required = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
+            let pairs = || -> Result<Vec<(String, String)>, String> {
+                let bad = || {
+                    format!(
+                        "{what}: `attributes` must be a table of column = attribute, such as {{ name = \"cn\" }}"
+                    )
+                };
+                match get("attributes") {
+                    None => Ok(Vec::new()),
+                    Some(Value::Table(t)) => t
+                        .iter()
+                        .map(|(column, v)| {
+                            let v = v.as_str().ok_or_else(bad)?;
+                            Ok((column.clone(), v.to_string()))
+                        })
+                        .collect(),
+                    Some(_) => Err(bad()),
+                }
+            };
+            let columns = |k: &str| -> Result<Vec<String>, String> {
+                let bad = || format!("{what}: `{k}` must be a list of column names");
+                match get(k) {
+                    None => Ok(Vec::new()),
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|v| v.as_str().map(str::to_string).ok_or_else(bad))
+                        .collect(),
+                    Some(_) => Err(bad()),
+                }
+            };
+            let flag = |k: &str| match get(k) {
+                None => Ok(false),
+                Some(Value::Boolean(b)) => Ok(*b),
+                Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+            };
+            let count = |k: &str| match get(k) {
+                None => Ok(0),
+                Some(v) => v
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| format!("{what}: `{k}` must be 0 or more")),
+            };
+            let url = required("url")?;
+            let user = opt("user")?.unwrap_or_default();
+            let password = opt("password")?.unwrap_or_default();
+            let separator = opt("separator")?.unwrap_or_else(|| ";".into());
+            if f.ty == "ldap-input" {
+                let attributes = pairs()?;
+                if attributes.is_empty() {
+                    return Err(format!("{what}: list the `attributes` to read"));
+                }
+                StepKind::LdapInput(Box::new(crate::ldap::LdapInputOptions {
+                    url,
+                    user,
+                    password,
+                    base: required("base")?,
+                    filter: opt("filter")?.unwrap_or_default(),
+                    scope: opt("scope")?.unwrap_or_else(|| "subtree".into()),
+                    attributes,
+                    hex: columns("hex")?,
+                    separator,
+                    page_size: count("page-size")?,
+                    limit: count("limit")?,
+                    time_limit: count("time-limit")?,
+                }))
+            } else {
+                let operation = opt("operation")?.unwrap_or_else(|| "insert".into());
+                let operation = crate::ldap::LdapOperation::parse(&operation).ok_or_else(|| {
+                    let names: Vec<&str> = crate::ldap::LdapOperation::ALL
+                        .iter()
+                        .map(|(n, _)| *n)
+                        .collect();
+                    format!("{what}: `operation` is one of {}", names.join(", "))
+                })?;
+                let rename = operation == crate::ldap::LdapOperation::Rename;
+                let attributes = pairs()?;
+                if attributes.is_empty()
+                    && !rename
+                    && operation != crate::ldap::LdapOperation::Delete
+                {
+                    return Err(format!("{what}: list the `attributes` to write"));
+                }
+                StepKind::LdapOutput(Box::new(crate::ldap::LdapOutputOptions {
+                    url,
+                    user,
+                    password,
+                    operation,
+                    dn: required("dn")?,
+                    new_dn: if rename {
+                        required("new-dn")?
+                    } else {
+                        String::new()
+                    },
+                    attributes,
+                    update: columns("update")?,
+                    separator,
+                    delete_old_rdn: flag("delete-old-rdn")?,
+                    fail_if_missing: flag("fail-if-missing")?,
+                }))
+            }
+        }
         "neo4j-cypher" => {
             let pairs = |key: &str| -> Result<Vec<(String, String)>, String> {
                 match get(key) {

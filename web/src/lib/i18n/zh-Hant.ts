@@ -425,6 +425,8 @@ const zhHant: Dict = {
   'st.repeat': "重複值（向下填滿）",
   'act.join': "等待分支匯合",
   'st.db-query': "逐列資料庫查詢",
+  'st.ldap-input': "LDAP 查詢",
+  'st.ldap-output': "寫入 LDAP",
   'st.neo4j-cypher': "逐列執行 Neo4j Cypher",
   'st.download': "下載檔案",
   'st.check-site': '檢查網站',

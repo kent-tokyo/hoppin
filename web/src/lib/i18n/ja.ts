@@ -425,6 +425,8 @@ const ja: Dict = {
   'st.repeat': "値の繰り返し（フィルダウン）",
   'act.join': "分岐の合流を待つ",
   'st.db-query': "行ごとのデータベース照会",
+  'st.ldap-input': "LDAP の検索",
+  'st.ldap-output': "LDAP へ書き込む",
   'st.neo4j-cypher': "行ごとの Neo4j Cypher",
   'st.download': "ファイルをダウンロード",
   'st.check-site': 'サイトの確認',
