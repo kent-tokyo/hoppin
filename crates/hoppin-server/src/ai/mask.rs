@@ -222,13 +222,23 @@ fn replace_outside(text: &str, from: &str, to: &str) -> String {
 }
 
 /// Whether every line of `after` that holds a placeholder was already in
-/// `before`: a secret must not be moved somewhere else.
+/// `before`, no more often: a secret must not be moved or copied.
 pub(super) fn secrets_unmoved(before: &str, after: &str) -> bool {
-    let kept: std::collections::HashSet<&str> = before.lines().map(str::trim).collect();
+    let mut kept = std::collections::HashMap::new();
+    for line in before.lines().map(str::trim) {
+        *kept.entry(line).or_insert(0u32) += 1;
+    }
     after
         .lines()
+        .map(str::trim)
         .filter(|l| l.contains(PREFIX))
-        .all(|l| kept.contains(l.trim()))
+        .all(|l| match kept.get_mut(l) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                true
+            }
+            _ => false,
+        })
 }
 
 #[cfg(test)]
@@ -308,5 +318,15 @@ mod tests {
         }
         assert!(masked.contains("example.com/api/orders"));
         assert_eq!(mask.restore(&masked), text);
+    }
+
+    #[test]
+    fn a_secret_line_cannot_be_copied() {
+        let before = "a\npassword = \"__HOPPIN_SECRET_1__\"\n";
+        assert!(secrets_unmoved(before, before));
+        assert!(!secrets_unmoved(
+            before,
+            &format!("{before}password = \"__HOPPIN_SECRET_1__\"\n")
+        ));
     }
 }

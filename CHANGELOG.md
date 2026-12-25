@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Split the engine's aggregation, JSON, join, per-row query and unit test code into modules; behavior is unchanged.
 - Split the Hop script translation, Snowflake staged loading, load plan SQL and CSV comparison into modules, and broke up `replace-plan`, `hop import` and `hop analyze` into smaller functions; behavior is unchanged.
 
+### Security
+
+- The AI chat refuses a change that copies a line holding a secret, and marks proposals that add programs or remove files for review.
+- Temporary files of SFTP uploads have random names.
+
 ## [0.8.14] - 2026-12-25
 
 ### Added

@@ -109,7 +109,13 @@ impl SftpFile {
                     }
                 }
             }
-            let temp = format!("{}.hoppin-{}.tmp", self.path, std::process::id());
+            // Not to be guessed by others who can write to the folder.
+            let temp = format!(
+                "{}.hoppin-{}-{:016x}.tmp",
+                self.path,
+                std::process::id(),
+                fastrand::u64(..)
+            );
             let mut f = sftp
                 .create(temp.as_str())
                 .await
