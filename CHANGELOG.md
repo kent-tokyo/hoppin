@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Each deliberately broken design of the TLA+ models is now tied to a Rust test that puts the code in the same situation (`formal/tla/tests.txt`), and CI fails when a case has no test. New tests cover two resumes at once, a join fed twice from one input, and that what `hoppin run --check` warns about does happen. The models also check three workers at once.
+
 ## [0.8.15] - 2026-12-25
 
 ### Added

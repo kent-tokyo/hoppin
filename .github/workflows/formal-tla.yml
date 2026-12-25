@@ -15,6 +15,10 @@ on:
       - 'crates/hoppin-server/src/schedule.rs'
       - 'crates/hoppin-server/src/schedule/**'
       - '.github/workflows/formal-tla.yml'
+      # Tests named in formal/tla/tests.txt
+      - 'crates/hoppin-cli/tests/formal_links.rs'
+      - 'crates/hoppin-cli/tests/incremental/**'
+      - 'crates/hoppin-engine/tests/graph.rs'
   pull_request:
     paths:
       - 'formal/tla/**'
@@ -29,6 +33,10 @@ on:
       - 'crates/hoppin-server/src/schedule.rs'
       - 'crates/hoppin-server/src/schedule/**'
       - '.github/workflows/formal-tla.yml'
+      # Tests named in formal/tla/tests.txt
+      - 'crates/hoppin-cli/tests/formal_links.rs'
+      - 'crates/hoppin-cli/tests/incremental/**'
+      - 'crates/hoppin-engine/tests/graph.rs'
   workflow_dispatch:
 permissions:
   contents: read

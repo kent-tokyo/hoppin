@@ -1,11 +1,14 @@
 # spec              expected        constants
-AtomicIncremental   pass            LOOKBACK=0 BUG=none
-AtomicIncremental   pass            LOOKBACK=2 BUG=none
-AtomicIncremental   NoLoss          LOOKBACK=0 BUG=ledger-first
-AtomicIncremental   NoDuplicate     LOOKBACK=0 BUG=split-commit
-AtomicIncremental   NoDuplicate     LOOKBACK=0 BUG=no-fence
-AtomicIncremental   WindowNoLoss    LOOKBACK=2 BUG=no-lookback
-AtomicIncremental   WindowNoLoss    LOOKBACK=2 BUG=full-page-closes
+AtomicIncremental   pass            WORKERS={w1,w2} LOOKBACK=0 BUG=none
+AtomicIncremental   pass            WORKERS={w1,w2} LOOKBACK=2 BUG=none
+AtomicIncremental   NoLoss          WORKERS={w1,w2} LOOKBACK=0 BUG=ledger-first
+AtomicIncremental   NoDuplicate     WORKERS={w1,w2} LOOKBACK=0 BUG=split-commit
+AtomicIncremental   NoDuplicate     WORKERS={w1,w2} LOOKBACK=0 BUG=no-fence
+AtomicIncremental   WindowNoLoss    WORKERS={w1,w2} LOOKBACK=2 BUG=no-lookback
+AtomicIncremental   WindowNoLoss    WORKERS={w1,w2} LOOKBACK=2 BUG=full-page-closes
+# Three runs of one job at once.
+AtomicIncremental   pass            WORKERS={w1,w2,w3} LOOKBACK=0 BUG=none
+AtomicIncremental   pass            WORKERS={w1,w2,w3} LOOKBACK=2 BUG=none
 
 Checkpoint          pass            UPSERT=TRUE BUG=none EXTRA=NoDuplicate
 Checkpoint          pass            UPSERT=FALSE BUG=none EXTRA=TypeOK
@@ -15,15 +18,17 @@ Checkpoint          NoLoss          UPSERT=TRUE BUG=mark-first EXTRA=NoDuplicate
 Checkpoint          NoLoss          UPSERT=TRUE BUG=mark-after-first-output EXTRA=NoDuplicate
 Checkpoint          NoLoss          UPSERT=TRUE BUG=mark-is-source-max EXTRA=NoDuplicate
 
-Recovery            pass              BUG=none
-Recovery            AtMostOnce        BUG=marker-separate
-Recovery            AtMostOnce        BUG=no-unique-marker
-Recovery            MarkerMeansWritten BUG=ready-before-files
+Recovery            pass              RESUMERS={r1,r2} BUG=none
+Recovery            AtMostOnce        RESUMERS={r1,r2} BUG=marker-separate
+Recovery            AtMostOnce        RESUMERS={r1,r2} BUG=no-unique-marker
+Recovery            MarkerMeansWritten RESUMERS={r1,r2} BUG=ready-before-files
+Recovery            pass              RESUMERS={r1,r2,r3} BUG=none
 
 Scheduler           pass            SERVERS={s1,s2} FAULTS=2 BUG=none
 # The order before this check existed: a stop between start and save.
 Scheduler           AtMostOnce      SERVERS={s1} FAULTS=1 BUG=start-then-save
 Scheduler           AtMostOnce      SERVERS={s1,s2} FAULTS=0 BUG=no-compare
+Scheduler           pass            SERVERS={s1,s2,s3} FAULTS=3 BUG=none
 
 Graph               pass            BUG=none
 Graph               deadlock        BUG=keeps-queue-open
