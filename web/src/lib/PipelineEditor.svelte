@@ -44,6 +44,7 @@
   import SchedulesPanel from './editor/SchedulesPanel.svelte';
   import TestsPanel from './editor/TestsPanel.svelte';
   import FindPanel from './editor/FindPanel.svelte';
+  import FilePicker from './editor/FilePicker.svelte';
   import { failure } from './editor/failure';
   import { Finder } from './editor/finder.svelte';
   import { Schedules } from './editor/schedules.svelte';
@@ -320,6 +321,8 @@
     return untrack(() => new Set(p.steps.find((x) => x.name === name)?.fields.map((f) => f.key) ?? []));
   });
   let moreSettings = $state(false);
+  /** The setting a file or folder is being picked for. */
+  let picking = $state<{ step: string; key: string; value: string } | null>(null);
   const selectedHop = $derived(sel?.kind === 'hop' ? p.hops[sel.index] ?? null : null);
   const problem = $derived(answer?.problem ?? null);
   /** The step a run or a preview stopped at. */
@@ -2274,6 +2277,26 @@
                 value={v.trim()}
                 onchange={(e) => setField(s.name, k, (e.currentTarget as HTMLInputElement).value)}
               />
+            {:else if (k === 'file' || k === 'folder') && (plain !== null || !v.trim())}
+              <div class="pick-row">
+                <input
+                  class="input"
+                  value={plain ?? ''}
+                  onchange={(e) => {
+                    const x = e.currentTarget.value;
+                    setField(s.name, k, x ? tomlString(x) : '');
+                  }}
+                />
+                <button
+                  type="button"
+                  class="btn"
+                  title={t(k === 'folder' ? 'pick.folder' : 'pick.file')}
+                  aria-label={t(k === 'folder' ? 'pick.folder' : 'pick.file')}
+                  onclick={() => (picking = { step: s.name, key: k, value: plain ?? '' })}
+                >
+                  <FolderOpen size={16} strokeWidth={1.5} />
+                </button>
+              </div>
             {:else if kind === 'text' && (plain !== null || !v.trim())}
               <input
                 class="input"
@@ -2541,6 +2564,19 @@
     </aside>
   </div>
 
+  {#if picking}
+    {@const target = picking}
+    <FilePicker
+      folders={target.key === 'folder'}
+      start={target.value}
+      onpick={(path) => {
+        setField(target.step, target.key, tomlString(path));
+        picking = null;
+      }}
+      onclose={() => (picking = null)}
+    />
+  {/if}
+
   {#if showAi}
     <AiChat
       pipeline={() => $state.snapshot(p)}
@@ -2806,6 +2842,8 @@
   .source-comments summary { cursor: pointer; }
   .source-comments pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   .setting { position: relative; }
+  .pick-row { display: flex; gap: 4px; }
+  .pick-row .btn { flex: none; width: 36px; padding: 0; justify-content: center; }
   .setting-name { padding-right: 24px; }
   .setting .key { margin-left: 4px; font-size: 11px; color: var(--muted); }
   .setting-note { font-size: 12px; color: var(--text-2); }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Workflow } from '@lucide/svelte';
+  import { startPipeline } from './starter';
   import { onMount } from 'svelte';
   import { FileUp, TriangleAlert, CircleCheck, ListFilter, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
@@ -151,6 +153,16 @@
         {#if loading}<span class="loading">{t('loading')}</span>{/if}
       </p>
     </div>
+    {#if preview}
+      <button
+        class="btn primary"
+        title={t('result.makeHint')}
+        onclick={() =>
+          startPipeline('excel-input', t('st.excel-input'), { file: file.name, sheet: preview.sheet, 'header-row': options.header ? (preview.header_row ?? 0) : null, range: options.range }, () => confirm(t('pe.newConfirm')))}
+      >
+        <Workflow size={16} strokeWidth={1.5} />{t('result.make')}
+      </button>
+    {/if}
     <button class="btn" onclick={onreset}>
       <FileUp size={16} strokeWidth={1.5} />
       {t('result.another')}
