@@ -13,7 +13,7 @@
 
 mod anthropic;
 mod http;
-mod mask;
+pub(crate) mod mask;
 mod openai;
 mod tools;
 

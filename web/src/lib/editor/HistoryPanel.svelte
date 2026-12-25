@@ -91,6 +91,7 @@
                 <span class="muted small mono" title={e.version}>{t('pe.history.version', { v: e.version.slice(0, 7) })}</span>
                 {#if e.again_of}<span class="muted small">{t('pe.history.againOf', { id: e.again_of })}</span>{/if}
                 {#if e.trigger}<span class="muted small">{t('pe.history.scheduled', { name: e.trigger })}</span>{/if}
+                {#if e.started_by}<span class="muted small">{t('pe.history.by', { name: e.started_by })}</span>{/if}
                 {#if e.problem}<span class="neg small mono">{e.problem.message}</span>{/if}
                 {#if e.state === 'partial' && e.output_states.length}
                   <span class="small out-line">

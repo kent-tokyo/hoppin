@@ -12,6 +12,10 @@
   import OutputCompare from './lib/OutputCompare.svelte';
   import VerifyMigration from './lib/VerifyMigration.svelte';
   import AiSettings from './lib/AiSettings.svelte';
+  import SignIn from './lib/SignIn.svelte';
+  import UserSettings from './lib/UserSettings.svelte';
+  import Workflows from './lib/Workflows.svelte';
+  import { access, signOut } from './lib/access.svelte';
   import { Settings } from '@lucide/svelte';
   import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
 
@@ -19,8 +23,21 @@
 
   let version = $state('');
   // The hash lets each tool be opened directly or restored on reload.
-  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : 'inspect';
-  let view = $state<'inspect' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings'>(viewFromHash());
+  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : location.hash === '#/workflows' ? 'workflows' : 'inspect';
+  let view = $state<'inspect' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings' | 'workflows'>(viewFromHash());
+  const me = $derived(access.me);
+  const signedOut = $derived(!!me?.users && (!me.name || access.expired));
+  /** Users who are not administrators have one page. */
+  const page = $derived(me && !me.admin ? 'workflows' : view);
+  let changing = $state(false);
+
+  async function leave() {
+    // What is in the editor must not stay for the next one here.
+    if (localStorage.getItem('hoppin.pipeline') && access.me?.admin && !confirm(t('acc.leave'))) return;
+    await signOut();
+    localStorage.removeItem('hoppin.pipeline');
+    location.href = '/';
+  }
   let file = $state<File | null>(null);
   let preview = $state<Preview | null>(null);
   let error = $state('');
@@ -38,9 +55,15 @@
 
   onMount(() => {
     health().then((h) => (version = h?.version ?? ''));
+    access.load();
+    const onExpired = () => (access.expired = true);
+    window.addEventListener('hoppin:sign-in', onExpired);
     const onHash = () => (view = viewFromHash());
     window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('hoppin:sign-in', onExpired);
+    };
   });
 
   /** The error in the UI language when the server gave a code for it. */
@@ -126,7 +149,9 @@
       </svg>
       <span>Hoppin</span>
     </a>
+    {#if me?.admin && !signedOut}
     <nav class="crumbs" aria-label="Hoppin">
+      {#if me.users}<a href="#/workflows" aria-current={view === 'workflows' ? 'page' : undefined}>{t('wf.title')}</a>{/if}
       <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
       <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
       <a href="#pipeline" aria-current={view === 'pipeline' ? 'page' : undefined}>{t('nav.pipeline')}</a>
@@ -134,6 +159,7 @@
       <a href="#/output-compare" aria-current={view === 'output-compare' ? 'page' : undefined}>{t('outputDiff.nav')}</a>
       <a href="#/hop-report" aria-current={view === 'hop-report' ? 'page' : undefined}>{t('nav.migration')}</a>
     </nav>
+    {/if}
     <div class="bar-end">
       <label class="lang">
         <span class="visually-hidden">{t('lang')}</span>
@@ -147,26 +173,41 @@
           {/each}
         </select>
       </label>
-      <a class="gear" href="#/settings" title={t('nav.settings')} aria-label={t('nav.settings')} aria-current={view === 'settings' ? 'page' : undefined}>
+      {#if me?.name && !signedOut}
+        <span class="who">{me.name}</span>
+        {#if !me.must_change}<button class="btn ghost sm" onclick={() => (changing = !changing)}>{t('acc.password')}</button>{/if}
+        <button class="btn sm" onclick={leave}>{t('acc.signOut')}</button>
+      {/if}
+      {#if me?.admin && !signedOut}<a class="gear" href="#/settings" title={t('nav.settings')} aria-label={t('nav.settings')} aria-current={view === 'settings' ? 'page' : undefined}>
         <Settings size={18} strokeWidth={1.5} />
-      </a>
+      </a>{/if}
       {#if version}<span class="version mono">v{version}</span>{/if}
     </div>
   </header>
 
-  <main class:wide={view === 'pipeline'}>
-    {#if view === 'pipeline'}
+  {#if signedOut}
+    <main><SignIn ondone={() => access.signedIn()} /></main>
+  {:else if me?.must_change || changing}
+    <main><SignIn change ondone={() => { changing = false; void access.load(); }} /></main>
+  {/if}
+  {#if me && (!me.users || (me.name && !me.must_change))}
+  <!-- Kept while signing in again or changing the password: work in it is not lost. -->
+  <main class:wide={page === 'pipeline' || page === 'workflows'} hidden={signedOut || changing}>
+    {#if page === 'workflows'}
+      <Workflows />
+    {:else if page === 'pipeline'}
       <PipelineEditor />
-    {:else if view === 'recovery'}
+    {:else if page === 'recovery'}
       <Recovery />
-    {:else if view === 'output-compare'}
+    {:else if page === 'output-compare'}
       <OutputCompare />
       <VerifyMigration />
-    {:else if view === 'settings'}
+    {:else if page === 'settings'}
       <AiSettings />
-    {:else if view === 'hop-report'}
+      <UserSettings />
+    {:else if page === 'hop-report'}
       <HopReport />
-    {:else if view === 'replace'}
+    {:else if page === 'replace'}
       <ReplaceReview />
     {:else if file && isExcel}
       <ExcelResult
@@ -185,6 +226,7 @@
       <DropZone onchoose={choose} />
     {/if}
   </main>
+  {/if}
 </div>
 
 <style>
@@ -267,6 +309,15 @@
   .gear[aria-current='page'] {
     color: var(--text);
     background: var(--raised);
+  }
+
+  main[hidden] {
+    display: none;
+  }
+
+  .who {
+    font-size: 14px;
+    font-weight: 500;
   }
 
   main.wide {

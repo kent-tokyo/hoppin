@@ -83,7 +83,7 @@ fn is_hop(path: &str) -> bool {
     lower.ends_with(".hpl") || lower.ends_with(".hwf")
 }
 
-fn describe(base: &Path, path: &Path) -> Option<Found> {
+pub(crate) fn describe(base: &Path, path: &Path) -> Option<Found> {
     let rel = path.strip_prefix(base).ok()?;
     let rel = rel
         .components()
@@ -213,6 +213,24 @@ pub fn open(base: &Path, rel: &str) -> Result<Answer, String> {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
         Ok(parse_text(&text))
     }
+}
+
+/// Replaces the file `path` with `text`: written next to it first, so a
+/// stop in the middle leaves the old one.
+pub(crate) fn save_text(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    let what = |e: std::io::Error| format!("{}: {e}", path.display());
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut new = tempfile::Builder::new()
+        .prefix(".hoppin-")
+        .tempfile_in(dir)
+        .map_err(what)?;
+    new.write_all(text.as_bytes()).map_err(what)?;
+    // Temporary files are private; the definition keeps who may read it.
+    let old = std::fs::metadata(path).map_err(what)?;
+    std::fs::set_permissions(new.path(), old.permissions()).map_err(what)?;
+    new.as_file().sync_all().map_err(what)?;
+    new.persist(path).map(|_| ()).map_err(|e| what(e.error))
 }
 
 #[cfg(test)]
