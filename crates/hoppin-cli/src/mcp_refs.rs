@@ -243,6 +243,7 @@ impl Refs {
             | StepKind::Http(_)
             | StepKind::KafkaInput(_)
             | StepKind::KafkaOutput(_)
+            | StepKind::Cypher(_)
             | StepKind::Select { .. }
             | StepKind::Remove { .. }
             | StepKind::CopyField { .. }

@@ -1,0 +1,368 @@
+//! Hop's Neo4j transform and actions: connections from
+//! `metadata/neo4j-connection`, the Neo4j Cypher transform as a
+//! `neo4j-cypher` step, and Cypher scripts, indexes and constraints as
+//! Cypher statements for a `sql` action on a Neo4j address.
+
+use hoppin_engine::definition::{StepDef, StepKind};
+use hoppin_engine::neo4j::CypherOptions;
+
+use super::context::{DbCtx, connection_parameter};
+use crate::model::Step;
+use crate::xml::Element;
+
+fn txt<'a>(e: &'a Element, name: &str) -> Option<&'a str> {
+    e.text_of(name).map(str::trim).filter(|t| !t.is_empty())
+}
+
+fn yes(e: &Element, name: &str) -> bool {
+    matches!(txt(e, name), Some("Y" | "y" | "true"))
+}
+
+impl DbCtx<'_> {
+    /// The `${NEO4J_..._URL}` parameter for Hop Neo4j connection `name`.
+    pub(crate) fn neo4j_url(
+        &mut self,
+        name: &str,
+        notes: &mut Vec<String>,
+    ) -> Result<String, String> {
+        let base = connection_parameter(name);
+        let param = format!(
+            "NEO4J_{}",
+            if base == "DB_URL" { "URL".into() } else { base }
+        );
+        if self.urls.iter().any(|(p, _)| *p == param) {
+            return Ok(format!("${{{param}}}"));
+        }
+        let dir = self.project.metadata_folder.join("neo4j-connection");
+        let found = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .filter_map(|p| crate::project::read_json(&p).ok())
+            .find(|j| j["name"].as_str() == Some(name));
+        let Some(json) = found else {
+            notes.push(format!(
+                "Neo4j connection `{name}` was not found under metadata/neo4j-connection; set {param} (neo4j+http://user:password@host:7474/database)"
+            ));
+            self.urls.push((param.clone(), String::new()));
+            return Ok(format!("${{{param}}}"));
+        };
+        let get = |k: &str| json[k].as_str().unwrap_or("").trim().to_string();
+        let flag = |k: &str| json[k].as_bool().unwrap_or(false);
+        let secure = flag("usingEncryption");
+        let port = match get("browserPort") {
+            p if p.is_empty() && secure => "7473".into(),
+            p if p.is_empty() => "7474".into(),
+            p => p,
+        };
+        if json["manualUrls"].as_array().is_some_and(|a| !a.is_empty()) {
+            notes.push(format!(
+                "Neo4j connection `{name}` lists manual URLs; check the address in {param}"
+            ));
+        }
+        notes.push(format!(
+            "Neo4j connection `{name}`: Hoppin talks to the HTTP port ({port}), not Bolt; open it on the server"
+        ));
+        let user = get("username");
+        let password = get("password");
+        let password = if password.starts_with("${") && password.ends_with('}') {
+            format!(":{password}")
+        } else {
+            if !password.is_empty() {
+                notes.push(format!(
+                    "Neo4j connection `{name}`: the password is not written to the file; set {param} with the password"
+                ));
+            }
+            String::new()
+        };
+        let login = if user.is_empty() {
+            String::new()
+        } else {
+            format!("{user}{password}@")
+        };
+        let scheme = if secure { "neo4j+https" } else { "neo4j+http" };
+        let mut url = format!("{scheme}://{login}{}:{port}", get("server"));
+        let database = get("databaseName");
+        if !database.is_empty() {
+            url = format!("{url}/{database}");
+        }
+        self.urls.push((param.clone(), url));
+        Ok(format!("${{{param}}}"))
+    }
+}
+
+/// The type name of `param-types` / `returns` for a Hop type, and whether
+/// the values differ from Hop's.
+fn value_type(hop: &str) -> (&'static str, bool) {
+    match hop {
+        "String" => ("string", false),
+        "Integer" => ("integer", false),
+        "Float" | "Number" => ("number", false),
+        "Boolean" => ("boolean", false),
+        "BigNumber" => ("number", true),
+        _ => ("string", true),
+    }
+}
+
+/// The `inner` elements of `outer`.
+fn list<'a>(e: &'a Element, outer: &'a str, inner: &'a str) -> Vec<&'a Element> {
+    e.child(outer)
+        .map(|c| c.children_named(inner).collect())
+        .unwrap_or_default()
+}
+
+/// Hop's Neo4j Cypher transform.
+pub(super) fn cypher(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut note = |m: String| notes.push(format!("{}: {m}", s.name));
+    if yes(e, "returning_graph") {
+        return Err("returns a graph value; not supported yet (return properties instead)".into());
+    }
+    let connection = txt(e, "connection").ok_or("no Neo4j connection is set")?;
+    let query_column = if yes(e, "cypher_from_field") {
+        Some(
+            txt(e, "cypher_field")
+                .ok_or("no field with the Cypher is set")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let query = if query_column.is_some() {
+        String::new()
+    } else {
+        e.raw_text_of("cypher")
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .ok_or("no Cypher statement is set")?
+            .to_string()
+    };
+    let (mut params, mut param_types) = (Vec::new(), Vec::new());
+    for m in list(e, "mappings", "mapping") {
+        let name = txt(m, "parameter").ok_or("a parameter without a name")?;
+        let field = txt(m, "field").ok_or("a parameter without a field")?;
+        params.push((name.to_string(), field.to_string()));
+        let hop = txt(m, "type").unwrap_or("String");
+        match hop {
+            "String" | "Integer" | "Float" | "Number" | "Boolean" => {
+                param_types.push((name.to_string(), value_type(hop).0.to_string()));
+            }
+            _ => note(format!(
+                "parameter {name} is a {hop} in Hop and is sent as text or number; wrap it in the statement (for example datetime(${name}))"
+            )),
+        }
+    }
+    let mut returns = Vec::new();
+    for r in list(e, "returns", "return") {
+        let name = txt(r, "name").ok_or("a returned value without a name")?;
+        let hop = txt(r, "type").unwrap_or("String");
+        let (ty, differs) = value_type(hop);
+        let graph_value = matches!(
+            txt(r, "source_type"),
+            Some("Node" | "Relationship" | "Path" | "List" | "Map")
+        );
+        if differs || graph_value {
+            note(format!(
+                "{name} is returned as {ty}; its text can differ from Hop's"
+            ));
+        }
+        returns.push((name.to_string(), ty.to_string()));
+    }
+    let unwind = if yes(e, "unwind") {
+        if query_column.is_some() {
+            return Err("unwind with the Cypher from a field is not supported yet".into());
+        }
+        if !returns.is_empty() {
+            note("with unwind, only the returned values are passed on".into());
+        }
+        Some(
+            txt(e, "unwind_map")
+                .ok_or("unwind without a map name")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let batch_size = match txt(e, "batch_size") {
+        Some(n) if unwind.is_some() => n
+            .parse::<usize>()
+            .map_err(|_| format!("batch size `{n}` is not a number"))?
+            .max(1),
+        Some(n) => {
+            if n.parse::<usize>().is_ok_and(|n| n > 1) {
+                note(
+                    "each row's statement is committed on its own (Hop commits a batch of rows)"
+                        .into(),
+                );
+            }
+            1
+        }
+        None => 1,
+    };
+    let url = db.neo4j_url(connection, notes)?;
+    let step = StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Cypher(Box::new(CypherOptions {
+            url,
+            query,
+            query_column,
+            params,
+            param_types,
+            returns,
+            unwind,
+            batch_size,
+        })),
+        note: None,
+    };
+    // Without input rows Hop runs the statement once.
+    if db.fed.contains(&s.name) {
+        return Ok(vec![step]);
+    }
+    Ok(vec![
+        StepDef {
+            name: crate::import::named(&s.name, "start"),
+            kind: StepKind::DataGrid {
+                columns: vec!["start".into()],
+                rows: vec![vec!["1".into()]],
+                repeat: 1,
+            },
+            note: None,
+        },
+        step,
+    ])
+}
+
+fn quote(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// The statement for one `<update>` of the index or constraint action, as
+/// Hop's Neo4j dialect writes it.
+fn schema_statement(u: &Element, constraint: bool) -> Result<String, String> {
+    let name = txt(u, "index_name").unwrap_or("");
+    let kind = if constraint { "constraint" } else { "index" };
+    let create = match txt(u, "update_type").unwrap_or("CREATE") {
+        "CREATE" => true,
+        "DROP" => false,
+        other => return Err(format!("{other} of a {kind} is not supported yet")),
+    };
+    let vector =
+        !constraint && txt(u, "index_type").is_some_and(|t| t.eq_ignore_ascii_case("VECTOR"));
+    if !create {
+        if name.is_empty() {
+            return Err(format!("dropping a {kind} needs its name"));
+        }
+        let what = if constraint { "CONSTRAINT" } else { "INDEX" };
+        return Ok(format!("DROP {what} {} IF EXISTS", quote(name)));
+    }
+    let object = txt(u, "object_name").ok_or(format!("a {kind} without a label"))?;
+    let variable = if txt(u, "object_type") == Some("RELATIONSHIP") {
+        "r"
+    } else {
+        "n"
+    };
+    let pattern = if variable == "r" {
+        format!("()-[r:{}]-()", quote(object))
+    } else {
+        format!("(n:{})", quote(object))
+    };
+    let properties: Vec<String> = txt(u, "object_properties")
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("{variable}.{}", quote(p)))
+        .collect();
+    if properties.is_empty() {
+        return Err(format!("a {kind} without properties"));
+    }
+    let list = properties.join(", ");
+    if vector {
+        if name.is_empty() || properties.len() != 1 {
+            return Err("a vector index needs a name and one property".into());
+        }
+        let dimensions = txt(u, "vector_dimensions").ok_or("a vector index without dimensions")?;
+        let similarity = txt(u, "vector_similarity").unwrap_or("COSINE");
+        return Ok(format!(
+            "CREATE VECTOR INDEX {} IF NOT EXISTS FOR {pattern} ON ({list}) OPTIONS {{indexConfig: {{`vector.dimensions`: {dimensions}, `vector.similarity_function`: '{}'}}}}",
+            quote(name),
+            similarity.to_ascii_lowercase()
+        ));
+    }
+    if !constraint {
+        let name = if name.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", quote(name))
+        };
+        return Ok(format!(
+            "CREATE INDEX {name}IF NOT EXISTS FOR {pattern} ON ({list})"
+        ));
+    }
+    if name.is_empty() {
+        return Err("creating a constraint needs a name".into());
+    }
+    let require = match txt(u, "constraint_type").unwrap_or("UNIQUE") {
+        "UNIQUE" if properties.len() > 1 => format!("({list}) IS UNIQUE"),
+        "UNIQUE" => format!("{list} IS UNIQUE"),
+        "NOT_NULL" if properties.len() == 1 => format!("{list} IS NOT NULL"),
+        "NODE_KEY" => format!("({list}) IS NODE KEY"),
+        other => return Err(format!("a {other} constraint on {list} is not supported")),
+    };
+    Ok(format!(
+        "CREATE CONSTRAINT {} IF NOT EXISTS FOR {pattern} REQUIRE {require}",
+        quote(name)
+    ))
+}
+
+/// The script of the index (`constraint = false`) or constraint action.
+pub(crate) fn schema_script(e: &Element, constraint: bool) -> Result<String, String> {
+    let updates = e
+        .child("updates")
+        .map(|u| u.children_named("update").collect::<Vec<_>>())
+        .unwrap_or_default();
+    if updates.is_empty() {
+        return Err("no index or constraint is listed".into());
+    }
+    let statements = updates
+        .into_iter()
+        .map(|u| schema_statement(u, constraint))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(statements.join("\n;\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexes_and_constraints_become_cypher() {
+        let action = |xml: &str| crate::xml::parse(xml.as_bytes()).unwrap();
+        let index = action(
+            "<action><updates><update><index_name>i</index_name><object_name>Person</object_name><object_properties>id, name</object_properties><object_type>NODE</object_type><update_type>CREATE</update_type></update><update><index_name>old</index_name><update_type>DROP</update_type></update></updates></action>",
+        );
+        assert_eq!(
+            schema_script(&index, false).unwrap(),
+            "CREATE INDEX `i` IF NOT EXISTS FOR (n:`Person`) ON (n.`id`, n.`name`)\n;\nDROP INDEX `old` IF EXISTS"
+        );
+        let unique = action(
+            "<action><updates><update><index_name>u</index_name><object_name>KNOWS</object_name><object_properties>since</object_properties><object_type>RELATIONSHIP</object_type><constraint_type>UNIQUE</constraint_type><update_type>CREATE</update_type></update></updates></action>",
+        );
+        assert_eq!(
+            schema_script(&unique, true).unwrap(),
+            "CREATE CONSTRAINT `u` IF NOT EXISTS FOR ()-[r:`KNOWS`]-() REQUIRE r.`since` IS UNIQUE"
+        );
+        let vector = action(
+            "<action><updates><update><index_name>v</index_name><object_name>Doc</object_name><object_properties>embedding</object_properties><index_type>VECTOR</index_type><vector_dimensions>3</vector_dimensions><vector_similarity>EUCLIDEAN</vector_similarity><update_type>CREATE</update_type></update></updates></action>",
+        );
+        assert_eq!(
+            schema_script(&vector, false).unwrap(),
+            "CREATE VECTOR INDEX `v` IF NOT EXISTS FOR (n:`Doc`) ON (n.`embedding`) OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'euclidean'}}"
+        );
+    }
+}

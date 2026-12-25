@@ -425,6 +425,7 @@ const zhHans: Dict = {
   'st.repeat': "重复值（向下填充）",
   'act.join': "等待分支汇合",
   'st.db-query': "逐行数据库查询",
+  'st.neo4j-cypher': "逐行执行 Neo4j Cypher",
   'st.download': "下载文件",
   'st.check-site': '检查网站',
   'act.repeat': "重复",

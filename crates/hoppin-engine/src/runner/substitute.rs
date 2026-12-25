@@ -780,6 +780,11 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 ..(**k).clone()
             }))
         }
+        StepKind::Cypher(c) => StepKind::Cypher(Box::new(crate::neo4j::CypherOptions {
+            url: f(&c.url),
+            query: f(&c.query),
+            ..(**c).clone()
+        })),
         StepKind::DbQuery(d) => StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
             url: f(&d.url),
             copy_expected_rows: o(&d.copy_expected_rows, f),

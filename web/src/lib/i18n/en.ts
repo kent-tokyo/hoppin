@@ -423,6 +423,7 @@ const en = {
   'st.repeat': "Repeat values (fill down)",
   'act.join': "Wait for branches",
   'st.db-query': "Database query per row",
+  'st.neo4j-cypher': "Neo4j Cypher per row",
   'st.download': "Download a file",
   'st.check-site': 'Check a website',
   'act.repeat': "Repeat",

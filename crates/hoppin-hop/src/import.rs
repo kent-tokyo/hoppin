@@ -24,6 +24,7 @@ mod database;
 mod files;
 mod finish;
 mod formats;
+pub(crate) mod graph;
 mod guards;
 mod inject;
 mod mapping;
@@ -892,6 +893,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "JoinRows" => join_rows(s, db),
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "XMLOutput" => crate::import_xml::plain(s, notes),
+        "Neo4jCypherOutput" => graph::cypher(s, notes, db),
         "LoadFileInput" => load_file_input(s, notes),
         "PropertyInput" => property_input(s),
         "FilterRows" => {

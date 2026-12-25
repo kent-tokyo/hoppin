@@ -37,6 +37,7 @@ pub mod kafka;
 pub mod mask;
 pub mod memory;
 pub mod multi;
+pub mod neo4j;
 pub mod parquet;
 pub mod pivot;
 mod private;

@@ -143,6 +143,7 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" | "XMLOutput" => eq("xml-output"),
+        "Neo4jCypherOutput" => eq("neo4j-cypher"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
         "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"
@@ -224,6 +225,8 @@ pub fn action(type_id: &str) -> Support {
         | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" => phase(4),
         "SFTP" => eq("sftp-get"),
         "SFTPPUT" => eq("sftp-put"),
+        "NEO4J_CYPHER_SCRIPT" | "NEO4J_INDEX" | "NEO4J_CONSTRAINT" => eq("sql"),
+        "NEO4J_CHECK_CONNECTIONS" => eq("check-db"),
         "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD" | "MYSQL_BULK_FILE"
         | "MSSQL_BULK_LOAD" => phase(5),
         "RunPipelineTests" => eq("run-tests"),

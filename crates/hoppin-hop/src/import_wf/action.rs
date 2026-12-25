@@ -331,6 +331,44 @@ pub(super) fn action(
             }
         }
         "SFTP" | "SFTPPUT" => sftp_action(s, notes, db)?,
+        "NEO4J_CYPHER_SCRIPT" | "NEO4J_INDEX" | "NEO4J_CONSTRAINT" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("the action has no Neo4j connection")?;
+            let (sql, variables) = if s.type_id == "NEO4J_CYPHER_SCRIPT" {
+                let replace = matches!(e.text_of("replace_variables"), Some("Y" | "y"));
+                (required(e, "script")?, (!replace).then(Vec::new))
+            } else {
+                let constraint = s.type_id == "NEO4J_CONSTRAINT";
+                (crate::import::graph::schema_script(e, constraint)?, None)
+            };
+            ActionKind::Sql {
+                url: db.neo4j_url(conn, notes)?,
+                sql,
+                file: None,
+                variables,
+            }
+        }
+        "NEO4J_CHECK_CONNECTIONS" => {
+            let names: Vec<String> = e
+                .child("connections")
+                .map(|c| {
+                    c.children_named("connection")
+                        .map(|c| c.text.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                return Err("no connection to check".into());
+            }
+            let mut urls = Vec::new();
+            for n in &names {
+                urls.push(db.neo4j_url(n, notes)?);
+            }
+            ActionKind::CheckDb { urls }
+        }
         "FILE_EXISTS" => ActionKind::FileExists {
             nonempty: false,
             allow_missing: false,

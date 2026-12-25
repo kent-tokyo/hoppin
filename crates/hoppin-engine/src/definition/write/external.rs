@@ -287,6 +287,34 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 }
             }
         }
+        StepKind::Cypher(c) => {
+            let _ = writeln!(o, "url = {}", q(&c.url));
+            match &c.query_column {
+                Some(column) => {
+                    let _ = writeln!(o, "query-column = {}", q(column));
+                }
+                None => {
+                    let _ = writeln!(o, "query = {}", q(&c.query));
+                }
+            }
+            for (key, pairs) in [
+                ("params", &c.params),
+                ("param-types", &c.param_types),
+                ("returns", &c.returns),
+            ] {
+                if !pairs.is_empty() {
+                    let items: Vec<String> = pairs
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "{key} = {{ {} }}", items.join(", "));
+                }
+            }
+            if let Some(name) = &c.unwind {
+                let _ = writeln!(o, "unwind = {}", q(name));
+                let _ = writeln!(o, "batch-size = {}", c.batch_size);
+            }
+        }
         StepKind::SftpUpload(u) => {
             let _ = writeln!(
                 o,

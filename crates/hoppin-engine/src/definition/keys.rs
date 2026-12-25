@@ -166,6 +166,16 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "window" => &["group", "columns"],
         "repeat" => &["group", "columns"],
         "if-null-type" => &["values"],
+        "neo4j-cypher" => &[
+            "url",
+            "query",
+            "query-column",
+            "params",
+            "param-types",
+            "returns",
+            "unwind",
+            "batch-size",
+        ],
         "db-query" => &[
             "single-statement",
             "literal-sql",

@@ -414,6 +414,60 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 },
             }))
         }
+        "neo4j-cypher" => {
+            let pairs = |key: &str| -> Result<Vec<(String, String)>, String> {
+                match get(key) {
+                    None => Ok(Vec::new()),
+                    Some(Value::Table(t)) => t
+                        .iter()
+                        .map(|(name, v)| {
+                            let v = text(v, key).map_err(|e| format!("{what}: {e}"))?;
+                            Ok((name.clone(), v))
+                        })
+                        .collect(),
+                    Some(_) => Err(format!(
+                        "{what}: `{key}` must be a table, such as {{ id = \"ID\" }}"
+                    )),
+                }
+            };
+            let query_column = opt("query-column")?;
+            let query = match &query_column {
+                Some(_) => String::new(),
+                None => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
+            };
+            let (param_types, returns) = (pairs("param-types")?, pairs("returns")?);
+            for (name, ty) in param_types.iter().chain(&returns) {
+                if crate::neo4j::value_type(ty).is_none() {
+                    return Err(format!(
+                        "{what}: `{name}`: `{ty}` is not a type; write string, integer, number or boolean"
+                    ));
+                }
+            }
+            let unwind = opt("unwind")?;
+            if unwind.is_some() && query_column.is_some() {
+                return Err(format!(
+                    "{what}: `unwind` sends many rows to one statement; use `query`, not `query-column`"
+                ));
+            }
+            let batch_size = match get("batch-size") {
+                None => 1000,
+                Some(v) => v
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{what}: `batch-size` must be 1 or more"))?,
+            };
+            StepKind::Cypher(Box::new(crate::neo4j::CypherOptions {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                query,
+                query_column,
+                params: pairs("params")?,
+                param_types,
+                returns,
+                unwind,
+                batch_size,
+            }))
+        }
         "http" => {
             let timeout = |key| {
                 get(key)
