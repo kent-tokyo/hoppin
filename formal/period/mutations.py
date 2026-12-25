@@ -9,7 +9,7 @@ CASES = [
     ("crates/hoppin-core/src/period.rs", "previous(m) == *last", "previous(m) != *last", "--test", "period_ranges"),
     ("crates/hoppin-core/src/period.rs", "(1..=12)\n            .map(|month|", "(1..12)\n            .map(|month|", "--test", "period_ranges"),
     ("crates/hoppin-core/src/period.rs", "date_of_days(days_from_civil(year, month, day) + 1)", "date_of_days(days_from_civil(year, month, day) + 2)", "--test", "period_ranges"),
-    ("crates/hoppin-core/src/sql/plan.rs", "AND {col} < '{y1:04}-{m1:02}-{d1:02}'", "AND {col} <= '{y1:04}-{m1:02}-{d1:02}'", "--lib", "sql::plan::tests::single_days_on_a_date_column"),
+    ("crates/hoppin-core/src/sql/plan/shared.rs", "AND {col} < '{y1:04}-{m1:02}-{d1:02}'", "AND {col} <= '{y1:04}-{m1:02}-{d1:02}'", "--lib", "sql::plan::tests::single_days_on_a_date_column"),
 ]
 
 for relative, original, mutated, kind, test in CASES:

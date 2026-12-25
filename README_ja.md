@@ -11,7 +11,9 @@
 
 **シングルバイナリで動く、軽量・高速な ETL ツール。** Hoppin は Rust 製の ETL ツールで、Apache Hop からの乗り換え先として設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
 
-> Hoppin は開発中（0.x、現在のリリースは 0.8.14）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+![実行後のパイプライン編集画面。売上明細の CSV を絞り込み、支店ごとに集計して CSV に出力している。各ステップの下に行数、下部に集計結果のプレビューを表示](docs/images/pipeline-editor.ja.png)
+
+> Hoppin は開発中（0.x、現在のリリースは 0.8.15）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## Hoppin の特長
 
@@ -147,7 +149,7 @@ hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、そ�
 - **変数**: `--param`、環境変数、`--env-file`、ファイルの既定値の順に優先。`${NAME:-既定値}` で代わりの値を指定できます。`hoppin vars` ではパスワードなどを伏せて表示します。
 - **結果**: 終了コードは 0（成功）、2（除外された行あり）、1（エラー）。`--json` で結果を JSON で出力し、スケジューラーやスクリプトから扱えます。
 
-詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。
+詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。`hoppin run --check` と Web の編集画面は、結果に表れない失敗や行の二重登録など、設計の間違いになりそうな箇所も警告します。[設計チェック](docs/design-check.ja.md)を参照してください。
 
 定義ファイル候補の Git 上の変更は `hoppin git status` で確認できます（[詳細](docs/git-status.ja.md)）。
 
@@ -196,6 +198,8 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # Hop と Hoppin の出力を比
 hoppin serve --open        # http://localhost:4580/
 ```
 
+![Web UI で CSV ファイルを開いた画面。Shift_JIS（CP932）と判定され、1,200 行・5 列の件数、各列の型、先頭の行を表示](docs/images/check-file.ja.png)
+
 構造化された [HTTP リクエストログ](docs/http-logging.ja.md) は `HOPPIN_HTTP_LOG=json` で有効にできます。
 
 CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表示します。判定した文字コードとその確度、区切り文字、列の型、取り分けた行、文字化けの疑い、先頭 200 行です。文字コードと区切り文字は画面で変更できます。Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）では、行番号と列記号つきでシートそのものを表示します。タブでシートを切り替え、行番号のクリックで見出し行を選び、セルをドラッグするとその範囲（`B3:F200`）だけを読みます。Hoppin の読み取り結果も並べて表示します。
@@ -206,9 +210,13 @@ CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表
 
 定期実行を誰も起動しなくても動かすには、`hoppin service install --folder DIR` で `hoppin serve` をコンピューターの起動時に自分のアカウントで立ち上げます（Linux は systemd ユーザーユニット、macOS は launchd エージェント、Windows は起動時のタスク スケジューラ タスク。`--dry-run` で設定内容を確認、`hoppin service uninstall` で削除）。`hoppin serve --folder DIR` は現在のフォルダではなく DIR で動作します。
 
+1 つの `hoppin serve` を複数の人で使う場合は、`hoppin users add NAME --admin` でユーザー名とパスワードによるログインを有効にできます。パイプライン、ワークフロー、フォルダごとに、閲覧・実行・編集の権限をロールで個別に設定します。[ユーザーとロール](docs/users.ja.md)を参照してください。
+
 UI の開発方法は [web/README.md](web/README.md) を参照してください。
 
 サーバーの [ヘルスチェックとレディネス](docs/server-readiness.ja.md) で HTTP の応答と履歴ストアの読み取り状態を確認できます。
+
+[一覧](docs/library.ja.md) 画面には、フォルダにあるパイプラインとワークフローが並びます。検索、フォルダ・タグ・最後の実行結果での絞り込み、並べ替え、タグ付け、移動ができます。
 
 パイプライン画面には [AI チャット](docs/ai-chat.ja.md) もあります。Claude か OpenAI が開いている処理を解説し、変更を提案します。提案は差分を確認してから適用します。API キーは **設定** 画面で登録します。
 

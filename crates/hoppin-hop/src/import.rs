@@ -560,6 +560,7 @@ fn convert_with_year_guards(
         definition: PipelineDef {
             name: file.name.clone(),
             description: None,
+            tags: Vec::new(),
             fail_on_rejected: false,
             parameters,
             steps,

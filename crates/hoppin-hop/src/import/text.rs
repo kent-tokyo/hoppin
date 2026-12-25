@@ -60,6 +60,24 @@ pub(super) fn step(
                     if field.text_of("type").unwrap_or("String") == "String" {
                         continue;
                     }
+                    // Lazy conversion keeps the bytes of the file for what
+                    // only passes through, so formatted fields stay text.
+                    if yes(e, "lazy_conversion") == Some(true) {
+                        let formatted = ["format", "currency", "decimal", "group"]
+                            .iter()
+                            .any(|key| field.text_of(key).is_some());
+                        match field.text_of("type").unwrap_or_default() {
+                            ty @ ("Integer" | "Number" | "Boolean") if !formatted => {
+                                let ty = if ty == "Number" { "float" } else { ty };
+                                casts.push((
+                                    name.to_string(),
+                                    hoppin_engine::definition::parse_type(&ty.to_lowercase())?,
+                                ));
+                            }
+                            _ => unsupported.push(name.to_string()),
+                        }
+                        continue;
+                    }
                     match text_input_type(field, name) {
                         Ok(typed) if typed.cast.is_some() => {
                             let (value, cast) = typed_value(column(name), &typed);

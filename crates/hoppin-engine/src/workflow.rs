@@ -66,6 +66,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "check-site",
     "repeat",
     "end-repeat",
+    "join",
 ];
 
 /// How `check` and `row-count` compare.
@@ -574,6 +575,9 @@ pub struct WorkflowHop {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WorkflowDef {
     pub name: String,
+    pub description: Option<String>,
+    /// Labels to find and group definitions by; not used when running.
+    pub tags: Vec<String>,
     pub keep_failures: bool,
     pub parameters: Vec<(String, String)>,
     pub actions: Vec<ActionDef>,

@@ -29,13 +29,16 @@ mod listing;
 mod preview;
 pub use execute::run;
 use execute::{Watch, declared, definition_of, options, run_with, settle};
-pub(crate) use jobs::start_scheduled;
 use jobs::{Job, RunSettings, job, jobs, start_job};
 pub use jobs::{
     RunStatus, cancel, is_running, rejected_file, start, start_profiled, start_triggered, status,
 };
+pub(crate) use jobs::{STARTED_BY, file_running, start_file, start_scheduled};
 use listing::kind_of;
-pub use listing::{RunEntry, RunList, again, history, history_upto, pipeline_of, resume, runs_csv};
+pub(crate) use listing::of_files;
+pub use listing::{
+    RunEntry, RunList, again, history, history_upto, latest, pipeline_of, resume, runs_csv,
+};
 pub use preview::{
     Column, PREVIEW_ROWS, PreviewAnswer, PreviewRequest, RouteRows, preview, preview_local,
 };

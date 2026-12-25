@@ -29,6 +29,9 @@
     Sparkles,
   } from '@lucide/svelte';
   import AiChat from './AiChat.svelte';
+  import DesignCheck from './DesignCheck.svelte';
+  import { checkDesign } from './designCheck';
+  import { readTags } from './library';
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
@@ -128,6 +131,7 @@
     type Schedule,
     type Timetable,
     type RunList,
+    type Finding,
     type Pipeline,
     type CanvasNote,
     type Role,
@@ -135,10 +139,32 @@
     type When,
   } from './pipeline';
 
+  import { previewAllowed, saveAllowed, type OpenedFile } from './access.svelte';
+
+  /** A file of the folder, opened with the rights of the user's roles: what
+   * those do not allow is left out here and refused by the server. */
+  const {
+    limited = null,
+    onclose = () => {},
+    openPath = null,
+    onopened = () => {},
+  }: { limited?: OpenedFile | null; onclose?: () => void; openPath?: string | null; onopened?: () => void } = $props();
+  // The file does not change while the editor is open.
+  // svelte-ignore state_referenced_locally
+  const file = limited;
+  const readOnly = !!file && (!file.can.edit || !!file.closed);
+  /** Settings of steps of this type stay as they are. */
+  const locked = (type: string) => readOnly || (!!file && !file.trusted && !file.free.includes(type));
+  const canPreview = !file || (file.can.run && file.can.edit && !file.closed);
+  let version = file?.version ?? '';
+  let saving = $state(false);
+  let savedNote = $state(false);
+
   const t = i18n.t;
   const STORAGE_KEY = 'hoppin.pipeline';
 
   function load(): Pipeline {
+    if (file) return { ...emptyPipeline(), ...file.pipeline };
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) return { ...emptyPipeline(), ...JSON.parse(saved) };
@@ -148,17 +174,23 @@
     return emptyPipeline();
   }
 
-  let p = $state<Pipeline>(load());
+  const initial = load();
+  let p = $state<Pipeline>(initial);
   let types = $state<StepType[]>([]);
   let sel = $state<{ kind: 'step'; name: string } | { kind: 'hop'; index: number } | { kind: 'conn' } | null>(null);
+  let savedText = $state(JSON.stringify(initial));
+  const unsaved = $derived(!!file && !readOnly && JSON.stringify(p) !== savedText);
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
+  let findings = $state<Finding[]>([]);
   let notes = $state<string[]>([]);
   let noteQuery = $state('');
   let showToml = $state(false);
   // Stays open across views of the page.
-  let showAi = $state(sessionStorage.getItem('hoppin.ai.open') === '1');
-  $effect(() => sessionStorage.setItem('hoppin.ai.open', showAi ? '1' : ''));
+  let showAi = $state(!file && sessionStorage.getItem('hoppin.ai.open') === '1');
+  $effect(() => {
+    if (!file) sessionStorage.setItem('hoppin.ai.open', showAi ? '1' : '');
+  });
   let showDiff = $state(false);
   let diffBaseline = $state<string | null>(null);
   let diffResult = $state<DiffLine[] | null>(null);
@@ -259,7 +291,7 @@
   let testing = $state(false);
   // Tables of each connection URL used by a step (`${DWH_URL}` → names).
   let tables = $state<Record<string, string[]>>({});
-  let fileInput: HTMLInputElement;
+  let fileInput = $state<HTMLInputElement>();
   let canvas: HTMLDivElement;
 
   const layout = $derived(placeMissing(p));
@@ -291,11 +323,14 @@
   });
 
   onMount(() => {
-    loadLibrary();
+    if (!file) loadLibrary();
+    if (openPath) {
+      openFound({ path: openPath } as FoundFile).finally(onopened);
+    }
     stepTypes()
       .then((x) => (types = x))
       .catch(() => (loadError = t('error.server')));
-    const stop = listenForDrops(open, () => {});
+    const stop = file ? () => {} : listenForDrops(open, () => {});
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (target.closest('input, textarea, select')) return;
@@ -337,14 +372,16 @@
       }
       shape = next;
     }
+    if (snapshot !== savedText) savedNote = false;
     try {
-      localStorage.setItem(STORAGE_KEY, snapshot);
+      if (!file) localStorage.setItem(STORAGE_KEY, snapshot);
     } catch {
       // Storage full or off: the pipeline still lives in the page.
     }
     clearTimeout(timer);
     if (!p.steps.length) {
       answer = null;
+      findings = [];
       return;
     }
     checking = true;
@@ -353,6 +390,12 @@
       try {
         const a = await compose(JSON.parse(snapshot));
         if (id === request) answer = a;
+        // Advice only: nothing waits for it, and the editor works without it.
+        if (id === request) checking = false;
+        // The check is for administrators only: it reads the child files.
+        const found =
+          a.problem || limited ? [] : await checkDesign(JSON.parse(snapshot)).catch(() => []);
+        if (id === request) findings = found;
       } catch (e) {
         if (id === request) loadError = e instanceof ApiError && e.offline ? t('error.server') : String(e);
       } finally {
@@ -362,6 +405,7 @@
   });
 
   function update(next: Pipeline) {
+    if (readOnly) return;
     p = next;
   }
 
@@ -374,7 +418,7 @@
   let canRedo = $state(false);
 
   function restore(s: string | null) {
-    if (s === null) return;
+    if (s === null || readOnly) return;
     p = JSON.parse(s);
     if (sel?.kind === 'step' && !p.steps.some((x) => x.name === (sel as { name: string }).name)) sel = null;
     if (sel?.kind === 'hop' && sel.index >= p.hops.length) sel = null;
@@ -587,7 +631,7 @@
 
   function portDown(e: PointerEvent, from: string) {
     e.stopPropagation();
-    if (e.button !== 0) return;
+    if (e.button !== 0 || readOnly) return;
     const [x, y] = point(e);
     linking = { from, x, y };
     window.addEventListener('pointermove', move);
@@ -722,6 +766,31 @@
     sel = null;
   }
 
+  /** Writes the definition back to its file. */
+  async function saveFile() {
+    if (!file || !answer || saving) return;
+    const snapshot = $state.snapshot(p);
+    saving = true;
+    loadError = '';
+    try {
+      version = (await saveAllowed(file.path, version, snapshot)).version;
+      savedText = JSON.stringify(snapshot);
+      savedNote = true;
+    } catch (e) {
+      loadError = failure(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  function closeFile() {
+    if (!unsaved || confirm(t('wf.leave'))) onclose();
+  }
+
+  /** The rows a step sends on, as far as the user's roles allow. */
+  const previewOf = (pipeline: Pipeline, step: string) =>
+    file ? previewAllowed(file.path, pipeline, step) : previewStep(pipeline, step, runtimeSecrets());
+
   function download() {
     if (!answer) return;
     if ((p.source_comments ?? []).some(comment => !comment.generated_header) && !confirm(t('pe.xmlCommentSave'))) return;
@@ -744,7 +813,7 @@
     previewing = step;
     loadError = '';
     try {
-      const a = await previewStep(snapshot, step, runtimeSecrets());
+      const a = await previewOf(snapshot, step);
       // A slow request must never replace a newer preview, or present rows
       // from an older pipeline as current.
       if (request !== previewRequest || original !== JSON.stringify($state.snapshot(p))) return;
@@ -933,7 +1002,7 @@
     if (!from) return;
     readingColumns = step;
     try {
-      const a = await previewStep($state.snapshot(p), from, runtimeSecrets());
+      const a = await previewOf($state.snapshot(p), from);
       const r = a.routes.find((x) => x.to === step) ?? a.routes[0];
       if (a.problem || !r) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
       else {
@@ -1239,7 +1308,7 @@
   // Table names for the database step being edited.
   $effect(() => {
     const s = selectedStep;
-    if (!s || !DB_STEPS.has(s.type)) return;
+    if (file || !s || !DB_STEPS.has(s.type)) return;
     const raw = s.fields.find((f) => f.key === 'url')?.value ?? '';
     const url = plainString(raw);
     if (!url || url in tables) return;
@@ -1275,6 +1344,7 @@
       {/if}
     </div>
     <div class="actions">
+      {#if !readOnly}
       <button class="btn icon-only" title={t('pe.undo')} aria-label={t('pe.undo')} onclick={undo} disabled={!canUndo}>
         <Undo2 size={16} strokeWidth={1.5} />
       </button>
@@ -1290,6 +1360,16 @@
       >
         <Network size={16} strokeWidth={1.5} />
       </button>
+      {/if}
+      {#if file}
+        <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
+          <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
+        </button>
+        <button class="btn" onclick={closeFile}>{t('wf.back')}</button>
+        {#if !readOnly}
+          <button class="btn primary" onclick={saveFile} disabled={!answer || !!problem || checking || saving || !unsaved}>{t('wf.save')}</button>
+        {/if}
+      {:else}
       <div class="menu-wrap">
         <button class="btn" aria-expanded={newMenu} onclick={() => (newMenu = !newMenu)}>
           <FilePlus size={16} strokeWidth={1.5} />{t('pe.new')}
@@ -1311,7 +1391,7 @@
           </div>
         {/if}
       </div>
-      <button class="btn" onclick={() => fileInput.click()}>
+      <button class="btn" onclick={() => fileInput?.click()}>
         <FolderOpen size={16} strokeWidth={1.5} />{t('pe.open')}
       </button>
       <button
@@ -1402,9 +1482,17 @@
           (e.currentTarget as HTMLInputElement).value = '';
         }}
       />
+      {/if}
     </div>
   </header>
 
+  {#if file}
+    <p class="muted small limits">
+      <span class="mono">{file.path}</span>
+      {#if file.closed}{t('wf.closed')}{:else if readOnly}{t('wf.readOnly')}{:else if !file.trusted}{t('wf.rowsOnly')}{/if}
+      {#if savedNote}<span role="status">{t('wf.saved')}</span>{/if}
+    </p>
+  {:else}
   <details class="runtime-environments">
     <summary>{t('env.title')}: {t(`env.${profile}`)}</summary>
     <p>{t('env.scope')}</p>
@@ -1429,6 +1517,7 @@
       </div>
     {/if}
   </details>
+  {/if}
 
   {#if loadError}
     <div class="banner bad" role="alert"><TriangleAlert size={16} strokeWidth={1.5} /><p class="mono">{loadError}</p></div>
@@ -1537,7 +1626,12 @@
     </button>
   {/if}
 
-  <div class="body">
+  {#if findings.length && p.steps.length}
+    <DesignCheck {findings} onselect={(name) => (sel = { kind: 'step', name })} />
+  {/if}
+
+  <div class="body" class:read-only={readOnly}>
+    {#if !readOnly}
     <nav class="palette" aria-label={t('pe.palette')}>
       <p class="hint">{t('pe.paletteHint')}</p>
       <input
@@ -1549,7 +1643,7 @@
       />
       {#each ROLES as role (role)}
         {@const shown = types.filter(
-          (x) => x.role === role && x.kind === kind && matchesAll(paletteQuery, x.type, ...stepSearchLabels(x.type, x.kind)),
+          (x) => x.role === role && x.kind === kind && !locked(x.type) && matchesAll(paletteQuery, x.type, ...stepSearchLabels(x.type, x.kind)),
         )}
         {#if shown.length}<h2>{t(`pe.role.${role}`)}</h2>{/if}
         <ul>
@@ -1597,6 +1691,7 @@
         {/if}
       </section>
     </nav>
+    {/if}
 
     <div class="stage">
       <div
@@ -1661,7 +1756,7 @@
                 <span>{t('pe.canvasNote')}</span>
                 <button type="button" class="note-delete" aria-label={t('pe.deleteNote')} title={t('pe.deleteNote')} onclick={() => deleteNote(i)}><X size={14} /></button>
               </div>
-              <textarea aria-label={t('pe.noteText')} value={note.text} style:color={noteStyle.foreground} style:font-family={noteStyle.fontFamily} style:font-size={noteStyle.fontSize} style:font-weight={noteStyle.fontWeight} style:font-style={noteStyle.fontStyle} oninput={(e) => setNote(i, { text: e.currentTarget.value })}></textarea>
+              <textarea aria-label={t('pe.noteText')} readonly={readOnly} value={note.text} style:color={noteStyle.foreground} style:font-family={noteStyle.fontFamily} style:font-size={noteStyle.fontSize} style:font-weight={noteStyle.fontWeight} style:font-style={noteStyle.fontStyle} oninput={(e) => setNote(i, { text: e.currentTarget.value })}></textarea>
               <button type="button" class="note-resize" aria-label={t('pe.resizeNote')} title={t('pe.resizeNote')} onpointerdown={(e) => noteDown(e, i, true)} onkeydown={(e) => noteKey(e, i, true)}>◢</button>
             </div>
           {/each}
@@ -1872,9 +1967,9 @@
         {@const ty = typeOf.get(s.type)}
         <div class="insp-head">
           <span class="kind">{label(s.type)}</span>
-          <button class="icon" title={t('pe.delete')} aria-label={t('pe.delete')} onclick={deleteSelection}>
+          {#if !readOnly}<button class="icon" title={t('pe.delete')} aria-label={t('pe.delete')} onclick={deleteSelection}>
             <Trash2 size={16} strokeWidth={1.5} />
-          </button>
+          </button>{/if}
         </div>
         {#if !isWf}
           {@const flow = lineage(p, s.name)}
@@ -1920,13 +2015,15 @@
               {/if}
             {/if}
           </details>
+          {#if canPreview}
           <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || caching || debugActive || debugBusy || running}>
             <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
               ? t('pe.preview.loading')
               : t('pe.preview.button')}
           </button>
           <p class="muted small">{t('pe.preview.hint')}</p>
-          {#if inputOf(p, s.name)}
+          {/if}
+          {#if !file && inputOf(p, s.name)}
             <section class="cache-controls" aria-label={t('pe.cache.title')}>
               <h3>{t('pe.cache.title')}</h3>
               <p class="muted small">{t('pe.cache.hint')}</p>
@@ -1988,7 +2085,7 @@
           {@const ar = actionResults.get(s.name)!}
           <p class="action-result mono" class:neg={!ar.ok}>{ar.message}</p>
         {/if}
-        <fieldset class="step-settings" disabled={debugActive || debugBusy}>
+        <fieldset class="step-settings" disabled={debugActive || debugBusy || locked(s.type)}>
         <label class="field">
           <span>{t('pe.stepName')}</span>
           <input
@@ -2225,9 +2322,9 @@
         {/if}
         <p class="url mono">{shownUrl(draftUrl)}</p>
         <div class="row">
-          <button class="btn" onclick={testConnection} disabled={testing}>
+          {#if !file}<button class="btn" onclick={testConnection} disabled={testing}>
             <Database size={16} strokeWidth={1.5} />{testing ? t('pe.db.testing') : t('pe.db.test')}
-          </button>
+          </button>{/if}
           <button class="btn primary" onclick={saveConnection}>{t('pe.db.save')}</button>
         </div>
         {#if draftFrom && savedOf(draftFrom)}
@@ -2255,15 +2352,16 @@
         {@const i = sel.index}
         <div class="insp-head">
           <span class="kind">{t('pe.hop')}</span>
-          <button class="icon" title={t('pe.delete')} aria-label={t('pe.delete')} onclick={deleteSelection}>
+          {#if !readOnly}<button class="icon" title={t('pe.delete')} aria-label={t('pe.delete')} onclick={deleteSelection}>
             <Trash2 size={16} strokeWidth={1.5} />
-          </button>
+          </button>{/if}
         </div>
         <p class="hop-ends">{selectedHop.from} → {selectedHop.to}</p>
         <label class="field">
           <span>{t(isWf ? 'pe.routeWf' : 'pe.route')}</span>
           <select
             class="select"
+            disabled={readOnly}
             value={selectedHop.when}
             onchange={(e) => setRoute(i, (e.currentTarget as HTMLSelectElement).value as When)}
           >
@@ -2276,17 +2374,29 @@
         <div class="insp-head"><span class="kind">{t(isWf ? 'pe.workflow' : 'pe.pipeline')}</span></div>
         <label class="field">
           <span>{t('pe.name')}</span>
-          <input class="input" bind:value={p.name} placeholder={t(isWf ? 'pe.untitledWf' : 'pe.untitled')} />
+          <input class="input" disabled={readOnly} bind:value={p.name} placeholder={t(isWf ? 'pe.untitledWf' : 'pe.untitled')} />
         </label>
         <label class="field">
           <span>{t('pe.description')}</span>
           <textarea
             class="input"
             rows="2"
+            disabled={readOnly}
             value={p.description ?? ''}
             onchange={(e) => (p.description = (e.currentTarget as HTMLTextAreaElement).value || null)}
           ></textarea>
         </label>
+        <label class="field">
+          <span>{t('lib.tags')}</span>
+          <input
+            class="input"
+            disabled={readOnly}
+            value={(p.tags ?? []).join(', ')}
+            placeholder={t('lib.tags.example')}
+            onchange={(e) => (p.tags = readTags((e.currentTarget as HTMLInputElement).value))}
+          />
+        </label>
+        <fieldset class="step-settings" disabled={readOnly || (!!file && !file.trusted)}>
         <h2>{t('pe.db.title')}</h2>
         {#each conns as c (c.name)}
           <button class="conn" onclick={() => editConnection(c)}>
@@ -2344,6 +2454,7 @@
         <button class="link" onclick={() => (p.parameters = [...p.parameters, ['', '']])}>
           <Plus size={14} strokeWidth={1.5} />{t('pe.param.add')}
         </button>
+        </fieldset>
         {#if answer && !problem}
           <p class="muted small run">{t('pe.run', { file: fileName(p) })}</p>
         {/if}
@@ -3297,6 +3408,8 @@
   .env-select, .env-values label { display: grid; gap: 4px; }
   .env-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; }
   .profile-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; }
+  .body.read-only { grid-template-columns: minmax(0, 1fr) 320px; }
+  .limits { margin: 0; }
   .step-settings { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
   .lineage { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; overflow-wrap: anywhere; }
   .lineage summary { cursor: pointer; font-weight: 600; }
@@ -3456,7 +3569,8 @@
     .editor {
       height: auto;
     }
-    .body {
+    .body,
+    .body.read-only {
       grid-template-columns: 1fr;
     }
     .canvas {

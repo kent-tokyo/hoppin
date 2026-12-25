@@ -1,0 +1,186 @@
+//! Reading SQL text: comments, quotes and statement kinds.
+
+/// Each character of `sql` with whether it is SQL code (`false` inside
+/// quotes and `--` / `/* */` comments, quote marks included).
+pub(super) fn code_chars(sql: &str) -> Vec<(usize, char, bool)> {
+    scan_sql(sql, false).0
+}
+
+pub(super) fn scan_sql(sql: &str, snowflake: bool) -> (Vec<(usize, char, bool)>, bool) {
+    #[derive(PartialEq)]
+    enum S {
+        Code,
+        Quote(char),
+        Line,
+        Block,
+        DollarQuote,
+    }
+    let mut out = Vec::with_capacity(sql.len());
+    let mut st = S::Code;
+    let mut it = sql.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        let next = it.peek().map(|(_, n)| *n);
+        let code = match st {
+            S::Code => match (c, next) {
+                ('$', Some('$')) if snowflake => {
+                    st = S::DollarQuote;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
+                ('\'' | '"', _) => {
+                    st = S::Quote(c);
+                    false
+                }
+                ('-', Some('-')) => {
+                    st = S::Line;
+                    false
+                }
+                ('/', Some('*')) => {
+                    st = S::Block;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
+                _ => true,
+            },
+            S::Quote(q) => {
+                if snowflake && q == '\'' && c == '\\' && next.is_some() {
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
+                if c == q {
+                    st = S::Code;
+                }
+                false
+            }
+            S::DollarQuote => {
+                if c == '$' && next == Some('$') {
+                    st = S::Code;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
+                false
+            }
+            S::Line => {
+                if c == '\n' {
+                    st = S::Code;
+                }
+                false
+            }
+            S::Block => {
+                if c == '*' && next == Some('/') {
+                    st = S::Code;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
+                false
+            }
+        };
+        out.push((i, c, code));
+    }
+    (out, matches!(st, S::Code | S::Line))
+}
+
+/// Which count a statement adds to: 0 insert, 1 update / merge, 2 delete,
+/// 3 select; `None` for anything else (DDL, …). Comments and a leading
+/// `WITH …` are skipped.
+pub(super) fn statement_kind(sql: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut word = String::new();
+    let mut words = Vec::new();
+    for (_, c, code) in code_chars(sql) {
+        if code {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                c if (c.is_alphanumeric() || c == '_') && depth == 0 => {
+                    word.push(c);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let mut first = true;
+    for w in words {
+        let kind = match w.to_ascii_lowercase().as_str() {
+            "insert" => Some(0),
+            "update" | "merge" => Some(1),
+            "delete" => Some(2),
+            "select" | "values" => Some(3),
+            "with" if first => {
+                first = false;
+                continue;
+            }
+            _ if first => None,
+            _ => continue,
+        };
+        return kind;
+    }
+    None
+}
+
+/// The statements of a script: split on `;` outside quotes and comments,
+/// blanks left out.
+pub(super) fn statements(sql: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, c, code) in code_chars(sql) {
+        if code && c == ';' {
+            out.push(&sql[start..i]);
+            start = i + 1;
+        }
+    }
+    out.push(&sql[start..]);
+    out.retain(|s| !s.trim().is_empty());
+    out
+}
+
+/// Split Snowflake statements and count their positional placeholders
+/// before any SQL is sent to the session.
+pub(super) fn snowflake_statements(sql: &str) -> Result<Vec<(&str, usize)>, String> {
+    let (chars, complete) = scan_sql(sql, true);
+    if !complete {
+        return Err("unterminated quote or comment in Snowflake SQL".into());
+    }
+    let mut parts = Vec::new();
+    let (mut start, mut count, mut has_sql) = (0, 0, false);
+    for (i, ch, code) in chars {
+        if !code {
+            continue;
+        }
+        match ch {
+            ';' => {
+                if has_sql {
+                    parts.push((sql[start..i].trim(), count));
+                }
+                (start, count, has_sql) = (i + 1, 0, false);
+            }
+            '?' => {
+                count += 1;
+                has_sql = true;
+            }
+            ch if !ch.is_whitespace() => has_sql = true,
+            _ => {}
+        }
+    }
+    if has_sql {
+        parts.push((sql[start..].trim(), count));
+    }
+    Ok(parts)
+}

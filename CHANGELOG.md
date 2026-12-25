@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.15] - 2026-12-25
+
+### Added
+
+- TLA+ models of incremental loads, recovery, schedules, the step graph and Snowflake staged replacement in `formal/tla/`, checked in CI together with deliberately broken designs.
+- Design check: `hoppin run --check` and the web editor warn about likely mistakes in how a pipeline or workflow is put together, such as a failure that the workflow's result hides, rows that a retry adds twice, parallel actions that write the same place, and joins or actions that never run. The Schedules panel warns about runs that take longer than the time between starts, and about two schedules that write the same place at the same time. See [Design check](docs/design-check.md).
+- `hoppin run --check --json` prints its result as JSON.
+- The web editor's palette has the `join` workflow action.
+- Users and roles for `hoppin serve`: people sign in with a user name and a password, and roles say which pipelines, workflows and folders they may view, run and edit, each switched on and off separately. People who are not administrators get a Workflows page with their files only. Off until the first user is added with `hoppin users add NAME --admin`; nothing changes without users. See [Users and roles](docs/users.md).
+- The run history shows who started a run (`started_by` in the CSV and JSON exports).
+- Web UI: a Library page lists every pipeline and workflow in the folder `hoppin serve` was started in. Search by name, description, tag, step or folder; filter by folder, tags, kind and last run result; sort by name, last run or change date. See [Library](docs/library.md).
+- Tags: `tags = ["monthly", "sales"]` at the top of a pipeline or workflow, set in the file, in the editor or on the Library page (which keeps the rest of the file, comments included). They do not change what runs. Hoppin 0.8.14 and earlier refuse files with `tags`.
+- The Library page moves a file to another folder with its incremental state file. It never overwrites, and first shows the files that name it and the relative paths in it.
+- Workflow files can have a `description`, as pipelines can.
+- Screenshots of the Web UI in the READMEs, and `npm run screenshots` in `web/` to take them again.
+
+### Changed
+
+- Faster reading: `.xml` input about 1.4x, `json-input` (JSON Lines) about 1.3x and SQLite `db-input` about 1.2x on 200k-row tests. Outputs are unchanged.
+- Faster: CSV output in a non-UTF-8 encoding such as CP932 (about 1.1x), and `group-by` and join pipelines (up to about 1.05x). Outputs are unchanged.
+- Imported Apache Hop pipelines keep a field's number or date format up to Text File Output (and when Select values turns it into text), so dates and numbers are written as Hop writes them. A Date without a format is written as `yyyy/MM/dd HH:mm:ss.SSS`.
+- Imported CSV File Input and Constant steps read typed values (numbers, booleans, dates) with their format instead of keeping text.
+
+### Fixed
+
+- A workflow with a description typed in the web editor could not be checked, saved or run.
+- `hoppin serve` no longer starts the same scheduled turn twice when it cannot save the schedule, stops right after starting the run, or two servers share one history file.
+- Opening a definition in the web editor no longer drops `fail-on-rejected = true` (pipelines) or `keep-failures = true` (workflows).
+- Imported Hop pipelines: two-digit years, checksum of non-text values, value mapping of booleans and numbers, Field Splitter trimming and types, and dates with `hh` and `a` now match Apache Hop.
+
+### Internal
+
+- Split workflow parsing and TOML writing by task; behavior is unchanged.
+- Move option parsing for `run` and `compare-csv` into their own functions; behavior is unchanged.
+- Split the web server's request handlers and schedules into modules; behavior is unchanged.
+- Split the engine's aggregation, JSON, join, per-row query and unit test code into modules; behavior is unchanged.
+- Split the Hop script translation, Snowflake staged loading, load plan SQL and CSV comparison into modules, and broke up `replace-plan`, `hop import` and `hop analyze` into smaller functions; behavior is unchanged.
+
+### Security
+
+- The AI chat refuses a change that copies a line holding a secret, and marks proposals that add programs or remove files for review.
+- Temporary files of SFTP uploads have random names.
+
 ## [0.8.14] - 2026-12-25
 
 ### Added
@@ -28,15 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Imported Apache Hop pipelines keep a field's number or date format up to Text File Output (and when Select values turns it into text), so dates and numbers are written as Hop writes them. A Date without a format is written as `yyyy/MM/dd HH:mm:ss.SSS`.
-- Imported CSV File Input and Constant steps read typed values (numbers, booleans, dates) with their format instead of keeping text.
 - Pipelines that write a UTF-8 CSV, JSON, Parquet or XML file now write it on a second thread, using a few MB more memory; output is unchanged (on 1M-row tests: CSV about 1.2-1.4x as fast, JSON 1.5x, Parquet 1.6x, XML 1.8x).
 - Somewhat faster pipelines imported from Apache Hop (Hop-format CSV writing, calculations and whole-number comparisons); output is unchanged.
 - Faster: `sort` orders large inputs on several CPUs (about 1.1–1.2x for the whole run at 1M rows), column steps that keep every column in place pass rows through (about 1.1x for imported group, lookup and filter pipelines), and `.xlsx` files are read with elixcee 1.3.0 (`inspect` about 1.2x). Outputs are unchanged.
 
 ### Fixed
 
-- Imported Hop pipelines: two-digit years, checksum of non-text values, value mapping of booleans and numbers, Field Splitter trimming and types, and dates with `hh` and `a` now match Apache Hop.
 - The web editor writes the `urls` setting of `check-db` as a list.
 - More results match Apache Hop 2.20, each saved as a test:
   - Select values writes numbers with the step's mask (`#,##0.00`, `000000`), and Concat fields applies number and date formats (a `Number` without one is `7.0`).
@@ -1061,7 +1101,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.15...HEAD
+[0.8.15]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...v0.8.15
 [0.8.14]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...v0.8.14
 [0.8.13]: https://github.com/kent-tokyo/hoppin/compare/v0.8.12...v0.8.13
 [0.8.12]: https://github.com/kent-tokyo/hoppin/compare/v0.8.11...v0.8.12

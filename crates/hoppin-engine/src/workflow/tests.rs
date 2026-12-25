@@ -271,3 +271,12 @@ fn check_site_round_trips() {
         assert!(e.contains(says), "{e}");
     }
 }
+
+#[test]
+fn description_and_tags_round_trip() {
+    let src = "name = \"月次\"\ndescription = \"月初に実行\"\ntags = [\"月次\", \" 経理 \", \"月次\"]\n\n[[actions]]\nname = \"x\"\ntype = \"success\"\n";
+    let def = parse(src).unwrap();
+    assert_eq!(def.description.as_deref(), Some("月初に実行"));
+    assert_eq!(def.tags, ["月次", "経理"]);
+    assert_eq!(parse(&def.to_toml()).unwrap(), def);
+}

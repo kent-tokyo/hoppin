@@ -1,0 +1,190 @@
+//! Reading uploaded CSV and Excel files.
+
+use super::*;
+
+/// Query of `POST /api/inspect`. Empty or `auto` values mean "detect".
+#[derive(Debug, Default, Deserialize)]
+pub struct InspectQuery {
+    pub name: Option<String>,
+    pub encoding: Option<String>,
+    pub lang: Option<String>,
+    pub delimiter: Option<String>,
+}
+
+/// Answer of `POST /api/inspect`.
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    #[serde(flatten)]
+    pub inspection: Inspection,
+    /// The delimiter itself (`delimiter` is a description).
+    pub delimiter_char: String,
+    pub headers: Vec<String>,
+    /// First rows with the expected number of fields.
+    pub sample: Vec<SampleRow>,
+    /// Warnings, isolated rows and suspected mojibake as codes for the UI.
+    pub issues: Vec<messages::Issue>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SampleRow {
+    pub line: u64,
+    pub fields: Vec<String>,
+}
+
+/// Builds reader options from the query.
+pub fn options_from_query(q: &InspectQuery) -> Result<CsvOptions, String> {
+    fn given(v: &Option<String>) -> Option<&str> {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "auto")
+    }
+    let mut o = CsvOptions::default();
+    if let Some(e) = given(&q.encoding) {
+        o.encoding = Some(e.parse::<TextEncoding>().map_err(|e| e.to_string())?);
+    }
+    if let Some(l) = given(&q.lang) {
+        // The UI sends its own language; `en` carries no hint.
+        if l != "en" {
+            o.lang = Some(l.parse::<LangHint>()?);
+        }
+    }
+    if let Some(d) = given(&q.delimiter) {
+        o.delimiter = Some(match d {
+            "comma" | "," => b',',
+            "tab" | "\\t" | "\t" => b'\t',
+            "semicolon" | ";" => b';',
+            "pipe" | "|" => b'|',
+            _ => return Err(format!("invalid delimiter `{d}`")),
+        });
+    }
+    Ok(o)
+}
+
+/// Keeps only the last path component, so the name cannot leave the
+/// temporary directory. The name is kept because the period
+/// (`売上_202611.csv` → `202611`) is read from it.
+pub fn safe_file_name(name: Option<&str>) -> String {
+    let base = name
+        .unwrap_or_default()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('.');
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    if cleaned.is_empty() {
+        "upload.csv".into()
+    } else {
+        cleaned
+    }
+}
+
+pub(super) async fn inspect(Query(q): Query<InspectQuery>, body: Body) -> Response {
+    let options = match options_from_query(&q) {
+        Ok(o) => o,
+        Err(e) => return bad_request(e),
+    };
+    let name = safe_file_name(q.name.as_deref());
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => return server_error(format!("cannot create a temporary folder: {e}")),
+    };
+    let path = dir.path().join(&name);
+    if let Err(e) = save_body(body, &path).await {
+        return bad_request(format!("upload failed: {e}"));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let r = preview_file(&path, options, &name);
+        drop(dir);
+        r
+    })
+    .await;
+    match result {
+        Ok(Ok(p)) => Json(p).into_response(),
+        Ok(Err(e)) => bad_request(e.to_string()),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+pub(super) async fn excel_preview(Query(q): Query<excel::ExcelQuery>, body: Body) -> Response {
+    let failed = |status: StatusCode, f: excel::ExcelFailure| {
+        (
+            status,
+            Json(ApiError {
+                error: f.message,
+                code: Some(f.code),
+                params: f.params,
+            }),
+        )
+            .into_response()
+    };
+    let options = match excel::options_from_query(&q) {
+        Ok(o) => o,
+        Err(f) => return failed(StatusCode::BAD_REQUEST, f),
+    };
+    let name = safe_file_name(q.name.as_deref());
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => return server_error(format!("cannot create a temporary folder: {e}")),
+    };
+    let path = dir.path().join(&name);
+    if let Err(e) = save_body(body, &path).await {
+        return bad_request(format!("upload failed: {e}"));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let r = excel::preview_excel(&path, options, &name);
+        drop(dir);
+        r
+    })
+    .await;
+    match result {
+        Ok(Ok(p)) => Json(p).into_response(),
+        Ok(Err(f)) => failed(StatusCode::BAD_REQUEST, f),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+/// Streams the request body to `path` (files can be larger than memory).
+pub(super) async fn save_body(body: Body, path: &Path) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    let mut body = body;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(io::Error::other)?;
+        if let Some(data) = frame.data_ref() {
+            file.write_all(data)?;
+        }
+    }
+    file.flush()
+}
+
+/// Inspects a whole file and reads the first [`PREVIEW_ROWS`] rows.
+/// `display_name` replaces the temporary path in the answer.
+pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io::Result<Preview> {
+    let mut inspection = hoppin_csv::inspect(path, options.clone())?;
+    inspection.file = display_name.to_string();
+    let mut reader = CsvReader::open(path, options)?;
+    let headers = reader.headers().to_vec();
+    let delimiter_char = (reader.delimiter() as char).to_string();
+    let mut sample = Vec::new();
+    for row in reader.by_ref() {
+        if let Row::Good(rec) = row? {
+            sample.push(SampleRow {
+                line: rec.line,
+                fields: rec.fields,
+            });
+            if sample.len() >= PREVIEW_ROWS {
+                break;
+            }
+        }
+    }
+    Ok(Preview {
+        issues: messages::issues(&inspection),
+        inspection,
+        delimiter_char,
+        headers,
+        sample,
+    })
+}

@@ -42,6 +42,7 @@ mod snowflake_copy;
 mod snowflake_schema;
 mod test_cmd;
 mod tz;
+mod users_cmd;
 mod vars_cmd;
 mod verify_migration;
 
@@ -59,6 +60,7 @@ Usage:
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
   hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
+  hoppin users add|list|password|remove|off  who may sign in to hoppin serve (see `hoppin users --help`)
   hoppin service install|uninstall|status    start hoppin serve with the computer (see `hoppin service --help`)
   hoppin git status [--folder DIR] [--json]  Git changes to definition candidates
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
@@ -141,6 +143,13 @@ fn main() -> ExitCode {
         },
         Some("git") => match git_cmd::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("users") => match users_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");
                 ExitCode::FAILURE

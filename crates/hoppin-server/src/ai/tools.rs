@@ -221,10 +221,21 @@ fn needs_care(before: &str, after: &str) -> bool {
         !old.contains(l)
             && (l.contains("://")
                 || l.contains("${")
-                || ["sql", "query", "command", "url", "host"]
-                    .iter()
-                    .any(|w| l.starts_with(w))
-                || l.contains("\"shell\""))
+                || [
+                    "sql",
+                    "query",
+                    "command",
+                    "program",
+                    "arguments",
+                    "url",
+                    "host",
+                ]
+                .iter()
+                .any(|w| l.starts_with(w))
+                || (l.starts_with("type")
+                    && ["shell", "delete", "move-files", "sftp"]
+                        .iter()
+                        .any(|w| l.contains(w))))
     })
 }
 
@@ -317,6 +328,18 @@ fn section_of(text: &str, section: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_that_reach_outside_ask_for_care() {
+        for line in [
+            "type = 'shell'",
+            "type = \"delete-files\"",
+            "program = \"x.exe\"",
+        ] {
+            assert!(needs_care("a = 1", line), "{line}");
+        }
+        assert!(!needs_care("a = 1", "type = \"sort\""));
+    }
 
     #[test]
     fn sections_stop_at_the_next_heading_of_the_same_level() {
