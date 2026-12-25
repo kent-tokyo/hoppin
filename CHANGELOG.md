@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.8.17] - 2026-12-26
 
+Import Hop pipelines again if they have a JavaScript step with brackets in its arithmetic: earlier versions dropped the brackets, which can change results without an error.
+
 ### Added
 
 - Web pipeline and workflow editor: a new definition can be saved under a name into the folder `hoppin serve` runs in ("Save", or "Save as" for an opened file). An existing file is never overwritten.
@@ -35,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop import: brackets in a JavaScript step's arithmetic were dropped, so `(a + b) * 2` was imported as `a + b * 2`. Pipelines with bracketed scripts should be imported again. `+=`, `-=`, `*=` and `/=` on a variable the script set are now translated.
 - Imported lazy-conversion CSV inputs are typed again when any step reads their fields, so sorting, filtering, calculations, aggregates and lookups no longer compare numbers as text.
 - Imported JSON and XML inputs convert the declared types, date formats and trimming, and JSON, XML and Excel inputs pass their number and date formats on to outputs.
 - Imported Concat Fields steps write each value with the format it was read with, and Booleans as `Y`/`N`.
