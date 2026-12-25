@@ -5,6 +5,7 @@
 
 use hoppin_engine::definition::{StepDef, StepKind};
 use hoppin_engine::neo4j::CypherOptions;
+use serde_json::Value;
 
 use super::context::{DbCtx, connection_parameter};
 use crate::model::Step;
@@ -622,6 +623,318 @@ pub(super) fn output(
     ))
 }
 
+/// A model node written by a row. A self-relationship uses one node twice,
+/// told apart by the hint.
+struct ModelNode<'a> {
+    name: &'a str,
+    hint: &'a str,
+    labels: String,
+    keys: Vec<(String, String)>,
+    others: Vec<(String, String)>,
+    /// Labels set only for rows whose value matches: condition, label.
+    added: Vec<(String, String)>,
+}
+
+/// A statement run only for the rows where `condition` holds.
+fn only_when(condition: &str, statement: &str) -> String {
+    format!("FOREACH (_ IN CASE WHEN {condition} THEN [1] ELSE [] END | {statement})")
+}
+
+/// A Cypher text literal.
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Hop's Neo4j Graph Output: fields mapped onto the nodes and relationships
+/// of a graph model, as the statement Hop sends for each batch of rows.
+pub(super) fn graph_output(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut note = |m: String| notes.push(format!("{}: {m}", s.name));
+    if yes(e, "returning_graph") {
+        return Err("returns a graph value; not supported yet".into());
+    }
+    let connection = txt(e, "connection").ok_or("no Neo4j connection is set")?;
+    let model_name = txt(e, "model").ok_or("no graph model is set")?;
+    let model = std::fs::read_dir(db.project.metadata_folder.join("neo4j-graph-model"))
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.ok().map(|f| f.path()))
+        .filter_map(|p| crate::project::read_json(&p).ok())
+        .find(|j| j["name"].as_str() == Some(model_name))
+        .ok_or_else(|| {
+            format!("graph model `{model_name}` was not found in the project metadata")
+        })?;
+    let items = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let model_nodes = items(&model["nodes"]);
+    let model_relationships = items(&model["relationships"]);
+    let named = |list: &[Value], name: &str| {
+        list.iter()
+            .find(|v| v["name"].as_str() == Some(name))
+            .cloned()
+    };
+
+    let mut params: Vec<(String, String)> = Vec::new();
+    let mut param_types: Vec<(String, String)> = Vec::new();
+    let mut nodes: Vec<ModelNode> = Vec::new();
+    // Relationship name and `property = value`.
+    let mut relationship_sets: Vec<(&str, String)> = Vec::new();
+    for m in list(e, "mappings", "mapping") {
+        let field = txt(m, "source_field").ok_or("a mapping without a field")?;
+        let target = txt(m, "target_name").ok_or("a mapping without a target")?;
+        let property = txt(m, "target_property").ok_or("a mapping without a property")?;
+        let relationship = txt(m, "target_type") == Some("Relationship");
+        let of = if relationship {
+            named(&model_relationships, target)
+        } else {
+            named(&model_nodes, target)
+        }
+        .ok_or_else(|| format!("`{target}` is not in graph model `{model_name}`"))?;
+        let found = named(&items(&of["properties"]), property)
+            .ok_or_else(|| format!("`{target}` has no property `{property}` in the model"))?;
+        let parameter = format!("p{}", params.len());
+        params.push((parameter.clone(), field.to_string()));
+        match found["type"].as_str().unwrap_or("String") {
+            hop @ ("String" | "Integer" | "Float" | "Boolean") => {
+                param_types.push((parameter.clone(), value_type(hop).0.to_string()));
+            }
+            hop @ ("Date" | "LocalDateTime" | "DateTime") => note(format!(
+                "{property} is a {hop} in Hop and is stored as text"
+            )),
+            hop => return Err(format!("{hop} properties are not supported yet")),
+        }
+        let value = format!("pr.{parameter}");
+        if relationship {
+            relationship_sets.push((target, format!("r.{} = {value}", quote(property))));
+            continue;
+        }
+        let hint = txt(m, "target_hint").unwrap_or("None");
+        let index = match nodes
+            .iter()
+            .position(|n| n.name == target && n.hint == hint)
+        {
+            Some(i) => i,
+            None => {
+                let mut labels: Vec<String> = items(&of["labels"])
+                    .iter()
+                    .filter_map(|l| l.as_str().map(quote))
+                    .collect();
+                let mut added = Vec::new();
+                for mapping in list(e, "node_mappings", "node_mapping") {
+                    if txt(mapping, "node_name") != Some(target) {
+                        continue;
+                    }
+                    match txt(mapping, "node_mapping_type").unwrap_or("all") {
+                        "all" => {}
+                        "first" => labels.truncate(1),
+                        "add-label" => {
+                            let field = txt(mapping, "field_name")
+                                .ok_or("a label mapping without a field")?;
+                            let value = txt(mapping, "field_value")
+                                .ok_or("a label mapping without a value")?;
+                            let label = txt(mapping, "target_label")
+                                .ok_or("a label mapping without a label")?;
+                            let parameter = choice(field, &mut params, &mut param_types);
+                            added.push((
+                                format!("pr.{parameter} = {}", literal(value)),
+                                quote(label),
+                            ));
+                        }
+                        _ => {
+                            return Err(
+                                "picks the labels to match from a field; not supported yet".into(),
+                            );
+                        }
+                    }
+                }
+                let explicit: Vec<&str> = list(e, "node_mappings", "node_mapping")
+                    .into_iter()
+                    .filter(|m| txt(m, "node_name") == Some(target))
+                    .map(|m| txt(m, "node_mapping_type").unwrap_or("all"))
+                    .collect();
+                if !explicit.is_empty() && explicit.iter().all(|t| *t == "add-label") {
+                    labels.clear();
+                }
+                if labels.is_empty() {
+                    return Err(format!("node `{target}` has no label to match on"));
+                }
+                nodes.push(ModelNode {
+                    name: target,
+                    hint,
+                    labels: labels.iter().map(|l| format!(":{l}")).collect(),
+                    keys: Vec::new(),
+                    others: Vec::new(),
+                    added,
+                });
+                nodes.len() - 1
+            }
+        };
+        let entry = (quote(property), value);
+        if found["primary"].as_bool() == Some(true) {
+            nodes[index].keys.push(entry);
+        } else {
+            nodes[index].others.push(entry);
+        }
+    }
+    if nodes.is_empty() {
+        return Err("no field is mapped to a node".into());
+    }
+    if let Some(n) = nodes.iter().find(|n| n.keys.is_empty()) {
+        return Err(format!("node `{}` has no primary property mapped", n.name));
+    }
+
+    // Which relationships of the model join the nodes written.
+    let mut links: Vec<(usize, usize, Value, Vec<String>)> = Vec::new();
+    for (a, source) in nodes.iter().enumerate() {
+        for (b, target) in nodes.iter().enumerate() {
+            if a == b
+                || source.hint == "SelfRelationshipTarget"
+                || target.hint == "SelfRelationshipSource"
+            {
+                continue;
+            }
+            let same =
+                |v: &Value, name: &str| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name));
+            for r in &model_relationships {
+                if !same(&r["nodeSource"], source.name) || !same(&r["nodeTarget"], target.name) {
+                    continue;
+                }
+                let (mut add, mut avoid) = (false, false);
+                let mut when = Vec::new();
+                for mapping in list(e, "relationship_mappings", "relationship_mapping") {
+                    let between = txt(mapping, "source_node") == Some(source.name)
+                        && txt(mapping, "target_node") == Some(target.name);
+                    match txt(mapping, "relationship_mapping_type") {
+                        Some("using-value")
+                            if txt(mapping, "relationship_name") == r["name"].as_str() =>
+                        {
+                            let field = txt(mapping, "field_name")
+                                .ok_or("a relationship mapping without a field")?;
+                            let value = txt(mapping, "field_value")
+                                .ok_or("a relationship mapping without a value")?;
+                            let parameter = choice(field, &mut params, &mut param_types);
+                            when.push(format!("pr.{parameter} = {}", literal(value)));
+                        }
+                        Some("all") => add |= between,
+                        Some("no-relationship") => avoid |= between,
+                        _ => {}
+                    }
+                }
+                if add {
+                    links.push((a, b, r.clone(), Vec::new()));
+                } else if !avoid {
+                    links.push((a, b, r.clone(), when));
+                }
+            }
+        }
+    }
+
+    let mut lines = vec!["UNWIND $props AS pr".to_string()];
+    let written: Vec<usize> = (0..nodes.len())
+        .filter(|i| links.is_empty() || links.iter().any(|(a, b, ..)| a == i || b == i))
+        .collect();
+    // Hop leaves out a node whose primary property is null.
+    if written.len() == 1 {
+        let present: Vec<String> = nodes[written[0]]
+            .keys
+            .iter()
+            .map(|(_, v)| format!("{v} IS NOT NULL"))
+            .collect();
+        lines.push(format!("WITH pr WHERE {}", present.join(" AND ")));
+    } else {
+        note("a null primary property stops the run (Hop leaves that node out)".into());
+    }
+    for &i in &written {
+        let n = &nodes[i];
+        let keys: Vec<String> = n.keys.iter().map(|(n, v)| format!("{n}: {v}")).collect();
+        lines.push(format!(
+            "MERGE (n{i}{} {{ {} }})",
+            n.labels,
+            keys.join(", ")
+        ));
+        if !n.others.is_empty() {
+            let set: Vec<String> = n
+                .others
+                .iter()
+                .map(|(p, v)| format!("n{i}.{p} = {v}"))
+                .collect();
+            lines.push(format!("SET {}", set.join(", ")));
+        }
+        for (condition, label) in &n.added {
+            lines.push(only_when(condition, &format!("SET n{i}:{label}")));
+        }
+    }
+    for (number, (a, b, r, when)) in links.iter().enumerate() {
+        let name = r["name"].as_str().unwrap_or("");
+        let label = r["label"]
+            .as_str()
+            .ok_or("a relationship without a label")?;
+        let alias = format!("r{number}");
+        let mut statement = format!("MERGE (n{a})-[{alias}:{}]->(n{b})", quote(label));
+        let set: Vec<String> = relationship_sets
+            .iter()
+            .filter(|(of, _)| *of == name)
+            .map(|(_, s)| format!("{alias}{}", &s[1..]))
+            .collect();
+        if !set.is_empty() {
+            statement.push_str(&format!(" SET {}", set.join(", ")));
+        }
+        lines.push(if when.is_empty() {
+            statement
+        } else {
+            only_when(&when.join(" OR "), &statement)
+        });
+    }
+    if yes(e, "create_indexes") {
+        note("indexes on the primary properties are not created; create them once".into());
+    }
+    if yes(e, "validate_against_model") {
+        note("rows are not validated against the graph model".into());
+    }
+    let batch_size = txt(e, "batch_size")
+        .map(|n| {
+            n.parse::<usize>()
+                .map_err(|_| format!("batch size `{n}` is not a number"))
+        })
+        .transpose()?
+        .unwrap_or(1)
+        .max(1);
+    let url = db.neo4j_url(connection, notes)?;
+    Ok(fed_or_once(
+        s,
+        db,
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Cypher(Box::new(CypherOptions {
+                url,
+                query: lines.join("\n"),
+                params,
+                param_types,
+                unwind: Some("props".into()),
+                batch_size,
+                keep_input: true,
+                ..CypherOptions::default()
+            })),
+            note: None,
+        },
+    ))
+}
+
+/// The parameter holding `field` as text, to choose labels or relationships.
+fn choice(
+    field: &str,
+    params: &mut Vec<(String, String)>,
+    param_types: &mut Vec<(String, String)>,
+) -> String {
+    let parameter = format!("p{}", params.len());
+    params.push((parameter.clone(), field.to_string()));
+    param_types.push((parameter.clone(), "string".into()));
+    parameter
+}
+
 /// Without input rows Hop runs the statement once.
 fn fed_or_once(s: &Step, db: &DbCtx, step: StepDef) -> Vec<StepDef> {
     if db.fed.contains(&s.name) {
@@ -852,5 +1165,64 @@ mod tests {
             schema_script(&vector, false).unwrap(),
             "CREATE VECTOR INDEX `v` IF NOT EXISTS FOR (n:`Doc`) ON (n.`embedding`) OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'euclidean'}}"
         );
+    }
+
+    #[test]
+    fn neo4j_graph_output_maps_the_model() {
+        let dir = std::env::temp_dir().join(format!("hoppin-graphmodel-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("metadata/neo4j-graph-model")).unwrap();
+        std::fs::write(
+            dir.join("metadata/neo4j-graph-model/m.json"),
+            r#"{"name":"m",
+            "nodes":[
+              {"name":"A","labels":["A"],"properties":[{"name":"id","type":"Integer","primary":true},{"name":"n","type":"String","primary":false}]},
+              {"name":"B","labels":["B"],"properties":[{"name":"id","type":"Integer","primary":true}]}],
+            "relationships":[{"name":"ab","label":"HAS","nodeSource":"A","nodeTarget":"B","properties":[]}]}"#,
+        )
+        .unwrap();
+        let project = crate::project::Project::load(&dir);
+        let mut db = DbCtx {
+            project: &project,
+            folder: std::path::Path::new(""),
+            urls: vec![("NEO4J_C".into(), "neo4j+http://h".into())],
+            connection_variables: Vec::new(),
+            fed: ["g".to_string()].into_iter().collect(),
+            once_triggers: Default::default(),
+            incoming: Default::default(),
+            integer_fields: Default::default(),
+            formats: Default::default(),
+            mapping_paths: Vec::new(),
+        };
+        let mapping = |field: &str, node: &str, property: &str| {
+            format!(
+                "<mapping><source_field>{field}</source_field><target_hint>None</target_hint><target_name>{node}</target_name><target_property>{property}</target_property><target_type>Node</target_type></mapping>"
+            )
+        };
+        let xml = format!(
+            "<transform><name>g</name><type>Neo4jGraphOutput</type><connection>c</connection><model>m</model><batch_size>10</batch_size><mappings>{}{}{}</mappings><relationship_mappings><relationship_mapping><field_name>t</field_name><field_value>it's</field_value><relationship_name>ab</relationship_name><relationship_mapping_type>using-value</relationship_mapping_type></relationship_mapping></relationship_mappings></transform>",
+            mapping("aid", "A", "id"),
+            mapping("name", "A", "n"),
+            mapping("bid", "B", "id"),
+        );
+        let step = Step {
+            name: "g".into(),
+            type_id: "Neo4jGraphOutput".into(),
+            element: crate::xml::parse(xml.as_bytes()).unwrap(),
+            connection: None,
+            runs: Vec::new(),
+            variables: Default::default(),
+            sets_variables: Default::default(),
+        };
+        let mut notes = Vec::new();
+        let steps = graph_output(&step, &mut notes, &mut db).unwrap();
+        let StepKind::Cypher(c) = &steps[0].kind else {
+            panic!("not a Cypher step")
+        };
+        assert_eq!(
+            c.query,
+            "UNWIND $props AS pr\nMERGE (n0:`A` { `id`: pr.p0 })\nSET n0.`n` = pr.p1\nMERGE (n1:`B` { `id`: pr.p2 })\nFOREACH (_ IN CASE WHEN pr.p3 = 'it\\'s' THEN [1] ELSE [] END | MERGE (n0)-[r0:`HAS`]->(n1))"
+        );
+        assert_eq!(c.params.len(), 4);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

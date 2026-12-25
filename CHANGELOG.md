@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Neo4j: a `neo4j-cypher` step runs a Cypher statement per row (or per batch with `unwind`) over HTTP, and `sql` / `check-db` workflow actions accept a `neo4j+http://` address.
-- Hop import: the Neo4j Cypher, Cypher Builder and Neo4j Output transforms (static labels and relationship type) and the Cypher script, index, constraint and check connections actions.
+- Hop import: the Neo4j Cypher, Cypher Builder Neo4j Output (static labels and relationship type) and Neo4j Graph Output (fields mapped onto a graph model) transforms and the Cypher script, index, constraint and check connections actions.
 - Hop import: the XML Output transform becomes an `xml-output` step.
 
 ### Fixed
