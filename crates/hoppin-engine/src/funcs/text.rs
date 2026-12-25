@@ -132,6 +132,29 @@ pub(super) fn initcap(t: String) -> String {
     out
 }
 
+/// Apache Hop's InitCap: a new word starts only after a space, `,`, `-`,
+/// `:`, `;` or `_` (not after `.` or `(`).
+pub(super) fn hop_init_cap(t: String) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut start = true;
+    for c in t.to_lowercase().chars() {
+        if matches!(c, ' ' | ',' | '-' | ':' | ';' | '_') {
+            start = true;
+            out.push(c);
+        } else if std::mem::take(&mut start) {
+            // Java keeps `ß` here: it has no one-letter capital.
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => out.push(u),
+                _ => out.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Apache Hop String Cut indexes Java UTF-16 code units, with an exclusive
 /// end. Rust strings cannot hold a lone surrogate, so reject such a cut.
 // Matches Apache Commons Text escapeXml10, used by Hop String Operations.

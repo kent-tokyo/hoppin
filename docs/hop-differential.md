@@ -28,7 +28,7 @@ Cases with different expected exits, missing outputs, malformed data or differen
 
 ## Saved Hop output (runs in CI)
 
-`fixtures/hop/parity/` holds small pipelines (calculations, rounding, filters with NULL values, date comparisons, sorting, type changes) and the CSV that Apache Hop 2.20 wrote for each. `cargo test -p hoppin --test hop_parity` imports and runs them with Hoppin and compares the output, without Java or Hop. When a pipeline is added, create its `.csv` by running it in Apache Hop; never copy Hoppin's output.
+`fixtures/hop/parity/` holds small pipelines (calculations, rounding, filters with NULL values, date comparisons, sorting, type changes, number formats, string steps) and the CSV that Apache Hop 2.20 wrote for each. `cargo test -p hoppin --test hop_parity` imports and runs them with Hoppin and compares the output, without Java or Hop. When a pipeline is added, create its `.csv` by running it in Apache Hop; never copy Hoppin's output.
 
 Intended differences, not covered by these files:
 

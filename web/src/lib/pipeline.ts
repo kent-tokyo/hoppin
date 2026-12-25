@@ -350,9 +350,13 @@ export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id
 /** When a schedule runs; times are HH:MM on the server's clock. */
 export type Timetable =
   | { every: 'minutes'; minutes: number }
-  | { every: 'day'; time: string }
-  | { every: 'week'; days: number[]; time: string }
-  | { every: 'month'; day: number; time: string };
+  | ({ every: 'day' } & At)
+  | ({ every: 'week'; days: number[] } & At)
+  | ({ every: 'month'; day: number } & At);
+
+/** The starts within a day: one time, several, or every `minutes` from `from`
+ *  to `to` (a `to` before `from` is on the next day). */
+export type At = { time: string } | { times: string[] } | { from: string; to: string; minutes: number };
 
 export interface Schedule {
   id: number;
