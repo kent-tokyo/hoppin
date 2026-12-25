@@ -31,14 +31,18 @@ test('switches runtime overrides without saving them in the definition', async (
   await page.route('**/api/pipeline/preview', route => route.fulfill({status:200, contentType:'application/json', body:JSON.stringify({
     step:'Input', problem:null, blocked:null, routes:[{to:'Output', when:'rows', columns:[{name:'value', type:'string'}], rows:[['dev-row']], total:1}], counts:[], base_dir:'.', millis:1,
   })}));
+  const environment = page.locator('.runtime-environments summary');
+  await environment.click(); // close: it floats over the settings panel
   await page.locator('.node[data-name="Input"]').click();
   const previewRequest = page.waitForRequest(r => r.url().endsWith('/api/pipeline/preview') && r.method() === 'POST');
   await page.getByRole('button', {name:'Preview rows'}).click();
   expect((await previewRequest).postDataJSON().secrets).toContainEqual(['INPUT', 'dev.csv']);
   await expect(page.getByText('dev-row')).toBeVisible();
+  await environment.click();
   await selector.selectOption('test');
   await expect(page.getByText('The definition or runtime values changed since this preview')).toBeVisible();
   await selector.selectOption('development');
+  await environment.click();
 
   await page.route('**/api/pipeline/run', route => route.fulfill({status:400, contentType:'application/json', body:JSON.stringify({message:'test stopped'})}));
   page.on('dialog', dialog => dialog.accept());

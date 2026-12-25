@@ -649,6 +649,7 @@ const ja: Dict = {
   'pe.param.value': '既定値',
   'pe.param.remove': 'パラメーター {name} を削除',
   'pe.stepName': 'ステップ名',
+  'pe.more': 'その他',
   'pe.moreSettings': '詳細設定（{n} 件）',
   'pe.settings': '設定',
   'pe.raw': 'TOML',

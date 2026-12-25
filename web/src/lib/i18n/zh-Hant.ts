@@ -649,6 +649,7 @@ const zhHant: Dict = {
   'pe.param.value': '預設值',
   'pe.param.remove': '刪除參數 {name}',
   'pe.stepName': '步驟名稱',
+  'pe.more': '更多',
   'pe.moreSettings': '更多設定（{n} 項）',
   'pe.settings': '設定',
   'pe.raw': 'TOML',
