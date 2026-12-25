@@ -55,7 +55,8 @@ pub(super) fn select_values(
             {
                 rename.push((from.to_string(), to.to_string()));
             }
-            if let Some(t) = m.text_of("type") {
+            // "None" keeps the type the field already has.
+            if let Some(t) = m.text_of("type").filter(|t| *t != "None") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
                 // A vector: written the way Hop does ([1.0,2.0]).

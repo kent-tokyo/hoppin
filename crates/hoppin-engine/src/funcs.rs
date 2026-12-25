@@ -62,6 +62,7 @@ enum F {
     HopTextInputString,
     NullIf,
     If,
+    IfError,
     Trim,
     Ltrim,
     Rtrim,
@@ -181,6 +182,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("hop_text_input_string", &[], F::HopTextInputString, 4, 4),
     ("null_if", &["nullif"], F::NullIf, 2, 2),
     ("if", &["iif"], F::If, 3, 3),
+    ("if_error", &["iferror"], F::IfError, 2, 2),
     ("trim", &[], F::Trim, 1, 1),
     ("ltrim", &["trim_left"], F::Ltrim, 1, 1),
     ("rtrim", &["trim_right"], F::Rtrim, 1, 1),
@@ -472,6 +474,7 @@ impl Func {
         match self.f {
             F::Coalesce => unify(&args.iter().collect::<Vec<_>>()),
             F::If => unify(&[&args[1], &args[2]]),
+            F::IfError => unify(&[&args[0], &args[1]]),
             F::NullIf | F::HopEmptyToNull => a(),
             F::HopJsCharAt
             | F::HopJsSubstring
@@ -668,6 +671,7 @@ impl Func {
             | F::HopTextInputString
             | F::NullIf
             | F::If
+            | F::IfError
             | F::HopNumberFormat
             | F::ToText
             | F::ToNumber
@@ -767,6 +771,7 @@ fn usage(f: F) -> Option<&'static str> {
         F::Coalesce => "coalesce(備考, '')",
         F::NullIf => "null_if(区分, '-')",
         F::If => "if(金額 < 0, '返品', '売上')",
+        F::IfError => "if_error(売上 / 数量, 0)",
         F::Left => "left(コード, 3)",
         F::Right => "right(コード, 3)",
         F::Substr => "substr(コード, 2, 3)",

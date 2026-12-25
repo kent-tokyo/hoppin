@@ -1214,7 +1214,7 @@ mod tests {
                 &[
                     ("in", "CSVInput"),
                     ("a", "Dummy"),
-                    ("b", "CombinationLookup"),
+                    ("b", "MultiwayMergeJoin"),
                 ],
                 &[("in", "a"), ("in", "b")],
                 "<filename>${MISSING}/x.csv</filename>",

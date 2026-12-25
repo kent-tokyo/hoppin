@@ -270,7 +270,12 @@ pub(super) fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
         columns.push((target.to_string(), expr));
     }
     if columns.is_empty() {
-        return Err("no formulas".into());
+        // Hop passes the rows through.
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
     }
     let one = columns.len() == 1;
     Ok(columns

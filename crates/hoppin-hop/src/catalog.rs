@@ -107,7 +107,7 @@ pub fn transform(type_id: &str) -> Support {
         "Denormaliser" => eq("pivot"),
         "AnalyticQuery" => eq("window"),
         "MergeRows" => eq("diff"),
-        "DimensionLookup" => eq("dimension"),
+        "DimensionLookup" | "CombinationLookup" => eq("dimension"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         id if crate::set_value_field::supports(id) => eq("copy-field"),
@@ -153,8 +153,8 @@ pub fn transform(type_id: &str) -> Support {
         "MongoDbDelete" => eq("mongodb-delete"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
-        "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"
-        | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
+        "MultiwayMergeJoin" | "SetValueField" | "NumberRange" | "Flattener" | "SampleRows"
+        | "ReservoirSampling" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "FilesFromResult" | "FilesToResult" | "ProcessFiles" | "GetSubFolders"
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn lookups() {
         assert_eq!(transform("CSVInput").ready_after(), Some(1));
-        assert_eq!(transform("CombinationLookup"), Planned { phase: 3 });
+        assert_eq!(transform("MultiwayMergeJoin"), Planned { phase: 3 });
         assert_eq!(transform("ScriptValueMod").ready_after(), None);
         assert_eq!(transform("SomethingNew"), NotPlanned);
         assert_eq!(action("PIPELINE"), Equivalent { hoppin: "pipeline" });

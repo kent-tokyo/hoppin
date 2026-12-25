@@ -884,6 +884,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "ExecSqlRow"
         | "DBLookup"
         | "DimensionLookup"
+        | "CombinationLookup"
         | "TableOutput"
         | "PGBulkLoader"
         | "MySqlBulkLoader"
@@ -939,6 +940,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
 fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
+    // `$.data.*.name` reads array elements, as `[*]`; over an object the
+    // run stops with an error instead.
+    let normal;
+    let path = if path.contains(".*.") && !path.contains("..") {
+        normal = path.replace(".*.", "[*].");
+        &normal
+    } else {
+        path
+    };
     let rest = path.strip_prefix('$')?;
     let Some((prefix, column)) = rest.split_once("[*]") else {
         // `$.headers.Test`: the document is one object, one row.
