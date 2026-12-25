@@ -31,7 +31,8 @@
 //!   folder `hoppin serve` was started in, searched; `GET
 //!   /api/pipeline/file?path=REL`: one of them, opened (see [`files`])
 //! - `GET /api/library`: all of them with tags and last run;
-//!   `POST /api/pipeline/files/tags` (`{path, tags}`) and
+//!   `POST /api/pipeline/files/new` (`{path, pipeline}`: save under a new
+//!   name), `POST /api/pipeline/files/tags` (`{path, tags}`) and
 //!   `POST /api/pipeline/files/move` (`{path, folder, confirm}`) organize
 //!   them (see [`library`])
 //! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
@@ -54,6 +55,8 @@
 //!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
 //!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
 //!   nothing
+//! - `GET /api/pipeline/run/{id}/outputs`, `.../outputs/{n}`: the files a run
+//!   wrote under the folder, to look at or download
 //! - `GET /api/connections`, `POST /api/connections`,
 //!   `DELETE /api/connections/{name}`: connections saved for reuse, with
 //!   passwords in the operating system's credential store (see
@@ -130,6 +133,7 @@ mod http_logging;
 mod library;
 pub mod messages;
 mod metrics;
+mod outputs;
 pub mod pipeline;
 mod readiness;
 mod reject_sessions;
@@ -277,11 +281,14 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
+        .route("/api/pipeline/run/{id}/outputs", get(outputs::list))
+        .route("/api/pipeline/run/{id}/outputs/{n}", get(outputs::download))
         .route("/api/pipeline/runs", get(pipeline_runs))
         .route("/api/pipeline/runs/export", get(pipeline_runs_export))
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
         .route("/api/pipeline/files", get(pipeline_files))
         .route("/api/pipeline/file", get(pipeline_file))
+        .route("/api/pipeline/files/new", post(library::create))
         .route("/api/pipeline/files/tags", post(library::tags))
         .route("/api/pipeline/files/move", post(library::move_to))
         .route("/api/library", get(library::list))

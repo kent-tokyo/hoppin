@@ -22,6 +22,10 @@ test('runs a checks file and shows each verdict', async ({ page }) => {
   await page.evaluate(() => localStorage.setItem('hoppin.locale', 'en'));
   await page.reload();
   const panel = page.getByRole('region', { name: 'Verify a migration' });
+  await panel.getByLabel('Checks file').fill('');
+  await panel.getByRole('button', { name: 'Choose a file' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'checks.toml', exact: true }).click();
+  await expect(panel.getByLabel('Checks file')).toHaveValue('checks.toml');
   await panel.getByRole('button', { name: 'Run checks' }).click();
   await expect(panel.getByRole('status')).toHaveText('Different');
   await expect(panel.getByRole('row', { name: /runs/ })).toContainText('Incomplete');

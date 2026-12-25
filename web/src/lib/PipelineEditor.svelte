@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, untrack } from 'svelte';
+  import { onMount, onDestroy, untrack, tick } from 'svelte';
   import {
     FilePlus,
     FolderOpen,
@@ -51,7 +51,11 @@
   import TestsPanel from './editor/TestsPanel.svelte';
   import FindPanel from './editor/FindPanel.svelte';
   import FilePicker from './editor/FilePicker.svelte';
+  import OutputFiles from './OutputFiles.svelte';
+  import { tabTitle } from './tabTitle';
   import ConfirmDialog from './editor/ConfirmDialog.svelte';
+  import { parseMissingColumn, renameColumn } from './columnFix';
+  import SaveAsDialog from './editor/SaveAsDialog.svelte';
   import { access, openAllowed } from './access.svelte';
   import ShortcutsHelp from './editor/ShortcutsHelp.svelte';
   import { copySteps, insertOnHop, pasteSteps, type Clip } from './editor/canvas';
@@ -72,6 +76,7 @@
   import { TEMPLATE_IDS, template, type TemplateId } from './templates';
   import { ApiError } from './api';
   import {
+    createFile,
     DB_KINDS,
     DB_LABEL,
     DB_PORT,
@@ -231,14 +236,16 @@
   interface Question {
     message: string;
     choices: { id: string; label: string }[];
+    items?: string[];
     answer: (id: string | null) => void;
   }
   let question = $state<Question | null>(null);
-  function ask(message: string, choices: Question['choices']): Promise<string | null> {
+  function ask(message: string, choices: Question['choices'], items?: string[]): Promise<string | null> {
     return new Promise((done) => {
       question = {
         message,
         choices,
+        items,
         answer: (id) => {
           question = null;
           done(id);
@@ -273,6 +280,77 @@
     }
   }
 
+  // --- A column that is not there -------------------------------------------
+
+  /** The step's settings with the meant column, when it can be offered. */
+  function columnRepair(step: string | null, message: string) {
+    const missing = parseMissingColumn(message);
+    const s = p.steps.find((x) => x.name === step);
+    if (!missing || !s) return null;
+    const fields = missing.meant && !locked(s.type) ? renameColumn(s.fields, missing.name, missing.meant) : null;
+    return { ...missing, step: s.name, fields: fields && Object.fromEntries(fields.map((f) => [f.key, f.value])) };
+  }
+
+  function applyRepair(step: string, fields: Record<string, string>) {
+    setFields(step, fields);
+    sel = { kind: 'step', name: step };
+    runResult = null;
+    preview = null;
+  }
+
+  // --- Picking column names -------------------------------------------------
+
+  /** The setting that was being typed in: a column chip goes there. */
+  let lastField: HTMLInputElement | HTMLTextAreaElement | null = null;
+
+  function rememberField(e: FocusEvent) {
+    const el = e.target;
+    if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.closest('.setting')) {
+      lastField = el.closest('.setting-note') ? null : el;
+    }
+  }
+
+  function insertColumn(name: string) {
+    const el = lastField?.isConnected ? lastField : null;
+    if (!el) return;
+    const at = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? at;
+    // A raw setting is TOML: the name goes in as a string, into the list.
+    if (el.classList.contains('raw')) {
+      const quoted = JSON.stringify(name);
+      const v = el.value.trimEnd();
+      if (!v) el.value = `[${quoted}]`;
+      else if (v.endsWith(']')) el.value = `${v.slice(0, -1)}${/\[\s*\]$/.test(v) ? '' : ', '}${quoted}]`;
+      else el.setRangeText(quoted, at, end, 'end');
+    } else {
+      el.setRangeText(name, at, end, 'end');
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.focus();
+  }
+
+  /** Set while a name is being asked for; told whether the file was written. */
+  let naming = $state<{ done: (saved: boolean) => void } | null>(null);
+
+  /** Saves under a new name, asked for in the page. */
+  function saveAs(): Promise<boolean> {
+    return new Promise((done) => (naming = { done }));
+  }
+
+  function named(saved: boolean) {
+    const n = naming;
+    naming = null;
+    n?.done(saved);
+  }
+
+  async function writeNew(path: string) {
+    const snapshot = $state.snapshot(p);
+    const made = await createFile(path, snapshot);
+    linked = { path: made.path, version: made.version, saved: JSON.stringify(snapshot), agreed: true };
+    savedNote = true;
+    named(true);
+  }
+
   /** Whether what is in the editor may be replaced, saving it first if wanted. */
   async function replaceOk(message = t('pe.newConfirm')): Promise<boolean> {
     if (linked) {
@@ -284,7 +362,11 @@
       return id === 'save' ? saveLinked() : id === 'discard';
     }
     if (!p.steps.length) return true;
-    return (await ask(message, [{ id: 'discard', label: t('pe.discard') }])) === 'discard';
+    const id = await ask(message, [
+      { id: 'save', label: t('pe.saveThenGo') },
+      { id: 'discard', label: t('pe.discard') },
+    ]);
+    return id === 'save' ? saveAs() : id === 'discard';
   }
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
@@ -377,7 +459,9 @@
   let profileValues = $state(emptyProfiles());
   const profileNames: Profile[] = ['default', 'development', 'test', 'production'];
   /** Also lets go of the file: what comes next is not it. */
-  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); linked = null; savedNote = false; }
+  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); linked = null; savedNote = false; fitSoon(); }
+  /** Once another definition is drawn: shrink until all of it shows. */
+  function fitSoon() { void tick().then(() => { if (canvas && p.steps.length) fit(); }); }
   function setProfileValue(name: string, value: string) {
     if (profile === 'default') return;
     const selected = profile as NamedProfile;
@@ -446,7 +530,13 @@
     );
   });
 
+  $effect(() => {
+    document.title = tabTitle(p.name, running, runResult);
+    return () => (document.title = 'Hoppin');
+  });
+
   onMount(() => {
+    fitSoon();
     if (!file) loadLibrary();
     if (openPath) {
       openFound({ path: openPath } as FoundFile).finally(onopened);
@@ -466,7 +556,7 @@
           if (unsaved && !problem && !checking) void saveFile();
         } else if (linked) {
           if (dirty) void saveLinked();
-        } else download();
+        } else if (p.steps.length) void saveAs();
         return;
       }
       if (target.closest('input, textarea, select')) return;
@@ -1001,6 +1091,8 @@
   }
 
   let newMenu = $state(false);
+  /** On a phone the palette is opened with a button, so the canvas comes first. */
+  let paletteOpen = $state(false);
   /** Filters the step palette. */
   let paletteQuery = $state('');
 
@@ -1317,8 +1409,25 @@
     }
   }
 
+  /** The files, tables and topics the output steps write to. */
+  function writeTargets(): string[] {
+    const outputs = new Set(types.filter((x) => x.role === 'output' && x.kind === 'pipeline').map((x) => x.type));
+    return p.steps.filter((s) => outputs.has(s.type)).map((s) => {
+      const value = (key: string) => {
+        const v = s.fields.find((f) => f.key === key)?.value ?? '';
+        return plainString(v) ?? v.trim();
+      };
+      const to = value('file') || value('table') || value('topic');
+      return to ? `${s.name} → ${to}` : s.name;
+    });
+  }
+
+  async function confirmRun(message: string): Promise<boolean> {
+    return (await ask(message, [{ id: 'run', label: t('pe.runNow') }], isWf ? [] : writeTargets())) === 'run';
+  }
+
   async function runNow() {
-    if (!confirm(t('pe.runConfirm'))) return;
+    if (!(await confirmRun(t('pe.runConfirm')))) return;
     await follow(() => startRun($state.snapshot(p), runtimeSecrets(), profileSteps));
   }
 
@@ -1334,7 +1443,7 @@
         sel = null;
         preview = null;
       }
-      if (!confirm(t('pe.runConfirm'))) return;
+      if (!(await confirmRun(t('pe.runConfirm')))) return;
       await follow(() => runAgain(e.id, secretList()));
     } catch (err) {
       loadError = failure(err);
@@ -1348,7 +1457,7 @@
 
   /** Runs a failed workflow again from the action that failed. */
   async function resume(id: number) {
-    if (!confirm(t('pe.resumeConfirm'))) return;
+    if ((await ask(t('pe.resumeConfirm'), [{ id: 'run', label: t('pe.runNow') }])) !== 'run') return;
     await follow(() => resumeRun(id, secretList()));
   }
 
@@ -1750,6 +1859,11 @@
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
       </button>
+      {#if linked}
+        <button class="btn" onclick={() => saveAs()} disabled={!p.steps.length || !!problem}>
+          <Save size={16} strokeWidth={1.5} />{t('pe.saveAs')}
+        </button>
+      {/if}
       <button class="btn" aria-pressed={showDiff} onclick={() => (showDiff = !showDiff)}>
         <Diff size={16} strokeWidth={1.5} />{t('pe.diff.button')}
       </button>
@@ -1806,11 +1920,14 @@
           <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
         </button>
       {/if}
-      {#if linked}
-        <button class="btn save-file" onclick={saveLinked} disabled={!dirty || !!problem || saving} title={`${t('wf.save')}: ${linked.path} (Ctrl+S)`}>
-          <Save size={16} strokeWidth={1.5} /><span class="lbl">{t('wf.save')}</span>
-        </button>
-      {/if}
+      <button
+        class="btn save-file"
+        onclick={() => (linked ? saveLinked() : saveAs())}
+        disabled={(linked ? !dirty : !p.steps.length) || !!problem || saving}
+        title={`${t('wf.save')}${linked ? `: ${linked.path}` : ''} (Ctrl+S)`}
+      >
+        <Save size={16} strokeWidth={1.5} /><span class="lbl">{t('wf.save')}</span>
+      </button>
       <button class="btn" onclick={download} disabled={!answer} title={t('pe.save')}>
         <Download size={16} strokeWidth={1.5} /><span class="lbl">{t('pe.save')}</span>
       </button>
@@ -1859,6 +1976,9 @@
     </div>
   {:else if runResult?.problem}
     {@const rp = runResult.problem}
+    {@const repair = columnRepair(rp.step, rp.message)}
+    {@const from = failedAction(runResult)}
+    <div class="failure">
     <button
       type="button"
       class="banner bad"
@@ -1868,9 +1988,12 @@
       }}
     >
       <TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong>
-        <span class="mono">{rp.message}</span></span>
+        {#if repair}<span>{t('pe.col.missing', { step: repair.step, name: repair.name })}</span>{:else}<span class="mono">{rp.message}</span>{/if}</span>
     </button>
-    {@const from = failedAction(runResult)}
+    {#if repair}
+      {@render columnProblem(rp.step, rp.message, true)}
+      <details class="raw"><summary>{t('pe.detail')}</summary><p class="mono small">{rp.message}</p></details>
+    {/if}
     <div class="retry">
       {#if from && runId !== null}
         {@const failedRun = runId}
@@ -1898,6 +2021,7 @@
         {/if}
       </div>
     {/if}
+    </div>
   {:else if runResult}
     <div class="banner ok" role="status">
       <CircleCheck size={16} strokeWidth={1.5} />
@@ -1924,6 +2048,7 @@
             <li><span>{name}</span> <span class="mono muted">{where}</span></li>
           {/each}
         </ul>
+        {#if !limited && runId !== null}{#key runId}<OutputFiles id={runId} />{/key}{/if}
         {/if}
       </div>
       <button class="icon" aria-label={t('pe.close')} title={t('pe.close')} onclick={() => (runResult = null)}>
@@ -1950,7 +2075,10 @@
 
   <div class="body" class:read-only={readOnly}>
     {#if !readOnly}
-    <nav class="palette" aria-label={t('pe.palette')}>
+    <button type="button" class="btn palette-toggle" aria-expanded={paletteOpen} onclick={() => (paletteOpen = !paletteOpen)}>
+      <Plus size={16} strokeWidth={1.5} />{t('pe.palette.add')}
+    </button>
+    <nav class="palette" class:open={paletteOpen} aria-label={t('pe.palette')}>
       <p class="hint">{t('pe.paletteHint')}</p>
       <input
         class="input palette-q"
@@ -1967,7 +2095,7 @@
         <ul>
           {#each shown as ty (ty.type)}
             <li>
-              <button type="button" draggable="true" ondragstart={(e) => e.dataTransfer?.setData(STEP_DRAG, ty.type)} onclick={() => addStep(ty.type)} data-role={role}>
+              <button type="button" draggable="true" ondragstart={(e) => e.dataTransfer?.setData(STEP_DRAG, ty.type)} onclick={() => { addStep(ty.type); paletteOpen = false; }} data-role={role}>
                 <Plus size={14} strokeWidth={1.5} />
                 <span>{label(ty.type)}</span>
               </button>
@@ -2213,6 +2341,7 @@
             <p class="note">{t('pe.preview.blocked')}</p>
           {:else if pv.problem}
             <p class="note bad mono">{pv.problem.message}</p>
+            {@render columnProblem(pv.problem.step, pv.problem.message)}
           {:else}
             {#if pv.routes.length > 1}
               <div class="tabs" role="tablist">
@@ -2375,6 +2504,9 @@
           <p class="muted small">{t('pe.preview.hint')}</p>
           {/if}
           {#if !file && inputOf(p, s.name)}
+            <!-- Tools for finding out why, seldom needed. -->
+            <details class="inspect-tools" open={debugActive || cachedInputs?.step === s.name}>
+            <summary title={t('pe.inspect.hint')}>{t('pe.inspect')}</summary>
             <section class="cache-controls" aria-label={t('pe.cache.title')}>
               <h3>{t('pe.cache.title')}</h3>
               <p class="muted small">{t('pe.cache.hint')}</p>
@@ -2431,12 +2563,13 @@
                 {/if}
               {/if}
             </section>
+            </details>
           {/if}
         {:else if actionResults.get(s.name)}
           {@const ar = actionResults.get(s.name)!}
           <p class="action-result mono" class:neg={!ar.ok}>{ar.message}</p>
         {/if}
-        <fieldset class="step-settings" disabled={debugActive || debugBusy || locked(s.type)}>
+        <fieldset class="step-settings" disabled={debugActive || debugBusy || locked(s.type)} onfocusin={rememberField}>
         <label class="field">
           <span>{t('pe.stepName')}</span>
           <input
@@ -2447,6 +2580,22 @@
           {#if nameError}<span class="err">{nameError}</span>{/if}
         </label>
         <h2>{t('pe.settings')} <span class="mono muted small">{s.type}</span></h2>
+        {#if inputOf(p, s.name) && s.type !== 'calc' && s.type !== 'join' && s.type !== 'lookup' && !COLUMN_STEPS[s.type]}
+          {@const columns = incoming[s.name]}
+          <div class="column-pick">
+            {#if columns}
+              <p class="muted small">{t('pe.col.hint')}</p>
+              <div class="chips">
+                {#each columns as c (c.name)}
+                  <button type="button" class="chip mono" title={c.type} onmousedown={(e) => e.preventDefault()} onclick={() => insertColumn(c.name)}>{c.name}</button>
+                {/each}
+              </div>
+            {:else}
+              <button type="button" class="link" disabled={readingColumns === s.name} onclick={() => readColumns(s.name)}>{t('pe.col.read')}</button>
+            {/if}
+            {#if incomingError[s.name]}<p class="err small">{incomingError[s.name]}</p>{/if}
+          </div>
+        {/if}
         {#if s.type === 'calc'}
           {@const upstream = p.steps.find((step) => step.name === inputOf(p, s.name))}
           {#if upstream && (upstream.type === 'join' || upstream.type === 'lookup')}
@@ -2888,8 +3037,25 @@
     <ShortcutsHelp onclose={() => (help = false)} />
   {/if}
 
+  {#snippet columnProblem(step: string | null, message: string, said = false)}
+    {@const c = columnRepair(step, message)}
+    {#if c}
+      <div class="column-problem">
+        {#if !said}<span>{t('pe.col.missing', { step: c.step, name: c.name })}</span>{/if}
+        {#if c.fields}
+          <button type="button" class="btn sm" onclick={() => applyRepair(c.step, c.fields!)}>{t('pe.col.fix', { to: c.meant! })}</button>
+        {/if}
+        <span class="muted small">{t('pe.col.list', { names: c.columns.join(', ') })}</span>
+      </div>
+    {/if}
+  {/snippet}
+
+  {#if naming}
+    <SaveAsDialog initial={fileName(p)} onsave={writeNew} onclose={() => named(false)} />
+  {/if}
+
   {#if question}
-    <ConfirmDialog message={question.message} choices={question.choices} onpick={question.answer} />
+    <ConfirmDialog message={question.message} items={question.items} choices={question.choices} onpick={question.answer} />
   {/if}
 
   {#if picking}
@@ -3433,6 +3599,41 @@
     text-align: center;
     pointer-events: none;
   }
+  .column-problem {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 2px;
+    font-size: 14px;
+  }
+
+  .column-pick .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-height: 96px;
+    overflow: auto;
+  }
+
+  .column-pick p {
+    margin: 0 0 4px;
+  }
+
+  .chip {
+    padding: 2px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .chip:hover {
+    border-color: var(--accent);
+  }
+
   .starters {
     display: flex;
     flex-wrap: wrap;
@@ -3709,9 +3910,39 @@
 
   .retry {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
-    margin-top: -8px;
+  }
+  /* Everything about a failed run in one box. */
+  .failure {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: var(--r-card);
+    background: var(--negative-soft);
+  }
+  .failure .banner {
+    padding: 0;
+    background: none;
+  }
+  .failure .column-problem {
+    padding: 0;
+  }
+  .failure .run-state {
+    justify-self: stretch;
+    padding: 0;
+    border: 0;
+  }
+  .raw summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .raw p {
+    margin: 4px 0 0;
+    overflow-wrap: anywhere;
   }
   .stage > :global(.history.history .what) {
     max-width: 240px;
@@ -3918,6 +4149,7 @@
   .lineage button { color: var(--accent); background: none; border: 0; padding: 2px; text-align: left; cursor: pointer; text-decoration: underline; }
   .cache-controls { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
   .cache-controls h3 { margin: 0; font-size: .8125rem; }
+  .inspect-tools > summary { cursor: pointer; font-size: 13px; font-weight: 500; padding: 4px 0; }
   .debug-row { overflow-x: auto; }
   .debug-row table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
   .debug-row th, .debug-row td { text-align: left; border-bottom: 1px solid var(--line); padding: 4px; overflow-wrap: anywhere; }
@@ -4062,6 +4294,10 @@
     margin-top: 4px;
   }
 
+  .palette-toggle {
+    display: none;
+  }
+
   @media (max-width: 1100px) {
     .editor {
       height: auto;
@@ -4072,6 +4308,24 @@
     }
     .canvas {
       height: 520px;
+    }
+  }
+
+  /* After the rules above, so that it wins on a phone. */
+  @media (max-width: 700px) {
+    .palette-toggle {
+      display: inline-flex;
+      justify-content: center;
+    }
+    .palette:not(.open) {
+      display: none;
+    }
+    .palette.open {
+      max-height: 55vh;
+      overflow: auto;
+    }
+    .canvas {
+      height: 55vh;
     }
   }
 </style>

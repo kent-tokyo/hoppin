@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { i18n } from './i18n.svelte';
+  import PathInput from './PathInput.svelte';
   const labels = {
     en: ['Rejected rows','Run directory','Pipeline path','Parameters (JSON object with string values)','Open','Paths refer to the server. Up to eight sessions are held in memory; idle sessions expire after at least 30 minutes. Credentials are retained in memory.','Step','Column','Reason contains','Status','All','Unresolved','Resolved','Filter','Previous','Next','Import corrections JSON','Validate','Replay validated rows','Close','Validation errors','Output preview (first 100 rows)','Only valid corrections are replayed.','Replay continues on the server if you leave this page.','Completed','Processed','Succeeded','Failed','Edited rows','No rows','Error','Original value is NULL','JSON must be an array of {id, set: {column: string}} with unique positive IDs.','Running','Clear corrections', 'The session is no longer available. Reopen it and validate the saved edits again. The previous replay outcome is unknown; committed corrections remain protected.'],
     ja: ['拒否行の復旧','実行ディレクトリ','パイプライン定義のパス','パラメーター（値を文字列とする JSON オブジェクト）','開く','パスはサーバー上のものです。セッションは最大8件で、30分以上操作がないと削除されます。認証情報はサーバーのメモリに保持されます。','ステップ','列','理由に含む文字','状態','すべて','未処理','処理済み','絞り込む','前へ','次へ','修正 JSON を読み込む','修正内容を検証','検証済みの行を再投入','閉じる','検証エラー','出力プレビュー（先頭100行）','検証に成功した修正だけを再投入します。','画面を離れても再投入はサーバーで続きます。','完了','処理済み','成功','失敗','修正行数','該当する行はありません','エラー','元の値は NULL','JSON は重複のない正の ID を使う {id, set: {列名: 文字列}} の配列にしてください。','実行中','修正をクリア', 'セッションが見つかりません。再度開き、保持した修正を検証してください。前回の実行結果は不明ですが、確定済みの修正は重複防止されます。'],
@@ -81,37 +82,42 @@
   }
   onDestroy(() => { destroyed = true; clearTimeout(timer); if (session && !job?.running) void fetch(base(), {method:'DELETE'}); });
 </script>
-<section class="recovery">
+<section class="panel recovery">
   <h1>{t(0)}</h1><p>{t(5)}</p>
   {#if error}<p role="alert" class="error">{t(30)}: {error}</p>{/if}
   {#if !session}
-    <label>{t(1)} <input bind:value={runDir} /></label><label>{t(2)} <input bind:value={pipeline} /></label>
-    <label>{t(3)} <textarea bind:value={params} rows="3"></textarea></label><button onclick={open} disabled={busy || !runDir || !pipeline}>{t(4)}</button>
+    <PathInput label={t(1)} bind:value={runDir} folders />
+    <PathInput label={t(2)} bind:value={pipeline} />
+    <label>{t(3)} <textarea class="input mono" bind:value={params} rows="3"></textarea></label><button class="btn primary" onclick={open} disabled={busy || !runDir || !pipeline}>{t(4)}</button>
   {:else}
-    <div class="filters"><label>{t(6)} <input bind:value={step} /></label><label>{t(7)} <input bind:value={column} /></label><label>{t(8)} <input bind:value={reason} /></label>
-      <label>{t(9)} <select bind:value={status}><option value="">{t(10)}</option><option value="unresolved">{t(11)}</option><option value="resolved">{t(12)}</option></select></label>
-      <button onclick={() => {history = []; void page(0);}}>{t(13)}</button></div>
+    <div class="filters"><label>{t(6)} <input class="input" bind:value={step} /></label><label>{t(7)} <input class="input" bind:value={column} /></label><label>{t(8)} <input class="input" bind:value={reason} /></label>
+      <label>{t(9)} <select class="select" bind:value={status}><option value="">{t(10)}</option><option value="unresolved">{t(11)}</option><option value="resolved">{t(12)}</option></select></label>
+      <button class="btn" onclick={() => {history = []; void page(0);}}>{t(13)}</button></div>
     <p>{cursor}–{next} / {total} · {t(28)}: {Object.keys(edits).length}</p>
     {#each items as item (item.id)}<article><h3>#{item.id} · {item.step}</h3><p>{item.reason}</p>
       {#each item.fields as field (field.name)}<label>{field.name} ({field.type}) {#if field.value === null}<small>{t(31)}</small>{/if}
-        <input value={edits[item.id]?.[field.name] ?? field.value ?? ''} disabled={busy || job?.running} oninput={(e) => setEdit(item.id, field.name, e.currentTarget.value)} /></label>{/each}
+        <input class="input" value={edits[item.id]?.[field.name] ?? field.value ?? ''} disabled={busy || job?.running} oninput={(e) => setEdit(item.id, field.name, e.currentTarget.value)} /></label>{/each}
     </article>{:else}<p>{t(29)}</p>{/each}
-    <div class="actions"><button disabled={!history.length} onclick={() => {const previous = history[history.length-1]; history = history.slice(0,-1); void page(previous);}}>{t(14)}</button>
-      <button disabled={next >= total} onclick={() => {history = [...history,cursor]; void page(next);}}>{t(15)}</button></div>
+    <div class="actions"><button class="btn" disabled={!history.length} onclick={() => {const previous = history[history.length-1]; history = history.slice(0,-1); void page(previous);}}>{t(14)}</button>
+      <button class="btn" disabled={next >= total} onclick={() => {history = [...history,cursor]; void page(next);}}>{t(15)}</button></div>
     <div class="actions"><label>{t(16)} <input type="file" accept="application/json,.json" disabled={busy || job?.running} onchange={importFile} /></label>
-      <button disabled={busy || job?.running || !Object.keys(edits).length} onclick={() => {edits = {}; validation = null;}}>{t(34)}</button>
-      <button disabled={busy || job?.running || !Object.keys(edits).length} onclick={validate}>{t(17)}</button></div>
+      <button class="btn" disabled={busy || job?.running || !Object.keys(edits).length} onclick={() => {edits = {}; validation = null;}}>{t(34)}</button>
+      <button class="btn" disabled={busy || job?.running || !Object.keys(edits).length} onclick={validate}>{t(17)}</button></div>
     {#if validation}<h2>{t(20)}: {validation.errors.length}</h2>{#each validation.errors as entry}<p>#{entry.id}: {entry.error}</p>{/each}
       <h2>{t(21)} — {validation.valid}</h2><p>{t(22)}</p>{#each validation.preview as row}<p>#{row.id}: {row.fields.map(f => `${f.name}=${f.value ?? 'NULL'}`).join(', ')}</p>{/each}
-      <button disabled={busy || validation.valid === 0 || job?.running} onclick={execute}>{t(18)}</button>{/if}
+      <button class="btn primary" disabled={busy || validation.valid === 0 || job?.running} onclick={execute}>{t(18)}</button>{/if}
     {#if job}<h2>{job.running ? t(33) : t(24)}</h2><p>{t(23)}</p><p>{t(25)}: {job.processed}/{job.total} · {t(26)}: {job.succeeded} · {t(27)}: {job.failed}</p>
       {#if job.error}<p role="alert">{job.error}</p>{/if}{#each job.errors as entry}<p>#{entry.id}: {entry.error}</p>{/each}{/if}
-    <button disabled={busy || job?.running} onclick={close}>{t(19)}</button>
+    <button class="btn" disabled={busy || job?.running} onclick={close}>{t(19)}</button>
   {/if}
 </section>
 <style>
-  .recovery { max-width: 70rem; margin: 2rem auto; padding: 0 1rem; }
-  label { display: block; margin: .5rem 0; } input, textarea, select { display: block; max-width: 100%; padding: .4rem; } input:not([type=file]), textarea { width: 100%; }
-  button { margin: .3rem; padding: .5rem .8rem; } article { border: 1px solid #bbb; padding: .6rem 1rem; margin: .7rem 0; } article h3 { margin: .2rem 0; }
-  .filters, .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; } .error { color: var(--negative); white-space: pre-wrap; }
+  .recovery { display: grid; gap: 10px; justify-items: start; }
+  .filters, .actions, article { justify-self: stretch; }
+  label { display: grid; gap: 6px; font-weight: 600; max-width: 100%; }
+  textarea.input { width: 34rem; max-width: 100%; height: auto; padding: 8px 12px; }
+  article { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px 16px; }
+  article input { width: 100%; font-weight: 400; }
+  .filters, .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  .error { color: var(--negative); white-space: pre-wrap; }
 </style>

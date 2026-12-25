@@ -48,6 +48,7 @@ test('switches runtime overrides without saving them in the definition', async (
   page.on('dialog', dialog => dialog.accept());
   const request = page.waitForRequest(r => r.url().endsWith('/api/pipeline/run') && r.method() === 'POST');
   await page.getByRole('button', {name:'Run', exact:true}).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Run', exact: true }).click();
   const body = (await request).postDataJSON();
   expect(body.secrets).toContainEqual(['INPUT', 'dev.csv']);
   expect(body.secrets).toContainEqual(['API_TOKEN', 'private-token']);
