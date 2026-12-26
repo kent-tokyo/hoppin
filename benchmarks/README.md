@@ -2,20 +2,20 @@
 
 English | [Japanese](README.ja.md)
 
-**Six typical Apache Hop pipelines run 4.4–27× faster in Hoppin** at
-1 million rows (Excel: 100,000) and 1.6–6.6× faster at 10 million, from the
+**Six typical Apache Hop pipelines run 7.3–27× faster in Hoppin** at
+1 million rows (Excel: 100,000) and 4.0–8.5× faster at 10 million, from the
 same `.hpl` files and with the same output rows. Hoppin starts in
 milliseconds, and it converts a 10 GB CSV file in 42 seconds with 13 MiB of
 memory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="charts/hop-time.en.dark.svg">
-  <img src="charts/hop-time.en.light.svg" alt="Time for six pipelines at 1M rows: Hoppin 0.24 to 2.67 s, Apache Hop 6.51 to 12.60 s">
+  <img src="charts/hop-time.en.light.svg" alt="Time for six pipelines at 1M rows: Hoppin 0.25 to 1.64 s, Apache Hop 6.09 to 11.89 s">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="charts/hop-memory.en.dark.svg">
-  <img src="charts/hop-memory.en.light.svg" alt="Peak memory for the same pipelines: Hoppin 17 to 323 MiB, Apache Hop 461 to 996 MiB">
+  <img src="charts/hop-memory.en.light.svg" alt="Peak memory for the same pipelines: Hoppin 21 to 327 MiB, Apache Hop 426 to 995 MiB">
 </picture>
 
 Every number on this page links to a record with the versions, the machine,
@@ -26,27 +26,24 @@ the method and the limits of the comparison, and you can
 
 ### The same pipelines in Apache Hop 2.20
 
-Hoppin 0.8.17 imported each `.hpl` file unedited. Linux cloud VM with 4 CPUs,
-medians, start-up included, output rows compared after every run.
-[Record](hop-2026-12-26.md)
+Hoppin 0.8.18 (measured before its release) imported each `.hpl` file
+unedited. Linux cloud VM with 4 CPUs, medians, start-up included, output rows
+compared after every run. [Record](hop-2026-12-26-0.8.18.md)
 
 | Pipeline | Hoppin, 1M rows | Hop, 1M rows | Faster | Hoppin, 10M rows | Hop, 10M rows | Faster |
 |---|---:|---:|---:|---:|---:|---:|
-| Excel → CSV (100,000 rows) | 0.24 s | 6.51 s | **26.7×** | – | – | – |
-| CSV, CP932 → UTF-8 | 0.40 s | 6.58 s | **16.5×** | 5.59 s | 37.07 s | **6.6×** |
-| Look up a 100,000-row master | 1.98 s | 10.47 s | **5.3×** | 18.09 s | 36.83 s | **2.0×** |
-| Filter and calculate | 2.24 s | 10.78 s | **4.8×** | 21.91 s | 43.75 s | **2.0×** |
-| Sort by two text columns | 2.67 s | 12.60 s | **4.7×** | 31.11 s | 79.35 s | **2.6×** |
-| Group by two columns, sum and count | 1.80 s | 7.84 s | **4.4×** | 16.99 s | 27.35 s | **1.6×** |
+| Excel → CSV (100,000 rows) | 0.25 s | 6.76 s | **27.0×** | – | – | – |
+| CSV, CP932 → UTF-8 | 0.34 s | 6.09 s | **18.0×** | 3.13 s | 26.61 s | **8.5×** |
+| Look up a 100,000-row master | 0.72 s | 8.36 s | **11.6×** | 6.12 s | 33.86 s | **5.5×** |
+| Group by two columns, sum and count | 0.65 s | 6.41 s | **9.9×** | 5.99 s | 23.79 s | **4.0×** |
+| Filter and calculate | 0.88 s | 7.75 s | **8.8×** | 8.46 s | 39.59 s | **4.7×** |
+| Sort by two text columns | 1.64 s | 11.89 s | **7.3×** | 16.33 s | 72.27 s | **4.4×** |
 
-Hop takes 3.7 s to start and Hoppin 6 ms, which matters most for small jobs.
-Without start-up Hoppin is 2.3–12× faster at 1M rows and 1.4–6.0× at 10M.
+Hop takes 3.6 s to start and Hoppin 5 ms, which matters most for small jobs.
+Without start-up Hoppin is 4.4–13× faster at 1M rows and 3.4–7.4× at 10M.
 
-Do not compare these times with the [2026-12-23 record](hop-2026-12-23.md): Hop
-ran about 1.3–2 times slower on this VM. Imported pipelines also do more work
-than before. Hoppin now converts typed CSV fields as Hop does, which adds about
-1 second per million rows to the group, filter, lookup and sort pipelines
-([details](hop-2026-12-26.md#imported-pipelines-now-convert-typed-fields-and-that-costs-time)).
+Do not compare these times with the [2026-12-23 record](hop-2026-12-23.md): it
+used another VM.
 
 ### CSV commands and Snowflake loads against Apache Hop 2.20
 
@@ -125,11 +122,11 @@ From the [roadmap](../ROADMAP.md#benchmark-targets).
 
 | Target | Status |
 |---|---|
-| CSV, 1M rows: 2× Hop's speed | Met: 16.5× for an imported pipeline, 2.6–3.6× for the commands (0.1.0) |
-| CSV, 10M rows: 3× Hop's speed (final: 5×) | Met, final target too: 6.6× for an imported pipeline, 4.0–5.8× for the commands |
-| Excel, 100,000 rows: 1.5× Hop's speed (final: 3×) | Met, final target too: 26.7× |
-| Joins and aggregation: same as Hop (final: 2×) | Met: lookup 2.0–5.3×, group-by 1.6–4.4×. Group-by misses the final target at 10M rows |
-| At most 50 % of Hop's memory (final: 25 %) | Met: 3–7 % in most pipelines, sorting 25–32 % |
+| CSV, 1M rows: 2× Hop's speed | Met: 18.0× for an imported pipeline, 2.6–3.6× for the commands (0.1.0) |
+| CSV, 10M rows: 3× Hop's speed (final: 5×) | Met, final target too: 8.5× for an imported pipeline, 4.0–5.8× for the commands |
+| Excel, 100,000 rows: 1.5× Hop's speed (final: 3×) | Met, final target too: 27.0× |
+| Joins and aggregation: same as Hop (final: 2×) | Met, final target too: lookup 5.5–11.6×, group-by 4.0–9.9× |
+| At most 50 % of Hop's memory (final: 25 %) | Met: 4–11 % in most pipelines, sorting 25–33 % |
 | Simple 10 GB CSV conversion in at most 512 MB | Met: 13 MiB |
 | Start-up of the command in at most 100 ms | Met: 3.5 ms |
 | Start-up of the server in at most 1 s, idle in at most 80 MB | Met: 11 ms, 19 MiB |
@@ -187,6 +184,7 @@ extension characters and quoted commas.
 
 | Date | Record | Machine |
 |---|---|---|
+| 2026-12-26 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.18](hop-2026-12-26-0.8.18.md) | Cloud VM |
 | 2026-12-26 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.17](hop-2026-12-26.md) | Cloud VM |
 | 2026-12-26 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.17](faucet-2026-12-26.md) | Cloud VM |
 | 2026-12-26 | [Start-up, idle server and a 10 GB file, 0.8.17](footprint-2026-12-26.md) | Cloud VM |

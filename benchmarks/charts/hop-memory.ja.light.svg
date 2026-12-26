@@ -1,46 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 448" width="760" height="448" role="img" aria-label="同じ .hpl ファイル、100 万行のピークメモリ. Excel → CSV（10 万行）: Apache Hop 2.20 517 MiB, Hoppin 0.8.17 25 MiB; CSV、CP932 → UTF-8: Apache Hop 2.20 491 MiB, Hoppin 0.8.17 19 MiB; 絞り込みと計算: Apache Hop 2.20 574 MiB, Hoppin 0.8.17 19 MiB; 10 万行のマスタを参照: Apache Hop 2.20 585 MiB, Hoppin 0.8.17 41 MiB; 集計（合計と件数）: Apache Hop 2.20 461 MiB, Hoppin 0.8.17 17 MiB; 文字列 2 列でソート: Apache Hop 2.20 996 MiB, Hoppin 0.8.17 323 MiB" font-family="system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Noto Sans CJK JP', 'Yu Gothic UI', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 448" width="760" height="448" role="img" aria-label="同じ .hpl ファイル、100 万行のピークメモリ. Excel → CSV（10 万行）: Apache Hop 2.20 510 MiB, Hoppin 0.8.18 29 MiB; CSV、CP932 → UTF-8: Apache Hop 2.20 478 MiB, Hoppin 0.8.18 24 MiB; 絞り込みと計算: Apache Hop 2.20 566 MiB, Hoppin 0.8.18 23 MiB; 10 万行のマスタを参照: Apache Hop 2.20 514 MiB, Hoppin 0.8.18 58 MiB; 集計（合計と件数）: Apache Hop 2.20 426 MiB, Hoppin 0.8.18 21 MiB; 文字列 2 列でソート: Apache Hop 2.20 995 MiB, Hoppin 0.8.18 327 MiB" font-family="system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Noto Sans CJK JP', 'Yu Gothic UI', sans-serif">
 <rect width="760" height="448" fill="#ffffff"/>
 <text x="16" y="30" fill="#191919" font-size="18" font-weight="600" text-anchor="start">同じ .hpl ファイル、100 万行のピークメモリ</text>
 <text x="16" y="52" fill="#666666" font-size="13" font-weight="400" text-anchor="start">5 回の中央値（MiB）。短いほど少ない</text>
 <rect x="16" y="70" width="12" height="12" rx="3" fill="#257de0"/>
-<text x="34" y="81" fill="#191919" font-size="13" font-weight="400" text-anchor="start">Hoppin 0.8.17</text>
+<text x="34" y="81" fill="#191919" font-size="13" font-weight="400" text-anchor="start">Hoppin 0.8.18</text>
 <rect x="160" y="70" width="12" height="12" rx="3" fill="#a3a3a3"/>
 <text x="178" y="81" fill="#191919" font-size="13" font-weight="400" text-anchor="start">Apache Hop 2.20</text>
 <text x="16" y="119" fill="#191919" font-size="14" font-weight="400" text-anchor="start">Excel → CSV（10 万行）</text>
-<text x="16" y="137" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 21 分の 1</text>
-<path d="M250 104h6.6a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-6.6z" fill="#257de0"/>
-<text x="267" y="117" fill="#191919" font-size="13" font-weight="400" text-anchor="start">25 MiB</text>
-<path d="M250 122h217.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-217.2z" fill="#a3a3a3"/>
-<text x="477" y="135" fill="#191919" font-size="13" font-weight="400" text-anchor="start">517 MiB</text>
+<text x="16" y="137" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 18 分の 1</text>
+<path d="M250 104h8.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-8.3z" fill="#257de0"/>
+<text x="268" y="117" fill="#191919" font-size="13" font-weight="400" text-anchor="start">29 MiB</text>
+<path d="M250 122h214.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-214.2z" fill="#a3a3a3"/>
+<text x="474" y="135" fill="#191919" font-size="13" font-weight="400" text-anchor="start">510 MiB</text>
 <text x="16" y="175" fill="#191919" font-size="14" font-weight="400" text-anchor="start">CSV、CP932 → UTF-8</text>
-<text x="16" y="193" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 25 分の 1</text>
-<path d="M250 160h4.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-4.2z" fill="#257de0"/>
-<text x="264" y="173" fill="#191919" font-size="13" font-weight="400" text-anchor="start">19 MiB</text>
-<path d="M250 178h206.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-206.1z" fill="#a3a3a3"/>
-<text x="466" y="191" fill="#191919" font-size="13" font-weight="400" text-anchor="start">491 MiB</text>
+<text x="16" y="193" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 20 分の 1</text>
+<path d="M250 160h6.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-6.1z" fill="#257de0"/>
+<text x="266" y="173" fill="#191919" font-size="13" font-weight="400" text-anchor="start">24 MiB</text>
+<path d="M250 178h200.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-200.8z" fill="#a3a3a3"/>
+<text x="461" y="191" fill="#191919" font-size="13" font-weight="400" text-anchor="start">478 MiB</text>
 <text x="16" y="231" fill="#191919" font-size="14" font-weight="400" text-anchor="start">絞り込みと計算</text>
-<text x="16" y="249" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 30 分の 1</text>
-<path d="M250 216h4.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-4.2z" fill="#257de0"/>
-<text x="264" y="229" fill="#191919" font-size="13" font-weight="400" text-anchor="start">19 MiB</text>
-<path d="M250 234h241.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-241.7z" fill="#a3a3a3"/>
-<text x="502" y="247" fill="#191919" font-size="13" font-weight="400" text-anchor="start">574 MiB</text>
+<text x="16" y="249" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 25 分の 1</text>
+<path d="M250 216h5.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-5.7z" fill="#257de0"/>
+<text x="266" y="229" fill="#191919" font-size="13" font-weight="400" text-anchor="start">23 MiB</text>
+<path d="M250 234h238.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-238.5z" fill="#a3a3a3"/>
+<text x="499" y="247" fill="#191919" font-size="13" font-weight="400" text-anchor="start">566 MiB</text>
 <text x="16" y="287" fill="#191919" font-size="14" font-weight="400" text-anchor="start">10 万行のマスタを参照</text>
-<text x="16" y="305" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 14 分の 1</text>
-<path d="M250 272h13.5a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-13.5z" fill="#257de0"/>
-<text x="273" y="285" fill="#191919" font-size="13" font-weight="400" text-anchor="start">41 MiB</text>
-<path d="M250 290h246.2a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-246.2z" fill="#a3a3a3"/>
-<text x="506" y="303" fill="#191919" font-size="13" font-weight="400" text-anchor="start">585 MiB</text>
+<text x="16" y="305" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 8.9 分の 1</text>
+<path d="M250 272h20.7a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-20.7z" fill="#257de0"/>
+<text x="281" y="285" fill="#191919" font-size="13" font-weight="400" text-anchor="start">58 MiB</text>
+<path d="M250 290h215.9a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-215.9z" fill="#a3a3a3"/>
+<text x="476" y="303" fill="#191919" font-size="13" font-weight="400" text-anchor="start">514 MiB</text>
 <text x="16" y="343" fill="#191919" font-size="14" font-weight="400" text-anchor="start">集計（合計と件数）</text>
-<text x="16" y="361" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 27 分の 1</text>
-<path d="M250 328h3.6a3.630335267189946 3.630335267189946 0 0 1 3.630335267189946 3.630335267189946v8.73932946562011a3.630335267189946 3.630335267189946 0 0 1 -3.630335267189946 3.630335267189946h-3.6z" fill="#257de0"/>
-<text x="263" y="341" fill="#191919" font-size="13" font-weight="400" text-anchor="start">17 MiB</text>
-<path d="M250 346h193.1a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-193.1z" fill="#a3a3a3"/>
-<text x="453" y="359" fill="#191919" font-size="13" font-weight="400" text-anchor="start">461 MiB</text>
+<text x="16" y="361" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 21 分の 1</text>
+<path d="M250 328h4.8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-4.8z" fill="#257de0"/>
+<text x="265" y="341" fill="#191919" font-size="13" font-weight="400" text-anchor="start">21 MiB</text>
+<path d="M250 346h178.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-178.3z" fill="#a3a3a3"/>
+<text x="438" y="359" fill="#191919" font-size="13" font-weight="400" text-anchor="start">426 MiB</text>
 <text x="16" y="399" fill="#191919" font-size="14" font-weight="400" text-anchor="start">文字列 2 列でソート</text>
-<text x="16" y="417" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 3.1 分の 1</text>
-<path d="M250 384h134.3a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-134.3z" fill="#257de0"/>
-<text x="394" y="397" fill="#191919" font-size="13" font-weight="400" text-anchor="start">323 MiB</text>
+<text x="16" y="417" fill="#666666" font-size="13" font-weight="400" text-anchor="start">メモリは 3.0 分の 1</text>
+<path d="M250 384h136.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-136.0z" fill="#257de0"/>
+<text x="396" y="397" fill="#191919" font-size="13" font-weight="400" text-anchor="start">327 MiB</text>
 <path d="M250 402h422.0a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-422.0z" fill="#a3a3a3"/>
-<text x="682" y="415" fill="#191919" font-size="13" font-weight="400" text-anchor="start">996 MiB</text>
+<text x="682" y="415" fill="#191919" font-size="13" font-weight="400" text-anchor="start">995 MiB</text>
 <path d="M250 98V436" stroke="#c2c2c2"/>
 </svg>

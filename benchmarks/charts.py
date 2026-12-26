@@ -88,14 +88,14 @@ HOP = {'excel_read': ('Excel to CSV, 100K rows', 'Excel → CSV（10 万行）')
        'sort': ('Sort by two text columns', '文字列 2 列でソート')}
 FAUCET = {'csv': ('CSV to JSON Lines', 'CSV → JSON Lines'), 'sqlite': ('SQLite to JSON Lines', 'SQLite → JSON Lines')}
 CHARTS = [
-    ('hop-time', 'hop-2026-12-26.json', 'hop', HOP, 'median_seconds', (
+    ('hop-time', 'hop-2026-12-26-0.8.18.json', 'hop', HOP, 'median_seconds', (
         ('Same .hpl file, {rows}: time', 'Median of five runs in seconds, start-up included. Shorter is better.'),
         ('同じ .hpl ファイル、{rows}の処理時間', '5 回の中央値（秒）、起動を含む。短いほど速い')),
-     ('Apache Hop 2.20', 'Hoppin 0.8.17'), (' s', '.2f')),
-    ('hop-memory', 'hop-2026-12-26.json', 'hop', HOP, 'median_peak_rss_bytes', (
+     ('Apache Hop 2.20', 'Hoppin 0.8.18'), (' s', '.2f')),
+    ('hop-memory', 'hop-2026-12-26-0.8.18.json', 'hop', HOP, 'median_peak_rss_bytes', (
         ('Same .hpl file, {rows}: peak memory', 'Median of five runs in MiB. Shorter is better.'),
         ('同じ .hpl ファイル、{rows}のピークメモリ', '5 回の中央値（MiB）。短いほど少ない')),
-     ('Apache Hop 2.20', 'Hoppin 0.8.17'), (' MiB', ',.0f')),
+     ('Apache Hop 2.20', 'Hoppin 0.8.18'), (' MiB', ',.0f')),
     ('faucet-time', 'faucet-2026-12-26.json', 'faucet', FAUCET, 'median_seconds', (
         ('Export to JSON Lines, {rows}: time', 'Median of five runs in seconds, start-up included. Shorter is better.'),
         ('JSON Lines への出力、{rows}の処理時間', '5 回の中央値（秒）、起動を含む。短いほど速い')),

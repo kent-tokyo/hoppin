@@ -17,7 +17,7 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 ## Why Hoppin
 
-- **Light and fast**: one binary, no JVM; in our [benchmark](benchmarks/README.md) six Apache Hop pipelines, imported unedited, run 4.4–27× faster than in Hop at 1 million rows (Excel: 100,000) and 1.6–6.6× faster at 10 million, and a 10 GB CSV file converts in 42 seconds with 13 MiB of memory.
+- **Light and fast**: one binary, no JVM; in our [benchmark](benchmarks/README.md) six Apache Hop pipelines, imported unedited, run 7.3–27× faster than in Hop at 1 million rows (Excel: 100,000) and 4.0–8.5× faster at 10 million, and a 10 GB CSV file converts in 42 seconds with 13 MiB of memory.
 - **A migration target for Apache Hop**: `hoppin hop analyze` reports what a Hop project needs to move, `hoppin hop import` turns `.hpl` / `.hwf` files into Hoppin pipelines and workflows, and `hoppin hop compare` checks the outputs match.
 - **Files to databases and warehouses**: CSV, Excel (including files Apache POI cannot open), JSON, Parquet, REST APIs, S3 and SFTP into Snowflake, PostgreSQL, MySQL / MariaDB, SQL Server, Oracle and SQLite, with bulk loads, upsert and incremental reads.
 - **Safe reloads**: replace only the chosen months (or days) in one transaction, after checking the new data, with a load history and webhook notifications.

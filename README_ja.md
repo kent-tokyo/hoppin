@@ -17,7 +17,7 @@
 
 ## Hoppin の特長
 
-- **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.ja.md)では Apache Hop のパイプライン 6 種類が、無修正の取り込みで 100 万行（Excel は 10 万行）で 4.4〜27 倍、1,000 万行で 1.6〜6.6 倍速く動き、10 GB の CSV も 13 MiB のメモリで 42 秒で変換
+- **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.ja.md)では Apache Hop のパイプライン 6 種類が、無修正の取り込みで 100 万行（Excel は 10 万行）で 7.3〜27 倍、1,000 万行で 4.0〜8.5 倍速く動き、10 GB の CSV も 13 MiB のメモリで 42 秒で変換
 - **Apache Hop からの移行先**: `hoppin hop analyze` で Hop プロジェクトの移行に必要な作業を報告し、`hoppin hop import` で `.hpl` / `.hwf` を Hoppin のパイプライン・ワークフローに変換、`hoppin hop compare` で出力が一致するかを確認
 - **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、REST API、S3、SFTP から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite へ。一括ロード、upsert、増分読み込みに対応
 - **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き

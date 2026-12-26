@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Documentation: an index of all guides (`docs/README.md`), the short Hop notes merged into `docs/hop-transforms.md`, old plans moved to `docs/archive/`, shorter READMEs with new Web UI, MCP and Pentaho guides, and new benchmark records for 0.8.17. CI checks documentation links and the index.
+- Documentation: an index of all guides (`docs/README.md`), the short Hop notes merged into `docs/hop-transforms.md`, old plans moved to `docs/archive/`, shorter READMEs with new Web UI, MCP and Pentaho guides, and new benchmark records for 0.8.17 and 0.8.18. CI checks documentation links and the index.
 
 ## [0.8.17] - 2026-12-26
 
