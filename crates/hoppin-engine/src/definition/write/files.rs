@@ -264,6 +264,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             types,
             fail_if_none,
             content,
+            hop_columns,
         } => {
             let _ = writeln!(o, "folder = {}", q(folder));
             if pattern != "*" {
@@ -286,6 +287,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             }
             if *content {
                 let _ = writeln!(o, "content = true");
+            }
+            if *hop_columns {
+                let _ = writeln!(o, "hop-columns = true");
             }
         }
         _ => unreachable!("written elsewhere"),

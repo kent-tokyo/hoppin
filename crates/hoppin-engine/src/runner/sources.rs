@@ -90,6 +90,7 @@ pub(crate) fn open_source(
         types,
         fail_if_none,
         content,
+        hop_columns,
         ..
     } = &step.kind
     {
@@ -114,6 +115,9 @@ pub(crate) fn open_source(
             *fail_if_none,
         )
         .map_err(err)?;
+        if *hop_columns {
+            source = source.with_hop_columns();
+        }
         if *content {
             source = source.with_content();
         }
