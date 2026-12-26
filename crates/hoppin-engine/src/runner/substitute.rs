@@ -845,6 +845,20 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 ..(**m).clone()
             }))
         }
+        StepKind::ClickHouseInput(c) => {
+            StepKind::ClickHouseInput(Box::new(crate::clickhouse::ClickHouseOptions {
+                url: f(&c.url),
+                query: c.query.as_deref().map(&mut *f),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::ClickHouseOutput(c) => {
+            StepKind::ClickHouseOutput(Box::new(crate::clickhouse::ClickHouseOptions {
+                url: f(&c.url),
+                query: None,
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
         StepKind::MongoDelete(m) => {
             StepKind::MongoDelete(Box::new(crate::mongo::MongoDeleteOptions {
                 target: mongo_target(&m.target, f),

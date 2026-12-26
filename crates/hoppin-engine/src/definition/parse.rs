@@ -611,7 +611,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "rest-input" | "db-input" | "db-output" | "db-sync" | "dimension" | "diff"
         | "kafka-input" | "kafka-output" | "db-query" | "neo4j-cypher" | "ldap-input"
         | "ldap-output" | "mongodb-input" | "mongodb-output" | "mongodb-delete" | "http"
-        | "run-each" | "sftp-upload" => external::step(&f)?,
+        | "clickhouse-input" | "clickhouse-output" | "run-each" | "sftp-upload" => {
+            external::step(&f)?
+        }
         "select" | "remove" | "copy-field" | "set-constant" | "rename" | "constant" | "cast"
         | "calc" | "map" | "if-null" | "flatten" | "split" | "split-rows" | "file-exists"
         | "json-explode" | "yaml-fields" | "hop-field-split" | "csv-fields" | "json-group"

@@ -59,6 +59,11 @@ pub(crate) fn open_source(
             &step.name, &columns, rows, 1,
         )));
     }
+    if let StepKind::ClickHouseInput(c) = &step.kind {
+        let source =
+            crate::clickhouse::Source::open(c).map_err(|e| format!("step `{}`: {e}", step.name))?;
+        return Ok(Box::new(source));
+    }
     if let StepKind::MongoInput(m) = &step.kind {
         let rows = crate::mongo::read(m).map_err(|e| format!("step `{}`: {e}", step.name))?;
         let mut columns: Vec<String> = m.columns.iter().map(|(c, _)| c.clone()).collect();

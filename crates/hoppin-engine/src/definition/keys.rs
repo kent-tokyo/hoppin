@@ -210,6 +210,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delete-old-rdn",
             "fail-if-missing",
         ],
+        "clickhouse-input" => &["url", "query", "table"],
+        "clickhouse-output" => &["url", "table"],
         "mongodb-input" => &[
             "url",
             "user",

@@ -660,6 +660,10 @@ pub enum StepKind {
     MongoInput(Box<crate::mongo::MongoInputOptions>),
     /// Rows written to a MongoDB collection (Hop's MongoDB Output).
     MongoOutput(Box<crate::mongo::MongoOutputOptions>),
+    /// Read a ClickHouse table or query.
+    ClickHouseInput(Box<crate::clickhouse::ClickHouseOptions>),
+    /// Append rows to a ClickHouse table after the run succeeds.
+    ClickHouseOutput(Box<crate::clickhouse::ClickHouseOptions>),
     /// Documents removed for each row (Hop's MongoDB Delete).
     MongoDelete(Box<crate::mongo::MongoDeleteOptions>),
     /// Replace null values according to each field's type.
@@ -889,6 +893,8 @@ pub const STEP_TYPES: &[&str] = &[
     "mongodb-input",
     "mongodb-output",
     "mongodb-delete",
+    "clickhouse-input",
+    "clickhouse-output",
 ];
 
 impl StepKind {
@@ -907,7 +913,8 @@ impl StepKind {
             | StepKind::Cypher(_)
             | StepKind::LdapOutput(_)
             | StepKind::MongoOutput(_)
-            | StepKind::MongoDelete(_) => true,
+            | StepKind::MongoDelete(_)
+            | StepKind::ClickHouseOutput(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::Http(h) => {
                 h.method_column.is_some()
@@ -1003,6 +1010,8 @@ impl StepKind {
             StepKind::MongoInput(_) => "mongodb-input",
             StepKind::MongoOutput(_) => "mongodb-output",
             StepKind::MongoDelete(_) => "mongodb-delete",
+            StepKind::ClickHouseInput(_) => "clickhouse-input",
+            StepKind::ClickHouseOutput(_) => "clickhouse-output",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
@@ -1118,6 +1127,7 @@ impl StepKind {
                 | StepKind::KafkaInput(_)
                 | StepKind::LdapInput(_)
                 | StepKind::MongoInput(_)
+                | StepKind::ClickHouseInput(_)
         )
     }
 
@@ -1162,6 +1172,7 @@ impl StepKind {
                 | StepKind::FormatOutput(_)
                 | StepKind::DbOutput { .. }
                 | StepKind::DbSync { .. }
+                | StepKind::ClickHouseOutput(_)
         )
     }
 }

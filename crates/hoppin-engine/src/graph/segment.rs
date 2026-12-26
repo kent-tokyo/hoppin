@@ -216,6 +216,17 @@ impl Segment {
             }
             return Ok(Sink::Db { w: Some(w), rep });
         }
+        if let StepKind::ClickHouseOutput(c) = &step.kind {
+            let mut sink: Box<dyn FileOut> = Box::new(super::outputs::ClickHouseOut(
+                crate::clickhouse::Output::new(&step.name, (**c).clone()),
+            ));
+            sink.begin(&spec.schema)?;
+            return Ok(Sink::File {
+                sink,
+                rep,
+                step: step.name.clone(),
+            });
+        }
         let path = spec.endpoint.path().expect("a file output").to_path_buf();
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()

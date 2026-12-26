@@ -235,6 +235,9 @@ impl Refs {
             StepKind::DbOutput { url, .. } | StepKind::DbSync { url, .. } => {
                 self.database(url, None, scope, file);
             }
+            StepKind::ClickHouseInput(c) | StepKind::ClickHouseOutput(c) => {
+                self.database(&c.url, c.query.as_deref(), scope, file);
+            }
             StepKind::DbQuery(q) => {
                 if let Some(column) = &q.query_column
                     && is_sqlite(&q.url, scope)

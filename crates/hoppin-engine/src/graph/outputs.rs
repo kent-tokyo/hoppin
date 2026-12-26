@@ -309,6 +309,23 @@ impl FileOut for FormatOut {
     }
 }
 
+pub(super) struct ClickHouseOut(pub(super) crate::clickhouse::Output);
+
+impl FileOut for ClickHouseOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.write(row).map(|()| None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        Ok(())
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.pending().map(Pending::Step)
+    }
+}
+
 pub(super) struct XlsxOut {
     pub(super) sink: XlsxSink,
     pub(super) temp: PathBuf,

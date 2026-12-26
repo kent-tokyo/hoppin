@@ -641,6 +641,16 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                 };
                 e.push(act, env.table(url, table), table, step);
             }
+            StepKind::ClickHouseOutput(c) => {
+                if let Some(table) = &c.table {
+                    e.push(Act::Append, env.table(&c.url, table), table, step);
+                }
+            }
+            StepKind::ClickHouseInput(c) => {
+                if let Some(table) = &c.table {
+                    e.push(Act::Read, env.table(&c.url, table), table, step);
+                }
+            }
             StepKind::Dimension(d) => {
                 e.push(Act::Change, env.table(&d.url, &d.table), &d.table, step);
             }

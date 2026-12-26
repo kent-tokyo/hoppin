@@ -183,6 +183,8 @@ impl PipelineDef {
                 | StepKind::MongoInput(_)
                 | StepKind::MongoOutput(_)
                 | StepKind::MongoDelete(_)
+                | StepKind::ClickHouseInput(_)
+                | StepKind::ClickHouseOutput(_)
                 | StepKind::RunEach { .. }
                 | StepKind::SftpUpload { .. }
                 | StepKind::Http { .. }) => external::step(&mut o, k),

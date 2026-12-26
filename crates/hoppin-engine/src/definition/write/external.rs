@@ -333,6 +333,15 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "fail-if-missing = true");
             }
         }
+        StepKind::ClickHouseInput(c) | StepKind::ClickHouseOutput(c) => {
+            let _ = writeln!(o, "url = {}", q(&c.url));
+            if let Some(v) = &c.query {
+                let _ = writeln!(o, "query = {}", q(v));
+            }
+            if let Some(v) = &c.table {
+                let _ = writeln!(o, "table = {}", q(v));
+            }
+        }
         StepKind::MongoInput(m) => {
             mongo_target(o, &m.target);
             for (key, v) in [("query", &m.query), ("projection", &m.projection)] {
