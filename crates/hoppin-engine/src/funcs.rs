@@ -354,6 +354,18 @@ pub struct Func {
     ty: Option<DataType>,
 }
 
+impl Expr {
+    /// [`Func::keeps`] for an expression: the column itself, or calls that
+    /// leave its text as it is.
+    pub(crate) fn keeps(&self, col: usize, text: &str) -> bool {
+        match self {
+            Expr::Idx(i, ..) => *i == col,
+            Expr::Call(f, args) => f.keeps(args, col, text),
+            _ => false,
+        }
+    }
+}
+
 impl Func {
     /// Looks up `name` and checks the number of arguments.
     pub fn new(name: &str, args: &[Expr]) -> Result<Func, String> {
@@ -622,6 +634,29 @@ impl Func {
                 t @ (DataType::Decimal { .. } | DataType::Integer | DataType::Float) => t,
                 _ => numeric(DataType::String),
             },
+        }
+    }
+
+    /// Whether the call certainly gives back `text`, the value of column
+    /// `col`, when `args` hand it through: nothing to replace, no match.
+    /// Such a value need not be copied or built again. `false` means only
+    /// that the call has to be run to know.
+    fn keeps(&self, args: &[Expr], col: usize, text: &str) -> bool {
+        let word = |e: &Expr| matches!(e, Expr::Lit(Value::Text(_)));
+        match (self.f, args) {
+            (F::HopEmptyToNull, [inner]) => !text.is_empty() && inner.keeps(col, text),
+            (F::Replace, [inner, Expr::Lit(Value::Text(from)), to]) => {
+                word(to)
+                    && (from.is_empty() || !text.contains(from.as_str()))
+                    && inner.keeps(col, text)
+            }
+            (F::RegexReplace, [inner, pattern, to]) => {
+                word(pattern)
+                    && word(to)
+                    && inner.keeps(col, text)
+                    && self.re.as_ref().is_some_and(|re| !re.is_match(text))
+            }
+            _ => false,
         }
     }
 
