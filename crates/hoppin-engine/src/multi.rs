@@ -355,121 +355,12 @@ impl RecordSource for NumberedSource {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn optional_masks_report_dangling_links_and_unrepresentable_names() {
-        let dir = std::env::temp_dir().join(format!("hoppin-multi-fault-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(matching_optional(&dir.join("*.csv")).unwrap().is_empty());
-        std::os::unix::fs::symlink("missing", dir.join("bad.csv")).unwrap();
-        assert!(
-            matching_optional(&dir.join("*.csv"))
-                .unwrap_err()
-                .contains("cannot inspect")
-        );
-        std::fs::remove_file(dir.join("bad.csv")).unwrap();
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            std::fs::write(
-                dir.join(std::ffi::OsString::from_vec(vec![
-                    0xff, b'.', b'c', b's', b'v',
-                ])),
-                "x",
-            )
-            .unwrap();
-            assert!(
-                matching_optional(&dir.join("*.csv"))
-                    .unwrap_err()
-                    .contains("UTF-8")
-            );
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn types_and_files() {
-        use DataType::*;
-        let d = |p, s| Decimal {
-            precision: p,
-            scale: s,
-        };
-        assert_eq!(wider(Integer, Integer), Integer);
-        assert_eq!(wider(Integer, d(10, 2)), d(10, 2));
-        assert_eq!(wider(d(10, 2), d(18, 0)), d(18, 2));
-        assert_eq!(wider(Date, Timestamp), Timestamp);
-        assert_eq!(wider(Integer, Date), String);
-
-        let dir = std::env::temp_dir().join(format!("hoppin-multi-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        for f in ["売上_202612.csv", "売上_202611.csv", "メモ.txt"] {
-            std::fs::write(dir.join(f), "a\n").unwrap();
-        }
-        assert!(is_pattern(&dir.join("売上_*.csv")));
-        assert!(!is_pattern(&dir.join("売上_202611.csv")));
-        let got: Vec<std::string::String> = matching(&dir.join("売上_*.csv"))
-            .unwrap()
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(got, ["売上_202611.csv", "売上_202612.csv"]);
-        assert!(
-            matching(&dir.join("x_*.csv"))
-                .unwrap_err()
-                .contains("matches `x_*.csv`")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "../tests/unit/multi_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod recursive_tests {
-    use super::*;
-    #[test]
-    fn recursively_matches_literal_and_wildcard_files_without_following_links() {
-        let dir =
-            std::env::temp_dir().join(format!("hoppin-multi-recursive-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("eu/jan")).unwrap();
-        std::fs::create_dir_all(dir.join("asia/feb")).unwrap();
-        for file in [
-            "root.csv",
-            "eu/jan/sales.csv",
-            "asia/feb/sales.csv",
-            "eu/jan/notes.txt",
-        ] {
-            std::fs::write(dir.join(file), "x").unwrap();
-        }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&dir, dir.join("eu/jan/cycle")).unwrap();
-        assert_eq!(
-            matching(&dir.join("root.csv/**/*")).unwrap(),
-            vec![dir.join("root.csv")]
-        );
-        let literal = dir.join("**/sales.csv");
-        assert!(is_pattern(&literal));
-        let files = matching(&literal).unwrap();
-        assert_eq!(
-            files,
-            vec![dir.join("asia/feb/sales.csv"), dir.join("eu/jan/sales.csv")]
-        );
-        assert_eq!(matching(&dir.join("**/*.csv")).unwrap().len(), 3);
-        assert!(
-            matching(&dir.join("**/*.xlsx"))
-                .unwrap_err()
-                .contains("no file")
-        );
-        assert!(
-            matching(&dir.join("missing/**/*.csv"))
-                .unwrap_err()
-                .contains("cannot list")
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
+#[path = "../tests/unit/multi_recursive_tests.rs"]
+mod recursive_tests;
 
 /// Enforces a minimum number of successfully parsed rows for one input file.
 pub struct MinimumRowsSource {

@@ -24,15 +24,15 @@ use rows::{
 use strings::{regex_eval, replace_string, string_cut, string_operation};
 
 #[cfg(test)]
-#[path = "validator_only_null_tests.rs"]
+#[path = "../tests/unit/validator_only_null_tests.rs"]
 mod validator_only_null_tests;
 
 #[cfg(test)]
-#[path = "calculator_calendar_tests.rs"]
+#[path = "../tests/unit/calculator_calendar_tests.rs"]
 mod calculator_calendar_tests;
 
 #[cfg(test)]
-#[path = "unique_consecutive_tests.rs"]
+#[path = "../tests/unit/unique_consecutive_tests.rs"]
 mod unique_consecutive_tests;
 
 use hoppin_engine::definition::{PivotColumn, StepDef, StepKind};
@@ -42,7 +42,7 @@ use crate::model::Step;
 use crate::xml::Element;
 
 #[cfg(test)]
-#[path = "week_number_tests.rs"]
+#[path = "../tests/unit/week_number_tests.rs"]
 mod week_number_tests;
 
 /// Text of a child element; `None` when missing or empty.
@@ -58,7 +58,7 @@ fn flag(e: &Element, name: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "hop_group_separator_tests.rs"]
+#[path = "../tests/unit/hop_group_separator_tests.rs"]
 mod hop_group_separator_tests;
 
 fn fields(e: &Element) -> Vec<&Element> {
@@ -70,20 +70,20 @@ fn fields(e: &Element) -> Vec<&Element> {
 /// Add a checksum: a `calc` with `md5(...)`, `crc32(...)` and so on over
 /// the listed fields.
 #[cfg(test)]
-#[path = "hop_group_newline_tests.rs"]
+#[path = "../tests/unit/hop_group_newline_tests.rs"]
 mod hop_group_newline_tests;
 
 #[cfg(test)]
-#[path = "coalesce_empty_tests.rs"]
+#[path = "../tests/unit/coalesce_empty_tests.rs"]
 mod coalesce_empty_tests;
 
 #[cfg(test)]
-#[path = "hop_concat_delimiter_spaces_tests.rs"]
+#[path = "../tests/unit/hop_concat_delimiter_spaces_tests.rs"]
 mod hop_concat_delimiter_spaces_tests;
 
 /// Concat fields: a `calc` column joining the fields like a CSV line.
 #[cfg(test)]
-#[path = "hop_concat_null_tests.rs"]
+#[path = "../tests/unit/hop_concat_null_tests.rs"]
 mod hop_concat_null_tests;
 
 /// A text literal for an expression.
@@ -348,285 +348,101 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
 /// Data grid (rows in the transform) and Generate rows (one row, `limit`
 /// times) as a `data-grid` step, then a `cast` for typed fields.
 #[cfg(test)]
-#[path = "repeat_indicator_tests.rs"]
+#[path = "../tests/unit/repeat_indicator_tests.rs"]
 mod repeat_indicator_tests;
 
 #[cfg(test)]
-#[path = "hop_generator_text_tests.rs"]
+#[path = "../tests/unit/hop_generator_text_tests.rs"]
 mod hop_generator_text_tests;
 
 #[cfg(test)]
-#[path = "calculator_date_diff_tests.rs"]
+#[path = "../tests/unit/calculator_date_diff_tests.rs"]
 mod calculator_date_diff_tests;
 
 #[cfg(test)]
-#[path = "string_padding_tests.rs"]
+#[path = "../tests/unit/string_padding_tests.rs"]
 mod string_padding_tests;
 
 #[cfg(test)]
-#[path = "replace_whitespace_tests.rs"]
+#[path = "../tests/unit/replace_whitespace_tests.rs"]
 mod replace_whitespace_tests;
 
 #[cfg(test)]
-#[path = "value_mapper_whitespace_tests.rs"]
+#[path = "../tests/unit/value_mapper_whitespace_tests.rs"]
 mod value_mapper_whitespace_tests;
 
 #[path = "hop_ifnull_types.rs"]
 mod value_type_null;
 #[cfg(test)]
-#[path = "hop_ifnull_types_tests.rs"]
+#[path = "../tests/unit/hop_ifnull_types_tests.rs"]
 mod value_type_null_tests;
 
 #[cfg(test)]
-#[path = "sort_unique_tests.rs"]
+#[path = "../tests/unit/sort_unique_tests.rs"]
 mod sort_unique_tests;
 
 /// `ints`: fields the pipeline's inputs declare as Integer; Hop averages
 /// them as integers (cut toward zero), so the import does too.
 #[cfg(test)]
-#[path = "group_ignore_all_tests.rs"]
+#[path = "../tests/unit/group_ignore_all_tests.rs"]
 mod group_ignore_all_tests;
 
 #[cfg(test)]
-#[path = "group_ignore_summary_tests.rs"]
+#[path = "../tests/unit/group_ignore_summary_tests.rs"]
 mod group_ignore_summary_tests;
 
 #[cfg(test)]
-mod stream_lookup_default_spaces_test {
-    use super::*;
-    #[test]
-    fn preserves_text_defaults() {
-        let xml = r#"<pipeline><info><name>test</name></info><transform><name>lookup</name><type>StreamLookup</type><from>reference</from><lookup><key><name>code</name><field>code</field></key><value><name>label</name><rename>result</rename><default> 未分類 </default><type>String</type></value></lookup></transform></pipeline>"#;
-        let file = crate::HopFile::parse(xml.as_bytes()).unwrap();
-        let steps = stream_lookup(&file.steps[0], &mut Vec::new()).unwrap();
-        match &steps[0].kind {
-            StepKind::Lookup { defaults, .. } => {
-                assert_eq!(defaults, &vec![("result".into(), " 未分類 ".into())])
-            }
-            other => panic!("unexpected step {other:?}"),
-        }
-    }
-}
+#[path = "../tests/unit/import_std_stream_lookup_default_spaces_test.rs"]
+mod stream_lookup_default_spaces_test;
 
 #[cfg(test)]
-#[path = "hop_switch_spaces_tests.rs"]
+#[path = "../tests/unit/hop_switch_spaces_tests.rs"]
 mod hop_switch_spaces_tests;
 
 #[cfg(test)]
-#[path = "validator_forbidden_tests.rs"]
+#[path = "../tests/unit/validator_forbidden_tests.rs"]
 mod validator_forbidden_tests;
 
 #[cfg(test)]
-#[path = "field_split_enclosure_tests.rs"]
+#[path = "../tests/unit/field_split_enclosure_tests.rs"]
 mod field_split_enclosure_tests;
 
 #[cfg(test)]
-#[path = "field_split_combined_tests.rs"]
+#[path = "../tests/unit/field_split_combined_tests.rs"]
 mod field_split_combined_tests;
 
 #[cfg(test)]
-#[path = "field_split_escape_tests.rs"]
+#[path = "../tests/unit/field_split_escape_tests.rs"]
 mod field_split_escape_tests;
 
 #[cfg(test)]
-#[path = "hop_nullif_spaces_tests.rs"]
+#[path = "../tests/unit/hop_nullif_spaces_tests.rs"]
 mod hop_nullif_spaces_tests;
 
 #[cfg(test)]
-#[path = "hop_denormaliser_runs_tests.rs"]
+#[path = "../tests/unit/hop_denormaliser_runs_tests.rs"]
 mod hop_denormaliser_runs_tests;
 
 #[cfg(test)]
-#[path = "hop_denormaliser_key_spaces_tests.rs"]
+#[path = "../tests/unit/hop_denormaliser_key_spaces_tests.rs"]
 mod hop_denormaliser_key_spaces_tests;
 
 #[cfg(test)]
-#[path = "hop_analytic_column_tests.rs"]
+#[path = "../tests/unit/hop_analytic_column_tests.rs"]
 mod hop_analytic_column_tests;
 
 #[cfg(test)]
-#[path = "split_global_number_tests.rs"]
+#[path = "../tests/unit/split_global_number_tests.rs"]
 mod split_global_number_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn zero_padded_whole_numbers() {
-        assert_eq!(without_leading_zeros("000042"), "42");
-        assert_eq!(without_leading_zeros("-007"), "-7");
-        assert_eq!(without_leading_zeros("000"), "0");
-        assert_eq!(without_leading_zeros(""), "");
-        assert_eq!(without_leading_zeros("A01"), "A01");
-    }
-
-    fn el(xml: &str) -> Element {
-        crate::xml::parse(xml.as_bytes()).unwrap()
-    }
-
-    #[test]
-    fn string_operations_xml_and_invalid_padding() {
-        let field = |extra: &str| {
-            el(&format!(
-                "<field><in_stream_name>x</in_stream_name>{extra}</field>"
-            ))
-        };
-        assert_eq!(
-            string_operation(&field(
-                "<mask_xml>escapexml</mask_xml><digits>remove_digits</digits>"
-            ))
-            .unwrap()
-            .1,
-            r"regex_replace(hop_escape_xml10(x), '\p{Nd}', '')"
-        );
-        assert_eq!(
-            string_operation(&field("<mask_xml>cdata</mask_xml>"))
-                .unwrap()
-                .1,
-            "hop_xml_cdata(x)"
-        );
-        assert!(
-            string_operation(&field("<mask_xml>escapehtml</mask_xml>"))
-                .unwrap_err()
-                .contains("escapehtml")
-        );
-        assert_eq!(
-            string_operation(&field(
-                "<padding_type>right</padding_type><pad_len>-</pad_len><pad_char>20</pad_char>"
-            ))
-            .unwrap()
-            .1,
-            "x"
-        );
-        assert!(
-            string_operation(&field(
-                "<padding_type>right</padding_type><pad_len>${LEN}</pad_len>"
-            ))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn replace_in_string() {
-        let f = el(
-            "<field><in_stream_name>電話</in_stream_name><use_regex>no</use_regex>\
-            <replace_string>(03)</replace_string><replace_by_string>$1</replace_by_string>\
-            <case_sensitive>no</case_sensitive></field>",
-        );
-        assert_eq!(
-            replace_string(&f).unwrap(),
-            (
-                "電話".into(),
-                r#"regex_replace(電話, "(?i)\(03\)", "$1", true)"#.into()
-            )
-        );
-        let f = el(
-            "<field><in_stream_name>a b</in_stream_name><out_stream_name>c</out_stream_name>\
-            <use_regex>Y</use_regex><replace_string>(\\d+)-(\\d+)</replace_string>\
-            <replace_by_string>$2$1x</replace_by_string><case_sensitive>Y</case_sensitive>\
-            <whole_word>Y</whole_word></field>",
-        );
-        assert_eq!(
-            replace_string(&f).unwrap().1,
-            r#"regex_replace(`a b`, "\b(?:(\d+)-(\d+))\b", "${2}${1}x")"#
-        );
-    }
-
-    #[test]
-    fn calculations() {
-        let c = |x: &str| calculation(&el(&format!("<calculation>{x}</calculation>")));
-        let e = |x: &str| c(x).unwrap().unwrap().1;
-        assert_eq!(
-            e(
-                "<field_name>n</field_name><calc_type>YEAR_OF_DATE_ISO8601</calc_type><field_a>日</field_a><value_type>Integer</value_type>"
-            ),
-            "iso_week_year(日)"
-        );
-        assert_eq!(
-            e(
-                "<field_name>n</field_name><calc_type>WEEK_OF_YEAR</calc_type><field_a>日</field_a><value_type>Integer</value_type>"
-            ),
-            "hop_week_of_year(日, ${HOPPIN_HOP_WEEK_FIRST_DAY:-7}, ${HOPPIN_HOP_WEEK_MIN_DAYS:-1})"
-        );
-        assert!(c("<field_name>n</field_name><calc_type>WEEK_OF_YEAR</calc_type><field_a>日</field_a><value_type>String</value_type>").unwrap_err().contains("output type"));
-        assert_eq!(
-            e(
-                "<field_name>n</field_name><calc_type>DATE_TO_JDE_JULIAN</calc_type><field_a>日</field_a><value_type>Integer</value_type>"
-            ),
-            "date_to_jde_julian(日)"
-        );
-        assert_eq!(
-            e(
-                "<field_name>n</field_name><calc_type>JDE_JULIAN_TO_DATE</calc_type><field_a>n</field_a><value_type>Date</value_type>"
-            ),
-            "jde_julian_to_date(n)"
-        );
-        assert!(c("<field_name>n</field_name><calc_type>JDE_JULIAN_TO_DATE</calc_type><field_a>n</field_a><value_type>String</value_type>").unwrap_err().contains("output type"));
-        assert_eq!(
-            e(
-                "<field_name>n</field_name><calc_type>JDE_JULIAN_TO_DATE</calc_type><field_a>n</field_a>"
-            ),
-            "jde_julian_to_date(n)"
-        );
-        assert_eq!(
-            e(
-                "<field_name>n</field_name><calc_type>DATE_WORKING_DIFF</calc_type><field_a>to</field_a><field_b>from</field_b>"
-            ),
-            "hop_working_diff(to, from)"
-        );
-        assert_eq!(
-            e("<field_name>n</field_name><calc_type>BASE64_ENCODE</calc_type><field_a>x</field_a>"),
-            "regex_replace(base64_encode(x), '=+$', '')"
-        );
-        assert_eq!(
-            c("<field_name>曜日</field_name><calc_type>DAY_OF_WEEK</calc_type><field_a>日</field_a>")
-                .unwrap()
-                .unwrap()
-                .1,
-            "day_of_week(日) % 7 + 1"
-        );
-        assert_eq!(
-            c("<field_name>差</field_name><calc_type>DATE_DIFF</calc_type><field_a>a</field_a><field_b>b</field_b>")
-                .unwrap()
-                .unwrap()
-                .1,
-            "hop_date_diff(a, b, 'd')"
-        );
-        assert!(
-            c("<field_name>x</field_name><calc_type>SOUNDEX</calc_type><field_a>a</field_a>")
-                .unwrap_err()
-                .contains("SOUNDEX is not supported yet")
-        );
-        assert!(
-            c("<field_name>x</field_name><calc_type>ADD</calc_type><field_a>a</field_a>")
-                .unwrap_err()
-                .contains("needs field_b")
-        );
-    }
-
-    #[test]
-    fn string_cut() {
-        let f = el(
-            "<field><in_stream_name>コード</in_stream_name><cut_from>2</cut_from><cut_to>5</cut_to></field>",
-        );
-        assert_eq!(
-            super::string_cut(&f).unwrap().1,
-            "hop_string_cut(コード, 2, 5)"
-        );
-        let f = el("<field><in_stream_name>x</in_stream_name><cut_from>-1</cut_from></field>");
-        assert_eq!(super::string_cut(&f).unwrap().1, "hop_string_cut(x, -1, 0)");
-        let f = el("<field><in_stream_name>x</in_stream_name></field>");
-        assert_eq!(super::string_cut(&f).unwrap().1, "hop_string_cut(x, 0, 0)");
-        let f = el("<field><in_stream_name>x</in_stream_name><cut_to>2147483648</cut_to></field>");
-        assert!(super::string_cut(&f).unwrap_err().contains("32-bit"));
-    }
-}
+#[path = "../tests/unit/import_std_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-#[path = "regex_eval_tests.rs"]
+#[path = "../tests/unit/regex_eval_tests.rs"]
 mod regex_eval_tests;
 
 #[cfg(test)]
-#[path = "hop_normaliser_label_spaces_tests.rs"]
+#[path = "../tests/unit/hop_normaliser_label_spaces_tests.rs"]
 mod hop_normaliser_label_spaces_tests;

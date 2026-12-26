@@ -886,6 +886,7 @@ fn exact_exponent(args: &[Expr]) -> Option<u32> {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/funcs_tests.rs"]
 mod tests;
 
 /// Java's parser reads `2026/1/5` with `yyyy/MM/dd`: a two-letter field

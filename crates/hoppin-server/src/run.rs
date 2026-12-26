@@ -164,4 +164,5 @@ pub struct ActionResult {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/run_tests.rs"]
 mod tests;

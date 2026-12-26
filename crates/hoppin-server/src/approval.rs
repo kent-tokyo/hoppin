@@ -498,4 +498,5 @@ pub(crate) async fn reject(Extension(who): Extension<Who>, Id(id): Id<i64>) -> R
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/approval_tests.rs"]
 mod tests;

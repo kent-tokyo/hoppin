@@ -800,80 +800,9 @@ fn configure_pair(def: &mut WorkflowDef, pair: &Pair, index: usize) -> Result<()
 }
 
 #[cfg(test)]
-mod output_format_tests {
-    use super::*;
-
-    #[test]
-    fn fallback_rejects_formats_that_cannot_be_safely_counted() {
-        let source = r#"
-[[steps]]
-name = "source"
-type = "data-grid"
-columns = ["code"]
-rows = [["1"]]
-[[steps]]
-name = "out"
-type = "csv-output"
-file = "s3://bucket/output.csv"
-"#;
-        assert!(csv_target(&definition::parse(source).unwrap()).is_ok());
-        for option in [
-            "header = false",
-            "footer = true",
-            "ending-line = 'END'",
-            "line-ending = 'none'",
-            "enclosure = ''",
-            "enclosure = '${QUOTE}'",
-        ] {
-            let input = format!("{source}\n{option}\n");
-            assert!(
-                csv_target(&definition::parse(&input).unwrap()).is_err(),
-                "{option}"
-            );
-        }
-    }
-}
+#[path = "../tests/unit/hop_fallback_output_format_tests.rs"]
+mod output_format_tests;
 
 #[cfg(test)]
-mod checked_copy_tests {
-    use super::*;
-
-    fn definition(sql: &str) -> PipelineDef {
-        hoppin_engine::definition::parse(&format!(
-            r#"name = "copy"
-[[steps]]
-name = "source"
-type = "data-grid"
-columns = ["trigger"]
-rows = [["1"]]
-[[steps]]
-name = "sql"
-type = "db-query"
-url = "snowflake://"
-execute = true
-query = """{sql}"""
-"#
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn fallback_copy_disables_purge_without_overriding_explicit_true() {
-        let uri = "s3://bucket/data.csv";
-        let mut omitted = definition(&format!("COPY INTO T FROM '{uri}' FILE_FORMAT=(TYPE=CSV);"));
-        rewrite_copy(&mut omitted, uri).unwrap();
-        let toml = omitted.to_toml();
-        assert!(toml.contains("PURGE = FALSE"), "{toml}");
-        assert!(
-            toml.contains("${HOPPIN_FALLBACK_URI}")
-                && toml.contains("${HOPPIN_FALLBACK_EXPECTED_ROWS}")
-        );
-        let mut safe = definition(&format!("COPY INTO T FROM '{uri}' purge=false"));
-        rewrite_copy(&mut safe, uri).unwrap();
-        assert!(safe.to_toml().contains("purge=false"));
-        for option in ["PURGE=TRUE", "PURGE='FALSE'", "PURGE=FALSE PURGE=TRUE"] {
-            let mut bad = definition(&format!("COPY INTO T FROM '{uri}' {option}"));
-            assert!(rewrite_copy(&mut bad, uri).is_err(), "{option}");
-        }
-    }
-}
+#[path = "../tests/unit/hop_fallback_checked_copy_tests.rs"]
+mod checked_copy_tests;

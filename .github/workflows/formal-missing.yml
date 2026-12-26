@@ -7,6 +7,9 @@ on:
       - 'crates/hoppin-cli/src/replace_plan*'
       - 'crates/hoppin-core/src/period.rs'
       - 'crates/hoppin-snowflake/src/replace.rs'
+      - 'crates/hoppin-cli/tests/unit/replace_plan*'
+      - 'crates/hoppin-core/tests/unit/period_tests.rs'
+      - 'crates/hoppin-snowflake/tests/unit/replace_tests.rs'
       - '.github/workflows/formal-missing.yml'
   pull_request:
     paths:
@@ -14,6 +17,9 @@ on:
       - 'crates/hoppin-cli/src/replace_plan*'
       - 'crates/hoppin-core/src/period.rs'
       - 'crates/hoppin-snowflake/src/replace.rs'
+      - 'crates/hoppin-cli/tests/unit/replace_plan*'
+      - 'crates/hoppin-core/tests/unit/period_tests.rs'
+      - 'crates/hoppin-snowflake/tests/unit/replace_tests.rs'
       - '.github/workflows/formal-missing.yml'
   workflow_dispatch:
 permissions:

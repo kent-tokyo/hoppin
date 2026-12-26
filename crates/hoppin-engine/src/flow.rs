@@ -412,54 +412,8 @@ impl Transform for DetectEmpty {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn grid_repeats_and_nulls() {
-        let mut g = GridSource::new(
-            "g",
-            &["a".into(), "b".into()],
-            vec![vec!["1".into(), "".into()], vec!["2".into(), "東京".into()]],
-            2,
-        );
-        let mut got = Vec::new();
-        while let Some(Item::Row(r)) = g.next_item().unwrap() {
-            got.push(r.values);
-        }
-        assert_eq!(got.len(), 4);
-        assert_eq!(got[0][1], Value::Null);
-        assert_eq!(got[3][1], Value::Text("東京".into()));
-        let mut none = GridSource::new("g", &["a".into()], vec![vec!["1".into()]], 0);
-        assert!(none.next_item().unwrap().is_none());
-    }
-
-    #[test]
-    fn abort_and_detect_empty() {
-        let schema = Schema::new(vec![Field::new("id", DataType::String)]);
-        let row = |n: u64| Row {
-            row: n,
-            values: vec![Value::Text(n.to_string())],
-        };
-        let mut a = Abort::new("止める", 1, None);
-        a.output_schema(&schema).unwrap();
-        assert!(matches!(a.apply(row(1)).unwrap(), Outcome::Keep(_)));
-        let e = a.apply(row(2)).unwrap_err().to_string();
-        assert!(
-            e.contains("step `止める` stopped the run: more than 1 rows reached it")
-                && e.contains("id=2"),
-            "{e}"
-        );
-
-        let mut d = DetectEmpty::default();
-        d.output_schema(&schema).unwrap();
-        assert_eq!(d.finish().unwrap().count(), 1);
-        let mut d = DetectEmpty::default();
-        d.output_schema(&schema).unwrap();
-        assert!(matches!(d.apply(row(1)).unwrap(), Outcome::Skip));
-        assert_eq!(d.finish().unwrap().count(), 0);
-    }
-}
+#[path = "../tests/unit/flow_tests.rs"]
+mod tests;
 
 /// Which entries `file-list` lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -876,75 +830,9 @@ impl RecordSource for PropertiesSource {
 }
 
 #[cfg(test)]
-mod properties_tests {
-    #[test]
-    fn java_properties() {
-        let p = super::parse_properties(
-            "# comment\n! also\na=1\nb : two words\nc   3\nlong = x\\\n    y\nk\\=e=v\\u00e9\na=last\nempty\n",
-        );
-        let p: Vec<(&str, &str)> = p.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(
-            p,
-            [
-                ("a", "last"),
-                ("b", "two words"),
-                ("c", "3"),
-                ("long", "xy"),
-                ("k=e", "v\u{e9}"),
-                ("empty", ""),
-            ]
-        );
-    }
-}
+#[path = "../tests/unit/flow_properties_tests.rs"]
+mod properties_tests;
 
 #[cfg(test)]
-mod file_list_tests {
-    use super::*;
-
-    #[test]
-    fn lists_matching_files() {
-        let dir = std::env::temp_dir().join(format!("hoppin-fl-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        for f in [
-            "売上_202611.csv",
-            "売上_202612.csv",
-            "memo.txt",
-            "sub/売上_202610.csv",
-        ] {
-            std::fs::write(dir.join(f), "x").unwrap();
-        }
-        let names = |pattern: &str, sub: bool, types: ListTypes| {
-            let mut s = FileListSource::open(&dir, pattern, None, sub, types, false).unwrap();
-            let mut v = Vec::new();
-            while let Some(Item::Row(r)) = s.next_item().unwrap() {
-                v.push(r.values[1].to_string());
-            }
-            v
-        };
-        assert_eq!(
-            names("売上_*.csv", false, ListTypes::Files),
-            ["売上_202611.csv", "売上_202612.csv"]
-        );
-        assert_eq!(names("売上_*.csv", true, ListTypes::Files).len(), 3);
-        assert_eq!(names("*", false, ListTypes::Folders), ["sub"]);
-        let e = FileListSource::open(&dir, "*.xlsx", None, false, ListTypes::Files, true)
-            .err()
-            .unwrap();
-        assert!(e.contains("match `*.xlsx`"), "{e}");
-        let exclude_all = regex::Regex::new(r"\A(?:.*)\z").unwrap();
-        let e = FileListSource::open_excluding(
-            &dir,
-            "*",
-            None,
-            Some(&exclude_all),
-            true,
-            ListTypes::Files,
-            true,
-        )
-        .err()
-        .unwrap();
-        assert!(e.contains("no files"), "{e}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "../tests/unit/flow_file_list_tests.rs"]
+mod file_list_tests;

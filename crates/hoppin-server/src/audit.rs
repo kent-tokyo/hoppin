@@ -291,4 +291,5 @@ pub(crate) async fn list(Query(a): Query<Ask>) -> Response {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/audit_tests.rs"]
 mod tests;

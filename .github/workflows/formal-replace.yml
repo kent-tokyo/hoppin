@@ -5,12 +5,14 @@ on:
     paths:
       - 'formal/replace/**'
       - 'crates/hoppin-core/src/sql/**'
+      - 'crates/hoppin-core/tests/unit/sql_*'
       - 'crates/hoppin-db/**'
       - '.github/workflows/formal-replace.yml'
   pull_request:
     paths:
       - 'formal/replace/**'
       - 'crates/hoppin-core/src/sql/**'
+      - 'crates/hoppin-core/tests/unit/sql_*'
       - 'crates/hoppin-db/**'
       - '.github/workflows/formal-replace.yml'
   workflow_dispatch:

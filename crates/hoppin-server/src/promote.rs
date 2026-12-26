@@ -495,4 +495,5 @@ pub(crate) async fn apply(Extension(who): Extension<Who>, Json(r): Json<Apply>) 
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/promote_tests.rs"]
 mod tests;

@@ -1180,4 +1180,5 @@ pub fn read(path: &Path) -> Result<PipelineDef, String> {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/definition_tests.rs"]
 mod tests;

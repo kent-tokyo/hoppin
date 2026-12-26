@@ -8,7 +8,7 @@
 //! is the result of the last action run, as in Hop.
 
 #[cfg(test)]
-#[path = "snowflake_warehouse_tests.rs"]
+#[path = "../tests/unit/snowflake_warehouse_tests.rs"]
 mod snowflake_warehouse_tests;
 
 use std::path::{Path, PathBuf};
@@ -795,8 +795,11 @@ use run::{child_task, snowflake_warehouse_sql, validate_fallback_pipeline};
 pub use run::{protect_notification_pipeline, run};
 
 #[cfg(test)]
+#[path = "../tests/unit/workflow_child_wait_tests.rs"]
 mod child_wait_tests;
 #[cfg(test)]
+#[path = "../tests/unit/workflow_file_tests.rs"]
 mod file_tests;
 #[cfg(test)]
+#[path = "../tests/unit/workflow_tests.rs"]
 mod tests;
