@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Design check: a note when an incremental input is appended to a table, as a stop before the position is saved adds those rows again.
 - Lean 4 proofs of the access rules of `hoppin serve` and of the rounding functions of expressions, compared with the program in CI (`formal/access/`, `formal/rounding/`).
 
 ### Fixed

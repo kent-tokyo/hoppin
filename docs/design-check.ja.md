@@ -65,6 +65,7 @@ accept-findings = ["rerun-adds-again@write-log#3f9a1c07b2de"]
 |---|---|---|
 | `same-output` | 警告 | 2 つのステップが同じファイルに書き込むか、片方が書き込む表をもう片方が置き換えます。 |
 | `adds-again` | 注意 | 同じ入力でもう一度実行すると、`db-output` が同じ行をまた追加します。 |
+| `incremental-adds-again` | 注意 | `incremental` 入力の行を `db-output` が追加します。読み込み位置の保存前に停止すると二重に入ります。`--atomic-incremental` なら入りません。 |
 
 スケジュール（Web 画面のみ）:
 
