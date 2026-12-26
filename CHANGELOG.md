@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A CSV file with a quoted value that is never closed stops the run (before: the rest of the file was one value).
+- A first line `sep=;` (also `,`, tab or `|`) in a CSV file sets the separator instead of being read as the header.
+- `parquet-input` reads lists, structs and maps as JSON text, binary as `0x...`, and 32-bit floats in their shortest form. A second column of the same name is called `name_1`.
+- A `regex_replace` replacement naming a group the pattern does not have is an error (write `$$` for a dollar sign).
+
+### Fixed
+
+- A count or position such as `2.0` in `left`, `substr` and the other functions is read as 2 instead of giving an empty value.
+- `regex_replace` reads `$1x` as group 1 followed by `x`.
+- `json-input` warns when a key first seen after the first 1000 rows is left out of the columns.
+- `xml-output` stops on a control character XML cannot carry, and keeps tabs and line breaks in attributes.
+- `.5` is read as a number, and `1.0` can be cast to `integer`.
+- PostgreSQL to PostgreSQL copies no longer stop on `infinity`, `NaN`, years outside 1 to 9999 or range columns.
+- MySQL `GEOMETRY` columns can be copied.
+- PostgreSQL error messages no longer end with a line number of the server's source code.
+
 ## [0.8.21] - 2026-12-26
 
 ### Added
@@ -45,10 +63,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--strict` also fails on a definition whose JavaScript brackets were dropped by the import of 0.8.16 or earlier, and the warning about it now covers pipelines run through child workflows and `run-each` steps.
 - MySQL and SQLite binary columns are always read as `0x...` text (before: as text when the bytes were valid text), and written back as bytes. To read text kept in such a column, cast it in the query. PostgreSQL `bytea` accepts the same form.
 - MySQL `BIT` columns are read as numbers.
-- A CSV file with a quoted value that is never closed stops the run (before: the rest of the file was one value).
-- A first line `sep=;` (also `,`, tab or `|`) in a CSV file sets the separator instead of being read as the header.
-- `parquet-input` reads lists, structs and maps as JSON text, binary as `0x...`, and 32-bit floats in their shortest form. A second column of the same name is called `name_1`.
-- A `regex_replace` replacement naming a group the pattern does not have is an error (write `$$` for a dollar sign).
 - A cron schedule whose hour is `*` runs in both hours when summer time ends.
 - Releases build and test every Python wheel, profile-guided as published, before the version is tagged. When GitHub has no macOS runner, the Linux and Windows wheels reach PyPI first; the macOS wheels and then the source distribution follow under the same version. A release needs one Apple silicon runner instead of six.
 
@@ -68,14 +82,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Parquet output takes the scale of a database `NUMERIC` without one from the first batch of rows, and says how to cast an integer too large for 64 bits.
 - Time zone rules are from tzdata 2026f (before: 2025b).
 - `zoned_time()` reads `+00` and `+0900` offsets, and a failed `cast` to `timestamp` of such a value says how to convert it.
-- A count or position such as `2.0` in `left`, `substr` and the other functions is read as 2 instead of giving an empty value.
-- `regex_replace` reads `$1x` as group 1 followed by `x`.
-- `json-input` warns when a key first seen after the first 1000 rows is left out of the columns.
-- `xml-output` stops on a control character XML cannot carry, and keeps tabs and line breaks in attributes.
-- `.5` is read as a number, and `1.0` can be cast to `integer`.
-- PostgreSQL to PostgreSQL copies no longer stop on `infinity`, `NaN`, years outside 1 to 9999 or range columns.
-- MySQL `GEOMETRY` columns can be copied.
-- PostgreSQL error messages no longer end with a line number of the server's source code.
 - S3 files with Japanese or other non-ASCII names are read and written under their own names. Earlier versions percent-encoded them, so an object that was written that way now has to be named as it is stored (`%E5%A3%B2...`).
 
 ## [0.8.20] - 2026-12-26
