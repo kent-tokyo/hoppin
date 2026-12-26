@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Fixed-width text files (`fixed-width-input`, `fixed-width-output`), with field widths in bytes of the file's encoding, and Avro files (`avro-input`, `avro-output`).
+- Read DBF (dBase, Visual FoxPro) and Access (`.mdb`, `.accdb`) tables (`dbf-input`, `access-input`).
+- CockroachDB, YugabyteDB and TiDB connections (`cockroachdb://`, `yugabytedb://`, `tidb://`). [Compatible databases](docs/databases.md#compatible-databases)
+- ClickHouse: `clickhouse-input`, and `clickhouse-output`, which appends the rows in one request after the run succeeds.
+- Files in Azure Blob Storage (`az://`) and Google Cloud Storage (`gs://`).
+
+### Fixed
+
+- S3 files with Japanese or other non-ASCII names are read and written under their own names. Earlier versions percent-encoded them, so an object that was written that way now has to be named as it is stored (`%E5%A3%B2...`).
+
 ## [0.8.20] - 2026-12-26
 
 ### Added

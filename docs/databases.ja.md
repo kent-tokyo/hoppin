@@ -19,6 +19,16 @@ Oracle のタイムゾーン付き日時は、時差を付けた文字列とし�
 
 SQLite: `sqlite://売上.db`（新規作成は `sqlite://売上.db?mode=rwc`）。毎 PR でテストする。`DECIMAL` を浮動小数点で保持するため、合計は小数 6 桁で照合し、倍精度浮動小数点で値が変わる金額（`99999999999999.99` は `…98` になる）はエラーにする。`VARCHAR` の長さは強制しない。
 
+## 互換データベース
+
+PostgreSQL か MySQL のプロトコルで接続するので、同じステップとコマンドが使える。CI ではテストしていない。
+
+| データベース | URL | 制限 |
+|---|---|---|
+| CockroachDB | `cockroachdb://user:pass@host:26257/db` | 複数行の `INSERT` で取り込む（`COPY` は長い文字列や余分な小数桁をエラーなく切り捨てるため）。`lookback` 付きの差分取り込みと復旧は未確認 |
+| YugabyteDB | `yugabytedb://user:pass@host:5433/db` | 基本の取り込みと差分取り込みで問題は見つかっていない |
+| TiDB | `tidb://user:pass@host:4000/db` | 一度だけ適用する必要がある差分取り込み（`lookback`、照合）は非対応 |
+
 パスワードをシェル履歴に残さないよう、URL は `HOPPIN_DB_URL` に入れられる。
 
 ## コマンド
