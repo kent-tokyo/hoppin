@@ -149,7 +149,7 @@ hoppin vars --env-file prod.env monthly.toml  # every value it would run with, a
 - **Variables**: `--param`, then environment variables, then `--env-file`, then the file's defaults; `${NAME:-text}` fallbacks. Secrets are masked in `hoppin vars`.
 - **Results**: exit status 0 (success), 2 (rows rejected) or 1 (error); `--json` prints the result as JSON for schedulers and scripts.
 
-See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files). `hoppin run --check` and the web editor also warn about likely design mistakes, such as a failure that the result hides or rows added twice; see [Design check](docs/design-check.md).
+See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files). `hoppin run --check` and the web editor also warn about likely design mistakes, such as a failure that the result hides or rows added twice; see [Design check](docs/design-check.md). Upgrading is covered by the [compatibility policy](docs/compatibility.md).
 
 To review Git changes to definition candidates, use `hoppin git status` ([details](docs/git-status.md)).
 
