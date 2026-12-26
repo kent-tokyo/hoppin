@@ -352,6 +352,10 @@ fn take_back(base: &Path, r: &Ready) -> Result<(), String> {
     }
 }
 
+/// What [`write`] did: the files written, those that wait for approval, and
+/// when some wait, the unchanged ones (path and version) they go with.
+type Written = (Vec<Ready>, Vec<Ready>, Vec<(String, String)>);
+
 /// Writes the files of `bundle` over the versions in `seen` (path to
 /// version). Nothing is written unless every file can be.
 fn write(
@@ -360,7 +364,7 @@ fn write(
     keep: bool,
     seen: &BTreeMap<String, String>,
     rules: &approval::Rules,
-) -> Result<(Vec<Ready>, Vec<Ready>), Refused> {
+) -> Result<Written, Refused> {
     let _changing = files::changing();
     let mut ready = Vec::new();
     for p in plan(base, bundle, keep).map_err(Refused::Bad)? {
@@ -371,6 +375,7 @@ fn write(
             return Err(Refused::Changed(p.path));
         }
     }
+    let mut same = Vec::new();
     for file in &bundle.files {
         let (before, after) = resolve(base, file, keep).map_err(Refused::Bad)?;
         if before.as_deref() != Some(after.as_str()) {
@@ -379,11 +384,15 @@ fn write(
                 before,
                 after,
             });
+        } else {
+            same.push((file.path.clone(), files::fingerprint(&after)));
         }
     }
-    // Those that wait for approval are not written here.
-    let (waiting, ready): (Vec<Ready>, Vec<Ready>) =
-        ready.into_iter().partition(|r| rules.covers(&r.path));
+    // When one of them waits for approval, the whole bundle waits: applying
+    // a part of it could leave files that do not fit together.
+    if ready.iter().any(|r| rules.covers(&r.path)) {
+        return Ok((Vec::new(), ready, same));
+    }
     // All of them or none (formal/tla/Promote.tla).
     for (n, r) in ready.iter().enumerate() {
         if let Err(e) = put(base, r) {
@@ -402,7 +411,7 @@ fn write(
             return Err(Refused::Bad(e));
         }
     }
-    Ok((ready, waiting))
+    Ok((ready, Vec::new(), Vec::new()))
 }
 
 #[derive(Deserialize)]
@@ -460,20 +469,22 @@ pub(crate) async fn apply(Extension(who): Extension<Who>, Json(r): Json<Apply>) 
     })
     .await;
     match done {
-        Ok(Ok((written, waiting))) => {
-            let mut proposed = Vec::new();
-            for r in waiting {
-                let change = approval::Change {
+        Ok(Ok((written, waiting, same))) => {
+            let changes: Vec<approval::Change> = waiting
+                .into_iter()
+                .map(|r| approval::Change {
                     path: r.path,
                     before: r.before,
                     after: r.after,
                     how: "promoted",
-                };
-                match approval::propose(&change, &who).await {
-                    Ok(_) => proposed.push(change.path),
-                    Err(e) => return bad_request(e),
-                }
+                })
+                .collect();
+            if !changes.is_empty()
+                && let Err(e) = approval::propose_batch(&changes, &same, &who).await
+            {
+                return bad_request(e);
             }
+            let proposed: Vec<String> = changes.into_iter().map(|c| c.path).collect();
             let by = who.0.as_ref().map(|u| u.name.as_str());
             let mut paths = Vec::new();
             for r in written {

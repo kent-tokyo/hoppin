@@ -18,6 +18,8 @@ Open the bundle on the other server. Before anything is written, the page shows 
 
 With **Keep the parameter values of this server** (on by default), a parameter that the file here already has keeps its value, so each environment keeps its own database or folder names. A hidden password is taken from the file already here. A new file that would need one is refused: write passwords as parameters such as `${SALES_PASSWORD}`.
 
-**Apply** writes all the files or none of them that have a problem. It is refused if a file changed after you looked. What is replaced stays as a [version](versions.md), and the [audit log](audit.md) records the change.
+**Apply** writes all the files or none of them. It is refused if a file changed after you looked. What is replaced stays as a [version](versions.md), and the [audit log](audit.md) records the change.
+
+If any changed file is in a folder that needs [approval](approvals.md), nothing is written yet: the whole bundle waits, including files outside that folder, and one approval writes all of it.
 
 With [users](users.md), only administrators can move definitions.

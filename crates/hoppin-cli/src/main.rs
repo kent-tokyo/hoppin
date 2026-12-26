@@ -9,6 +9,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod audit_cmd;
 mod compare_csv;
 mod compare_excel;
 mod compare_runs;
@@ -82,6 +83,16 @@ Usage:
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let note = audit_cmd::note(&args);
+    let code = command(&args);
+    if let Some(n) = note {
+        let ok = code == ExitCode::SUCCESS;
+        hoppin_server::audit_command(&n.folder, &n.command, &n.target, ok);
+    }
+    code
+}
+
+fn command(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("--version") | Some("-V") => {
             println!("hoppin {}", hoppin_core::VERSION);
