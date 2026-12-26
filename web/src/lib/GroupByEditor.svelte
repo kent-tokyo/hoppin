@@ -126,5 +126,9 @@
   .key { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; width: 100%; }
   .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 4px; width: 100%; }
   .name { grid-column: 1 / 3; }
+  .link { border: 0; background: none; padding: 0; color: var(--accent); font-size: 13px; cursor: pointer; }
+  .icon { display: grid; place-items: center; min-width: 28px; border: 0; border-radius: var(--r-control); background: none; color: var(--muted); cursor: pointer; }
+  .icon:hover:enabled { background: var(--raised); color: var(--text); }
+  .icon:disabled { opacity: 0.35; cursor: default; }
   .add { display: inline-flex; align-items: center; gap: 4px; }
 </style>
