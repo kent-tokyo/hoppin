@@ -18,7 +18,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 ## Status
 
-Current version: 0.8.19 ([releases](https://github.com/kent-tokyo/hoppin/releases), crates.io and PyPI: `hoppin`). Hoppin reads CSV (CJK encodings), Excel, JSON, XML, Parquet, databases and REST APIs; runs pipelines and workflows with a graph engine; reloads chosen periods safely into Snowflake and databases; imports Apache Hop (and, for a limited set of steps, Pentaho) files; and offers a web editor with users and roles, schedules, a Python package and an MCP server. See the [README](README.md) and the [documentation index](docs/README.md).
+Current version: 0.8.20 ([releases](https://github.com/kent-tokyo/hoppin/releases), crates.io and PyPI: `hoppin`). Hoppin reads CSV (CJK encodings), Excel, JSON, XML, Parquet, databases and REST APIs; runs pipelines and workflows with a graph engine; reloads chosen periods safely into Snowflake and databases; imports Apache Hop (and, for a limited set of steps, Pentaho) files; and offers a web editor with users and roles, schedules, a Python package and an MCP server. See the [README](README.md) and the [documentation index](docs/README.md).
 
 Next: 0.9.0 Apache Hop compatibility (Phase 9) → 0.9.1 Pentaho `.ktr` / `.kjb` import (Phase 10) → 0.9.2 visual column mapping (Phase 11) → 0.9.3 step debugging and partial runs in the GUI (Phase 12) → 1.0.0 stability and production operations (Phase 13). 0.8.x patch releases keep improving accuracy, speed and memory use. The web GUI (Phase 6) keeps shipping in every release. The main tools Hoppin is compared with are Apache Hop, Pentaho Data Integration (Kettle), Talend Studio and KNIME.
 
