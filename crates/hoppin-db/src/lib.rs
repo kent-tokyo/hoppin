@@ -168,6 +168,29 @@ async fn query_texts(conn: &mut Conn, sql: &str) -> Result<Vec<Vec<Option<String
     })
 }
 
+/// How long a server has to answer a new connection. A network that drops
+/// packets would otherwise leave the run waiting for good.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn answered<T, E: Into<DbError>>(
+    connecting: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, DbError> {
+    answered_within(CONNECT_TIMEOUT, connecting).await
+}
+
+async fn answered_within<T, E: Into<DbError>>(
+    limit: std::time::Duration,
+    connecting: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, DbError> {
+    match tokio::time::timeout(limit, connecting).await {
+        Ok(r) => r.map_err(Into::into),
+        Err(_) => Err(DbError(format!(
+            "the server did not answer within {} seconds",
+            limit.as_secs()
+        ))),
+    }
+}
+
 impl Db {
     /// Connect with a URL: `postgres://user:pass@host:5432/db`,
     /// `mysql://user:pass@host:3306/db`, `mariadb://...` (same as `mysql://`).
@@ -189,7 +212,7 @@ impl Db {
             });
         } else if dialect == Dialect::SqlServer {
             Db {
-                conn: Conn::Ms(Box::new(mssql::connect(url).await?)),
+                conn: Conn::Ms(Box::new(answered(mssql::connect(url)).await?)),
                 dialect,
                 version: String::new(),
                 lite: None,
@@ -202,7 +225,7 @@ impl Db {
                 lite: lite::file_of(url),
             }
         } else if dialect == Dialect::Postgres {
-            let conn = PgConnection::connect(url).await?;
+            let conn = answered(PgConnection::connect(url)).await?;
             let mut db = Db {
                 conn: Conn::Pg(conn),
                 dialect,
@@ -226,7 +249,7 @@ impl Db {
                 None => url.to_string(),
             };
             // sqlx sends `SET NAMES utf8mb4` on connect.
-            let conn = MySqlConnection::connect(&url).await?;
+            let conn = answered(MySqlConnection::connect(&url)).await?;
             let mut db = Db {
                 conn: Conn::My(conn),
                 dialect,
@@ -843,6 +866,15 @@ impl Session for Db {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_server_that_never_answers_is_given_up() {
+        let never = std::future::pending::<Result<(), super::DbError>>();
+        let e = super::answered_within(std::time::Duration::from_millis(20), never)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("did not answer"), "{e}");
+    }
+
     use super::*;
 
     #[test]
