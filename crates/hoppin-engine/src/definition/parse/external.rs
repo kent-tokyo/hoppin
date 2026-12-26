@@ -531,6 +531,34 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             }
         }
         "mongodb-input" | "mongodb-output" | "mongodb-delete" => mongo(f)?,
+        "clickhouse-input" | "clickhouse-output" => {
+            let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
+            crate::clickhouse::check_url(&url).map_err(|e| format!("{what}: {e}"))?;
+            let table = opt("table")?;
+            let options = if f.ty == "clickhouse-input" {
+                let query = opt("query")?;
+                if query.is_some() == table.is_some() {
+                    return Err(format!(
+                        "{what}: a clickhouse-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
+                    ));
+                }
+                return Ok(StepKind::ClickHouseInput(Box::new(
+                    crate::clickhouse::ClickHouseOptions { url, query, table },
+                )));
+            } else {
+                if table.is_none() {
+                    return Err(format!(
+                        "{what}: `table` is missing, for example table = \"sales\""
+                    ));
+                }
+                crate::clickhouse::ClickHouseOptions {
+                    url,
+                    query: None,
+                    table,
+                }
+            };
+            StepKind::ClickHouseOutput(Box::new(options))
+        }
         "neo4j-cypher" => {
             let pairs = |key: &str| -> Result<Vec<(String, String)>, String> {
                 match get(key) {

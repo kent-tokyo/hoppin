@@ -55,11 +55,13 @@ base64 = "0.22"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precision"] }
 serde-saphyr = { workspace = true }
+apache-avro.workspace = true
+jetdb.workspace = true
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }
 arrow-array = "60"
 arrow-schema = "60"
 arrow-cast = { version = "60", default-features = false }
-object_store = { version = "0.14", default-features = false, features = ["aws"] }
+object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
 rskafka = { version = "0.6", default-features = false }

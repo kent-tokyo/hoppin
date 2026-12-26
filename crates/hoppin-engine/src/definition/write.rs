@@ -5,6 +5,7 @@ use super::*;
 mod external;
 mod fields;
 mod files;
+mod formats;
 mod rows;
 
 pub(super) fn q(s: &str) -> String {
@@ -142,6 +143,8 @@ impl PipelineDef {
                 | StepKind::DataGrid { .. }
                 | StepKind::PropertiesInput { .. }
                 | StepKind::FileList { .. }) => files::step(&mut o, k),
+                StepKind::FormatInput(i) => formats::input(&mut o, i),
+                StepKind::FormatOutput(out) => formats::output(&mut o, out),
                 k @ (StepKind::JsonGroupFile { .. }
                 | StepKind::Select { .. }
                 | StepKind::Remove { .. }
@@ -180,6 +183,8 @@ impl PipelineDef {
                 | StepKind::MongoInput(_)
                 | StepKind::MongoOutput(_)
                 | StepKind::MongoDelete(_)
+                | StepKind::ClickHouseInput(_)
+                | StepKind::ClickHouseOutput(_)
                 | StepKind::RunEach { .. }
                 | StepKind::SftpUpload { .. }
                 | StepKind::Http { .. }) => external::step(&mut o, k),

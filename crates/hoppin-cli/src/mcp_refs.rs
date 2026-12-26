@@ -197,6 +197,12 @@ impl Refs {
             | StepKind::PropertiesInput { file: f, .. } => {
                 self.path(f, base, scope, file);
             }
+            StepKind::FormatInput(i) => {
+                self.path(&i.file, base, scope, file);
+            }
+            StepKind::FormatOutput(o) => {
+                self.path(&o.file, base, scope, file);
+            }
             StepKind::FileList { folder, .. } => {
                 self.path(folder, base, scope, file);
             }
@@ -228,6 +234,9 @@ impl Refs {
             }
             StepKind::DbOutput { url, .. } | StepKind::DbSync { url, .. } => {
                 self.database(url, None, scope, file);
+            }
+            StepKind::ClickHouseInput(c) | StepKind::ClickHouseOutput(c) => {
+                self.database(&c.url, c.query.as_deref(), scope, file);
             }
             StepKind::DbQuery(q) => {
                 if let Some(column) = &q.query_column

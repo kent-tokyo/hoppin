@@ -216,6 +216,17 @@ impl Segment {
             }
             return Ok(Sink::Db { w: Some(w), rep });
         }
+        if let StepKind::ClickHouseOutput(c) = &step.kind {
+            let mut sink: Box<dyn FileOut> = Box::new(super::outputs::ClickHouseOut(
+                crate::clickhouse::Output::new(&step.name, (**c).clone()),
+            ));
+            sink.begin(&spec.schema)?;
+            return Ok(Sink::File {
+                sink,
+                rep,
+                step: step.name.clone(),
+            });
+        }
         let path = spec.endpoint.path().expect("a file output").to_path_buf();
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
@@ -394,6 +405,14 @@ impl Segment {
                 let writer = crate::parquet::ParquetWriter::new(file, compression);
                 let path = path.clone();
                 start(Box::new(move || Box::new(ParquetOut(writer, path))))?
+            }
+            StepKind::FormatOutput(o) => {
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                let writer = o.format.writer(file).map_err(real)?;
+                let path = path.clone();
+                start(Box::new(move || {
+                    Box::new(super::outputs::FormatOut(writer, path))
+                }))?
             }
             _ => unreachable!("only outputs"),
         };

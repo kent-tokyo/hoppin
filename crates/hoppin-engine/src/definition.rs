@@ -273,6 +273,10 @@ pub enum StepKind {
         /// `snappy` (default), `zstd` or `none`.
         compression: Option<String>,
     },
+    /// A fixed-width, DBF, Avro or Access file (see [`crate::formats`]).
+    FormatInput(Box<crate::formats::FormatInput>),
+    /// A fixed-width or Avro file.
+    FormatOutput(Box<crate::formats::FormatOutput>),
     /// Rows from a JSON web API, page by page (see [`crate::rest`]).
     RestInput {
         url: String,
@@ -656,6 +660,10 @@ pub enum StepKind {
     MongoInput(Box<crate::mongo::MongoInputOptions>),
     /// Rows written to a MongoDB collection (Hop's MongoDB Output).
     MongoOutput(Box<crate::mongo::MongoOutputOptions>),
+    /// Read a ClickHouse table or query.
+    ClickHouseInput(Box<crate::clickhouse::ClickHouseOptions>),
+    /// Append rows to a ClickHouse table after the run succeeds.
+    ClickHouseOutput(Box<crate::clickhouse::ClickHouseOptions>),
     /// Documents removed for each row (Hop's MongoDB Delete).
     MongoDelete(Box<crate::mongo::MongoDeleteOptions>),
     /// Replace null values according to each field's type.
@@ -810,6 +818,12 @@ pub const STEP_TYPES: &[&str] = &[
     "xml-input",
     "parquet-input",
     "parquet-output",
+    "fixed-width-input",
+    "fixed-width-output",
+    "dbf-input",
+    "avro-input",
+    "avro-output",
+    "access-input",
     "rest-input",
     "db-input",
     "db-output",
@@ -881,6 +895,8 @@ pub const STEP_TYPES: &[&str] = &[
     "mongodb-input",
     "mongodb-output",
     "mongodb-delete",
+    "clickhouse-input",
+    "clickhouse-output",
 ];
 
 impl StepKind {
@@ -899,7 +915,8 @@ impl StepKind {
             | StepKind::Cypher(_)
             | StepKind::LdapOutput(_)
             | StepKind::MongoOutput(_)
-            | StepKind::MongoDelete(_) => true,
+            | StepKind::MongoDelete(_)
+            | StepKind::ClickHouseOutput(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::Http(h) => {
                 h.method_column.is_some()
@@ -940,6 +957,8 @@ impl StepKind {
             StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
             StepKind::ParquetOutput { .. } => "parquet-output",
+            StepKind::FormatInput(i) => i.format.type_name(),
+            StepKind::FormatOutput(o) => o.format.type_name(),
             StepKind::DbInput { .. } => "db-input",
             StepKind::DbOutput { .. } => "db-output",
             StepKind::DbSync { .. } => "db-sync",
@@ -993,6 +1012,8 @@ impl StepKind {
             StepKind::MongoInput(_) => "mongodb-input",
             StepKind::MongoOutput(_) => "mongodb-output",
             StepKind::MongoDelete(_) => "mongodb-delete",
+            StepKind::ClickHouseInput(_) => "clickhouse-input",
+            StepKind::ClickHouseOutput(_) => "clickhouse-output",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
@@ -1026,6 +1047,26 @@ impl StepKind {
         }
     }
 
+    /// The data file a step reads or writes, which may be remote.
+    pub(crate) fn data_file(&self) -> Option<&str> {
+        match self {
+            StepKind::CsvInput { file, .. }
+            | StepKind::ExcelInput { file, .. }
+            | StepKind::CsvOutput { file, .. }
+            | StepKind::ExcelOutput { file }
+            | StepKind::JsonInput { file, .. }
+            | StepKind::JsonOutput { file, .. }
+            | StepKind::JsonGroupFile { file, .. }
+            | StepKind::XmlOutput { file, .. }
+            | StepKind::ParquetInput { file, .. }
+            | StepKind::XmlInput { file, .. }
+            | StepKind::ParquetOutput { file, .. } => Some(file),
+            StepKind::FormatInput(i) => Some(&i.file),
+            StepKind::FormatOutput(o) => Some(&o.file),
+            _ => None,
+        }
+    }
+
     /// Request headers of a file input (for a file at an https:// URL).
     pub fn file_headers(&self) -> &[(String, String)] {
         match self {
@@ -1034,6 +1075,7 @@ impl StepKind {
             | StepKind::JsonInput { headers, .. }
             | StepKind::XmlInput { headers, .. }
             | StepKind::ParquetInput { headers, .. } => headers,
+            StepKind::FormatInput(i) => &i.headers,
             _ => &[],
         }
     }
@@ -1076,6 +1118,7 @@ impl StepKind {
                 | StepKind::ExcelInput { .. }
                 | StepKind::JsonInput { .. }
                 | StepKind::ParquetInput { .. }
+                | StepKind::FormatInput(_)
                 | StepKind::XmlInput { .. }
                 | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
@@ -1086,6 +1129,7 @@ impl StepKind {
                 | StepKind::KafkaInput(_)
                 | StepKind::LdapInput(_)
                 | StepKind::MongoInput(_)
+                | StepKind::ClickHouseInput(_)
         )
     }
 
@@ -1127,8 +1171,10 @@ impl StepKind {
                 | StepKind::JsonGroupFile { .. }
                 | StepKind::XmlOutput { .. }
                 | StepKind::ParquetOutput { .. }
+                | StepKind::FormatOutput(_)
                 | StepKind::DbOutput { .. }
                 | StepKind::DbSync { .. }
+                | StepKind::ClickHouseOutput(_)
         )
     }
 }

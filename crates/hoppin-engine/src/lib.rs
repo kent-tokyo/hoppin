@@ -8,6 +8,7 @@
 
 pub mod blocking;
 pub mod checkpoint;
+pub mod clickhouse;
 pub mod compare;
 pub mod copy_field;
 pub mod db_query;
@@ -20,6 +21,7 @@ pub mod download;
 pub mod expr;
 pub mod flatten;
 pub mod flow;
+pub mod formats;
 pub mod funcs;
 mod graph;
 pub mod hop_field_split;

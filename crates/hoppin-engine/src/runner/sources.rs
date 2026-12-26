@@ -59,6 +59,11 @@ pub(crate) fn open_source(
             &step.name, &columns, rows, 1,
         )));
     }
+    if let StepKind::ClickHouseInput(c) = &step.kind {
+        let source =
+            crate::clickhouse::Source::open(c).map_err(|e| format!("step `{}`: {e}", step.name))?;
+        return Ok(Box::new(source));
+    }
     if let StepKind::MongoInput(m) = &step.kind {
         let rows = crate::mongo::read(m).map_err(|e| format!("step `{}`: {e}", step.name))?;
         let mut columns: Vec<String> = m.columns.iter().map(|(c, _)| c.clone()).collect();
@@ -503,6 +508,7 @@ pub(super) fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSou
         StepKind::ParquetInput { columns, .. } => {
             Box::new(crate::parquet::ParquetSource::open(path, columns).map_err(err)?)
         }
+        StepKind::FormatInput(i) => i.format.open(path).map_err(err)?,
         StepKind::XmlInput { r#loop, fields, .. } => {
             Box::new(crate::xml::XmlSource::open(path, r#loop, fields).map_err(err)?)
         }
@@ -616,6 +622,10 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();
+            Ok(def)
+        }
+        StepKind::FormatOutput(o) => {
+            o.file = path.to_string_lossy().into_owned();
             Ok(def)
         }
         other => Err(format!(
