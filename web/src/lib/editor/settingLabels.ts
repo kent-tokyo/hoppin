@@ -322,6 +322,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'until': ['Stop when this gets a value', '終了の判定に使う変数', '停止判断变量', '停止判斷變數', '종료 판단 변수'],
   'until-value': ['Stop at this value', '終了する値', '停止值', '停止值', '종료 값'],
   'neo4j-cypher.param-types': ['Parameter types', 'パラメーターの型', '参数类型', '參數類型', '매개변수 형식'],
+  'neo4j-cypher.name-columns': ['Labels taken from columns', '列から取るラベル', '取自列的标签', '取自欄位的標籤', '열에서 가져오는 레이블'],
   'neo4j-cypher.returns': ['Returned columns', '結果の列', '返回列', '傳回欄位', '반환 열'],
   'neo4j-cypher.unwind': ['Batch parameter name (UNWIND)', 'まとめて渡すパラメーター名（UNWIND）', '批量参数名（UNWIND）', '批次參數名稱（UNWIND）', '일괄 매개변수 이름(UNWIND)'],
   'neo4j-cypher.batch-size': ['Rows per batch', '1回にまとめる行数', '每批行数', '每批列數', '배치당 행 수'],

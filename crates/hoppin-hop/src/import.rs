@@ -923,7 +923,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
         "SystemInfo" => system_info(s, db.fed.contains(&s.name), &mut note),
         "GetFileNames" => get_file_names(s, &mut note),
-        "Rest" => rest(s, &mut note),
+        "Rest" => rest(s, db.project, &mut note),
         "Http" | "HttpPost" => http_client(s, s.type_id == "HttpPost", &mut note),
         "SetVariable" => set_variable(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),

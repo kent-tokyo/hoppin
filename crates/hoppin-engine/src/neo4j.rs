@@ -1,4 +1,4 @@
-//! Cypher on Neo4j over HTTP: the `neo4j-cypher` step (Apache Hop's Neo4j
+//! Cypher on a graph database: the `neo4j-cypher` step (Apache Hop's Neo4j
 //! Cypher) and the `cypher` workflow action.
 //!
 //! The address is `neo4j+http://user:password@host:7474/database` (or
@@ -6,6 +6,15 @@
 //! the Query API (`/db/{database}/query/v2`, Neo4j 5.19 and later); a
 //! server without it gets the older HTTP transaction API. Values travel as
 //! request parameters, never inside the statement text.
+//!
+//! Other addresses: `bolt://` (or `bolt+s://`; Memgraph, or Neo4j),
+//! `falkordb://host:6379/graph` (or `falkordbs://`) and
+//! `age://user:password@host:5432/database/graph` (Apache AGE).
+
+mod age;
+mod bolt;
+mod falkor;
+mod wire;
 
 use std::time::Duration;
 
@@ -19,9 +28,20 @@ use crate::transform::{Outcome, Rows, Transform};
 /// is rolled back, so running it again is safe).
 const RETRIES: u32 = 3;
 
-/// Whether `url` is a Neo4j address.
+/// Schemes of the addresses that are not HTTP.
+const OTHER: [&str; 5] = [
+    "bolt://",
+    "bolt+s://",
+    "falkordb://",
+    "falkordbs://",
+    "age://",
+];
+
+/// Whether `url` is a graph database address.
 pub fn is_url(url: &str) -> bool {
-    url.starts_with("neo4j+http://") || url.starts_with("neo4j+https://")
+    url.starts_with("neo4j+http://")
+        || url.starts_with("neo4j+https://")
+        || OTHER.iter().any(|s| url.starts_with(s))
 }
 
 /// Which API the server speaks, found on the first request.
@@ -32,7 +52,16 @@ enum Api {
     Legacy,
 }
 
-pub struct Client {
+pub struct Client(Server);
+
+enum Server {
+    Http(Box<Http>),
+    Bolt(bolt::Bolt),
+    Falkor(falkor::Falkor),
+    Age(Box<age::Age>),
+}
+
+struct Http {
     agent: ureq::Agent,
     /// `http://host:7474/db/{database}`.
     base: String,
@@ -66,6 +95,48 @@ impl Failure {
 
 impl Client {
     pub fn new(url: &str) -> Result<Client, String> {
+        let bolt = [("bolt://", false), ("bolt+s://", true)];
+        for (scheme, tls) in bolt {
+            if let Some(rest) = url.strip_prefix(scheme) {
+                let address = wire::Address::parse(rest, 7687)?;
+                return Ok(Client(Server::Bolt(bolt::Bolt::open(&address, tls)?)));
+            }
+        }
+        for (scheme, tls) in [("falkordb://", false), ("falkordbs://", true)] {
+            if let Some(rest) = url.strip_prefix(scheme) {
+                let address = wire::Address::parse(rest, 6379)?;
+                return Ok(Client(Server::Falkor(falkor::Falkor::open(&address, tls)?)));
+            }
+        }
+        if let Some(rest) = url.strip_prefix("age://") {
+            return Ok(Client(Server::Age(Box::new(age::Age::open(rest)?))));
+        }
+        Ok(Client(Server::Http(Box::new(Http::new(url)?))))
+    }
+
+    /// Runs the statements, each with its parameters; in one transaction
+    /// where the server has one. `returns` names the columns to read, which
+    /// Apache AGE must know before.
+    pub fn run_returning(
+        &mut self,
+        statements: &[(&str, &J)],
+        returns: &[String],
+    ) -> Result<Vec<Records>, String> {
+        match &mut self.0 {
+            Server::Http(c) => c.run(statements),
+            Server::Bolt(c) => c.run(statements),
+            Server::Falkor(c) => c.run(statements),
+            Server::Age(c) => c.run(statements, returns),
+        }
+    }
+
+    pub fn run(&mut self, statements: &[(&str, &J)]) -> Result<Vec<Records>, String> {
+        self.run_returning(statements, &[])
+    }
+}
+
+impl Http {
+    fn new(url: &str) -> Result<Http, String> {
         let (scheme, rest) = if let Some(r) = url.strip_prefix("neo4j+http://") {
             ("http", r)
         } else if let Some(r) = url.strip_prefix("neo4j+https://") {
@@ -106,7 +177,7 @@ impl Client {
             .http_status_as_error(false)
             .build()
             .into();
-        Ok(Client {
+        Ok(Http {
             agent,
             base: format!("{scheme}://{host}/db/{database}"),
             shown: format!("{scheme}://{host}/{database}"),
@@ -266,7 +337,7 @@ impl Client {
     }
 
     /// Runs the statements, each with its parameters, in one transaction.
-    pub fn run(&mut self, statements: &[(&str, &J)]) -> Result<Vec<Records>, String> {
+    fn run(&mut self, statements: &[(&str, &J)]) -> Result<Vec<Records>, String> {
         let mut attempt = 0;
         loop {
             match self.once(statements) {
@@ -328,8 +399,9 @@ pub struct CypherOptions {
     pub query_column: Option<String>,
     /// Parameter name and the column that fills it.
     pub params: Vec<(String, String)>,
-    /// Parameter name and `string`, `integer`, `number` or `boolean`, where
-    /// the column's own type is not the one to send.
+    /// Parameter name and `string`, `integer`, `number`, `boolean`, `list`
+    /// (text split at commas, or `list:;` at `;`) or `vector` (numbers),
+    /// where the column's own type is not the one to send.
     pub param_types: Vec<(String, String)>,
     /// Columns the statement returns, with their types.
     pub returns: Vec<(String, String)>,
@@ -338,6 +410,9 @@ pub struct CypherOptions {
     pub batch_size: usize,
     /// With `unwind`: the rows go on unchanged, as with Hop's Neo4j Output.
     pub keep_input: bool,
+    /// Name and column: each `` `{{name}}` `` in the statement becomes the
+    /// column's text, quoted as a label or relationship type.
+    pub name_columns: Vec<(String, String)>,
 }
 
 /// `name` as a column type of `returns` / `param-types`.
@@ -349,6 +424,67 @@ pub fn value_type(name: &str) -> Option<DataType> {
         "boolean" => DataType::Boolean,
         _ => return None,
     })
+}
+
+/// How a parameter is sent.
+#[derive(Debug, Clone, PartialEq)]
+enum Send {
+    As(Option<DataType>),
+    /// Text split at the separator.
+    List(String),
+    Vector,
+}
+
+/// `name` as an entry of `param-types`.
+pub(crate) fn is_param_type(name: &str) -> bool {
+    send_as(name).is_some()
+}
+
+fn send_as(name: &str) -> Option<Send> {
+    Some(match name {
+        "list" => Send::List(",".into()),
+        "vector" => Send::Vector,
+        _ => match name.strip_prefix("list:") {
+            Some(separator) if !separator.is_empty() => Send::List(separator.into()),
+            _ => Send::As(Some(value_type(name)?)),
+        },
+    })
+}
+
+/// The parts of a list written as text; numbers are sent as numbers, as Hop
+/// does.
+fn list(text: &str, separator: &str) -> Vec<J> {
+    text.split(separator)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.parse::<f64>() {
+            Ok(n) if n.is_finite() => J::from(n),
+            _ => J::String(p.to_string()),
+        })
+        .collect()
+}
+
+fn send(v: &Value, how: &Send) -> Result<J, String> {
+    if matches!(v, Value::Null) {
+        return Ok(J::Null);
+    }
+    match how {
+        Send::As(ty) => parameter(v, *ty),
+        Send::List(separator) => Ok(J::Array(list(&v.to_string(), separator))),
+        Send::Vector => {
+            let text = v.to_string();
+            let inner = text.trim();
+            let inner = inner
+                .strip_prefix('[')
+                .and_then(|t| t.strip_suffix(']'))
+                .unwrap_or(inner);
+            let numbers = list(inner, ",");
+            if numbers.iter().any(|n| !n.is_number()) {
+                return Err(format!("`{v}` is not a list of numbers"));
+            }
+            Ok(J::Array(numbers))
+        }
+    }
 }
 
 fn parameter(v: &Value, ty: Option<DataType>) -> Result<J, String> {
@@ -399,6 +535,10 @@ fn returned(v: &J, ty: DataType) -> Result<Value, String> {
         (J::Bool(b), DataType::Boolean) => Value::Bool(*b),
         (J::String(s), DataType::Integer) => Value::Int(s.parse().map_err(|_| bad())?),
         (J::String(s), DataType::Float) => Value::Float(s.parse().map_err(|_| bad())?),
+        // FalkorDB and Apache AGE send booleans as text.
+        (J::String(s), DataType::Boolean) if s == "true" || s == "false" => {
+            Value::Bool(s == "true")
+        }
         _ => return Err(bad()),
     })
 }
@@ -408,7 +548,11 @@ pub struct Cypher {
     o: CypherOptions,
     client: Option<Client>,
     /// Column and type of each parameter.
-    inputs: Vec<(usize, Option<DataType>)>,
+    inputs: Vec<(usize, Send)>,
+    /// Placeholder and column of each of `name_columns`.
+    names: Vec<(String, usize)>,
+    /// The statement the collected rows belong to.
+    statement: String,
     qi: Option<usize>,
     types: Vec<DataType>,
     /// Rows of the list being collected (`unwind`).
@@ -423,6 +567,8 @@ impl Cypher {
             o,
             client: None,
             inputs: Vec::new(),
+            names: Vec::new(),
+            statement: String::new(),
             qi: None,
             types: Vec::new(),
             batch: Vec::new(),
@@ -439,9 +585,10 @@ impl Cypher {
     }
 
     fn execute(&mut self, statement: &str, parameters: &J) -> Result<Records, String> {
+        let returns: Vec<String> = self.o.returns.iter().map(|(n, _)| n.clone()).collect();
         let client = self.client.as_mut().ok_or("not connected")?;
         Ok(client
-            .run(&[(statement, parameters)])?
+            .run_returning(&[(statement, parameters)], &returns)?
             .pop()
             .unwrap_or_default())
     }
@@ -487,7 +634,7 @@ impl Cypher {
         let name = self.o.unwind.clone().unwrap_or_default();
         let mut parameters = Map::new();
         parameters.insert(name, J::Array(std::mem::take(&mut self.batch)));
-        let statement = self.o.query.clone();
+        let statement = self.statement.clone();
         let row = self.last_row;
         let records = self
             .execute(&statement, &J::Object(parameters))
@@ -511,14 +658,17 @@ impl Transform for Cypher {
         self.inputs.clear();
         for (param, name) in &self.o.params {
             let i = column(name).map_err(|e| self.err(None, format!("params: {e}")))?;
-            let ty =
-                match self.o.param_types.iter().find(|(p, _)| p == param) {
-                    Some((_, t)) => Some(value_type(t).ok_or_else(|| {
-                        self.err(None, format!("param-types: `{t}` is not a type"))
-                    })?),
-                    None => None,
-                };
+            let ty = match self.o.param_types.iter().find(|(p, _)| p == param) {
+                Some((_, t)) => send_as(t)
+                    .ok_or_else(|| self.err(None, format!("param-types: `{t}` is not a type")))?,
+                None => Send::As(None),
+            };
             self.inputs.push((i, ty));
+        }
+        self.names.clear();
+        for (name, c) in &self.o.name_columns {
+            let i = column(c).map_err(|e| self.err(None, format!("name-columns: {e}")))?;
+            self.names.push((format!("`{{{{{name}}}}}`"), i));
         }
         if let Some(c) = &self.o.query_column {
             self.qi = Some(column(c).map_err(|e| self.err(None, format!("query-column: {e}")))?);
@@ -551,25 +701,45 @@ impl Transform for Cypher {
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
         let mut parameters = Map::new();
         for ((name, _), (i, ty)) in self.o.params.iter().zip(&self.inputs) {
-            let v = parameter(&row.values[*i], *ty)
+            let v = send(&row.values[*i], ty)
                 .map_err(|e| self.err(Some(row.row), format!("parameter `{name}`: {e}")))?;
             parameters.insert(name.clone(), v);
         }
+        let mut statement = match self.qi {
+            Some(i) => row.values[i].to_string(),
+            None => self.o.query.clone(),
+        };
+        for (placeholder, i) in &self.names {
+            let name = match &row.values[*i] {
+                Value::Null => String::new(),
+                v => v.to_string(),
+            };
+            if name.is_empty() {
+                return Err(self.err(
+                    Some(row.row),
+                    "the column that names a label or relationship is empty".into(),
+                ));
+            }
+            statement = statement.replace(placeholder, &format!("`{}`", name.replace('`', "``")));
+        }
         if self.o.unwind.is_some() {
+            // One statement names one set of labels.
+            let mut returned = Vec::new();
+            if statement != self.statement {
+                returned = self.flush()?;
+                self.statement = statement;
+            }
             self.last_row = row.row;
             self.batch.push(J::Object(parameters));
-            let full = self.batch.len() >= self.o.batch_size.max(1);
-            let returned = if full { self.flush()? } else { Vec::new() };
+            if self.batch.len() >= self.o.batch_size.max(1) {
+                returned.extend(self.flush()?);
+            }
             return Ok(if self.o.keep_input {
                 Outcome::Keep(row)
             } else {
                 Outcome::Many(returned)
             });
         }
-        let statement = match self.qi {
-            Some(i) => row.values[i].to_string(),
-            None => self.o.query.clone(),
-        };
         let records = self
             .execute(&statement, &J::Object(parameters))
             .map_err(|e| self.err(Some(row.row), e))?;

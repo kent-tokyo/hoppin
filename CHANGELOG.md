@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Memgraph (`bolt://`), FalkorDB (`falkordb://`) and Apache AGE (`age://`) in the `neo4j-cypher` step and in `sql` / `check-db` workflow actions, and their Hop connections are imported. [Pipelines](docs/pipelines.md)
+- `neo4j-cypher`: `name-columns` takes labels and relationship types from columns, and `param-types` takes `list` and `vector`.
+- Hop import: Neo4j Output labels from fields, array and vector properties, Graph Output labels chosen by a value, indexes and constraints for Memgraph and FalkorDB, and Rest transforms that use a REST connection.
+
+### Changed
+
+- `hop analyze` counts a file as importable only when the definition written for it can be read again.
+
+### Fixed
+
+- Hop import: Neo4j Output's `relationship` names a field that holds the relationship type. Earlier imports wrote the field name itself as the type; import those pipelines again.
+- Hop import: a table output that writes one field to several columns produced a definition that could not be read.
+- Hop import: a parameter passed to a child workflow or pipeline that never names it no longer stops the run.
+
 ## [0.8.21] - 2026-12-26
 
 ### Added

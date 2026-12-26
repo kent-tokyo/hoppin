@@ -261,6 +261,33 @@ fn pass_listed_only(
     }
 }
 
+/// Whether the child `file`, or one it runs, names `name`. True when that
+/// cannot be told.
+fn child_names(db: &DbCtx, folder: &std::path::Path, file: &str, name: &str, depth: u8) -> bool {
+    let Some(path) = db.project.resolve_path(file, folder) else {
+        return true;
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return true;
+    };
+    if depth > 6 || text.contains(name) {
+        return true;
+    }
+    let folder = path.parent().unwrap_or(folder);
+    text.split("<filename>")
+        .skip(1)
+        .filter_map(|t| t.split_once("</filename>"))
+        .map(|(child, _)| child.trim())
+        .filter(|child| child.ends_with(".hpl") || child.ends_with(".hwf"))
+        .any(|child| child_names(db, folder, child, name, depth + 1))
+}
+
+/// Hop sets a parameter the child does not declare as a variable there;
+/// Hoppin refuses it, so one the child never names is left out.
+fn drop_unused(db: &DbCtx, file: &str, params: &mut Vec<(String, String)>) {
+    params.retain(|(name, _)| child_names(db, db.folder, file, name, 0));
+}
+
 pub(super) fn action(
     s: &Step,
     notes: &mut Vec<String>,
@@ -317,6 +344,7 @@ pub(super) fn action(
                     pass_listed_only(name, &file, &listed, &mut params, notes, db);
                 }
             }
+            drop_unused(db, &file, &mut params);
             let wait = if kettle_child || yes(e, "wait_until_finished") {
                 match e.text_of("wait_timeout") {
                     Some(value) if !value.trim().is_empty() => {
@@ -375,15 +403,19 @@ pub(super) fn action(
                 .connection
                 .as_deref()
                 .ok_or("the action has no Neo4j connection")?;
+            let url = db.neo4j_url(conn, notes)?;
             let (sql, variables) = if s.type_id == "NEO4J_CYPHER_SCRIPT" {
                 let replace = matches!(e.text_of("replace_variables"), Some("Y" | "y"));
                 (required(e, "script")?, (!replace).then(Vec::new))
             } else {
                 let constraint = s.type_id == "NEO4J_CONSTRAINT";
-                (crate::import::graph::schema_script(e, constraint)?, None)
+                (
+                    crate::import::graph::schema_script(e, constraint, &url)?,
+                    None,
+                )
             };
             ActionKind::Sql {
-                url: db.neo4j_url(conn, notes)?,
+                url,
                 sql,
                 file: None,
                 variables,
@@ -730,6 +762,7 @@ pub(super) fn action(
                 let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
                 pass_listed_only(name, &file, &listed, &mut params, notes, db);
             }
+            drop_unused(db, &file, &mut params);
             let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
             let wait = match t("delay") {
                 None => 0,

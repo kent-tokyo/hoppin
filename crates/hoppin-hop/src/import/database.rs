@@ -615,23 +615,7 @@ pub(super) fn step(
                     }
                     keep.push(stream);
                 }
-                if !keep.is_empty() {
-                    out.push(StepDef {
-                        name: named(&s.name, "fields"),
-                        kind: StepKind::Select {
-                            columns: keep,
-                            keep_unspecified: false,
-                        },
-                        note: None,
-                    });
-                }
-                if !rename.is_empty() {
-                    out.push(StepDef {
-                        name: named(&s.name, "column names"),
-                        kind: StepKind::Rename { columns: rename },
-                        note: None,
-                    });
-                }
+                out.extend(named_columns(&s.name, keep, rename));
             }
             out.push(StepDef {
                 name: s.name.clone(),
@@ -734,24 +718,7 @@ pub(super) fn step(
                 }
                 keep.push(stream);
             }
-            let mut out = Vec::new();
-            if !keep.is_empty() {
-                out.push(StepDef {
-                    name: named(&s.name, "fields"),
-                    kind: StepKind::Select {
-                        columns: keep,
-                        keep_unspecified: false,
-                    },
-                    note: None,
-                });
-            }
-            if !rename.is_empty() {
-                out.push(StepDef {
-                    name: named(&s.name, "column names"),
-                    kind: StepKind::Rename { columns: rename },
-                    note: None,
-                });
-            }
+            let mut out = named_columns(&s.name, keep, rename);
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
@@ -1170,4 +1137,57 @@ fn dimension_lookup(
         },
         note: None,
     }])
+}
+
+/// The columns written by a field mapping: keep the stream fields, under
+/// the table's column names. A field written to several columns is copied.
+fn named_columns(
+    step: &str,
+    mut keep: Vec<String>,
+    mut rename: Vec<(String, String)>,
+) -> Vec<StepDef> {
+    let mut copies = Vec::new();
+    for i in 0..keep.len() {
+        let stream = keep[i].clone();
+        if !keep[..i].contains(&stream) {
+            continue;
+        }
+        // The column this copy is for, in the order the pairs were read.
+        let nth = keep[..i].iter().filter(|k| **k == stream).count();
+        let at = rename
+            .iter()
+            .enumerate()
+            .filter(|(_, (from, _))| *from == stream)
+            .map(|(at, _)| at)
+            .nth(nth.min(rename.iter().filter(|(f, _)| *f == stream).count() - 1));
+        let Some(at) = at else { continue };
+        let copy = format!("{stream} (copy {i})");
+        copies.push((copy.clone(), crate::import::column(&stream)));
+        rename[at].0 = copy.clone();
+        keep[i] = copy;
+    }
+    let mut out = Vec::new();
+    let mut push = |suffix: &str, kind: StepKind| {
+        out.push(StepDef {
+            name: named(step, suffix),
+            kind,
+            note: None,
+        });
+    };
+    if !copies.is_empty() {
+        push("copies", StepKind::Calc { columns: copies });
+    }
+    if !keep.is_empty() {
+        push(
+            "fields",
+            StepKind::Select {
+                columns: keep,
+                keep_unspecified: false,
+            },
+        );
+    }
+    if !rename.is_empty() {
+        push("column names", StepKind::Rename { columns: rename });
+    }
+    out
 }
