@@ -62,12 +62,12 @@
   {
     "path": "assemblies/samples/src/main/resources/jobs/parallel synchronized jobs/SyncJobs Example1.kjb",
     "sha256": "096c9a15c3e6c23c0a4557911001b34bd8ca929a8972c79e5da3afc1fb99ae25",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/jobs/parallel synchronized jobs/SyncJobs Example2.kjb",
     "sha256": "583cc2e8f1c7b6c248eca2b94246fb33c32cfad234e3fb68de714d53d0b3a860",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/jobs/process all tables/Get list of tables.ktr",
@@ -97,7 +97,7 @@
   {
     "path": "assemblies/samples/src/main/resources/jobs/process all tables/set variables.ktr",
     "sha256": "c135bc1471c82e63cc90a26f864aa75a7cbba404f4d8819e4b031b03a0e53ca3",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/jobs/process flow with adding streams/process flow step 1 - start.kjb",
@@ -112,7 +112,7 @@
   {
     "path": "assemblies/samples/src/main/resources/jobs/process flow with adding streams/process flow step 2b - input2.ktr",
     "sha256": "42775fb26963794570bf00435c240a01f31e50ee39595d4b66c198228e9c5a37",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/jobs/process flow with adding streams/process flow step 3 - output.ktr",
@@ -132,7 +132,7 @@
   {
     "path": "assemblies/samples/src/main/resources/jobs/run_all/Set Variable.ktr",
     "sha256": "fcdd70be416259dfed7a06f6d8ee9d2f565d66efe400b9a020d10159a9a5e35c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/jobs/shell for every row/shell for every row - testdata.ktr",
@@ -152,7 +152,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Add a sequence - Basic example.ktr",
     "sha256": "fe7256dc5b487c93a154046810bd2d8423051bc8a98f6371f66c55286d6e5fd7",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Add sequence - specify a common counter.ktr",
@@ -162,7 +162,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Add value fields changing sequence - basic example.ktr",
     "sha256": "6c3f01c8120df8631ded2c4358a269c91305a9d997f89e11ec179007c595a78f",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Analytic Query - Lead One Example.ktr",
@@ -172,17 +172,17 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Analytic Query - Random Value Example.ktr",
     "sha256": "b4e8d2c2f39ba0ad137c8dc74b0678f94d56644c4a4c8b937d1809e6f440fcd3",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Append streams - Basic example.ktr",
     "sha256": "1dcfa5b3ff698aa60f92ca53df9c279d4bb91622f8110af23f992dcf6527461c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/CSV Input - Reading customer data with error logging.ktr",
     "sha256": "3be96a2acee0372b50b13614c515bff2cbafda935027a43273eade66fa6cacba",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/CSV Input - Reading customer data.ktr",
@@ -192,12 +192,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Calculate median and percentiles using the group by steps.ktr",
     "sha256": "8ac1d3bdf624c911acd28bc3135db79109db64b2c3b56035a7167f088e541a71",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Calculator - Substract constant value one from a number.ktr",
     "sha256": "5d6382b08b5c539730c482a78ccd49a3ef55095badf7fc08cfca7888f247af70",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Check if a column exists - Basic example.ktr",
@@ -207,7 +207,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Clone row - Basic example.ktr",
     "sha256": "da4bf5e9f0336f53e501c088bdf85c2ce0a6297a5000a09a41bd8f2208586aae",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Closure generator - standard mondrian sample.ktr",
@@ -217,12 +217,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Combination Lookup - Create new ids.ktr",
     "sha256": "e411c4da18c3114fe7eeb65e2bace9562ead153dff3b223dfdf82024b00e9c77",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Data Validator - all usecases with error handling.ktr",
     "sha256": "f2d0741d67dc70bb35a3d369ed4d6f1f2e309fc0eb7eeb2daa0623e74c2e0862",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Data Validator - validate data against external reference data.ktr",
@@ -237,27 +237,27 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Delay row - Basic example.ktr",
     "sha256": "4f911656d45aef2283ebf3f5bf5995c8b9932482542ed35e419739e2c096d2ee",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Denormaliser - 2 series of key-value pairs.ktr",
     "sha256": "18cce39c09dd3cbdb10e16511d47860fcf52792641604e8b9dbe8e4561e35483",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Denormaliser - Data conversion and aggregation.ktr",
     "sha256": "054fe5a746c4196795badf291eddd911fc8a61a9eda2d4740d530f37578b0d05",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Denormaliser - Simple example.ktr",
     "sha256": "c9376752b6e1155d13e5e52ff7b01bc01a850fc28277a4bbac52cb04a4a22a24",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Denormaliser - capturing last state timestamp.ktr",
     "sha256": "7cf6eba93a3812625d596a02618b9680f947104c5c351056e08b7b8d6d6ef614",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/DistinctCount.ktr",
@@ -272,7 +272,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Excel Input - XLS - XLSX - ODS reading.ktr",
     "sha256": "8480529e69b914f5b77d3038b82728f4ad4ef94727910a3f73b73fe3a683c150",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Excel Output - Write different data types.ktr",
@@ -282,12 +282,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Excel and Row Normaliser - basics.ktr",
     "sha256": "0c588c92c14e41fc17facf4c8effe761fb9e3ab0a5084934f020b3e9e124b471",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Exchange_lastname_firstname.ktr",
     "sha256": "a3a35e0c5014935bf1c9bab39b6cc436943bd7f593abc298a58a870a0a75830b",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/File exists - VFS example.ktr",
@@ -307,12 +307,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - Change log processing 2.ktr",
     "sha256": "639a1c6b067913a0d1cef0297d0ecba744bb4f855a163133b464d08e18c3ae2d",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - Change log processing.ktr",
     "sha256": "93088d2afa721fb73b405a9f4abd6527240f50fe1b04a56f64f264e32f2aad60",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - Copy Data.ktr",
@@ -322,17 +322,17 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - Populate date dimension.ktr",
     "sha256": "40b34d44f3eb0c32f8e1a64c70a3db89130c5c70dabb3fc795cde3470bb00bba",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - Repeat fields - Group by - Denormalize.ktr",
     "sha256": "8aafd5f804b658c2f7034d43dc98fb081ecfd9c32e03249ee803e912d2e0d7cb",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - check Sequence and Abort.ktr",
     "sha256": "00ef7202f5b9d65dd627aa62d3ba811a7797165e9fba66c392b806385cbea990",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - parallel reading and aggregation.ktr",
@@ -342,12 +342,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/General - parsing coded data.ktr",
     "sha256": "bd6399069113140064b4ea52b1cb51000c2efc90796d78d4f38dd82ea2ffcce6",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/General sample - first and average coordinates calculation.ktr",
     "sha256": "8b3740049ebbd77c135a67d2f9fd16a9a717b0de9c383378c647c4209c6f42a7",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Generate Row - basics.ktr",
@@ -357,17 +357,17 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Generate random value - all usecases.ktr",
     "sha256": "ab4ed75d69958278f980b6c34f4d5d5a602739e40aa28797ee50c6951543fe5d",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Get File Names - Change short filename.ktr",
     "sha256": "78b749e0c4c41adc7dca486684301ce4c1b90c9d274f6ab5cf7e97f8f6df0a15",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Get File Names - Remove extension.ktr",
     "sha256": "c6bcc307f307e7a9ad01dae0387d4d7167b3e39b7687168e2c6dd1b0deaba2e1",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Get Files - Get all transformations.ktr",
@@ -382,7 +382,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/GetXMLData - Basic reading flat XML.ktr",
     "sha256": "c455e6ac73fa8a58ad52e53484882dd3d07ad908e417d3556ceeac7643bfe728",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/GetXMLData - Differents Options.ktr",
@@ -392,7 +392,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/GetXMLData - Read parent children rows.ktr",
     "sha256": "21aba8b8a4aabb82c680b262de4793ba77c88f6373c892b640d1c672e77ecaab",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/GetXMLData - large files.ktr",
@@ -402,7 +402,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Getting Started Transformation.ktr",
     "sha256": "273d11f2aafcf8da9e59b3f3dcc08f1dbe6c4a12e76271ea41013e53a07e9734",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Group By - Calculate standard deviation.ktr",
@@ -412,7 +412,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Group By - include all rows without a grouping.ktr",
     "sha256": "16b0adbbe67686aa7931cc76d43062e2cdfdee56d999b4a0340c90124d6085b1",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Group by - include all rows and calculations .ktr",
@@ -447,7 +447,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/JsonInput - read a dynamic file.ktr",
     "sha256": "6e1c13796837849ff3982bc9fe1e7d65b2b97c110cd9560df9dc135676c758df",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/JsonInput - read a file.ktr",
@@ -462,7 +462,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Memory Group By - simple example.ktr",
     "sha256": "1d6a2ba445070796a2c1e73cec2b7eb13a043316beab860ceea35395284530ce",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Merge Join - Join 2 sorted data sets.ktr",
@@ -472,7 +472,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Merge rows - mergs 2 streams of data and add a flag.ktr",
     "sha256": "64b942d6afc2143c92fd47c090f05351f65e0120380c332b925bc598a8f6d55c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Metadata injection - read a CSV file.ktr",
@@ -497,17 +497,17 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Rounding.ktr",
     "sha256": "5fbf0e7fe4cd19e55c716530b58fd75cf9285f0aa85af075204ec53be6566eb7",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Row Normaliser - turn a single row into 3 rows.ktr",
     "sha256": "91c45dbdfd67b3cb44d7bf386d2e2ab84995ae7b8f6dc20c4ffb8e4b950e3787",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Row Normalizer - Simple example.ktr",
     "sha256": "3edc96b639adb55509d72b62279aa08744d68d5bc3a3786a2387080149bdf1e9",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/SQL File Output - Basic example.ktr",
@@ -537,7 +537,7 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Split field to rows - basic example.ktr",
     "sha256": "d6ea121dcc079fd00cfc9191b7756b8c49c15acd8b3a33fee08b9908c80f1178",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Step Meta Structure - Examine the structure of a data stream.ktr",
@@ -547,22 +547,22 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/Stream lookup - basics.ktr",
     "sha256": "f0bbf12d82eb54e1264c97f6e14b0adcbaa91172f52ee8f574d254884980e71e",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Switch-Case - basic sample.ktr",
     "sha256": "35f7a78ee3026b4e3692bc97033af5cb7e71002a5c2c4ba87e7d8f8c4b5364a6",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Switch-Case - contains example.ktr",
     "sha256": "503643b6ece2f64f459a99e3a7fab4402a53b8fea38d840d7a333c5b2b415e61",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Switch-Case - substring example.ktr",
     "sha256": "82685a2fb6cb450d111e73c75d5f9ace27a6006bcc5ef9b4ca35707a620f692d",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Text File Output - Number formatting.ktr",
@@ -592,12 +592,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/VFS Configuration Sample.ktr",
     "sha256": "3ed28b781cd9997a3dd30b3c30a487bff490693a095006705bd182a309a2c321",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Value Mapper - Same and new field.ktr",
     "sha256": "054889c876be38181fa41834c0e16df6205cafda90b8aca62665c3ed2b63fcfd",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/Web Services - Currency Converter.ktr",
@@ -632,12 +632,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/XML Input Stream (StAX) Test 5 - Performance Test Data for Element Blocks.ktr",
     "sha256": "41d79957d784ce7f278cd51a88adf677f34cbf7c8cdf224312c5c17923d93575",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/YAML - Read file.ktr",
     "sha256": "a65da22a4c27bc5529c1686cf84b4caffc597b2ad7d0f052a15c5a7434d341ea",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/dynamic-table/Dynamic table creation and population.kjb",
@@ -707,12 +707,12 @@
   {
     "path": "assemblies/samples/src/main/resources/transformations/real-time-streaming/SingleThreaderTestOverlappingSub.ktr",
     "sha256": "2c301958915b423d27a5bd2578f77858d966968aea56d6629fde0472be2a7031",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/transformation-executor/trans-executor-child.ktr",
     "sha256": "575c8966a6e3aba5de44e4d87e98510c900fd6acf9cad46e5faec18b8b079568",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "assemblies/samples/src/main/resources/transformations/transformation-executor/trans-executor-parent.ktr",
@@ -722,12 +722,12 @@
   {
     "path": "engine/src/it/resources/constants-test.ktr",
     "sha256": "e21ef1d44494e559c806cc4c1bd7159b78403500f9a6c58a2d0ec37a872a93ee",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/job/entries/job/DummyJob.kjb",
     "sha256": "b1e267f5b47be3afde2b9b891d6420020671fd0c43e1d18afb4c37a6f5bd67d0",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/job/entries/job/DummyParent.kjb",
@@ -757,12 +757,12 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/job/testJob.kjb",
     "sha256": "1bc24f23d7e60fb12f666ebe354b2787fc6c501b5fce8d2ea56ceb9a23fc5e99",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/Job.kjb",
     "sha256": "6eedd9474c8d985d033a7fdeb3239ecc78d6df5fd413c8d0872a569d8dcdb311",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/logging/PDI_Logging_TransExecutor.kjb",
@@ -772,7 +772,7 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/logging/PDI_Logging_TransExecutor.ktr",
     "sha256": "b7fcbe7267c55d8f7bca336172cb52b00e432f68c19002534fa662dff3a1fc79",
-    "status": "importable_with_notes"
+    "status": "not_importable"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/logging/PDI_Logging_TransExecutor_Main.ktr",
@@ -797,7 +797,7 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/test_kjbs/expected_complete_with_failure/fail_on_exec_hello_world.ktr",
     "sha256": "6dae02da1ee496a2b7cb9840b6053b513193a02184a03da41d1b4b32831a5c39",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/test_kjbs/expected_complete_with_failure/fail_on_prep_hello_world.kjb",
@@ -822,7 +822,7 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/test_kjbs/expected_complete_with_success/runs_well_hello_world.ktr",
     "sha256": "224cf374cf466efcdf762b73cd59f26d14da6af0f199303f8531e3f415e2c959",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/test_kjbs/expected_params_passed_along/print_received_params.kjb",
@@ -832,7 +832,7 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/kitchen/test_kjbs/expected_params_passed_along/print_received_params.ktr",
     "sha256": "725462ce0bb8295ee126e2620076cbeb33ddead6a013c0ff2f7a3ee67f117c36",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/Pan.ktr",
@@ -842,12 +842,12 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/logging/PDI_Logging_InputOutput.ktr",
     "sha256": "68fd878c86fdb863d0f4a5d162079ae9830500b6af408c38d6ef1818a68961c9",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/print_received_params.ktr",
     "sha256": "725462ce0bb8295ee126e2620076cbeb33ddead6a013c0ff2f7a3ee67f117c36",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_ktrs/expected_complete_with_failure/fail_on_exec_2_hello_world.ktr",
@@ -857,7 +857,7 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_ktrs/expected_complete_with_failure/fail_on_exec_hello_world.ktr",
     "sha256": "6dae02da1ee496a2b7cb9840b6053b513193a02184a03da41d1b4b32831a5c39",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_ktrs/expected_complete_with_failure/fail_on_prep_hello_world.ktr",
@@ -867,7 +867,7 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_ktrs/expected_complete_with_success/runs_well_hello_world.ktr",
     "sha256": "224cf374cf466efcdf762b73cd59f26d14da6af0f199303f8531e3f415e2c959",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_parameters/executor/03_Trans_to_TransExec.ktr",
@@ -877,12 +877,12 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_parameters/executor/tranformation_value.ktr",
     "sha256": "c49e2c93146f68c00c283654a58e6c646752093978fd658536757b253c4fc9e1",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_parameters/mapping/tr_child.ktr",
     "sha256": "f2a300abf6c400894c042f2352ee8af4c44973e9157cd6c57969f325f7bbe0e5",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/pan/test_parameters/mapping/tr_main_local.ktr",
@@ -902,7 +902,7 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/trans/steps/fileinput/text/text-file-input-get-data-from-file-step.ktr",
     "sha256": "5acde08ffad1c7727e111a2ac7c6db7f67bf15fc2514de5abe8c75a77be06aea",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/trans/steps/fileinput/text/text-file-input-get-data-from-files-from-previous-step.ktr",
@@ -922,12 +922,12 @@
   {
     "path": "engine/src/it/resources/org/pentaho/di/trans/steps/fileinput/text/text-file-input-get-data-from-folder-from-previous-step.ktr",
     "sha256": "07c6f2d43da5b42c3a5777dd3d1f38633de61c77a3a7fc279fec3adf4cd8edea",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/trans/steps/fileinput/text/text-file-input-get-data-from-folder-step.ktr",
     "sha256": "245b1e2748b5c5aaeaca34df2772919ebdadad6c656b4c3c08a8537a2becb84e",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/it/resources/org/pentaho/di/trans/steps/fileinput/text/text-file-input-pdi-18818.ktr",
@@ -977,7 +977,7 @@
   {
     "path": "engine/src/test/resources/org/pentaho/di/pan/hello-world.ktr",
     "sha256": "400615ca9fe5bb05d4d13b31fc2802e71d1676614e78219c7976e2279ebacff1",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/test/resources/org/pentaho/di/trans/one-step-trans.ktr",
@@ -987,17 +987,17 @@
   {
     "path": "engine/src/test/resources/org/pentaho/di/trans/steps/ifnull/v4.ktr",
     "sha256": "72b8e0cd876c9507e989d9f38cf1b2d272cb25e4cf833b3d68add9c1ee8afab7",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/test/resources/org/pentaho/di/trans/steps/ifnull/v5.ktr",
     "sha256": "5bd51523c744cac6c1cd9d4902aec3346806a603866c41397174605b25a5bb59",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/test/resources/org/pentaho/di/trans/steps/pentahoreporting/pdi_trans.ktr",
     "sha256": "f3bc0cdada2716e5a1135a117859cd4d60557cb4cbe5c4f865cb7df1b9cde767",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "engine/src/test/resources/org/pentaho/di/trans/steps/rowgenerator/safe-stop.ktr",
@@ -1012,12 +1012,12 @@
   {
     "path": "engine/src/test/resources/org/pentaho/di/trans/subtrans-executor-sub.ktr",
     "sha256": "0b224358cd4e0f2d5723fb4b3844f5a452cde3dba4b9b78532cef630d1d1585c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/NormalExecutionTest - WaitUntilFinished.ktr",
     "sha256": "3bb20ef0306b2505cc81e1a8b2a0b0d2cee6b68eed16e642f183b5e276ed7b56",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/SingleThreadedTest - Stream Lookup.ktr",
@@ -1032,17 +1032,17 @@
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/csvinput/csvinput-test1.ktr",
     "sha256": "bc76d642fd73de483dddcc0fabef376aafb900969627d1ab72a2535495b9f7b0",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/csvinput/csvinput-test2.ktr",
     "sha256": "9d0456a8a5f4999cb6a61bc2e62019513025087dca14c507a7c6b12013a6118c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/csvinput/csvinput-trailing-data.ktr",
     "sha256": "34b2f2f0a4fecb7bd0fbffc2923081147d20440fa0bae0a6281b776968b7987e",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/formula/testformula-null-value.ktr",
@@ -1092,12 +1092,12 @@
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/selectvalues/convertStringToDateLenient.ktr",
     "sha256": "a90ae56390e945df18ffa149d49d0fa527c883024a8c0c96fa58bb02f129e04b",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/selectvalues/convertStringToDateNotLenient.ktr",
     "sha256": "d25aee2a501e67938e53a08734240ae13f91bbba695534967b9f031d95d80675",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/textfileoutput/textfile_output_csv_test1.ktr",
@@ -1117,17 +1117,17 @@
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/textfileoutput/textfile_output_enclosures_test3.ktr",
     "sha256": "49d85a22c32d9bb2cb09647b4a1027fe027fcc61dee208bf7da574b16209d0a1",
-    "status": "importable_with_notes"
+    "status": "not_importable"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/textfileoutput/textfile_output_fixed_test1.ktr",
     "sha256": "b343e312764b1e2e99932dd3ff821e3fd6f4ba52a7cb09df80a2c03adb0a0144",
-    "status": "importable_with_notes"
+    "status": "not_importable"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/textfileoutput/textfile_output_split_test1.ktr",
     "sha256": "ef83867f8ea62fe05d07fc531204a9e05827788593fb8b58edfbab320187293d",
-    "status": "importable_with_notes"
+    "status": "not_importable"
   },
   {
     "path": "integration/src/it/resources/blackbox/tests/trans/steps/univariateStats/regressTestUnivariateStats.ktr",
@@ -1142,7 +1142,7 @@
   {
     "path": "integration/src/it/resources/jmeter/dummy_job.kjb",
     "sha256": "32764af10829a78927925eb103e319e4871e97f5c95fa325d52f3b806fce4cd1",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/jmeter/dummy_trans.ktr",
@@ -1152,7 +1152,7 @@
   {
     "path": "integration/src/it/resources/metrics/insert-data.ktr",
     "sha256": "2b5e3048f540fd27f5816aa2f3e50d536942eb971429eacdfe8573ccb77a0501",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/metrics/read-data.ktr",
@@ -1167,7 +1167,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/cluster/one-step-clustered.ktr",
     "sha256": "d786996899a3c04b197a53fa0b4e5126dfc82ef851aefa414a1345d5475b073a",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/cluster/partitioning-repartitioning-on-cluster.ktr",
@@ -1207,7 +1207,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/cluster/test-parallel-file-read-on-master.ktr",
     "sha256": "e816f5632130699b6e047f92457ed560187b361fc9c1c5363eb518acea8e099a",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/cluster/test-parallel-file-read-on-slaves-with-partitioning.ktr",
@@ -1222,7 +1222,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/cluster/test-parallel-file-read-on-slaves.ktr",
     "sha256": "65daa482bf4e90658a350f87438e69a7b91f3d3d33c67d55f1923f1917176e74",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/cluster/test-partitioning-on-master-and-clustering.ktr",
@@ -1242,7 +1242,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/PDI-13387-step2.ktr",
     "sha256": "82005b0de10d42426e8b555fc5be809bb4c6aa92926163890e03358f10d568b6",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/PDI-13387.kjb",
@@ -1252,52 +1252,52 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_job_1.kjb",
     "sha256": "557013c5153ae473bafa4eee0356e0f2d4bd2b71d900734b826a19e9fc2feb40",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_job_1_caller.kjb",
     "sha256": "1ebad7ab551785ddf515d5c96bb86974024c3be45e461259c6ce69deec5e083b",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_job_2.kjb",
     "sha256": "df9c3d22ca9aa6e8864bb31aeac6c856b34874465cb1aa5f80124c0a3f7e5da2",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_job_2_caller.kjb",
     "sha256": "6b6aef3149d6d2fbc441363c4739a2dbd5704f710074df9ad6d240bfad4f7bca",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_trans_1_caller.kjb",
     "sha256": "72c1a3ccaa72a98c58faa9a943d1aeb7dd67c797993d52b0e0957d8037711bb4",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_trans_2_caller.kjb",
     "sha256": "d7e70f95e88b2cd9514de6dee4149fd4543bf1784a44da1794ca90be280cea1e",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_trans_5sec.ktr",
     "sha256": "9f55d6a2e2a646e37fdab8e4f256f07ec088b238fbbe0aeb1187fefa1416dbb0",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_trans_5sec_1.ktr",
     "sha256": "1a06271203813610d198c966ef15cd1e0408f75efb8336e58ba594b157c71a35",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/log_trans_5sec_2.ktr",
     "sha256": "0b0cde0013b136cafa341f9a9449c22ce7c93bd692212dfd61079f3d49526e98",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/job/one hundred lines.kjb",
     "sha256": "b6601c3ee6425e09c042836b5dcac7550cf1a56d123f736d4361763a1be57994",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/resource/mappingdriver2.ktr",
@@ -1312,7 +1312,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/resource/testmapping.ktr",
     "sha256": "03d6af653b5b221c4cb3fe726d0f1078b0d963fcc8210a87e52632441e7c4648",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/resource/top-job.kjb",
@@ -1322,17 +1322,17 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/resource/trans/General - Change log processing 2.ktr",
     "sha256": "acbffaad01ef0bce2ee9b0c91fd5e46818e2acd2fcf6930bdb66bc79ad9f8782",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/resource/trans/General - Change log processing.ktr",
     "sha256": "cbb838e2ba454671c9d2850c5c6fc63003d258df88087536d1ae3e1e6f051e71",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/pdi-13634-internal.ktr",
     "sha256": "fb3481c27e06e9e33989da6a1825cf7c79a2dfc540236fa41976d0b3943e8b99",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/pdi-13634.ktr",
@@ -1342,12 +1342,12 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/concatfields/PDI-10856.ktr",
     "sha256": "eb12f7efd7adf3dc699788ffba25cb57d618fc549a48765ce513ef1fec9ef1d0",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/filereader/filereader.ktr",
     "sha256": "5743cfc9d62b7a503c4224dd382e5056c3a9b2c536c3137e59a5fa428d40a3fc",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/filereader/use filereader.ktr",
@@ -1357,7 +1357,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/filewriter/filewriter.ktr",
     "sha256": "0fba9ab8c984695b2c3f3ecb687a99426a9a7ab035e0d232d22d16b189254c2c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/filewriter/use filewriter.ktr",
@@ -1367,7 +1367,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/inputoutput/inputoutput.ktr",
     "sha256": "34c25e2c96075751f0b6c655ada91f84c4bd713aab809541d13aedbbe2e7ad49",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/inputoutput/use inputoutput.ktr",
@@ -1377,7 +1377,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/multi_input/filereader.ktr",
     "sha256": "742289f9025dc08212e22d2a451158f3bbce6ea8c31c8ee29ea1e5101e5607ca",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/multi_input/use filereader.ktr",
@@ -1387,7 +1387,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/multi_output/filereader.ktr",
     "sha256": "c923d46624b4c6ab70483dde2783cc93070fead479a94ffa2c68d224ecece3b4",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/multi_output/use filereader.ktr",
@@ -1402,12 +1402,12 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/pdi-13435/PDI-13435-sub-p1.ktr",
     "sha256": "87cb46fac91b613b821d3905ec69a216e620e6321bb2e68f700f0577ca96f7ca",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/pdi-13435/PDI-13435-sub-p2.ktr",
     "sha256": "a73ec301576848f18e64cbe368702811a7245f5aaaef911248f66f5a2ee80a03",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/pdi-13545/pdi-13545-1.ktr",
@@ -1422,12 +1422,12 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/pdi-13545/pdi-13545-internal.ktr",
     "sha256": "23957091dcea0a55e58753fd50c629a66e3d01e35692806f27dba12e3e21b9b7",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/mapping/subtrans.ktr",
     "sha256": "b8873123effd8165caeacc78d3b6be2fe587f8ef7fa0a46c3f7803ff86cdb400",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/metainject/fieldsplit/PDI-15679-inject.ktr",
@@ -1442,7 +1442,7 @@
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/textfileoutput/pdi-12847.ktr",
     "sha256": "5f4096a8850cff406ba3db4faabce3a97921c3c5ea710d96b935a567946ea730",
-    "status": "importable_with_notes"
+    "status": "not_importable"
   },
   {
     "path": "integration/src/it/resources/org/pentaho/di/trans/steps/transexecutor/subtrans.ktr",
@@ -1452,17 +1452,17 @@
   {
     "path": "integration/src/it/resources/sql-transmeta-test-data.ktr",
     "sha256": "1de1c87af318fe8eb2f0f5c52bae4d6f5d9734700de0d04454db01b2205791c6",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/wordcount-mapper.ktr",
     "sha256": "f1410ce32793f05b0da07ad37cfae61c904f9a725394ab88d27f1c37ca97691d",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/wordcount-reducer.ktr",
     "sha256": "f438a4fa6b5da535a27ff41edada2c09c27245fb9b6269896c1ddac3dbe44a5c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "integration/src/it/resources/xml input transformation.ktr",
@@ -1522,7 +1522,7 @@
   {
     "path": "plugins/excel/core/src/test/resources/org/pentaho/di/trans/subtrans-executor-sub.ktr",
     "sha256": "0b224358cd4e0f2d5723fb4b3844f5a452cde3dba4b9b78532cef630d1d1585c",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/exec-process/exec-process/assemblies/plugin/samples/SyncJobs.kjb",
@@ -1542,7 +1542,7 @@
   {
     "path": "plugins/file-stream/src/test/resources/subtrans.ktr",
     "sha256": "f516248d9f9e44b6a46f4827a8b261eda41ccf0b7c0d133e0826a1fb5ee4736d",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/janino/assemblies/plugin/samples/Execute a job in a transformation.ktr",
@@ -1672,7 +1672,7 @@
   {
     "path": "plugins/kafka/core/src/test/resources/consumerSub.ktr",
     "sha256": "2c111e5105802e9bd2aa886f38cf2fd933cf8192970151bc2bcecb4db2a44576",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/kafka/core/src/test/resources/produceForever.ktr",
@@ -1707,7 +1707,7 @@
   {
     "path": "plugins/meta-inject/impl/src/it/resources/org/pentaho/di/trans/steps/denormaliser/child2.ktr",
     "sha256": "f9b30fcaae43ad8e4cf365ebe078a45cc8953d91a94eb1c9def352a53c1a4091",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/meta-inject/impl/src/it/resources/org/pentaho/di/trans/steps/denormaliser/pdi-11947.ktr",
@@ -1717,7 +1717,7 @@
   {
     "path": "plugins/meta-inject/impl/src/it/resources/org/pentaho/di/trans/steps/metainject/pdi-16420-template.ktr",
     "sha256": "42f28e0f7c664148be1ac9048795a6b9a215c00d4a50dfaadb51cc24f78ec03d",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/meta-inject/impl/src/it/resources/org/pentaho/di/trans/steps/metainject/pdi-16420.ktr",
@@ -1747,7 +1747,7 @@
   {
     "path": "plugins/pentaho-reporting/impl/src/test/resources/org/pentaho/di/trans/steps/pentahoreporting/pdi_trans.ktr",
     "sha256": "932934eacf2a8bb2cc498c59f9ba8160345225d0d48dd93cb992deb7918723da",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/pur/core/src/test/resources/com/pentaho/repository/importexport/MissingEntries.kjb",
@@ -1822,7 +1822,7 @@
   {
     "path": "plugins/script-values-mod/assemblies/plugin/samples/JavaScript - Access environment variables.ktr",
     "sha256": "59da5df17a6e588bcc7a1a849ec887916f727c1a996823115f2f7736a972e534",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/script-values-mod/assemblies/plugin/samples/JavaScript - Add 2 and a half seconds to a Date.ktr",
@@ -1912,7 +1912,7 @@
   {
     "path": "plugins/script-values-mod/assemblies/plugin/samples/Mapping - simple mapping.ktr",
     "sha256": "f12bdabc79b74d73bbfaee73eee66e1150cf2492647bedbe4e8740e32c3ceabc",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/script-values-mod/assemblies/plugin/samples/Pentaho Reporting Output Example.ktr",
@@ -1932,7 +1932,7 @@
   {
     "path": "plugins/script-values-mod/assemblies/plugin/samples/String date with time to Date using metadata conversion.ktr",
     "sha256": "97e329352cfc1f92d3ea72225f09fcfb798becd9bffb9f548242b38de03b38df",
-    "status": "not_importable"
+    "status": "importable_with_notes"
   },
   {
     "path": "plugins/script-values-mod/assemblies/plugin/samples/Twitter JSON parsing and hashtag aggregation.ktr",
