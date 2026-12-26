@@ -568,6 +568,8 @@ const en = {
   'pe.msg.separator': ', ',
   'lib.schedule': 'Schedule',
   'lib.upcoming': 'Upcoming scheduled runs',
+  'pe.note.float': 'float can change amounts slightly (rounding 2.675 to two places gives 2.67). For money columns use decimal, for example decimal(18,2) (Hop’s BigNumber).',
+  'pe.note.checkDecrease': 'max-decrease compares with the previous run, even one that failed. If the rows stay low, the next run passes. Set min-rows too to keep being warned.',
   'pe.save': 'Download',
   'pe.toml': 'TOML',
   'pe.valid': 'Ready to run',

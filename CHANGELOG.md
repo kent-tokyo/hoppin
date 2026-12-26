@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: a step that reads a column as `float` recommends `decimal` (Hop's BigNumber) for amounts, and a `check-table` with `max-decrease` but no `min-rows` says that a count that stays low passes from the next run.
+
 ## [0.8.20] - 2026-12-26
 
 ### Added
