@@ -267,6 +267,8 @@ So a row written after the run with the same time as the last row is still read.
 
 Without `lookback`, a row whose time is set to a moment before the last run (for example by a transaction that started earlier and committed later) is not read. Use an update time set by the database at commit, or a `lookback` a little longer than your longest transaction.
 
+A `real` (PostgreSQL) or `float` (MySQL, MariaDB) column is compared as the text it is read as, so the last row is not read again; that comparison cannot use an index.
+
 Text values (a text `incremental` column or text keys) are compared in binary order on both sides: Hoppin picks the last row by code point, and the condition makes the database compare the same way whatever the column's collation (one that ignores case, accents, width or kana would otherwise read rows twice or miss them). SQL Server compares by UTF-16 code unit, and Hoppin follows it there. The binary comparison cannot use an index on the column; it only applies to rows with the same value as the last one when the incremental column is a time or number. When no key is known and there is no `lookback`, the run prints a warning that names the fix. If the state file is damaged, the run stops and says so; `hoppin run --full` reads everything and keeps the damaged file as `.json.broken`.
 
 ### Several outputs

@@ -90,4 +90,6 @@ PostgreSQL・SQLite・MySQL の対応構成では、中断したパイプライ�
 
 ## 読み込み
 
+バイナリ列（`BLOB`、`VARBINARY`、`bytea`）は `0x...` の文字列として読み、書き込むときはバイト列に戻すので、コピーで変わらない。中に入った文字列を読むときは、クエリで cast する。MySQL の `BIT` は数値として読む。
+
 `NUMERIC` / `DECIMAL` は正確な桁のまま（浮動小数点にしない）、`DATE` / `TIMESTAMP` / `DATETIME` は日付になり、それ以外（`TIMESTAMPTZ`、`JSON`、`UUID` など）は DB 自身の文字列表現のまま保持する。MySQL の `0000-00-00` や PostgreSQL の `infinity` のように型に合わない値も、捨てずに文字列として残す。

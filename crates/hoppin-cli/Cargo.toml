@@ -44,7 +44,6 @@ hoppin-server.workspace = true
 hoppin-snowflake.workspace = true
 hoppin-hop.workspace = true
 hoppin-engine.workspace = true
-chrono-tz.workspace = true
 
 [[bin]]
 name = "hoppin"

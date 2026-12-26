@@ -126,14 +126,14 @@ fn parse_change(key: &str, v: &str) -> Result<f64, String> {
 enum Zone {
     Local,
     Fixed(FixedOffset),
-    Named(chrono_tz::Tz),
+    Named(crate::zones::Tz),
 }
 
 impl Zone {
     fn parse(s: &str) -> Result<Zone, String> {
         let s = s.trim();
         if s.eq_ignore_ascii_case("utc") || s.eq_ignore_ascii_case("z") {
-            return Ok(Zone::Named(chrono_tz::UTC));
+            return Ok(Zone::Named(crate::zones::Tz::utc()));
         }
         if let Some(offset) = parse_offset(s) {
             return Ok(Zone::Fixed(offset));

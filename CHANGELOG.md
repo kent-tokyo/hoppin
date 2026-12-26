@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- MySQL and SQLite binary columns are always read as `0x...` text (before: as text when the bytes were valid text), and written back as bytes. To read text kept in such a column, cast it in the query. PostgreSQL `bytea` accepts the same form.
+- MySQL `BIT` columns are read as numbers.
+- A cron schedule whose hour is `*` runs in both hours when summer time ends.
+
+### Fixed
+
+- `rest-input` no longer stops paging at a `Link` header with a comma in the URL, an unquoted `rel` or several header lines; a relative next page is resolved against the address that answered.
+- `rest-input` and `http`: `Retry-After: 0` waits like a missing header, a cut-off answer to a `GET` is retried, and answers in other character sets are decoded.
+- Incremental loads on a PostgreSQL `real` or MySQL `float` column no longer read the last row again.
+- A JSON number outside the range of a float is kept as text instead of becoming `NaN` or `0`.
+- Parquet output takes the scale of a database `NUMERIC` without one from the first batch of rows, and says how to cast an integer too large for 64 bits.
+- Time zone rules are from tzdata 2026f (before: 2025b).
+- `zoned_time()` reads `+00` and `+0900` offsets, and a failed `cast` to `timestamp` of such a value says how to convert it.
+
 ## [0.8.20] - 2026-12-26
 
 ### Added

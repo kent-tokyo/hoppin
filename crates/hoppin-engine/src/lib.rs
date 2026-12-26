@@ -66,6 +66,7 @@ pub mod window;
 pub mod workflow;
 pub mod xml;
 pub mod xml_out;
+pub mod zones;
 
 use std::time::{Duration, Instant};
 

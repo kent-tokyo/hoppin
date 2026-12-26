@@ -190,7 +190,7 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
 }
 
 /// Whether `raw` is a date and time followed by `+09:00`, `+00` or `Z`.
-fn has_offset(raw: &str) -> bool {
+pub fn has_offset(raw: &str) -> bool {
     let raw = raw.trim();
     let time = raw.strip_suffix(['Z', 'z']).or_else(|| {
         let i = raw.rfind(['+', '-'])?;

@@ -142,7 +142,19 @@ pub fn open_source(
                         if d.text_order_utf16() {
                             p.utf16_text();
                         }
-                        match p.condition(|c| d.quote_ident(c), lit, |e| d.binary_text(e))? {
+                        let floats = db
+                            .single_float_columns(&sql)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let ident = |c: &str| {
+                            let quoted = d.quote_ident(c);
+                            if floats.iter().any(|f| f.eq_ignore_ascii_case(c)) {
+                                db.as_read(&quoted)
+                            } else {
+                                quoted
+                            }
+                        };
+                        match p.condition(ident, lit, |e| d.binary_text(e))? {
                             Some(cond) => {
                                 format!("SELECT * FROM ({sql}) hoppin_since WHERE {cond}")
                             }

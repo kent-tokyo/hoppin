@@ -295,7 +295,11 @@ impl When {
                 let dates = (0..HORIZON_DAYS)
                     .filter_map(|d| today.checked_add_days(Days::new(u64::from(d))))
                     .filter(|date| cron.matches(*date));
-                first_start(dates, &cron.times, after)
+                if cron.every_hour {
+                    first_start_each_time(dates, &cron.times, after)
+                } else {
+                    first_start(dates, &cron.times, after)
+                }
             }
             _ => first_start(self.dates(today), &self.at()?.starts(), after),
         }
@@ -316,6 +320,47 @@ impl When {
                     && local(&tz, date, to).is_some_and(|x| *now <= x)
             })
     }
+}
+
+/// Like [`first_start`], but a local time that a clock change repeats counts
+/// both times.
+fn first_start_each_time<Tz: TimeZone>(
+    dates: impl Iterator<Item = NaiveDate>,
+    times: &[u32],
+    after: &DateTime<Tz>,
+) -> Option<DateTime<Tz>> {
+    if times.is_empty() {
+        return None;
+    }
+    let tz = after.timezone();
+    let floor = after.naive_local() - chrono::Duration::hours(3);
+    for date in dates {
+        let midnight = date.and_time(NaiveTime::MIN);
+        let skip = (floor - midnight).num_minutes();
+        let from = times.partition_point(|&m| i64::from(m) < skip);
+        let mut best: Option<DateTime<Tz>> = None;
+        for &m in &times[from..] {
+            let Some(first) = local(&tz, date, m) else {
+                continue;
+            };
+            // First times only get later with `m`.
+            if best.as_ref().is_some_and(|b| first > *b) {
+                break;
+            }
+            let again = midnight
+                .checked_add_signed(chrono::Duration::minutes(i64::from(m)))
+                .and_then(|t| tz.from_local_datetime(&t).latest());
+            for x in [Some(first), again].into_iter().flatten() {
+                if x > *after && best.as_ref().is_none_or(|b| x < *b) {
+                    best = Some(x);
+                }
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
 }
 
 /// The first of `times` (minutes of the day) on `dates` that is after

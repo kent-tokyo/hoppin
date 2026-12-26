@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use hoppin_core::number::parse_number_cow;
+use hoppin_core::sql::has_offset;
 
 use super::*;
 
@@ -142,7 +143,14 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
         _ => Cow::Owned(v.to_string()),
     };
     let t = text.trim();
-    let fail = || format!("`{text}` is not a valid {ty}");
+    let fail = || {
+        let hint = if ty == DataType::Timestamp && has_offset(t) {
+            " (it has a time zone offset; convert it with zoned_time(\"Asia/Tokyo\", column) in a calc step)"
+        } else {
+            ""
+        };
+        format!("`{text}` is not a valid {ty}{hint}")
+    };
     Ok(match ty {
         DataType::String => Value::Text(text.into_owned()),
         // Y / N as Apache Hop writes booleans.

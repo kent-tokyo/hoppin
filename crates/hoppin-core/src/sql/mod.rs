@@ -29,7 +29,7 @@ pub use change::{
     ChangeCheck, Comparison, Measure, NO_BASE, change_checks, enforce as enforce_max_change,
     format_comparisons, thousands,
 };
-pub use coerce::{ColumnType, canonical, check_binary_float, coerce};
+pub use coerce::{ColumnType, canonical, check_binary_float, coerce, has_offset};
 pub use dialect::{Dialect, ORACLE_BEGIN};
 pub use names::check_columns;
 pub use plan::{

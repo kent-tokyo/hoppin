@@ -30,7 +30,8 @@ hoppin-excel.workspace = true
 hoppin-db.workspace = true
 hoppin-snowflake.workspace = true
 chrono.workspace = true
-chrono-tz.workspace = true
+jiff.workspace = true
+jiff-tzdb.workspace = true
 csv.workspace = true
 fastrand = "2"
 fs4 = "1"
@@ -47,6 +48,7 @@ sha2.workspace = true
 crc32fast.workspace = true
 quick-xml.workspace = true
 ureq.workspace = true
+encoding_rs.workspace = true
 rustls = { version = "0.23.40", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
 base64 = "0.22"

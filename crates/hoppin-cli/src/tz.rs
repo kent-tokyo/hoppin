@@ -6,7 +6,7 @@
 //! zones with daylight saving time give the right date all year.
 
 use chrono::{Offset, TimeZone, Utc};
-use chrono_tz::Tz;
+use hoppin_engine::zones::Tz;
 
 /// A time zone given by the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +179,7 @@ mod tests {
         }
         assert_eq!(
             parse_zone(" Asia/Tokyo "),
-            Ok(Zone::Named(chrono_tz::Asia::Tokyo))
+            Ok(Zone::Named("Asia/Tokyo".parse().unwrap()))
         );
     }
 

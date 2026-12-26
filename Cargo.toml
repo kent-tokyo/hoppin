@@ -34,7 +34,8 @@ simdutf8 = "0.1"
 sha1 = "0.10"
 chardetng = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-chrono-tz = { version = "0.10", features = ["case-insensitive"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
+jiff-tzdb = "1.0"
 csv = "1"
 encoding_rs = { version = "0.8", features = ["fast-legacy-encode"] }
 flate2 = "1"

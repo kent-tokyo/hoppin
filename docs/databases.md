@@ -90,4 +90,6 @@ Same steps on every database:
 
 ## Reading
 
+Binary columns (`BLOB`, `VARBINARY`, `bytea`) read as `0x...` text and are written back as bytes, so copies keep them; to read text stored in one, cast it in the query. MySQL `BIT` reads as a number.
+
 `NUMERIC` / `DECIMAL` values stay exact digits (never floating point), `DATE` / `TIMESTAMP` / `DATETIME` become dates, and anything else (`TIMESTAMPTZ`, `JSON`, `UUID`, ...) is kept as the database's own text. Values that do not fit their type, such as MySQL `0000-00-00` or PostgreSQL `infinity`, are kept as text rather than dropped.

@@ -12,6 +12,7 @@
 - [パイプラインのテスト](tests.ja.md)
 - [設計チェック](design-check.ja.md)
 - [互換性とアップグレード](compatibility.ja.md)
+- [他のツールで起きた問題を Hoppin で確かめた結果](competitor-issues.ja.md)
 
 ## ファイルとデータ
 

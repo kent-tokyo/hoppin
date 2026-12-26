@@ -794,6 +794,40 @@ mod tests {
     }
 
     #[test]
+    fn cron_in_the_hour_that_repeats() {
+        let ny: hoppin_engine::zones::Tz = "America/New_York".parse().unwrap();
+        let starts = |expr: &str| {
+            let w = When::Cron { expr: expr.into() };
+            let mut at = DateTime::parse_from_rfc3339("2026-11-01T00:00:00-04:00")
+                .unwrap()
+                .with_timezone(&ny);
+            (0..5)
+                .map(|_| {
+                    at = w.next_after(&at).unwrap();
+                    at.format("%H:%M%:z").to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        // Every hour: 01:30 happens twice.
+        assert_eq!(
+            starts("30 * * * *"),
+            [
+                "00:30-04:00",
+                "01:30-04:00",
+                "01:30-05:00",
+                "02:30-05:00",
+                "03:30-05:00"
+            ]
+        );
+        assert_eq!(
+            starts("0,30 * * * *")[1..],
+            ["01:00-04:00", "01:30-04:00", "01:00-05:00", "01:30-05:00"]
+        );
+        // A named hour: once a day, so the next start is on the next day.
+        assert_eq!(starts("30 1 * * *")[..2], ["01:30-04:00", "01:30-05:00"]);
+    }
+
+    #[test]
     fn cron_starts() {
         let w = When::Cron {
             expr: "30 9,17 * * MON-FRI".into(),

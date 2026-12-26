@@ -71,6 +71,8 @@ pub struct Db {
     /// so that only the first batch waits for it. Forgotten when a statement
     /// may have changed a table.
     numbers: Option<(String, Vec<String>, Vec<bool>)>,
+    /// Which of the last loaded table's columns are binary or `BIT`.
+    raw: Option<(String, Vec<String>, Vec<value::Raw>)>,
 }
 
 /// Which database a URL points to, from its scheme.
@@ -214,6 +216,7 @@ impl Db {
                 version,
                 lite: None,
                 numbers: None,
+                raw: None,
             });
         } else if dialect == Dialect::SqlServer {
             Db {
@@ -222,6 +225,7 @@ impl Db {
                 version: String::new(),
                 lite: None,
                 numbers: None,
+                raw: None,
             }
         } else if dialect == Dialect::Sqlite {
             Db {
@@ -230,6 +234,7 @@ impl Db {
                 version: String::new(),
                 lite: lite::file_of(url),
                 numbers: None,
+                raw: None,
             }
         } else if dialect == Dialect::Postgres {
             let conn = answered(PgConnection::connect(url)).await?;
@@ -239,6 +244,7 @@ impl Db {
                 version: String::new(),
                 lite: None,
                 numbers: None,
+                raw: None,
             };
             // UTF-8 on the wire whatever the server default is; literals
             // where only `'` is special (as Dialect::Postgres quotes them);
@@ -264,6 +270,7 @@ impl Db {
                 version: String::new(),
                 lite: None,
                 numbers: None,
+                raw: None,
             };
             db.set_mysql_mode().await?;
             db
@@ -332,12 +339,14 @@ impl Db {
     /// Run statements (several may be separated by `;`).
     pub async fn execute(&mut self, sql: &str) -> Result<(), DbError> {
         self.numbers = None;
+        self.raw = None;
         run(&mut self.conn, sql).await
     }
 
     /// Run statements and return how many rows they changed.
     pub async fn execute_count(&mut self, sql: &str) -> Result<u64, DbError> {
         self.numbers = None;
+        self.raw = None;
         run_count(&mut self.conn, sql).await
     }
 
@@ -368,6 +377,41 @@ impl Db {
         match &mut self.conn {
             Conn::Ora(c) => c.zoned_columns(sql),
             _ => Ok(Vec::new()),
+        }
+    }
+
+    /// The result columns of `sql` that are single-precision floats on
+    /// PostgreSQL, MySQL or MariaDB. These compare as doubles with a number
+    /// literal, so `r > 0.3` also matches the 0.3 that was just read.
+    pub async fn single_float_columns(&mut self, sql: &str) -> Result<Vec<String>, DbError> {
+        let sql = AssertSqlSafe(sql.to_string()).into_sql_str();
+        let named =
+            |name: &str, kind: &str| matches!(kind, "FLOAT4" | "FLOAT").then(|| name.to_owned());
+        Ok(match &mut self.conn {
+            Conn::Pg(c) => c
+                .prepare(sql)
+                .await?
+                .columns()
+                .iter()
+                .filter_map(|col| named(col.name(), col.type_info().name()))
+                .collect(),
+            Conn::My(c) => c
+                .prepare(sql)
+                .await?
+                .columns()
+                .iter()
+                .filter_map(|col| named(col.name(), col.type_info().name()))
+                .collect(),
+            _ => Vec::new(),
+        })
+    }
+
+    /// A single-precision column as the number it was read as, to compare it
+    /// with a saved value (see [`Db::single_float_columns`]).
+    pub fn as_read(&self, quoted: &str) -> String {
+        match self.dialect {
+            Dialect::Postgres => format!("{quoted}::text::numeric"),
+            _ => format!("CAST(CAST({quoted} AS CHAR) AS DECIMAL(65,30))"),
         }
     }
 
@@ -432,6 +476,82 @@ impl Db {
         Ok(Schema::new(fields))
     }
 
+    /// Which result columns are binary or `BIT`, for MySQL (other
+    /// databases give text that says so already, or their reader does).
+    async fn raw_results(&mut self, sql: &str, columns: usize) -> Result<Vec<value::Raw>, DbError> {
+        let Conn::My(c) = &mut self.conn else {
+            return Ok(vec![value::Raw::Plain; columns]);
+        };
+        let sql = AssertSqlSafe(sql.to_string()).into_sql_str();
+        Ok(c.prepare(sql)
+            .await?
+            .columns()
+            .iter()
+            .map(|col| {
+                let info = col.type_info();
+                match info.name() {
+                    "BIT" => value::Raw::Bit,
+                    // The collation tells a binary column from a text one
+                    // with a `_bin` collation; only `Debug` shows it.
+                    "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
+                        if format!("{info:?}").contains("Collation(63)") =>
+                    {
+                        value::Raw::Binary
+                    }
+                    "GEOMETRY" => value::Raw::Binary,
+                    _ => value::Raw::Plain,
+                }
+            })
+            .collect())
+    }
+
+    /// Which of `columns` of `table` (quoted) are binary or `BIT`.
+    async fn raw_columns(
+        &mut self,
+        table: &str,
+        columns: &[String],
+    ) -> Result<Vec<value::Raw>, DbError> {
+        if let Some((t, c, r)) = &self.raw
+            && t == table
+            && c == columns
+        {
+            return Ok(r.clone());
+        }
+        // These read temporary tables too, unlike the catalog views.
+        let (sql, name_at, type_at) = match self.dialect {
+            Dialect::Postgres => (
+                format!(
+                    "SELECT a.attname::text, t.typname::text FROM pg_attribute a \
+                     JOIN pg_type t ON t.oid = a.atttypid WHERE a.attrelid = {}::regclass \
+                     AND a.attnum > 0 AND NOT a.attisdropped",
+                    self.dialect.quote_str(table)
+                ),
+                0,
+                1,
+            ),
+            Dialect::MySql | Dialect::MariaDb => (format!("SHOW COLUMNS FROM {table}"), 0, 1),
+            Dialect::Sqlite => (format!("PRAGMA table_info({table})"), 1, 2),
+            // Their loaders convert the text with the column's type.
+            _ => return Ok(vec![value::Raw::Plain; columns.len()]),
+        };
+        let rows = query_texts(&mut self.conn, &sql).await?;
+        let found: Vec<value::Raw> = columns
+            .iter()
+            .map(|column| {
+                rows.iter()
+                    .find(|r| {
+                        r.get(name_at)
+                            .and_then(|n| n.as_deref())
+                            .is_some_and(|n| n.eq_ignore_ascii_case(column))
+                    })
+                    .and_then(|r| r.get(type_at)?.as_deref())
+                    .map_or(value::Raw::Plain, value::Raw::of_declared)
+            })
+            .collect();
+        self.raw = Some((table.to_owned(), columns.to_vec(), found.clone()));
+        Ok(found)
+    }
+
     /// `SELECT * FROM table` for [`Db::copy_query`]; the name may be
     /// qualified (`schema.table`, `db.table`) and is quoted part by part.
     pub fn select_all(&self, table: &str) -> String {
@@ -451,6 +571,7 @@ impl Db {
     ) -> Result<CopyReport, DbError> {
         let schema = self.describe(sql).await?;
         let types: Vec<_> = schema.fields.iter().map(|f| f.ty).collect();
+        let raw = self.raw_results(sql, types.len()).await?;
         sink.begin(&schema).map_err(data_err)?;
         let mut report = CopyReport::default();
         let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
@@ -476,7 +597,11 @@ impl Db {
                         (Some(seen), DataType::String) => seen[i],
                         (_, ty) => ty,
                     };
-                    value::from_text(ty, t)
+                    match (raw[i], t) {
+                        (value::Raw::Binary, Some(b)) => value::hex_text(&b),
+                        (value::Raw::Bit, Some(b)) => value::bit_value(&b),
+                        (_, t) => value::from_text(ty, t),
+                    }
                 })
                 .collect::<Vec<Value>>()
         };
@@ -538,6 +663,17 @@ impl Db {
                                 .map(|v| v.map(String::into_bytes))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
+                    // A blob (bytes that are not text) reads as hex.
+                    let blob: Vec<bool> = (0..r.len())
+                        .map(|i| Ok(r.try_get_raw(i)?.type_info().name() == "BLOB"))
+                        .collect::<Result<_, sqlx::Error>>()?;
+                    let mut values: Vec<Option<Value>> = vec![None; r.len()];
+                    for (i, &is_blob) in blob.iter().enumerate() {
+                        if is_blob {
+                            let bytes = r.try_get_unchecked::<Option<Vec<u8>>, _>(i)?;
+                            values[i] = bytes.map(|b| value::hex_text(&b));
+                        }
+                    }
                     let seen = (0..r.len())
                         .map(|i| {
                             Ok(match r.try_get_raw(i)?.type_info().name() {
@@ -551,7 +687,13 @@ impl Db {
                             })
                         })
                         .collect::<Result<Vec<_>, sqlx::Error>>()?;
-                    emit(typed(texts, Some(seen)), &mut report)?;
+                    let mut row = typed(texts, Some(seen));
+                    for (at, hex) in row.iter_mut().zip(values) {
+                        if let Some(hex) = hex {
+                            *at = hex;
+                        }
+                    }
+                    emit(row, &mut report)?;
                 }
             }
         }
@@ -798,6 +940,7 @@ impl Session for Db {
 
     async fn execute(&mut self, sql: &str) -> Result<(), String> {
         self.numbers = None;
+        self.raw = None;
         run(&mut self.conn, sql).await.map_err(|e| e.0)
     }
 
@@ -829,6 +972,8 @@ impl Session for Db {
             .map(|c| d.quote_ident(c))
             .collect::<Vec<_>>()
             .join(", ");
+        let raw = self.raw_columns(table, columns).await.map_err(|e| e.0)?;
+        let is_raw = raw.iter().any(|r| *r != value::Raw::Plain);
         match &mut self.conn {
             Conn::Ms(c) => mssql::insert_rows(c, table, &cols, columns.len(), rows)
                 .await
@@ -841,7 +986,23 @@ impl Session for Db {
                 // the column type's own input function, as for an INSERT.
                 let mut data = Vec::with_capacity(rows.len() * columns.len() * 12);
                 for row in rows {
-                    value::copy_text_row(row, &mut data);
+                    if is_raw {
+                        let row: Vec<Value> = row
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| match (raw[i], v) {
+                                (value::Raw::Binary, Value::Text(t))
+                                    if t.starts_with("0x") && value::hex_bytes(t).is_some() =>
+                                {
+                                    Value::Text(format!("\\x{}", &t[2..]))
+                                }
+                                _ => v.clone(),
+                            })
+                            .collect();
+                        value::copy_text_row(&row, &mut data);
+                    } else {
+                        value::copy_text_row(row, &mut data);
+                    }
                 }
                 let sql = format!("COPY {table} ({cols}) FROM STDIN");
                 let mut copy = c.copy_in_raw(&sql).await.map_err(|e| e.to_string())?;
@@ -859,8 +1020,17 @@ impl Session for Db {
                 );
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for row in rows {
-                    for v in row {
-                        q = q.bind(value::to_mysql_text(v));
+                    for (i, v) in row.iter().enumerate() {
+                        q = match (raw[i], v) {
+                            (value::Raw::Binary, Value::Text(t))
+                                if value::hex_bytes(t).is_some() =>
+                            {
+                                q.bind(value::hex_bytes(t))
+                            }
+                            (value::Raw::Bit, Value::Int(n)) => q.bind(*n),
+                            (value::Raw::Bit, Value::Bool(b)) => q.bind(i64::from(*b)),
+                            _ => q.bind(value::to_mysql_text(v)),
+                        };
                     }
                 }
                 q.execute(c).await.map(|_| ()).map_err(|e| e.to_string())
@@ -884,6 +1054,12 @@ impl Session for Db {
                 for row in rows {
                     for (i, v) in row.iter().enumerate() {
                         q = match v {
+                            Value::Text(t)
+                                if raw[i] == value::Raw::Binary
+                                    && value::hex_bytes(t).is_some() =>
+                            {
+                                q.bind(value::hex_bytes(t))
+                            }
                             // Past 2^53 a REAL column would read the number
                             // and its text differently.
                             Value::Int(n)

@@ -352,7 +352,7 @@ pub struct Func {
     re: Option<Regex>,
     pattern: Option<Vec<Pat>>,
     ranges: Option<Vec<hop_number_range::Rule>>,
-    timezone: Option<chrono_tz::Tz>,
+    timezone: Option<crate::zones::Tz>,
     text_input: Option<(String, String, String)>,
     /// [`Func::data_type`] of the resolved arguments, so that it isn't
     /// worked out again for every row.

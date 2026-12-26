@@ -127,9 +127,8 @@ impl Reader {
                         });
                         value::from_text(ty, Some(t.into_bytes()))
                     }
-                    ValueRef::Text(b) | ValueRef::Blob(b) => {
-                        value::from_text(declared, Some(b.to_vec()))
-                    }
+                    ValueRef::Blob(b) => value::hex_text(b),
+                    ValueRef::Text(b) => value::from_text(declared, Some(b.to_vec())),
                 });
             }
             row(values)?;

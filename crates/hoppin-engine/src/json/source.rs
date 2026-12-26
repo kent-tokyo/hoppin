@@ -563,12 +563,23 @@ pub(super) fn value(v: &J) -> Value {
                 Value::Int(i)
             } else {
                 let s = n.to_string();
-                Value::decimal(&s).unwrap_or_else(|| Value::Float(n.as_f64().unwrap_or(f64::NAN)))
+                Value::decimal(&s).unwrap_or_else(|| match n.as_f64() {
+                    // Too large or too small for a float: keep the digits
+                    // rather than make NaN or 0 of them.
+                    Some(f) if f.is_finite() && (f != 0.0 || is_zero(&s)) => Value::Float(f),
+                    _ => Value::Text(s),
+                })
             }
         }
         J::String(s) => Value::Text(s.clone()),
         other => Value::Text(other.to_string()),
     }
+}
+
+/// Whether a JSON number is zero as written (`0.0e999`).
+fn is_zero(number: &str) -> bool {
+    let digits = number.split(['e', 'E']).next().unwrap_or(number);
+    digits.bytes().all(|b| !matches!(b, b'1'..=b'9'))
 }
 
 /// `v` as a value of column type `ty`, or why it does not fit.
@@ -589,6 +600,9 @@ pub(super) fn fit(v: &J, ty: DataType) -> Result<Value, String> {
         (DataType::Boolean, b @ Value::Bool(_)) => b,
         (DataType::Float, f @ Value::Float(_)) => f,
         (DataType::Float, Value::Int(i)) => Value::Float(i as f64),
+        (ty, Value::Text(s)) if v.is_number() => {
+            return Err(format!("{s} is out of range for {ty}"));
+        }
         (ty, _) => {
             return Err(format!("{} where the column is {ty}", kind_name(v)));
         }
