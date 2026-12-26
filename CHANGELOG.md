@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The Snowflake changes are tested against mocks only, not against a real account.
+
+### Added
+
+- Snowflake sign-in with a programmatic access token, an MFA passcode or the private key's text, and a custom host (PrivateLink). Several connections: `snowflake://NAME`. [Snowflake](docs/snowflake.md)
+- `hoppin snowflake-check` checks the connection, a table and a stage without changing anything; `check-db` works with Snowflake. Sessions carry a query tag, and connecting is retried when Snowflake cannot be reached.
+- Snowflake `db-query` returns lookup rows and row counts.
+- `db-output` `replace-by` (Snowflake): replaces the rows that have the same values in the chosen columns as the incoming rows.
+- `hoppin snowflake-schema --from FILE` takes columns and types from a CSV or Excel file.
+- `hoppin replace` on Snowflake: `--decimal`, `--date-order` and `--locale`, and JSON and binary columns.
+- Hop import: Snowflake Bulk Loader becomes `db-output`.
+
+### Changed
+
+- Snowflake loads (`replace` and `db-output`) convert text to the target column's type first. A value Snowflake would have rounded or cut without an error, such as extra decimal places, now stops the load.
+- `hoppin replace --stage` stops before writing anything when `--stage-url` is not where the stage points.
+
 ## [0.8.18] - 2026-12-26
 
 If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff` shows which formulas lost brackets and what a new import would change.

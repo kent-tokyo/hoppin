@@ -48,7 +48,9 @@ NUMBER または BOOLEAN の `count_distinct(column)`、精度 18 以下で出�
 
 ワークフローの `sql` アクションは `url = "snowflake://"` を受け付け、同じ環境変数の設定で SQL を実行する。パイプラインの `db-query` も、`execute = true` を付ければこの URL を使える。`params` の値は SQL の NULL を含め、文に埋め込まず `?` にバインドする。複数の文は順に実行し、それぞれが先頭からパラメーターを使う。ほかの `db-query` と同じく、文は後の出力の確定とは無関係に、パイプラインの実行中に反映される。
 
-Snowflake の `db-query` は、今のところ結果の行や件数を返さず、ドル引用（`$$`）のスクリプトは拒否する。行を作るクエリには `db-input` を使う。
+`execute` を付けない Snowflake の `db-query` は、他のデータベースと同じ参照（ルックアップ）になる。`params` の列の数だけ `?` を持つ 1 つの `SELECT` を入力の行ごとに実行し、結果の列を行に追加する。ほかの種類の文は使えず、参照では `query-column` も使えない。`execute = true` では、`inserted`・`updated`・`deleted`・`read` に指定した列へ、Snowflake が返す件数を入れる。
+
+参照は入力の行ごとにクエリを送るため、行が多いと遅く、ウェアハウスの利用料もかかる。その場合はテーブルを 1 回だけ読む `db-lookup` を使う。
 
 ## パイプラインで Snowflake を読む
 
@@ -88,7 +90,26 @@ file = "sales.csv"
 | `HOPPIN_SNOWFLAKE_ROLE` / `_WAREHOUSE` / `_DATABASE` / `_SCHEMA` | セッションの既定値 |
 | `HOPPIN_SNOWFLAKE_QUERY_TIMEOUT_SECS` | 1 文あたりの待ち時間（既定 600 秒） |
 
-認証は キーペア → OAuth → パスワード の順に、設定されているものを使う。
+| `HOPPIN_SNOWFLAKE_PRIVATE_KEY` | ファイルの代わりに秘密鍵の PEM 本文を渡す（改行は `\n` と書いてもよい） |
+| `HOPPIN_SNOWFLAKE_TOKEN` | プログラマティックアクセストークン |
+| `HOPPIN_SNOWFLAKE_MFA_PASSCODE` | パスワードと一緒に送る MFA コード（短時間で 1 回だけ有効なため、手動実行向け） |
+| `HOPPIN_SNOWFLAKE_HOST` | 接続先のホスト名（PrivateLink など） |
+| `HOPPIN_SNOWFLAKE_QUERY_TAG` | セッションの `QUERY_TAG`（既定 `hoppin`）。クエリ履歴で Hoppin の文を探すのに使う |
+
+認証は 鍵ファイル → 鍵の本文 → アクセストークン → OAuth → パスワード の順に、設定されているものを使う。Snowflake に到達できない場合の接続は 2 回まで再試行する。認証の拒否は再試行しない。
+
+### 複数の接続先
+
+パイプラインやワークフローで `url = "snowflake://PROD"` とすると、`HOPPIN_SNOWFLAKE_PROD_ACCOUNT`、`HOPPIN_SNOWFLAKE_PROD_USER` などを読む。名前付きの接続は、名前なしの設定を一切引き継がない。名前に使えるのは英数字と `_`。`hoppin replace` などのコマンドでは `HOPPIN_SNOWFLAKE_CONNECTION=PROD` を指定する。
+
+### 接続の確認
+
+```sh
+hoppin snowflake-check --table SALES.PUBLIC.ORDERS \
+  --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin
+```
+
+セッションのアカウント、ユーザー、ロール、ウェアハウス、データベース、スキーマを表示し、テーブルとステージが参照できること、ステージの参照先が `--stage-url` と一致することを確かめる。何も変更しない。ウェアハウスがないか確認に失敗すると終了コードは 1。`--connection NAME` で接続先を選ぶ。ワークフローの `check-db` アクションも `snowflake://` を受け付ける。
 
 ## 必要な権限
 
@@ -108,6 +129,14 @@ file = "sales.csv"
 5. 途中で失敗したら `ROLLBACK` し、取込履歴に `status = 'failed'` とエラー内容を記録
 6. `--notify` などを指定していれば、結果を Webhook で通知
 
+### 値と列の型
+
+Snowflake は一部の値をエラーなしで丸めたり切り捨てたりするため、Hoppin は対象テーブルの列の型を読み、CSV の文字列を変換してから送る。`NUMBER(p,s)` の列に収まらない小数桁・桁数や、`DATE` の列に 0 時以外の時刻がある場合は、ファイル・行・列を示して中止する。`1,234.50`、`▲234`、`1.5E+3` は数値として登録する。Hoppin が読めない日付は Snowflake の解釈に任せる。
+
+ほかの数値・日付の形式には `--decimal`、`--date-order`、`--locale` を指定する（`hoppin db load` と同じ。詳しくは `hoppin inspect --help`）。指定した場合は CSV に厳密に適用する。Excel のセルはそのまま読む。
+
+`VARIANT`・`OBJECT`・`ARRAY` の列には JSON の文字列を、`BINARY` の列には 16 進の文字列を入れる。JSON が不正な場合や、オブジェクトの列に配列がある場合は、対象テーブルを変更する前に中止する。
+
 CSV はヘッダー行の列名で `--columns` と対応づける（列の順序は問わない）。読めない行が 1 行でもあれば中止する。`--sum-columns` の列では `1,234`・`▲234`・`(234)`・`¥1,234` のような金額表記を数値として登録し（Snowflake はそのままでは受け付けない）、それ以外の文字列があれば中止する。合計は浮動小数点を使わず 128 ビットの 10 進数で計算する。
 
 Excel ファイルも同じく列名で対応づける。読み方は `hoppin inspect` と同じオプションで指定する: `--sheet`（シート名か番号、既定は先頭）、`--header-row`（既定 `auto` はタイトル行を飛ばして見出し行を探す）、`--header-rows`、`--data-start`、`--merged fill`、`--skip-hidden`、`--password-env` など。日付セルは `YYYY-MM-DD`（時刻があれば `YYYY-MM-DD HH:MM:SS`）、`#N/A` などのエラーセルがあれば中止する。CSV と Excel を混ぜて指定してもよい。これらの設定は取込のフィンガープリントに含まれるので、シートや見出し行を変えると `--skip-unchanged` でも取り込み直す。
@@ -121,6 +150,8 @@ hoppin replace --execute … --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3:/
 ```
 
 Hoppin は行を（上と同じく金額を変換・集計したうえで）50 万行ずつの gzip CSV ファイルにし、`--stage-url` の下に実行ごとの新しいフォルダーを作って置く。それを `COPY INTO … ON_ERROR = ABORT_STATEMENT` で一時テーブルに読み込み、書いた行数と一時テーブルの行数が一致することを確かめてから、ファイルを削除する。読み込みに失敗した場合は、Snowflake に渡した内容を確認できるようファイルを残す（場所はメッセージに出る）。確認後に削除する。ファイルの値はすべて引用符で囲むので、空文字は空文字、NULL は NULL のまま、改行・引用符・日中韓の文字もそのまま届く。その後の流れ（チェック、トランザクション、取込履歴）は `--stage` なしと同じ。
+
+何かを書き込む前に、`--stage-url` とステージの参照先を照合し、違っていれば中止する。
 
 Snowflake 側で一度だけ準備する（バケットへのアクセスにはストレージ統合を使うのが一般的）。
 
@@ -200,6 +231,15 @@ hoppin snowflake-schema --table SALES.PUBLIC.ORDERS \
   --column 'ORDERED_AT=TIMESTAMP_TZ(9)'
 ```
 
+列を 1 つずつ指定する代わりに、`--from FILE` で CSV や Excel から列名と型を読み取れる（全行を調べる）。`--column` はそのうちの列の型を差し替える。
+
+```bash
+hoppin snowflake-schema --table SALES.PUBLIC.ORDERS --from orders.xlsx \
+  --column 'ID=NUMBER(20,0)'
+```
+
+整数は `NUMBER(38,0)`、小数は `NUMBER(38,桁数)`、日付・日時・真偽値はそれぞれの Snowflake の型になり、それ以外は文字列になる。テーブルの新規作成向けで、型の違う既存テーブルに対しては差分を報告するだけで何も変更しない。
+
 名前は引用符付きで扱うため、大文字と小文字を区別する。Snowflake の接続設定と、
 データベース・スキーマを参照できるロールが必要。実行時は CREATE TABLE または
 ALTER TABLE の権限も必要になる。NUMBER、VARCHAR、BINARY、FLOAT、BOOLEAN、DATE、
@@ -236,6 +276,21 @@ COPY が失敗した場合は調査用にファイルを残し、場所を表示
 ロードが終わるまで更新先は変更しない。`stage` と `stage-url` は一緒に指定し、
 変数も使用できる。現在は引用符なしのステージ名と S3 に対応し、フォルダー名には
 英数字、`_`、`-`、`.` を使用できる。
+
+### 届いた値の行を置き換える（`replace-by`）
+
+```toml
+[[steps]]
+name = "Load Snowflake"
+type = "db-output"
+url = "snowflake://"
+table = "SALES.PUBLIC.ORDERS"
+replace-by = ["ORDER_DATE"]
+```
+
+1 つのトランザクションで、届いた行と同じ値をこれらの列に持つ更新先の行を削除してから、届いた行を追加する。届かなかった日の行は変わらない。`replace-by` の列に空（NULL）の値があると、何も変更せずに中止する。`mode`・`truncate` とは併用できない。
+
+文字列の値は、[値と列の型](#値と列の型)のとおり列の型に変換する。
 
 パイプライン出力は、更新先の列情報に従って JSON テキストを VARIANT・OBJECT・
 ARRAY に、16 進テキストを BINARY に変換する。JSON の構文や配列・オブジェクトの
