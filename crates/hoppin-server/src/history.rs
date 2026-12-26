@@ -153,6 +153,11 @@ impl Store {
             .execute(&pool)
             .await
             .map_err(what)?;
+        // An approval that a stop cut off waits again.
+        sqlx::query("UPDATE proposals SET status = 'open' WHERE status = 'applying'")
+            .execute(&pool)
+            .await
+            .map_err(what)?;
         sqlx::raw_sql(crate::versions::SCHEMA)
             .execute(&pool)
             .await

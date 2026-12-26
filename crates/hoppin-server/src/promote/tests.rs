@@ -88,3 +88,29 @@ fn nothing_outside_the_folder_or_with_an_unknown_password_is_written() {
     }
     assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 0);
 }
+
+/// `Promote.tla`: a file that cannot be written leaves none of the others
+/// changed.
+#[test]
+fn a_bundle_that_cannot_be_written_whole_changes_nothing() {
+    let other = CHILD.replace("name = \"child\"", "name = \"other\"");
+    let dev = folder(&[("a.hoppin.toml", &other)]);
+    std::fs::create_dir(dev.path().join("sub")).unwrap();
+    std::fs::write(dev.path().join("sub/b.hoppin.toml"), CHILD).unwrap();
+    let out = export(
+        dev.path(),
+        &["a.hoppin.toml".into(), "sub/b.hoppin.toml".into()],
+    )
+    .unwrap();
+    // A file where the second one needs a folder.
+    let prod = folder(&[("a.hoppin.toml", CHILD), ("sub", "a file")]);
+    let seen: BTreeMap<String, String> = plan(prod.path(), &out.bundle, true)
+        .unwrap()
+        .iter()
+        .map(|p| (p.path.clone(), p.base.clone()))
+        .collect();
+    let done = write(prod.path(), &out.bundle, true, &seen, &Default::default());
+    assert!(done.is_err());
+    let now = std::fs::read_to_string(prod.path().join("a.hoppin.toml")).unwrap();
+    assert_eq!(now, CHILD);
+}

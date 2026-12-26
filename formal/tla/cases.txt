@@ -42,3 +42,12 @@ SnowflakeReplace    pass            BUG=none
 SnowflakeReplace    WholeVersion    BUG=no-transaction
 SnowflakeReplace    WholeVersion    BUG=no-delete
 SnowflakeReplace    AbortedMeansUnchanged BUG=says-aborted
+
+Approval            pass                 BUG=none
+# The order before this check existed: approved, then written.
+Approval            ApprovedMeansWritten BUG=mark-first
+Approval            NeverStuck           BUG=no-reopen
+Approval            NoOverwrite          BUG=no-version-check
+
+Promote             pass                 BUG=none
+Promote             AllOrNone            BUG=no-rollback

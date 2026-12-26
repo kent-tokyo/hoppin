@@ -170,7 +170,10 @@ fn proposal(r: &sqlx::sqlite::SqliteRow) -> Proposal {
         at: r.get::<i64, _>("at") as u64,
         by: r.get("by_user"),
         how: r.get("how"),
-        status: r.get("status"),
+        status: match r.get::<String, _>("status") {
+            s if s == "applying" => "open".into(),
+            s => s,
+        },
         decided_by: r.get("decided_by"),
     }
 }
@@ -347,6 +350,12 @@ fn write(
     let bad = |e| (StatusCode::BAD_REQUEST, e);
     let _changing = files::changing();
     let now = current(path).map_err(bad)?;
+    // Written already, by an approval that stopped before it was recorded.
+    if let Some(is) = &now
+        && versions::restored_text(text, is).is_ok_and(|t| t == *is)
+    {
+        return Ok((now.clone(), is.clone()));
+    }
     if now.as_deref().map(files::fingerprint).unwrap_or_default() != base {
         return Err((
             StatusCode::CONFLICT,
@@ -422,24 +431,56 @@ pub(crate) async fn approve(Extension(who): Extension<Who>, Id(id): Id<i64>) -> 
         )
             .into_response();
     }
-    match decide(store, id, "open", "approved", Some(&user.name)).await {
-        Ok(true) => {}
-        Ok(false) => return conflict("it was decided already".into()),
-        Err(e) => return server_error(e),
-    }
-    let path = p.path.clone();
-    let done = tokio::task::spawn_blocking(move || write(&path, &base, &text)).await;
-    let failed = match done {
-        Ok(Ok((before, after))) => {
-            versions::saved(&p.path, before.as_deref(), &after, Some(&p.by), &p.how).await;
-            return Json(serde_json::json!({ "path": p.path })).into_response();
+    let name = user.name.clone();
+    // A task of its own: a browser that goes away does not stop it half way.
+    let done = tokio::spawn(async move {
+        let path = p.path.clone();
+        let wrote = apply(store, id, &name, move || write(&path, &base, &text)).await?;
+        match wrote {
+            Ok((before, after)) => {
+                versions::saved(&p.path, before.as_deref(), &after, Some(&p.by), &p.how).await;
+                Ok(Json(serde_json::json!({ "path": p.path })).into_response())
+            }
+            Err((status, e)) => Ok((status, Json(ApiError::new(e))).into_response()),
         }
-        Ok(Err((status, e))) => (status, Json(ApiError::new(e))).into_response(),
+    })
+    .await;
+    match done {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(r)) => r,
         Err(e) => server_error(e.to_string()),
+    }
+}
+
+type Written = Result<(Option<String>, String), (StatusCode, String)>;
+
+/// Writes an open proposal with `write` and records it as approved, in this
+/// order (formal/tla/Approval.tla): it is `applying` until the file is
+/// written, so that a stop on the way never leaves it as approved. A proposal
+/// left so is open again when the history is next opened.
+async fn apply(
+    store: &Store,
+    id: i64,
+    by: &str,
+    write: impl FnOnce() -> Written + Send + 'static,
+) -> Result<Written, Response> {
+    match decide(store, id, "open", "applying", Some(by)).await {
+        Ok(true) => {}
+        Ok(false) => return Err(conflict("it was decided already".into())),
+        Err(e) => return Err(server_error(e)),
+    }
+    let done = tokio::task::spawn_blocking(write)
+        .await
+        .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())));
+    let (to, by) = match done {
+        Ok(_) => ("approved", Some(by)),
+        // Nothing was written: it waits again.
+        Err(_) => ("open", None),
     };
-    // Nothing was written: it waits again.
-    let _ = decide(store, id, "approved", "open", None).await;
-    failed
+    decide(store, id, "applying", to, by)
+        .await
+        .map_err(server_error)?;
+    Ok(done)
 }
 
 /// `POST /api/approvals/{id}/reject`; authors may withdraw their own.

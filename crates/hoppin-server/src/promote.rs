@@ -335,6 +335,23 @@ enum Refused {
     Changed(String),
 }
 
+fn put(base: &Path, r: &Ready) -> Result<(), String> {
+    let path = library::make_folders(base, &r.path)?;
+    match &r.before {
+        Some(_) => files::save_text(&path, &r.after),
+        None => files::create_text(&path, &r.after),
+    }
+}
+
+/// Undoes [`put`].
+fn take_back(base: &Path, r: &Ready) -> Result<(), String> {
+    let path = base.join(&r.path);
+    match &r.before {
+        Some(before) => files::save_text(&path, before),
+        None => std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", r.path)),
+    }
+}
+
 /// Writes the files of `bundle` over the versions in `seen` (path to
 /// version). Nothing is written unless every file can be.
 fn write(
@@ -367,13 +384,23 @@ fn write(
     // Those that wait for approval are not written here.
     let (waiting, ready): (Vec<Ready>, Vec<Ready>) =
         ready.into_iter().partition(|r| rules.covers(&r.path));
-    for r in &ready {
-        let path = library::make_folders(base, &r.path).map_err(Refused::Bad)?;
-        match &r.before {
-            Some(_) => files::save_text(&path, &r.after),
-            None => files::create_text(&path, &r.after),
+    // All of them or none (formal/tla/Promote.tla).
+    for (n, r) in ready.iter().enumerate() {
+        if let Err(e) = put(base, r) {
+            let kept: Vec<String> = ready[..n]
+                .iter()
+                .filter_map(|done| take_back(base, done).err())
+                .collect();
+            let mut e = format!("{}: {e}; no file was changed", r.path);
+            if !kept.is_empty() {
+                e = format!(
+                    "{}: these could not be put back: {}",
+                    r.path,
+                    kept.join(", ")
+                );
+            }
+            return Err(Refused::Bad(e));
         }
-        .map_err(|e| Refused::Bad(format!("{}: {e}", r.path)))?;
     }
     Ok((ready, waiting))
 }
