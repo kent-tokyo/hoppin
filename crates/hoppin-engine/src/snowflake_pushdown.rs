@@ -117,7 +117,14 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
             update,
             stage: None,
             stage_url: None,
-        } if Some(url) == input_url(plan) && keys.is_empty() && update.is_empty() => table.as_str(),
+            replace_by,
+        } if Some(url) == input_url(plan)
+            && keys.is_empty()
+            && update.is_empty()
+            && replace_by.is_empty() =>
+        {
+            table.as_str()
+        }
         _ => return None,
     };
     let transforms = &plan.steps[1..plan.steps.len() - 1];

@@ -171,6 +171,19 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 }
                 _ => {}
             }
+            let replace_by = names("replace-by")?;
+            if !replace_by.is_empty() {
+                if mode.is_some() || truncate {
+                    return Err(format!(
+                        "{what}: `replace-by` cannot be used with `mode` or `truncate`"
+                    ));
+                }
+                if opt("url")?.is_some_and(|u| !u.contains('$') && !hoppin_snowflake::is_url(&u)) {
+                    return Err(format!(
+                        "{what}: `replace-by` is for Snowflake outputs; use `hoppin db load` for period replacement elsewhere"
+                    ));
+                }
+            }
             let stage = opt("stage")?;
             let stage_url = opt("stage-url")?;
             if stage.is_some() != stage_url.is_some() {
@@ -187,6 +200,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 mode,
                 keys,
                 update,
+                replace_by,
                 stage,
                 stage_url,
             }

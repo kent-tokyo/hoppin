@@ -25,6 +25,7 @@ pub struct Write {
     pub mode: Option<MergeMode>,
     pub keys: Vec<String>,
     pub update: Vec<String>,
+    pub replace_by: Vec<String>,
     pub skip_unchanged: bool,
     pub stage: Option<String>,
     pub stage_url: Option<String>,
@@ -209,6 +210,9 @@ pub(super) async fn load(
     }
     if how.work_table.is_some() {
         return Err("`work-table` is only supported for snowflake:// outputs".into());
+    }
+    if !how.replace_by.is_empty() {
+        return Err("`replace-by` is only supported for snowflake:// outputs".into());
     }
     if how.stage.is_some() || how.stage_url.is_some() {
         return Err("`stage` and `stage-url` are only supported for snowflake:// outputs".into());

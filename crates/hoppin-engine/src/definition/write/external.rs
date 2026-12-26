@@ -74,6 +74,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             mode,
             keys,
             update,
+            replace_by,
             stage,
             stage_url,
         } => {
@@ -82,6 +83,10 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             opt(o, "stage", stage);
             opt(o, "stage-url", stage_url);
             opt(o, "work-table", work_table);
+            if !replace_by.is_empty() {
+                let columns: Vec<String> = replace_by.iter().map(|c| q(c)).collect();
+                let _ = writeln!(o, "replace-by = [{}]", columns.join(", "));
+            }
             if *truncate {
                 let _ = writeln!(o, "truncate = true");
             }

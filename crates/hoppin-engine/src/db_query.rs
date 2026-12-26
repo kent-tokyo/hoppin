@@ -250,7 +250,7 @@ impl hoppin_core::data::RecordSink for Collected {
 /// change anything.
 fn lookup_sql(sql: &str, params: usize) -> Result<String, String> {
     match snowflake_statements(sql)?.as_slice() {
-        [(sql, count)] if statement_kind(sql) == Some(3) => {
+        [(sql, count)] if statement_kind(sql) == Some(3) && !sql.contains("->>") => {
             if *count != params {
                 return Err(format!(
                     "the query has {count} `?` but `params` has {params} columns"
@@ -620,7 +620,7 @@ mod tests {
         for sql in [
             "DELETE FROM T",
             "SELECT 1; DELETE FROM T",
-            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "SELECT 1 ->> DELETE FROM T",
         ] {
             assert!(lookup_sql(sql, 0).is_err(), "{sql}");
         }

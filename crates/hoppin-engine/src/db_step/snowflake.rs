@@ -227,6 +227,11 @@ pub(super) async fn load_snowflake(
             }
         }
     }
+    for name in &how.replace_by {
+        if !columns.contains(name) {
+            return Err(format!("replace-by column {name:?} is not in the input"));
+        }
+    }
     let stage_name = format!("HOPPIN_STAGE_{:016X}", fastrand::u64(..));
     if table.rsplit('.').next() == Some(stage_name.as_str()) {
         return Err("staging table matches output table".into());
@@ -361,6 +366,14 @@ pub(super) async fn load_snowflake(
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        if !how.replace_by.is_empty() {
+            let (nulls, delete) = replace_by_sql(&target, &stage, &how.replace_by);
+            // A NULL would match no row, so the old rows would stay.
+            if session.query_i64(&nulls).await.map_err(|e| e.to_string())? > 0 {
+                return Err("a replace-by column has NULL values; no rows were changed".into());
+            }
+            session.execute(&delete).await.map_err(|e| e.to_string())?;
+        }
         if let Some((duplicate_check, target_duplicate_check, missing_check, statement)) = &merge {
             if session
                 .query_i64(duplicate_check)
@@ -411,6 +424,27 @@ pub(super) async fn load_snowflake(
         let _ = session.execute("ROLLBACK").await;
     }
     result
+}
+
+/// The NULL check and the delete of the rows `replace-by` replaces.
+pub(super) fn replace_by_sql(target: &str, stage: &str, columns: &[String]) -> (String, String) {
+    use hoppin_snowflake::replace::quote_ident;
+    let quoted: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+    let null = quoted
+        .iter()
+        .map(|c| format!("{c} IS NULL"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let on = quoted
+        .iter()
+        .map(|c| format!("t.{c} = s.{c}"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let names = quoted.join(", ");
+    (
+        format!("SELECT COUNT(*) FROM {stage} WHERE {null}"),
+        format!("DELETE FROM {target} t USING (SELECT DISTINCT {names} FROM {stage}) s WHERE {on}"),
+    )
 }
 
 /// Validate and build the duplicate check, missing-key check and MERGE.
