@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin hop import --diff` shows what a new import would change in definitions converted earlier, and names the lines where 0.8.16 or earlier dropped brackets of JavaScript arithmetic. `hoppin run` warns about such a definition when its `.hpl` is beside it.
 - MongoDB: `mongodb-input`, `mongodb-output` and `mongodb-delete` steps, and import of Hop's MongoDB Input, Output and Delete. Built with the `mongodb` cargo feature.
 - Released binaries, the Docker image and the Python wheels include the `ldap` and `mongodb` features; `cargo install hoppin` needs `--features ldap,mongodb` for them. `hop analyze` counts a file that needs a missing feature as partial.
 - LDAP: `ldap-input` and `ldap-output` steps (search; insert, upsert, update, add, delete, remove attribute, rename), and import of Hop's LDAP Input and LDAP Output. Built with the `ldap` cargo feature.

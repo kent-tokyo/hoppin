@@ -100,6 +100,19 @@ Hop YAML input from a field becomes `yaml-fields`, which retains the input colum
 
 Hop Formula conversion treats a blank input field as zero in supported arithmetic when `set_na` is disabled, distinguishes direct field blanks from `NA()` in `ISNA` and `IFNA`, and rounds integer results toward positive infinity at a half. Computed `ISNA` / `IFNA` expressions that cannot distinguish blank from `#N/A` stop import. Verify all formula results, especially type conversions, numeric precision and edge cases, against Hop.
 
+## After upgrading Hoppin
+
+Converted definitions are not rewritten when you upgrade. A newer importer may convert the same Hop file differently (for example after a fix). This lists what a new import would change, without writing anything:
+
+```bash
+hoppin hop import --diff ./hop-project
+hoppin hop import --diff --env ./environments/prod.json sales.hpl
+```
+
+Give the same options as for the original import (`--env`, policies, `-o` for a definition saved elsewhere). Steps and settings are compared; comments, canvas positions, notes and tags are not. Changes you made by hand show up too, so read the diff before you replace a file with `--force`. A `.hoppin.toml` whose Hop file is no longer beside it is listed for checking by hand. Exit status: 0 same, 2 different, 1 error. `--json` returns the same report.
+
+Versions up to 0.8.16 dropped the brackets of JavaScript arithmetic, so `(a + b) * 2` was converted as `a + b * 2`. `--diff` names these lines, and `hoppin run` warns when it runs such a definition that still has its `.hpl` beside it.
+
 ## SFTP workflow actions
 
 Hop's SFTP get and put actions, including named `sftp-connection` metadata, become `sftp-get` and `sftp-put`. Host verification is required; file names are not added to workflow results. Per-action key files, proxies, source deletion or moving and previous-result inputs stop the import. Patterns are interpreted as Rust regular expressions, so patterns using unsupported Java-only syntax must be rewritten. See [SFTP folders](workflows.md#sftp-folders).
