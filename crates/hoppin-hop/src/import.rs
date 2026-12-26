@@ -21,13 +21,16 @@ mod amounts;
 mod context;
 mod data;
 mod database;
+mod directory;
 mod files;
 mod finish;
 mod formats;
+pub(crate) mod graph;
 pub(crate) use formats::Formats;
 mod guards;
 mod inject;
 mod mapping;
+mod mongo;
 mod other;
 mod services;
 mod sources;
@@ -36,8 +39,8 @@ use context::replace_text;
 pub(crate) use context::{DbCtx, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
 use finish::{
-    adds_columns, end_branches, fed_only_by_empty_rows, fold_file_names, integer_fields,
-    pass_rows_on, place, split_repeated, tidy, yes,
+    end_branches, fold_file_names, integer_fields, pass_rows_on, place, split_repeated, tidy,
+    typed_fields, yes,
 };
 pub(crate) use finish::{file_name, hop_type, named};
 pub use guards::{import_with_year_guards, year_guard_fingerprint};
@@ -49,9 +52,13 @@ use sources::{
     get_variable, get_xml_data, json_in_field, kafka_consumer, kafka_security, name_match,
     system_info, yaml_in_field,
 };
+pub(crate) use text::text_output_format;
 use text::{excel_column_name, input_file};
 
 pub(crate) const UNDECLARED_CSV_FIELDS: &str = "CSV input declares no fields: Hop emits no input columns, but Hoppin infers them; declare fields and verify the output before migration";
+
+/// End of the note on a step this build cannot run.
+pub(crate) const MISSING_FEATURE: &str = " [missing feature]";
 
 /// The result of an import.
 #[derive(Debug, Clone)]
@@ -214,6 +221,7 @@ fn convert_with_year_guards(
             })
             .collect(),
         integer_fields: integer_fields(file),
+        typed_fields: typed_fields(file),
         formats: formats::incoming_formats(file),
         mapping_paths: Vec::new(),
     };
@@ -236,26 +244,6 @@ fn convert_with_year_guards(
         };
         match converted.map(split_repeated) {
             Ok(mut v) => {
-                let replaces_empty_row = s.type_id == "SystemInfo"
-                    && s.element.child("fields").is_some_and(|fields| {
-                        fields
-                            .children_named("field")
-                            .any(|field| field.text_of("name") == Some("row"))
-                    });
-                if adds_columns(&s.type_id)
-                    && fed_only_by_empty_rows(file, &s.name)
-                    && !replaces_empty_row
-                {
-                    // Hop's empty rows have no `row` column: drop the one
-                    // Hoppin added once this step has columns of its own.
-                    v.push(StepDef {
-                        name: named(&s.name, "without row"),
-                        kind: StepKind::Remove {
-                            columns: vec!["row".into()],
-                        },
-                        note: None,
-                    });
-                }
                 place(s, &v, &mut layout);
                 let first = v[0].name.clone();
                 let last = v[v.len() - 1].name.clone();
@@ -555,6 +543,14 @@ fn convert_with_year_guards(
         );
     }
     notes.extend(order.iter().filter_map(|s| amounts::note(s)));
+    for st in &steps {
+        if let Some(feature) = st.kind.missing_feature() {
+            notes.push(format!(
+                "{}: this build of Hoppin cannot run it (install with `--features {feature}`){MISSING_FEATURE}",
+                st.name
+            ));
+        }
+    }
     let _ = folder;
 
     Ok(Imported {
@@ -885,6 +881,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "ExecSqlRow"
         | "DBLookup"
         | "DimensionLookup"
+        | "CombinationLookup"
         | "TableOutput"
         | "PGBulkLoader"
         | "MySqlBulkLoader"
@@ -893,10 +890,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "Update"
         | "Delete"
         | "SynchronizeAfterMerge" => database::step(s, notes, db),
-        "SelectValues" => select_values(s, notes, db.formats.get(&s.name)),
+        "SelectValues" => select_values(s, notes, db.formats.get(&s.name), &db.typed_fields),
         "JoinRows" => join_rows(s, db),
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "XMLOutput" => crate::import_xml::plain(s, notes),
+        "Neo4jCypherOutput" => graph::cypher(s, notes, db),
+        "Neo4jCypherBuilder" => graph::builder(s, notes, db),
+        "Neo4JOutput" => graph::output(s, notes, db),
+        "LDAPInput" => directory::input(s, notes),
+        "LDAPOutput" => directory::output(s, notes, db),
+        "MongoDbInput" => mongo::input(s, notes, db),
+        "MongoDbOutput" => mongo::output(s, notes, db),
+        "MongoDbDelete" => mongo::delete(s, notes, db),
+        "Neo4jGraphOutput" => graph::graph_output(s, notes, db),
         "LoadFileInput" => load_file_input(s, notes),
         "PropertyInput" => property_input(s),
         "FilterRows" => {
@@ -916,7 +922,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "Http" | "HttpPost" => http_client(s, s.type_id == "HttpPost", &mut note),
         "SetVariable" => set_variable(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
-        "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
+        "PipelineExecutor" | "WorkflowExecutor" => executor(s, db.project, &mut note),
         "KafkaConsumer" => kafka_consumer(s, db, &mut note),
         "ScriptValueMod" => script_values(s, &mut note),
         "DataSetInput" => data_set_input(s, db),
@@ -931,6 +937,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
 fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
+    // `$.data.*.name` reads array elements, as `[*]`; over an object the
+    // run stops with an error instead.
+    let normal;
+    let path = if path.contains(".*.") && !path.contains("..") {
+        normal = path.replace(".*.", "[*].");
+        &normal
+    } else {
+        path
+    };
     let rest = path.strip_prefix('$')?;
     let Some((prefix, column)) = rest.split_once("[*]") else {
         // `$.headers.Test`: the document is one object, one row.
@@ -1346,7 +1361,8 @@ mod tests {
         let file = HopFile::parse(xml.as_bytes()).unwrap();
         let imported = convert(&file, &Project::find(&path), path.parent().unwrap(), &[]).unwrap();
         assert_eq!(imported.definition.canvas_notes[0].text, "確認\n明細");
-        assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
+        // The web editor shows every setting of this note.
+        assert!(!imported.notes.iter().any(|n| n.contains("canvas note")));
         let saved = imported.definition.to_toml();
         let reopened = hoppin_engine::definition::parse(&saved).unwrap();
         assert_eq!(reopened.canvas_notes, imported.definition.canvas_notes);
@@ -2685,6 +2701,7 @@ mod tests {
             once_triggers: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
+            typed_fields: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };
@@ -2720,6 +2737,7 @@ mod tests {
             once_triggers: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
+            typed_fields: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };

@@ -377,6 +377,16 @@ impl Store {
     }
 
     /// How run `id` ended, if it did.
+    /// When run `id` started.
+    pub(crate) async fn started_at(&self, id: u64) -> Result<Option<u64>, String> {
+        sqlx::query_scalar::<_, i64>("SELECT started_at FROM runs WHERE id = ?")
+            .bind(id as i64)
+            .fetch_optional(&self.pool)
+            .await
+            .map(|t| t.map(|t| t as u64))
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn answer(&self, id: u64) -> Result<Option<RunAnswer>, String> {
         let row = sqlx::query("SELECT answer FROM runs WHERE id = ?")
             .bind(id as i64)

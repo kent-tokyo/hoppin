@@ -8,28 +8,35 @@ impl Func {
         let row = c.row;
         Ok(match self.f {
             F::Replace => {
-                let (Some(t), Some(from)) = (c.text(0)?, c.text(1)?) else {
+                let (Some(t), Some(from)) = (c.text(0)?, c.text_ref(1)?) else {
                     return Ok(Value::Null);
                 };
-                let to = c.text(2)?.unwrap_or_default();
-                if from.is_empty() {
+                let to = c.text_ref(2)?.unwrap_or_default();
+                // Most values hold nothing to replace: they are kept as read.
+                if from.is_empty() || !t.contains(&*from) {
                     Value::Text(t)
                 } else {
-                    Value::Text(t.replace(&from, &to))
+                    Value::Text(t.replace(&*from, &to))
                 }
             }
             F::RegexReplace => {
                 let Some(t) = c.text(0)? else {
                     return Ok(Value::Null);
                 };
-                let to = c.text(2)?.unwrap_or_default();
+                let to = c.text_ref(2)?.unwrap_or_default();
                 // A 4th argument `true` takes the replacement as written
                 // (`$1` is not a group).
                 let literal = match args.get(3) {
                     Some(a) => crate::expr::truth(a, &*a.value(row)?)?,
                     None => false,
                 };
-                Value::Text(replace_all(self.re(), &t, &to, literal))
+                // Asking whether there is a match is far cheaper than
+                // looking for its groups.
+                if self.re().is_match(&t) {
+                    Value::Text(replace_all(self.re(), &t, &to, literal))
+                } else {
+                    Value::Text(t)
+                }
             }
             F::RegexMatch => match c.text(0)? {
                 Some(t) => Value::Bool(self.re().is_match(&t)),

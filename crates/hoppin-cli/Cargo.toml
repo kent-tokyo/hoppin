@@ -17,6 +17,8 @@ readme = "README.md"
 workspace = true
 
 [features]
+ldap = ["hoppin-engine/ldap"]
+mongodb = ["hoppin-engine/mongodb"]
 fault-injection = ["hoppin-engine/fault-injection"]
 
 [dependencies]

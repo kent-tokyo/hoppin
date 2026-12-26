@@ -334,6 +334,22 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             &step.name,
             (**k).clone(),
         ))),
+        StepKind::LdapOutput(l) => Some(Box::new(crate::ldap::LdapOutput::new(
+            &step.name,
+            (**l).clone(),
+        ))),
+        StepKind::MongoOutput(m) => Some(Box::new(crate::mongo::MongoOutput::new(
+            &step.name,
+            (**m).clone(),
+        ))),
+        StepKind::MongoDelete(m) => Some(Box::new(crate::mongo::MongoDelete::new(
+            &step.name,
+            (**m).clone(),
+        ))),
+        StepKind::Cypher(c) => Some(Box::new(crate::neo4j::Cypher::new(
+            &step.name,
+            (**c).clone(),
+        ))),
         StepKind::DbQuery(d) => Some(Box::new(crate::db_query::DbQuery::new(
             &step.name,
             (**d).clone(),

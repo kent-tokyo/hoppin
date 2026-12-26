@@ -547,13 +547,22 @@ impl FileListSource {
         types: ListTypes,
         fail_if_none: bool,
     ) -> Result<FileListSource, String> {
-        if !folder.is_dir() {
+        let mut found = Vec::new();
+        if folder.is_file() {
+            // A file named instead of a folder lists itself, as Hop does.
+            let parent = folder
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            walk(parent, pattern, regex, exclude, false, types, &mut found)?;
+            found.retain(|p| p.file_name() == folder.file_name());
+        } else if folder.is_dir() {
+            walk(
+                folder, pattern, regex, exclude, subfolders, types, &mut found,
+            )?;
+        } else {
             return Err(format!("folder {} does not exist", folder.display()));
         }
-        let mut found = Vec::new();
-        walk(
-            folder, pattern, regex, exclude, subfolders, types, &mut found,
-        )?;
         found.sort();
         if found.is_empty() && fail_if_none {
             return Err(format!(

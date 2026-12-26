@@ -30,7 +30,7 @@ use crate::run;
 mod sla;
 mod tick;
 mod timing;
-pub use sla::{Limit, Overdue};
+pub use sla::{Forecast, Limit, Overdue};
 pub use tick::{CatchUp, Missed, spawn, tick, tick_in};
 
 #[cfg(test)]
@@ -63,6 +63,8 @@ pub struct Schedule {
     pub limit: Limit,
     /// The last run that did not finish in time.
     pub overdue: Option<Overdue>,
+    /// How the next or the current run is expected to meet its limit.
+    pub forecast: Option<Forecast>,
     /// Name and kind of what it runs.
     pub pipeline: String,
     pub kind: String,
@@ -128,6 +130,7 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
                 finish_by: r.get("finish_by"),
                 max_minutes: r.get::<Option<i64>, _>("max_minutes").map(|x| x as u32),
             },
+            forecast: None,
             overdue: r.get::<Option<i64>, _>("overdue_run").map(|run| Overdue {
                 run: run as u64,
                 due_at: r.get::<Option<i64>, _>("overdue_due").unwrap_or(0) as u64,
@@ -210,7 +213,19 @@ pub async fn list() -> Result<Vec<Schedule>, String> {
                 .is_some_and(|p| p.message == history::STOPPED);
         }
     }
-    let took = crate::design::run_times(store).await;
+    let past = crate::design::past_times(store).await;
+    let took = crate::design::usual_times(&past);
+    let now = now_millis();
+    for (s, _) in &mut all {
+        let running = s.last_run.filter(|&id| run::is_running(id));
+        let started = match running {
+            Some(id) => store.started_at(id).await?,
+            None => None,
+        };
+        s.forecast = past
+            .get(&s.name)
+            .and_then(|times| sla::forecast(s, times, started, now));
+    }
     let base_dir = crate::base_dir();
     tokio::task::spawn_blocking(move || {
         let mut found = crate::design::schedules(&all, &took, &base_dir, now_millis());

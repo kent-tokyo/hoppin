@@ -37,6 +37,10 @@ impl Func {
                 .eval(row)?;
                 if same { Value::Null } else { v }
             }
+            F::IfError => match c.arg(0) {
+                Ok(v) => v,
+                Err(_) => c.arg(1)?,
+            },
             F::If => {
                 if truth(&args[0], &c.arg(0)?)? {
                     c.arg(1)?

@@ -23,6 +23,7 @@ mod format_opts;
 mod git_cmd;
 mod hop_cmd;
 mod hop_csv_manifest;
+mod hop_diff;
 mod hop_fallback;
 mod hop_staged_policy;
 mod hop_year_policy;

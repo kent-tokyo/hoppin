@@ -9,6 +9,7 @@ export interface NoteStyle {
   fontSize?: string;
   fontWeight?: string;
   fontStyle?: string;
+  shadow?: string;
 }
 
 export function hopNoteStyle(note: CanvasNote): NoteStyle {
@@ -46,5 +47,6 @@ export function hopNoteStyle(note: CanvasNote): NoteStyle {
     fontSize: pointSize >= 1 && pointSize <= 200 ? `${pointSize}pt` : undefined,
     fontWeight: flag('fontbold', 'bold', 'normal'),
     fontStyle: flag('fontitalic', 'italic', 'normal'),
+    shadow: flag('drawshadow', '3px 3px 6px rgb(0 0 0 / 0.3)', 'none'),
   };
 }

@@ -6,27 +6,24 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-/// Pipelines that carry BigNumber values through: Hop writes `3.0` where
-/// Hoppin writes `3`, so numbers in these are compared by value.
-fn by_value(name: &str) -> bool {
-    name.starts_with("fn")
-        || name.starts_with("cvNumber")
-        || name.starts_with("cvBigNumber")
-        || name == "cvsn"
-        || name == "roundBigNumber"
-}
-
-fn number(cell: &str) -> String {
-    let t = cell.trim();
-    if t.parse::<f64>().is_err() {
-        return cell.to_string();
-    }
-    let t = if t.contains('.') && !t.contains(['e', 'E']) {
-        t.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        t
+/// XML without the declaration and the space between tags, where only the
+/// layout differs.
+fn xml(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let body = match text.split_once("?>") {
+        Some((_, body)) => body,
+        None => &text,
     };
-    if t == "-0" { "0" } else { t }.to_string()
+    let mut out = String::new();
+    for part in body.split_inclusive('>') {
+        let trimmed = part.trim_start();
+        out.push_str(if trimmed.starts_with('<') {
+            trimmed
+        } else {
+            part
+        });
+    }
+    out.trim_end().to_string()
 }
 
 /// Header and rows. The data has no commas or quotes inside values. Rows are
@@ -35,17 +32,7 @@ fn records(path: &Path, name: &str) -> Vec<Vec<String>> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut rows: Vec<Vec<String>> = text
         .lines()
-        .map(|line| {
-            line.split(',')
-                .map(|c| {
-                    if by_value(name) {
-                        number(c)
-                    } else {
-                        c.to_string()
-                    }
-                })
-                .collect()
-        })
+        .map(|line| line.split(',').map(str::to_string).collect())
         .collect();
     if !name.starts_with("sort") && rows.len() > 1 {
         rows[1..].sort();
@@ -97,9 +84,19 @@ fn output_matches_apache_hop() {
             failures.push(format!("{name}: import failed: {err}"));
             continue;
         }
+        std::fs::create_dir_all(work.join("out")).unwrap();
         let (ok, _, err) = common::hoppin_ok(&["run", toml.to_str().unwrap()]);
         if !ok {
             failures.push(format!("{name}: run failed: {err}"));
+            continue;
+        }
+        // An .xml beside an expected .csv is the pipeline's input.
+        if !fixtures.join(format!("{name}.csv")).exists() {
+            let expected = xml(&fixtures.join(format!("{name}.xml")));
+            let actual = xml(&work.join(format!("out/{name}.xml")));
+            if expected != actual {
+                failures.push(format!("{name}: Hop {expected}\nHoppin {actual}"));
+            }
             continue;
         }
         let expected = records(&fixtures.join(format!("{name}.csv")), name);

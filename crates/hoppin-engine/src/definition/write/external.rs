@@ -287,6 +287,163 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 }
             }
         }
+        StepKind::LdapInput(l) => {
+            login(o, &l.url, &l.user, &l.password);
+            let _ = writeln!(o, "base = {}", q(&l.base));
+            if !l.filter.is_empty() {
+                let _ = writeln!(o, "filter = {}", q(&l.filter));
+            }
+            let _ = writeln!(o, "scope = {}", q(&l.scope));
+            attributes(o, &l.attributes);
+            list(o, "hex", &l.hex);
+            if l.separator != ";" {
+                let _ = writeln!(o, "separator = {}", q(&l.separator));
+            }
+            for (key, n) in [
+                ("page-size", l.page_size),
+                ("limit", l.limit),
+                ("time-limit", l.time_limit),
+            ] {
+                if n > 0 {
+                    let _ = writeln!(o, "{key} = {n}");
+                }
+            }
+        }
+        StepKind::LdapOutput(l) => {
+            login(o, &l.url, &l.user, &l.password);
+            let _ = writeln!(o, "operation = {}", q(l.operation.name()));
+            let _ = writeln!(o, "dn = {}", q(&l.dn));
+            if !l.new_dn.is_empty() {
+                let _ = writeln!(o, "new-dn = {}", q(&l.new_dn));
+            }
+            attributes(o, &l.attributes);
+            list(o, "update", &l.update);
+            if l.separator != ";" {
+                let _ = writeln!(o, "separator = {}", q(&l.separator));
+            }
+            if l.delete_old_rdn {
+                let _ = writeln!(o, "delete-old-rdn = true");
+            }
+            if l.fail_if_missing {
+                let _ = writeln!(o, "fail-if-missing = true");
+            }
+        }
+        StepKind::MongoInput(m) => {
+            mongo_target(o, &m.target);
+            for (key, v) in [("query", &m.query), ("projection", &m.projection)] {
+                if !v.is_empty() {
+                    let _ = writeln!(o, "{key} = {}", q(v));
+                }
+            }
+            if m.pipeline {
+                let _ = writeln!(o, "pipeline = true");
+            }
+            if !m.columns.is_empty() {
+                let items: Vec<String> = m
+                    .columns
+                    .iter()
+                    .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                    .collect();
+                let _ = writeln!(o, "columns = {{ {} }}", items.join(", "));
+            }
+            if !m.document.is_empty() {
+                let _ = writeln!(o, "document = {}", q(&m.document));
+            }
+        }
+        StepKind::MongoOutput(m) => {
+            mongo_target(o, &m.target);
+            for (key, on) in [
+                ("truncate", m.truncate),
+                ("update", m.update),
+                ("upsert", m.upsert),
+                ("multi", m.multi),
+            ] {
+                if on {
+                    let _ = writeln!(o, "{key} = true");
+                }
+            }
+            let _ = writeln!(o, "batch-size = {}", m.batch_size);
+            let _ = writeln!(o, "fields = [");
+            for f in &m.fields {
+                let mut items = vec![format!("column = {}", q(&f.column))];
+                if !f.path.is_empty() {
+                    items.push(format!("path = {}", q(&f.path)));
+                }
+                if f.matching {
+                    items.push("match = true".into());
+                }
+                if !f.operator.is_empty() {
+                    items.push(format!("operator = {}", q(&f.operator)));
+                }
+                if f.when != crate::mongo::When::Always {
+                    items.push(format!("when = {}", q(f.when.name())));
+                }
+                if f.json {
+                    items.push("json = true".into());
+                }
+                if f.null {
+                    items.push("null = true".into());
+                }
+                let _ = writeln!(o, "  {{ {} }},", items.join(", "));
+            }
+            let _ = writeln!(o, "]");
+        }
+        StepKind::MongoDelete(m) => {
+            mongo_target(o, &m.target);
+            if !m.query.is_empty() {
+                let _ = writeln!(o, "query = {}", q(&m.query));
+            }
+            if !m.conditions.is_empty() {
+                let _ = writeln!(o, "conditions = [");
+                for c in &m.conditions {
+                    let mut items = vec![
+                        format!("path = {}", q(&c.path)),
+                        format!("operator = {}", q(&c.operator)),
+                    ];
+                    for (key, v) in [("column", &c.column), ("column2", &c.column2)] {
+                        if !v.is_empty() {
+                            items.push(format!("{key} = {}", q(v)));
+                        }
+                    }
+                    if c.json {
+                        items.push("json = true".into());
+                    }
+                    let _ = writeln!(o, "  {{ {} }},", items.join(", "));
+                }
+                let _ = writeln!(o, "]");
+            }
+        }
+        StepKind::Cypher(c) => {
+            let _ = writeln!(o, "url = {}", q(&c.url));
+            match &c.query_column {
+                Some(column) => {
+                    let _ = writeln!(o, "query-column = {}", q(column));
+                }
+                None => {
+                    let _ = writeln!(o, "query = {}", q(&c.query));
+                }
+            }
+            for (key, pairs) in [
+                ("params", &c.params),
+                ("param-types", &c.param_types),
+                ("returns", &c.returns),
+            ] {
+                if !pairs.is_empty() {
+                    let items: Vec<String> = pairs
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "{key} = {{ {} }}", items.join(", "));
+                }
+            }
+            if let Some(name) = &c.unwind {
+                let _ = writeln!(o, "unwind = {}", q(name));
+                let _ = writeln!(o, "batch-size = {}", c.batch_size);
+                if c.keep_input {
+                    let _ = writeln!(o, "keep-input = true");
+                }
+            }
+        }
         StepKind::SftpUpload(u) => {
             let _ = writeln!(
                 o,
@@ -392,4 +549,39 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
         }
         _ => unreachable!("written elsewhere"),
     }
+}
+
+fn login(o: &mut String, url: &str, user: &str, password: &str) {
+    let _ = writeln!(o, "url = {}", q(url));
+    for (key, v) in [("user", user), ("password", password)] {
+        if !v.is_empty() {
+            let _ = writeln!(o, "{key} = {}", q(v));
+        }
+    }
+}
+
+fn attributes(o: &mut String, pairs: &[(String, String)]) {
+    if !pairs.is_empty() {
+        let items: Vec<String> = pairs
+            .iter()
+            .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+            .collect();
+        let _ = writeln!(o, "attributes = {{ {} }}", items.join(", "));
+    }
+}
+
+fn list(o: &mut String, key: &str, items: &[String]) {
+    if !items.is_empty() {
+        let items: Vec<String> = items.iter().map(|i| q(i)).collect();
+        let _ = writeln!(o, "{key} = [{}]", items.join(", "));
+    }
+}
+
+fn mongo_target(o: &mut String, t: &crate::mongo::MongoTarget) {
+    login(o, &t.url, &t.user, &t.password);
+    if !t.auth_database.is_empty() {
+        let _ = writeln!(o, "auth-database = {}", q(&t.auth_database));
+    }
+    let _ = writeln!(o, "database = {}", q(&t.database));
+    let _ = writeln!(o, "collection = {}", q(&t.collection));
 }

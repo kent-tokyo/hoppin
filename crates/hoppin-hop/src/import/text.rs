@@ -1041,7 +1041,7 @@ pub(crate) fn text_input_type(field: &Element, name: &str) -> Result<TextInputTy
 
 /// The expression that writes a field as Text File Output's format mask
 /// does, or `None` when the value already prints that way.
-pub(super) fn text_output_format(field: &Element, name: &str) -> Result<Option<String>, String> {
+pub(crate) fn text_output_format(field: &Element, name: &str) -> Result<Option<String>, String> {
     let mask = field.text_of("format").unwrap_or("");
     let ty = field.text_of("type").map_or("String", str::trim);
     let value = column(name);
