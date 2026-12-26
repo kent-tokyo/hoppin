@@ -1,4 +1,5 @@
-//! Files elsewhere: `s3://bucket/key` (see below) and
+//! Files elsewhere: `s3://bucket/key`, `az://container/path` (Azure Blob
+//! Storage), `gs://bucket/path` (Google Cloud Storage) and
 //! `sftp://user@host/path` ([`crate::sftp`]) in any file step, and
 //! `https://...` ([`crate::download`]) in input steps.
 //!
@@ -7,13 +8,18 @@
 //! has committed. Credentials come from the environment, as for the AWS
 //! command line: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 //! `AWS_SESSION_TOKEN`, `AWS_REGION`, and `AWS_ENDPOINT_URL` for MinIO and
-//! other S3-compatible storage.
+//! other S3-compatible storage. Azure reads `AZURE_STORAGE_ACCOUNT` (or
+//! `AZURE_STORAGE_ACCOUNT_NAME`) with `AZURE_STORAGE_KEY`, a SAS token or a
+//! service principal; Google Cloud reads `GOOGLE_APPLICATION_CREDENTIALS`
+//! or `GOOGLE_SERVICE_ACCOUNT`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use object_store::aws::{AmazonS3, AmazonS3Builder, S3CopyIfNotExists};
+use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
+use object_store::gcp::GoogleCloudStorageBuilder;
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutPayload, WriteMultipart};
 
@@ -26,6 +32,16 @@ const PART: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Remote {
     S3 {
+        bucket: String,
+        key: String,
+    },
+    /// Azure Blob Storage.
+    Azure {
+        container: String,
+        key: String,
+    },
+    /// Google Cloud Storage.
+    Gcs {
         bucket: String,
         key: String,
     },
@@ -44,24 +60,58 @@ impl Remote {
         if let Some(f) = crate::download::WebFile::parse(s) {
             return Some(f.map(Remote::Web));
         }
-        let rest = s.strip_prefix("s3://")?;
+        let (scheme, rest) = ["s3://", "az://", "gs://"]
+            .into_iter()
+            .find_map(|p| Some((p, s.strip_prefix(p)?)))?;
         Some(match rest.split_once('/') {
             Some((bucket, key)) if !bucket.is_empty() && !key.is_empty() && !key.ends_with('/') => {
-                Ok(Remote::S3 {
-                    bucket: bucket.to_string(),
-                    key: key.to_string(),
+                let (bucket, key) = (bucket.to_string(), key.to_string());
+                Ok(match scheme {
+                    "az://" => Remote::Azure {
+                        container: bucket,
+                        key,
+                    },
+                    "gs://" => Remote::Gcs { bucket, key },
+                    _ => Remote::S3 { bucket, key },
                 })
             }
-            _ => Err(format!(
-                "`{s}` is not a file in S3; write s3://bucket/folder/file.csv"
-            )),
+            _ => Err(match scheme {
+                "az://" => format!(
+                    "`{s}` is not a file in Azure Blob Storage; write az://container/folder/file.csv"
+                ),
+                "gs://" => format!(
+                    "`{s}` is not a file in Google Cloud Storage; write gs://bucket/folder/file.csv"
+                ),
+                _ => format!("`{s}` is not a file in S3; write s3://bucket/folder/file.csv"),
+            }),
         })
+    }
+
+    /// The key as written. `ObjectPath::from` would percent-encode it, so
+    /// `売上.csv` would be stored under another name.
+    fn object_path(&self, key: &str) -> Result<ObjectPath, String> {
+        ObjectPath::parse(key).map_err(|e| self.err(e))
+    }
+
+    /// The object store that holds this file, and its path there.
+    fn store(&self) -> Result<(Box<dyn ObjectStore>, ObjectPath), String> {
+        let (store, key): (Box<dyn ObjectStore>, &str) = match self {
+            Remote::S3 { bucket, key } => (Box::new(s3(bucket).map_err(|e| self.err(e))?), key),
+            Remote::Azure { container, key } => {
+                (Box::new(azure(container).map_err(|e| self.err(e))?), key)
+            }
+            Remote::Gcs { bucket, key } => (Box::new(gcs(bucket).map_err(|e| self.err(e))?), key),
+            Remote::Sftp(_) | Remote::Web(_) => return Err(self.err("not an object store")),
+        };
+        Ok((store, self.object_path(key)?))
     }
 
     /// The file name (last part of the key).
     pub fn file_name(&self) -> &str {
         match self {
-            Remote::S3 { key, .. } => key.rsplit('/').next().unwrap_or(key),
+            Remote::S3 { key, .. } | Remote::Azure { key, .. } | Remote::Gcs { key, .. } => {
+                key.rsplit('/').next().unwrap_or(key)
+            }
             Remote::Sftp(f) => f.file_name(),
             Remote::Web(f) => f.file_name(),
         }
@@ -70,9 +120,8 @@ impl Remote {
     /// Copies the remote file to `to`.
     pub fn download(&self, to: &Path) -> Result<(), String> {
         match self {
-            Remote::S3 { bucket, key } => {
-                let store = s3(bucket).map_err(|e| self.err(e))?;
-                let path = ObjectPath::from(key.as_str());
+            Remote::S3 { .. } | Remote::Azure { .. } | Remote::Gcs { .. } => {
+                let (store, path) = self.store()?;
                 rt()?.block_on(async {
                     let got = store.get(&path).await.map_err(|e| self.store_err(e))?;
                     let bytes = got.bytes().await.map_err(|e| self.store_err(e))?;
@@ -88,9 +137,8 @@ impl Remote {
     /// there.
     pub fn upload(&self, from: &Path) -> Result<(), String> {
         match self {
-            Remote::S3 { bucket, key } => {
-                let store = s3(bucket).map_err(|e| self.err(e))?;
-                let path = ObjectPath::from(key.as_str());
+            Remote::S3 { .. } | Remote::Azure { .. } | Remote::Gcs { .. } => {
+                let (store, path) = self.store()?;
                 let size = std::fs::metadata(from)
                     .map_err(|e| format!("{}: {e}", from.display()))?
                     .len();
@@ -130,7 +178,7 @@ impl Remote {
             }
             Remote::Sftp(f) => f.upload(from),
             Remote::Web(_) => Err(format!(
-                "{self}: writing to a web address is not supported; write to a local file, s3:// or sftp://, or send rows with an `http` step"
+                "{self}: writing to a web address is not supported; write to a local file, s3://, az://, gs:// or sftp://, or send rows with an `http` step"
             )),
         }
     }
@@ -146,7 +194,7 @@ impl Remote {
         if size == 0 {
             return Err(format!("{} is empty", from.display()));
         }
-        let path = ObjectPath::from(key.as_str());
+        let path = self.object_path(key)?;
         let store = s3_with_conditional_copy(bucket, true).map_err(|e| self.err(e))?;
         if size <= SINGLE_PUT {
             let mut bytes = Vec::new();
@@ -178,7 +226,7 @@ impl Remote {
         let Remote::S3 { key, .. } = &temporary else {
             unreachable!()
         };
-        let temporary_path = ObjectPath::from(key.as_str());
+        let temporary_path = self.object_path(key)?;
         temporary.upload(from)?;
         let copied = rt()?.block_on(async {
             store
@@ -190,12 +238,12 @@ impl Remote {
         copied
     }
 
-    /// Deletes the remote file (S3 only; nothing to do if it is gone).
+    /// Deletes the remote file (object storage only; nothing to do if it is
+    /// gone).
     pub fn delete(&self) -> Result<(), String> {
         match self {
-            Remote::S3 { bucket, key } => {
-                let store = s3(bucket).map_err(|e| self.err(e))?;
-                let path = ObjectPath::from(key.as_str());
+            Remote::S3 { .. } | Remote::Azure { .. } | Remote::Gcs { .. } => {
+                let (store, path) = self.store()?;
                 rt()?.block_on(async {
                     match store.delete(&path).await {
                         Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
@@ -217,8 +265,18 @@ impl Remote {
             object_store::Error::NotFound { .. } => format!("{self} does not exist"),
             object_store::Error::Unauthenticated { .. }
             | object_store::Error::PermissionDenied { .. } => format!(
-                "{self}: access denied ({e}); check AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY \
-                 and AWS_REGION, and that the key may read or write this bucket"
+                "{self}: access denied ({e}); check {}",
+                match self {
+                    Remote::Azure { .. } =>
+                        "AZURE_STORAGE_ACCOUNT and AZURE_STORAGE_KEY (or the SAS token), and \
+                         that they may read or write this container",
+                    Remote::Gcs { .. } =>
+                        "GOOGLE_APPLICATION_CREDENTIALS, and that the account may read or \
+                         write this bucket",
+                    _ =>
+                        "AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION, and that the \
+                         key may read or write this bucket",
+                }
             ),
             e => format!("{self}: {e}"),
         }
@@ -229,6 +287,8 @@ impl std::fmt::Display for Remote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Remote::S3 { bucket, key } => write!(f, "s3://{bucket}/{key}"),
+            Remote::Azure { container, key } => write!(f, "az://{container}/{key}"),
+            Remote::Gcs { bucket, key } => write!(f, "gs://{bucket}/{key}"),
             Remote::Sftp(s) => s.fmt(f),
             Remote::Web(w) => w.fmt(f),
         }
@@ -273,6 +333,46 @@ fn s3_with_conditional_copy(bucket: &str, conditional_copy: bool) -> Result<Amaz
         .map_err(|e| format!("{e}; set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION"))
 }
 
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// An Azure Blob Storage client for `container`, configured from the
+/// environment (the Azure CLI's variable names work too).
+fn azure(container: &str) -> Result<impl ObjectStore, String> {
+    let mut b = MicrosoftAzureBuilder::from_env().with_container_name(container);
+    if env("AZURE_STORAGE_ACCOUNT_NAME").is_none()
+        && let Some(a) = env("AZURE_STORAGE_ACCOUNT")
+    {
+        b = b.with_account(a);
+    }
+    if env("AZURE_STORAGE_ACCOUNT_KEY").is_none()
+        && let Some(k) = env("AZURE_STORAGE_KEY")
+    {
+        b = b.with_access_key(k);
+    }
+    // Azurite and other local stand-ins.
+    if let Some(e) = env("AZURE_STORAGE_ENDPOINT") {
+        b = b
+            .with_allow_http(e.starts_with("http://"))
+            .with_config(AzureConfigKey::Endpoint, e);
+    }
+    b.build().map_err(|e| {
+        format!("{e}; set AZURE_STORAGE_ACCOUNT and AZURE_STORAGE_KEY (or a SAS token)")
+    })
+}
+
+/// A Google Cloud Storage client for `bucket`, configured from the
+/// environment.
+fn gcs(bucket: &str) -> Result<impl ObjectStore, String> {
+    GoogleCloudStorageBuilder::from_env()
+        .with_bucket_name(bucket)
+        .build()
+        .map_err(|e| {
+            format!("{e}; set GOOGLE_APPLICATION_CREDENTIALS to a service account key file")
+        })
+}
+
 /// A temporary folder for the remote files of one run, removed when the
 /// last endpoint that uses it is dropped.
 #[derive(Debug)]
@@ -311,6 +411,26 @@ pub fn prepare_parent(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn azure_and_google_urls() {
+        for url in ["az://container/2026/a.csv", "gs://bucket/2026/a.csv"] {
+            let r = Remote::parse(url).unwrap().unwrap();
+            assert_eq!((r.file_name(), r.to_string().as_str()), ("a.csv", url));
+        }
+        for bad in ["az://container", "gs://bucket/dir/"] {
+            assert!(Remote::parse(bad).unwrap().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn keys_keep_their_characters() {
+        let r = Remote::parse("s3://b/2026/売上 (1).csv").unwrap().unwrap();
+        assert_eq!(
+            r.object_path("2026/売上 (1).csv").unwrap().as_ref(),
+            "2026/売上 (1).csv"
+        );
+    }
 
     #[test]
     fn urls() {

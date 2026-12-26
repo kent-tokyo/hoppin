@@ -59,7 +59,7 @@ parquet = { version = "60", default-features = false, features = ["arrow", "snap
 arrow-array = "60"
 arrow-schema = "60"
 arrow-cast = { version = "60", default-features = false }
-object_store = { version = "0.14", default-features = false, features = ["aws"] }
+object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
 rskafka = { version = "0.6", default-features = false }

@@ -367,7 +367,7 @@ pub(super) fn prepare(
                             crate::remote::Remote::Web(w) => {
                                 if k.is_output() {
                                     return Err(format!(
-                                        "{w}: writing to a web address is not supported; write to a local file, s3:// or sftp://, or send rows with an `http` step"
+                                        "{w}: writing to a web address is not supported; write to a local file, s3://, az://, gs:// or sftp://, or send rows with an `http` step"
                                     ));
                                 }
                                 w.headers = k.file_headers().to_vec();
