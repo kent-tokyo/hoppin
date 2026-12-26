@@ -3,7 +3,7 @@
 // Databases, web services and commands are read from the button only.
 import { plainString, type Pipeline } from './pipeline';
 
-const FILE_INPUTS = new Set(['csv-input', 'excel-input', 'json-input', 'xml-input', 'parquet-input', 'properties-input', 'data-grid']);
+const FILE_INPUTS = new Set(['csv-input', 'excel-input', 'json-input', 'xml-input', 'parquet-input', 'properties-input', 'data-grid', 'fixed-width-input', 'dbf-input', 'avro-input', 'access-input']);
 const ROW_STEPS = new Set([
   'filter', 'select', 'remove', 'rename', 'cast', 'calc', 'sort', 'group-by', 'group-by-all', 'join', 'lookup',
   'append', 'unique', 'unique-consecutive', 'constant', 'set-constant', 'copy-field', 'map', 'if-null', 'mask',

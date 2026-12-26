@@ -305,7 +305,7 @@ pub(super) fn prepare(
     }
     if !steps.iter().any(|s| s.kind.is_input()) {
         return Err(
-            "the pipeline has no input: add a csv-input, excel-input, json-input, parquet-input, rest-input or db-input step"
+            "the pipeline has no input: add an input step such as csv-input, excel-input, json-input, parquet-input, rest-input or db-input"
                 .into(),
         );
     }

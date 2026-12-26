@@ -13,9 +13,11 @@ Usage:
              [--full] <pipeline.toml | workflow.toml>
 
 A definition lists steps: inputs (csv-input, excel-input, json-input,
-parquet-input, rest-input, db-input), transforms (select, remove, rename,
+parquet-input, fixed-width-input, dbf-input, avro-input, access-input,
+rest-input, db-input, clickhouse-input), transforms (select, remove, rename,
 constant, cast, filter, pass) and outputs (csv-output, excel-output,
-json-output, parquet-output, db-output), and [[hops]] between them
+json-output, parquet-output, fixed-width-output, avro-output, db-output,
+clickhouse-output), and [[hops]] between them
 for branches, merges, a filter's `false` rows and `error` rows. `hoppin hop
 import` writes one from an Apache Hop pipeline; see docs/pipelines.md.
 Every step runs on its own thread.
