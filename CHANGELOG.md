@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop import: a filter compares a String field as text with a number; Calculator subtracts two dates into milliseconds and copies a date or BigNumber into a String the way Hop writes it.
 - Hop import: a filter condition against empty text also matches empty values; Calculator text `ADD` is empty when either side is empty; Select Values reads Booleans as Hop does (`Y`, `TRUE`, `YES`, `1`, non-zero numbers) and keeps a BigNumber's value whatever its length and precision; If Null's `Date` replacement applies to dates with a time of day.
 
 ## [0.8.18] - 2026-12-26

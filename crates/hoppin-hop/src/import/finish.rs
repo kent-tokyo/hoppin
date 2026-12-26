@@ -466,6 +466,50 @@ pub(super) fn integer_fields(file: &HopFile) -> std::collections::BTreeSet<Strin
     out
 }
 
+/// The Hop type a field is declared with in the pipeline, for the names that
+/// every declaration agrees on. Fields nothing declares (table columns) are
+/// absent.
+pub(super) fn declared_types(file: &HopFile) -> HopTypes {
+    fn walk(e: &Element, out: &mut std::collections::HashMap<String, Option<String>>) {
+        let name = ["name", "field_name", "rename", "valuename"]
+            .iter()
+            .find_map(|k| e.text_of(k).map(str::trim).filter(|n| !n.is_empty()));
+        let ty = ["type", "value_type"]
+            .iter()
+            .find_map(|k| e.text_of(k).map(str::trim));
+        if let (Some(name), Some(ty)) = (name, ty) {
+            // Formula writes its types as numbers.
+            let ty = match ty {
+                "1" => "Number",
+                "2" => "String",
+                "3" => "Date",
+                "4" => "Boolean",
+                "5" => "Integer",
+                "6" => "BigNumber",
+                "9" => "Timestamp",
+                other => other,
+            };
+            if matches!(
+                ty,
+                "String" | "Integer" | "Number" | "BigNumber" | "Boolean" | "Date" | "Timestamp"
+            ) {
+                let seen = out.entry(name.to_string()).or_insert(Some(ty.to_string()));
+                if seen.as_deref() != Some(ty) {
+                    *seen = None;
+                }
+            }
+        }
+        for child in &e.children {
+            walk(child, out);
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for s in &file.steps {
+        walk(&s.element, &mut out);
+    }
+    out.into_iter().filter_map(|(n, t)| Some((n, t?))).collect()
+}
+
 /// Fields declared as JSON or UUID anywhere in the pipeline, by name.
 pub(super) fn typed_fields(file: &HopFile) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();

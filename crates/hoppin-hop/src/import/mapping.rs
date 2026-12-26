@@ -622,6 +622,7 @@ pub(super) fn simple_mapping(
         formats: Default::default(),
         integer_fields: db.integer_fields.clone(),
         typed_fields: db.typed_fields.clone(),
+        declared: db.declared.clone(),
         mapping_paths: {
             let mut paths = db.mapping_paths.clone();
             paths.push(canonical);

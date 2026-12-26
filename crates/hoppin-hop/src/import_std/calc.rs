@@ -1,9 +1,13 @@
 //! Calculator and Formula.
 
 use super::*;
+use crate::import::HopTypes;
 
 /// One Calculator calculation as an expression.
-pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
+pub(super) fn calculation(
+    c: &Element,
+    types: &HopTypes,
+) -> Result<Option<(String, String)>, String> {
     let name = txt(c, "field_name").ok_or("a calculation without a field name")?;
     let ty = txt(c, "calc_type").unwrap_or("NONE");
     let expected = match ty {
@@ -26,6 +30,7 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
             "calculation `{name}` ({ty}): output type `{actual}` is not supported; expected `{expected}`"
         ));
     }
+    let declared = |f: Option<&str>| f.and_then(|f| types.get(f)).map(String::as_str);
     let arg = |k: &str| -> Result<String, String> {
         txt(c, k)
             .map(column)
@@ -43,7 +48,20 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
             c.child("field_a").map_or("", |f| f.text.as_str()),
             txt(c, "value_type").unwrap_or("String"),
         ),
-        "COPY_OF_FIELD" | "COPY_FIELD" => a()?,
+        "COPY_OF_FIELD" | "COPY_FIELD" => {
+            let source = declared(txt(c, "field_a"));
+            match source {
+                // A date or BigNumber copied into a String is written as
+                // Hop writes it without a mask.
+                Some("Date" | "Timestamp") if txt(c, "value_type") == Some("String") => {
+                    format!("hop_to_string({}, 'yyyy/MM/dd HH:mm:ss.SSS')", a()?)
+                }
+                Some("BigNumber") if txt(c, "value_type") == Some("String") => {
+                    format!("hop_to_string({}, '0.0###################')", a()?)
+                }
+                _ => a()?,
+            }
+        }
         // Hop adds texts by joining them.
         "ADD" if txt(c, "value_type") == Some("String") => {
             let (a, b) = (a()?, b()?);
@@ -53,6 +71,14 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
             )
         }
         "ADD" => format!("{} + {}", a()?, b()?),
+        // Hop subtracts two dates into milliseconds.
+        "SUBTRACT"
+            if ["field_a", "field_b"]
+                .iter()
+                .all(|k| matches!(declared(txt(c, k)), Some("Date" | "Timestamp"))) =>
+        {
+            format!("hop_date_diff({}, {}, 'ms')", a()?, b()?)
+        }
         "SUBTRACT" => format!("{} - {}", a()?, b()?),
         "MULTIPLY" => format!("{} * {}", a()?, b()?),
         // A Number result stays a Number when both inputs are whole.
@@ -159,12 +185,16 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
     Ok(Some((name.to_string(), expr)))
 }
 
-pub(super) fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+pub(crate) fn calculator(
+    s: &Step,
+    notes: &mut Vec<String>,
+    types: &HopTypes,
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut columns = Vec::new();
     let mut temporary = Vec::new();
     for c in e.children_named("calculation") {
-        if let Some((name, expr)) = calculation(c)? {
+        if let Some((name, expr)) = calculation(c, types)? {
             if flag(c, "remove") {
                 temporary.push(name.clone());
             }

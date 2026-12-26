@@ -36,11 +36,11 @@ mod services;
 mod sources;
 pub(crate) mod text;
 use context::replace_text;
-pub(crate) use context::{DbCtx, connection_parameter};
+pub(crate) use context::{DbCtx, HopTypes, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
 use finish::{
-    end_branches, fold_file_names, integer_fields, pass_rows_on, place, split_repeated, tidy,
-    typed_fields, yes,
+    declared_types, end_branches, fold_file_names, integer_fields, pass_rows_on, place,
+    split_repeated, tidy, typed_fields, yes,
 };
 pub(crate) use finish::{file_name, hop_type, named};
 pub use guards::{import_with_year_guards, year_guard_fingerprint};
@@ -222,6 +222,7 @@ fn convert_with_year_guards(
             .collect(),
         integer_fields: integer_fields(file),
         typed_fields: typed_fields(file),
+        declared: declared_types(file),
         formats: formats::incoming_formats(file),
         mapping_paths: Vec::new(),
     };
@@ -823,6 +824,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     if s.type_id == "ConcatFields" {
         return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));
     }
+    if s.type_id == "Calculator" {
+        return crate::import_std::calculator(s, notes, &db.declared);
+    }
     if let Some(r) = crate::import_std::standard(s, notes) {
         return r;
     }
@@ -910,7 +914,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .child("compare")
                 .and_then(|c| c.child("condition"))
                 .ok_or("no condition")?;
-            let condition = condition(c)?;
+            let condition = condition_typed(c, &db.declared)?;
             one(StepKind::Filter { condition })
         }
         "Dummy" => one(StepKind::Pass),
@@ -994,11 +998,20 @@ mod text_input_safety_tests;
 mod condition_order_tests;
 
 pub fn condition(c: &Element) -> Result<String, String> {
+    condition_typed(c, &Default::default())
+}
+
+/// [`condition`] knowing the fields' declared types: Hop compares in the
+/// type of the left field.
+fn condition_typed(
+    c: &Element,
+    types: &std::collections::HashMap<String, String>,
+) -> Result<String, String> {
     let negated = yes(c, "negated").unwrap_or(false);
     let inner = if let Some(list) = c.child("conditions").filter(|l| !l.children.is_empty()) {
         let mut text: Option<String> = None;
         for sub in list.children_named("condition") {
-            let part = condition(sub)?;
+            let part = condition_typed(sub, types)?;
             text = Some(match text {
                 None => format!("({part})"),
                 Some(previous) if sub.text_of("operator") == Some("XOR") => {
@@ -1029,13 +1042,19 @@ pub fn condition(c: &Element) -> Result<String, String> {
         let left = c
             .text_of("leftvalue")
             .ok_or("a condition without a field")?;
+        let is = |f: &str, t: &str| types.get(f).is_some_and(|x| x == t);
+        let textual = is(left, "String");
         let right = match c.text_of("rightvalue") {
+            // Text compared with an Integer field: its digits.
+            Some(f) if textual && is(f, "Integer") => format!("to_text({})", column(f)),
             Some(f) => column(f),
             None => {
                 let v = c.child("value");
                 let text = v.and_then(|v| v.text_of("text")).unwrap_or("");
                 let ty = v.and_then(|v| v.text_of("type")).unwrap_or("String");
-                literal(text, ty)
+                // The constant is stored as the text of its own type,
+                // which is what a String field is compared with.
+                literal(text, if textual { "String" } else { ty })
             }
         };
         let l = column(left);
@@ -2729,6 +2748,7 @@ mod tests {
             incoming: Default::default(),
             integer_fields: Default::default(),
             typed_fields: Default::default(),
+            declared: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };
@@ -2765,6 +2785,7 @@ mod tests {
             incoming: Default::default(),
             integer_fields: Default::default(),
             typed_fields: Default::default(),
+            declared: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };
