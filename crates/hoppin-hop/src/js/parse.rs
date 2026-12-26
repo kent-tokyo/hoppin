@@ -25,6 +25,9 @@ pub(super) struct Parser {
     /// still holds a field (an object, to JavaScript).
     pub(super) vars: Vec<(String, String, bool)>,
     pub(super) notes: Vec<String>,
+    /// Nesting of the expression being read, and its binary operators.
+    pub(super) depth: usize,
+    pub(super) ops: usize,
 }
 
 impl Parser {
@@ -89,6 +92,10 @@ impl Parser {
                 break;
             }
             self.i += 1;
+            self.ops += 1;
+            if self.ops > 2000 {
+                return Err(());
+            }
             let right = self.binary(prec + 1)?;
             left = E::Bin(o, Box::new(left), Box::new(right));
         }
@@ -96,6 +103,16 @@ impl Parser {
     }
 
     pub(super) fn unary(&mut self) -> Result<E, ()> {
+        self.depth += 1;
+        if self.depth > 100 {
+            return Err(());
+        }
+        let e = self.signed();
+        self.depth -= 1;
+        e
+    }
+
+    fn signed(&mut self) -> Result<E, ()> {
         if self.eat_op("!") {
             return Ok(E::Not(Box::new(self.unary()?)));
         }

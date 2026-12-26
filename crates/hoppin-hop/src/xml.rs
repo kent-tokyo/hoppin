@@ -59,6 +59,9 @@ impl Element {
     }
 }
 
+/// Deeper files are refused: walking the tree recurses.
+const MAX_DEPTH: usize = 200;
+
 fn attrs(e: &quick_xml::events::BytesStart) -> Vec<(String, String)> {
     e.attributes()
         .flatten()
@@ -94,6 +97,9 @@ pub fn parse_with_comments(
         let event = reader
             .read_event_into(&mut buf)
             .map_err(|e| format!("not valid XML near byte {pos}: {e}"))?;
+        if stack.len() >= MAX_DEPTH {
+            return Err(format!("elements nested more than {MAX_DEPTH} deep"));
+        }
         match event {
             Event::Start(e) => stack.push(Element {
                 name: e.local_name().into_inner().to_string(),
@@ -236,5 +242,12 @@ mod tests {
         assert!(parse(b"<a><b></a>").is_err());
         assert!(parse(b"<a>").is_err());
         assert!(parse(b"").is_err());
+    }
+
+    #[test]
+    fn elements_too_deep_to_walk_are_refused() {
+        let deep = |n| format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
+        assert!(parse(deep(100_000).as_bytes()).is_err());
+        assert!(parse(deep(150).as_bytes()).is_ok());
     }
 }

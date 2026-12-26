@@ -18,6 +18,7 @@ A [bundle](promote.md) that holds a file of a listed folder waits as a whole. Ap
 
 ## Limits
 
+- Any one administrator can change the list of folders, without a second person.
 - This covers the Web UI only. Whoever has a shell on the machine can write the files directly.
 - It covers saved files. Schedules keep their own copy of what they run, and only administrators make schedules.
 - A password written into a definition cannot be proposed unless the file already holds the same one. Use parameters such as `${SALES_PASSWORD}`.

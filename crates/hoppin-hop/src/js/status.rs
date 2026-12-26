@@ -32,6 +32,8 @@ pub fn row_status(script: &str) -> Result<Option<RowStatus>, String> {
         i: 0,
         vars: Vec::new(),
         notes: Vec::new(),
+        depth: 0,
+        ops: 0,
     };
     let mut fields: Vec<(String, String)> = Vec::new();
     p.skip_separators();

@@ -52,6 +52,8 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
         i: 0,
         vars: Vec::new(),
         notes: Vec::new(),
+        depth: 0,
+        ops: 0,
     };
     let mut out: Vec<Assignment> = Vec::new();
     loop {

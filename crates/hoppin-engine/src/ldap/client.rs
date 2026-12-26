@@ -23,7 +23,7 @@ fn connect(url: &str, user: &str, password: &str) -> Result<LdapConn, String> {
     crate::tls::install_default_provider();
     let settings = LdapConnSettings::new().set_conn_timeout(CONNECT_TIMEOUT);
     let mut conn = LdapConn::with_settings(settings, url)
-        .map_err(|e| format!("cannot connect to {url}: {e}"))?;
+        .map_err(|e| format!("cannot connect to {}: {e}", hoppin_db::redact_url(url)))?;
     if !user.is_empty() {
         // A login with an empty password would be an anonymous one.
         if password.is_empty() {

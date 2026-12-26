@@ -66,6 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zoned_time()` reads `+00` and `+0900` offsets, and a failed `cast` to `timestamp` of such a value says how to convert it.
 - S3 files with Japanese or other non-ASCII names are read and written under their own names. Earlier versions percent-encoded them, so an object that was written that way now has to be named as it is stored (`%E5%A3%B2...`).
 
+### Security
+
+- Very deeply nested expressions, formulas and XML files are now refused with an
+  error instead of ending the process.
+- Run history and views for non-administrators hide more forms of passwords.
+- Preview treats more database statements as writes, and a new audit file is
+  readable by its owner only.
+- The PyPI release publishes only what this repository's release run built.
+
 ## [0.8.20] - 2026-12-26
 
 ### Added
