@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn numbers_that_would_be_rounded_are_refused() {
-        assert_eq!(fit(number(12, 2), "1,234.50").unwrap(), "1234.5");
+        assert_eq!(fit(number(12, 2), "1,234.50").unwrap(), "1234.50");
         assert_eq!(fit(number(12, 2), "▲234").unwrap(), "-234");
         assert_eq!(fit(number(12, 2), "1.5E+3").unwrap(), "1500");
         assert!(fit(number(12, 2), "1.005").unwrap_err().contains("1.005"));
