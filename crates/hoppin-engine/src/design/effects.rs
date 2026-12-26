@@ -452,6 +452,7 @@ pub(super) fn note_changing(def: &WorkflowDef, env: &mut Env) {
             } => names.push(v.clone()),
             ActionKind::CheckSite(c) => names.extend(c.result_variable.clone()),
             ActionKind::CheckSystem(c) => names.extend(c.result_variable.clone()),
+            ActionKind::CheckTable(c) => names.extend(c.result_variable.clone()),
             _ => {}
         }
     }

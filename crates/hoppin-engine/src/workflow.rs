@@ -60,6 +60,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "row-count",
     "check-db",
     "check-system",
+    "check-table",
     "run-tests",
     "shell",
     "download",
@@ -481,6 +482,9 @@ pub enum ActionKind {
     /// Succeeds while the CPU, memory and disk use of this computer are
     /// below the limits.
     CheckSystem(SystemCheck),
+    /// Succeeds while a table's row count, its change since the last run and
+    /// the age of its newest date are within the limits.
+    CheckTable(Box<TableCheck>),
     /// Runs a command (`sh -c` on Linux and macOS, `cmd /C` on Windows);
     /// succeeds when it exits with 0.
     Shell {
@@ -545,6 +549,7 @@ impl ActionKind {
             ActionKind::RowCount { .. } => "row-count",
             ActionKind::CheckDb { .. } => "check-db",
             ActionKind::CheckSystem(_) => "check-system",
+            ActionKind::CheckTable(_) => "check-table",
             ActionKind::RunTests { .. } => "run-tests",
             ActionKind::Shell { .. } => "shell",
         }
@@ -784,9 +789,11 @@ mod parse;
 mod run;
 mod shell;
 mod system;
+mod table;
 mod write;
 
 pub use system::SystemCheck;
+pub use table::TableCheck;
 
 pub(crate) use files::wildcard;
 pub use parse::{action_keys, parse};

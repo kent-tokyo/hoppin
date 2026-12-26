@@ -110,6 +110,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `check` | `value`, `is`; `to`, `as` | Succeeds when `value` (usually `"${COUNT}"`) compares with `to` as `is` says: `equal`, `not-equal`, `less`, `less-or-equal`, `greater`, `greater-or-equal`, `contains`, `not-contains`, `starts-with`, `ends-with`, `empty`, `not-empty`, `in`, `not-in` (`to` is a comma-separated list). `as = "number"` compares as numbers (otherwise as numbers when both are numbers, else as text). |
 | `row-count` | `url`, `table` or `query`; `is`, `to` | Counts the rows and compares the count with `to` (default 0) as `is` says (default `greater`: succeeds when there are rows). |
 | `check-db` | `url` or `urls` | Succeeds when every connection opens. |
+| `check-table` | `url`; `table` or `query`; `where`; `min-rows`, `max-rows`, `max-decrease`, `max-increase` (percent); `column` with `max-age`, `time-zone`; `result-variable` | Succeeds while the row count, its change since the last run and the newest date in `column` are within the limits; with none given, fails when the table is empty. See [Watching a table](#watching-a-table). |
 | `check-system` | `max-cpu`, `max-memory`, `max-disk` (percent); `folder`, `seconds`, `result-variable` | Succeeds while the computer running Hoppin is below every limit given; with no limit given, all three are checked at 90. CPU use is averaged over `seconds` (default 10). `max-disk` checks the disk that holds `folder` (default: the workflow's folder). `result-variable` names a value that gets the measured numbers, for a later `notify`. See [Notify when the computer is overloaded](#notify-when-the-computer-is-overloaded). |
 | `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
 | `shell` | `command`, or `program` and `arguments`; `folder`, `timeout` (seconds), `encoding` | Runs a command, program or batch file; see [Running programs](#running-programs). `command` runs with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
@@ -208,6 +209,49 @@ Run it on a schedule: from the web editor (**Schedules**, while `hoppin serve` i
 - `result-variable`: gets the message, so that later actions can use it as `${RESULT}`. On failure it lists only the sites with a problem, for example `https://example.com/: the certificate expires on 2027-01-10 (9 days left)`. Dates are in UTC.
 - Every run that finds a problem sends the message again.
 - `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` are followed. Certificates can be checked only through an `http://` proxy.
+
+## Watching a table
+
+`check-table` looks at a table after it should have been loaded: how many rows it has, how that changed since the last run, and how old its newest date is. A `failure` hop to `notify` sends what it found:
+
+```toml
+name = "watch sales"
+
+[parameters]
+DWH_URL = ""
+WEBHOOK_URL = ""
+
+[[actions]]
+name = "sales"
+type = "check-table"
+url = "${DWH_URL}"
+table = "sales"
+min-rows = 1000
+max-decrease = 30
+column = "updated_at"
+max-age = "24h"
+time-zone = "Asia/Tokyo"
+result-variable = "RESULT"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "${RESULT}"
+
+[[hops]]
+from = "sales"
+to = "tell"
+when = "failure"
+```
+
+The message reads, for example, `sales: 612 rows (1,040 the run before, -41.2%); newest updated_at 2026-12-25 09:00:00, 1d 2h ago: fewer than min-rows 1,000, fell by more than max-decrease 30%, older than max-age 1d`.
+
+- PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, Oracle and Snowflake (`snowflake://`). Write `table` and `column` as the database stores them; in Snowflake that is usually upper case. Snowflake is tested against mocks only.
+- `where` looks only at the rows it is true for, both for the count and for the newest date, for example `where = "region = 'east'"`. It is SQL of that database, put into the query as written after `${...}` is filled in, so do not fill it with values from outside. The run before is matched by the condition as written.
+- `query` counts the rows of a `SELECT` instead of a table, for example the rows of one day.
+- `max-decrease` and `max-increase` compare with the count of the last run that used the same connection, table and query (the query as written, before `${...}` is filled in). The first run has nothing to compare with and passes. A run that fails still counts, so a sudden change is reported once; use `min-rows` to be told on every run while rows are missing. The counts are kept in `.hoppin/table-checks.json` next to the workflow, without passwords. Retries within a run compare with the same earlier run.
+- `max-age` takes `"90s"`, `"30m"`, `"24h"`, `"2d"` or `"1d12h"`. A value with no zone is read in `time-zone` (a name such as `Asia/Tokyo`, `UTC`, or `+09:00`), or in the zone of the computer running Hoppin. SQLite's `CURRENT_TIMESTAMP` writes UTC, so set `time-zone = "UTC"` for it. A date without a time counts to the end of that day. Text that is not a date or a time, a column with no value, and a date more than a day ahead all fail.
 
 ## Notify when the computer is overloaded
 

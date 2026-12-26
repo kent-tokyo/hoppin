@@ -39,6 +39,7 @@ const MAIN: Record<string, string[]> = {
   'file-metrics': ['source', 'metric', 'is', 'value'],
   download: ['url', 'file'],
   'check-site': ['url', 'urls'],
+  'check-table': ['url', 'table', 'query', 'where', 'min-rows', 'max-decrease', 'column', 'max-age'],
   repeat: ['file', 'params', 'until'],
   shell: ['command', 'program', 'arguments'],
 };

@@ -574,7 +574,7 @@ export function connections(p: Pipeline): Connection[] {
 }
 
 /** Step types whose `url` names a database. */
-export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimension', 'sql']);
+export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimension', 'sql', 'check-table']);
 
 // --- Values -------------------------------------------------------------
 

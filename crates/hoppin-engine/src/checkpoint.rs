@@ -50,6 +50,39 @@ pub enum Kind {
     Date,
     /// ISO `2026-12-17 12:00:00[.fraction]`.
     Timestamp,
+    /// A timestamp with its offset, `2026-12-17 12:00:00+09:00`, from a
+    /// column the input said is zoned ([`Point::zoned_columns`]).
+    Zoned,
+}
+
+/// The offset at the end of a zoned value (`+09:00`), and what is before it.
+fn split_offset(v: &str) -> (&str, Option<&str>) {
+    match v.len().checked_sub(6).and_then(|i| v.split_at_checked(i)) {
+        Some((time, offset)) if offset.starts_with(['+', '-']) && offset.as_bytes()[3] == b':' => {
+            (time, Some(offset))
+        }
+        _ => (v, None),
+    }
+}
+
+/// The moment a zoned value names, as UTC seconds and nanoseconds; a value
+/// without an offset (saved by an earlier version) is UTC.
+fn instant(v: &str) -> Option<(i64, u32)> {
+    let (time, offset) = split_offset(v);
+    let t = parse_timestamp(time)?;
+    let east = match offset {
+        Some(o) => {
+            let h: i64 = o.get(1..3)?.parse().ok()?;
+            let m: i64 = o.get(4..6)?.parse().ok()?;
+            let secs = h * 3600 + m * 60;
+            if o.starts_with('-') { -secs } else { secs }
+        }
+        None => 0,
+    };
+    let day = days_from_civil(t.date.year, t.date.month, t.date.day);
+    let local =
+        day * 86_400 + i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second);
+    Some((local - east, t.nanos))
 }
 
 impl Kind {
@@ -66,6 +99,7 @@ impl Kind {
         match self {
             Kind::Date => Some("date"),
             Kind::Timestamp => Some("timestamp"),
+            Kind::Zoned => Some("timestamptz"),
             _ => None,
         }
     }
@@ -74,6 +108,7 @@ impl Kind {
         match m.get("type").and_then(Json::as_str) {
             Some("date") => Kind::Date,
             Some("timestamp") => Kind::Timestamp,
+            Some("timestamptz") => Kind::Zoned,
             _ if m.get("numeric").and_then(Json::as_bool) == Some(true) => Kind::Number,
             _ => Kind::Text,
         }
@@ -221,6 +256,12 @@ impl Lookback {
                 ))
             }
             Lookback::Seconds(secs) => {
+                if kind == Kind::Zoned
+                    && let (time, Some(offset)) = split_offset(mark)
+                {
+                    let (from, _) = self.before(time, Kind::Timestamp)?;
+                    return Ok((format!("{from}{offset}"), Kind::Zoned));
+                }
                 if let Some(t) = parse_timestamp(mark) {
                     let day = days_from_civil(t.date.year, t.date.month, t.date.day);
                     let total = (day * 86_400
@@ -287,6 +328,14 @@ struct State {
     /// Text compares by UTF-16 code units (the database's binary order),
     /// not by code points.
     utf16: bool,
+    /// Columns of a timestamp type that carries a time zone.
+    zoned: Vec<String>,
+}
+
+impl State {
+    fn is_zoned(&self, column: &str) -> bool {
+        self.zoned.iter().any(|z| z.eq_ignore_ascii_case(column))
+    }
 }
 
 /// One incremental input in a run.
@@ -305,6 +354,7 @@ impl Point {
             key: settings.key.clone(),
             max: None,
             utf16: false,
+            zoned: Vec::new(),
         };
         Point {
             step: step.to_string(),
@@ -356,6 +406,34 @@ impl Point {
         self.state.lock().expect("not poisoned").utf16 = true;
     }
 
+    /// These columns are timestamps with a time zone: their values compare
+    /// by the moment they name, not as text.
+    pub fn zoned_columns(&self, columns: Vec<String>) {
+        self.state.lock().expect("not poisoned").zoned = columns;
+    }
+
+    /// The saved mark with the kinds of the zoned columns set, also in one
+    /// saved by a version that read them as UTC text without an offset.
+    fn zoned_mark(&self) -> Option<Mark> {
+        let mut m = self.since.clone()?;
+        let st = self.state.lock().expect("not poisoned");
+        let fix = |column: &str, kind: &mut Kind, value: Option<&mut String>| {
+            if st.is_zoned(column) {
+                *kind = Kind::Zoned;
+                if let Some(v) = value
+                    && split_offset(v).1.is_none()
+                {
+                    v.push_str("+00:00");
+                }
+            }
+        };
+        fix(&m.column, &mut m.kind, Some(&mut m.value));
+        for k in &mut m.key {
+            fix(&k.column, &mut k.kind, k.value.as_mut());
+        }
+        Some(m)
+    }
+
     /// `WHERE` condition for the rows to read (`None`: all rows); `ident`
     /// quotes a column, `lit` writes a text, date or timestamp literal, and
     /// `text` wraps both sides of a text comparison so that the database
@@ -367,7 +445,7 @@ impl Point {
         lit: impl Fn(&str, Kind) -> String,
         text: impl Fn(&str) -> String,
     ) -> Result<Option<String>, String> {
-        let Some(m) = &self.since else {
+        let Some(m) = self.zoned_mark() else {
             return Ok(None);
         };
         let c = ident(&m.column);
@@ -417,12 +495,14 @@ impl Point {
         }
         let mut st = self.state.lock().expect("not poisoned");
         let utf16 = st.utf16;
+        let zoned = st.is_zoned(&self.settings.column);
+        let zoned_key: Vec<bool> = st.key.iter().map(|k| st.is_zoned(k)).collect();
         let later = match &st.max {
             None => true,
-            Some((mv, mk)) => match compare_in(v, mv, utf16) {
+            Some((mv, mk)) => match compare_as(v, mv, zoned, utf16) {
                 Ordering::Greater => true,
                 Ordering::Less => false,
-                Ordering::Equal => compare_keys(&key, mk, utf16) == Ordering::Greater,
+                Ordering::Equal => compare_keys(&key, mk, &zoned_key, utf16) == Ordering::Greater,
             },
         };
         if later {
@@ -438,20 +518,27 @@ impl Point {
             return self.since.clone();
         };
         let saved = Saved::of(&self.settings.column, v);
+        let zoned = st.is_zoned(&saved.column);
         let mark = Mark {
             column: saved.column,
             value: saved.value.unwrap_or_default(),
-            kind: saved.kind,
+            kind: if zoned { Kind::Zoned } else { saved.kind },
             key: st
                 .key
                 .iter()
                 .zip(key)
-                .map(|(c, v)| Saved::of(c, v))
+                .map(|(c, v)| {
+                    let mut k = Saved::of(c, v);
+                    if st.is_zoned(c) {
+                        k.kind = Kind::Zoned;
+                    }
+                    k
+                })
                 .collect(),
         };
         if let Some(old) = &self.since
             && old.column == mark.column
-            && compare_in(&as_value(old), &as_value(&mark), st.utf16) == Ordering::Greater
+            && compare_as(&as_value(old), &as_value(&mark), zoned, st.utf16) == Ordering::Greater
         {
             return Some(old.clone());
         }
@@ -491,13 +578,21 @@ fn after_key(
     })
 }
 
-fn compare_keys(a: &[Value], b: &[Value], utf16: bool) -> Ordering {
-    for (x, y) in a.iter().zip(b) {
+/// [`compare_in`], by the moment named for a zoned column.
+fn compare_as(a: &Value, b: &Value, zoned: bool, utf16: bool) -> Ordering {
+    if zoned && let (Some(x), Some(y)) = (instant(&a.to_string()), instant(&b.to_string())) {
+        return x.cmp(&y);
+    }
+    compare_in(a, b, utf16)
+}
+
+fn compare_keys(a: &[Value], b: &[Value], zoned: &[bool], utf16: bool) -> Ordering {
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
         let o = match (x, y) {
             (Value::Null, Value::Null) => Ordering::Equal,
             (Value::Null, _) => Ordering::Less,
             (_, Value::Null) => Ordering::Greater,
-            _ => compare_in(x, y, utf16),
+            _ => compare_as(x, y, zoned.get(i) == Some(&true), utf16),
         };
         if o != Ordering::Equal {
             return o;
@@ -1021,5 +1116,50 @@ mod tests {
             assert!(e.contains("--full") && e.contains("backup"), "{e}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zoned_values_compare_by_the_moment() {
+        let settings = Settings {
+            column: "AT".into(),
+            ..Settings::default()
+        };
+        let p = Point::new("in", settings.clone(), None);
+        p.zoned_columns(vec!["at".into()]);
+        // 17:00 in Tokyo is before 09:00 UTC.
+        p.see(&Value::Text("2026-12-26 09:00:00+00:00".into()), Vec::new());
+        p.see(&Value::Text("2026-12-26 17:00:00+09:00".into()), Vec::new());
+        let mark = p.next().unwrap();
+        assert_eq!(mark.value, "2026-12-26 09:00:00+00:00");
+        assert_eq!(mark.kind, Kind::Zoned);
+
+        let condition = |p: &Point| {
+            p.condition(
+                str::to_string,
+                |v, k| format!("{k:?}({v})"),
+                |e| format!("BIN({e})"),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        // Saved by a version that read the column as UTC without an offset.
+        let old = Mark {
+            column: "AT".into(),
+            value: "2026-12-26 08:00:00".into(),
+            kind: Kind::Text,
+            key: Vec::new(),
+        };
+        let p = Point::new("in", settings.clone(), Some(old));
+        p.zoned_columns(vec!["AT".into()]);
+        assert_eq!(condition(&p), "AT > Zoned(2026-12-26 08:00:00+00:00)");
+
+        // `lookback` keeps the offset.
+        let lookback = Settings {
+            lookback: Some(Lookback::parse("30m").unwrap()),
+            ..settings
+        };
+        let p = Point::new("in", lookback, Some(mark));
+        p.zoned_columns(vec!["AT".into()]);
+        assert_eq!(condition(&p), "AT >= Zoned(2026-12-26 08:30:00+00:00)");
     }
 }

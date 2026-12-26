@@ -127,9 +127,18 @@ pub fn open_source(
                                 (Dialect::Oracle, Kind::Timestamp) => {
                                     format!("TIMESTAMP {}", d.quote_str(v))
                                 }
+                                (Dialect::Oracle, Kind::Zoned) => format!(
+                                    "TO_TIMESTAMP_TZ({}, 'YYYY-MM-DD HH24:MI:SS.FFTZH:TZM')",
+                                    d.quote_str(v)
+                                ),
                                 _ => d.quote_str(v),
                             }
                         };
+                        // Read as text with an offset, which only orders
+                        // by the moment it names.
+                        if d == Dialect::Oracle {
+                            p.zoned_columns(db.zoned_columns(&sql).map_err(|e| e.to_string())?);
+                        }
                         if d.text_order_utf16() {
                             p.utf16_text();
                         }

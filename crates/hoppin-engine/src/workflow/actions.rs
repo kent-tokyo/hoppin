@@ -290,6 +290,7 @@ impl Ctx<'_> {
             ActionKind::RunTests { files } => self.run_tests_action(files),
             ActionKind::CheckDb { urls } => self.check_db_action(urls),
             ActionKind::CheckSystem(check) => self.check_system_action(check),
+            ActionKind::CheckTable(check) => self.check_table_action(check),
             ActionKind::Shell {
                 command,
                 program,
