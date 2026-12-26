@@ -13,7 +13,7 @@
 //! and a failure before `COMMIT` leaves the target as it was.
 
 use hoppin_core::fingerprint::LoadFingerprint;
-use hoppin_core::sql::{ChangeCheck, Dialect, change_checks};
+use hoppin_core::sql::{ChangeCheck, Dialect, change_checks, months_label, months_predicate};
 use hoppin_core::{Granularity, MonthSet, Period};
 
 /// How the target table records which month a row belongs to.
@@ -184,8 +184,8 @@ impl ReplacePlan {
     pub fn to_sql_script(&self) -> String {
         let mut out = format!(
             "-- Hoppin period replace: load {}, delete {}\n",
-            or_none(&self.months),
-            or_none(&self.deleted)
+            months_label(&self.months),
+            months_label(&self.deleted)
         );
         for step in &self.steps {
             match step {
@@ -319,14 +319,6 @@ fn first_duplicate(names: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
-fn or_none(m: &MonthSet) -> String {
-    if m.is_empty() {
-        "(none)".into()
-    } else {
-        m.label()
-    }
-}
-
 /// Build the replace plan: load `months` from the source files and delete
 /// `months` plus `meta.cleared` from the target.
 ///
@@ -416,15 +408,15 @@ fn plan_replace_impl(
             (q.clone(), format!("TO_CHAR({q}, '{fmt}')"))
         }
     };
-    let in_months = months_predicate(&target.period_column, &col, months);
-    let in_deleted = months_predicate(&target.period_column, &col, &deleted);
+    let in_months = months_where(&target.period_column, &col, months);
+    let in_deleted = months_where(&target.period_column, &col, &deleted);
     let month_list = months
         .months()
         .iter()
         .map(|m| format!("('{m}')"))
         .collect::<Vec<_>>()
         .join(", ");
-    let label = quote_str(&or_none(months));
+    let label = quote_str(&months_label(months));
     let label_set = |ps: &[Period]| {
         if ps.is_empty() {
             "NULL".to_string()
@@ -554,7 +546,7 @@ fn plan_replace_impl(
                 months,
                 &target.sum_columns,
                 quote_ident,
-                |m| months_predicate(&target.period_column, &col, m),
+                |m| months_where(&target.period_column, &col, m),
             );
             steps.extend(checks.into_iter().map(Step::CompareExisting));
             steps.push(Step::EnforceMaxChange { max_percent });
@@ -605,40 +597,10 @@ fn plan_replace_impl(
     })
 }
 
-/// `WHERE` predicate matching the selected months.
-fn months_predicate(kind: &PeriodColumn, col: &str, months: &MonthSet) -> String {
-    match kind {
-        PeriodColumn::YearMonthText(_) => {
-            let list: Vec<String> = months.months().iter().map(|m| format!("'{m}'")).collect();
-            if list.len() == 1 {
-                format!("{col} = {}", list[0])
-            } else {
-                format!("{col} IN ({})", list.join(", "))
-            }
-        }
-        PeriodColumn::Date(_) => {
-            // Half-open date ranges keep partition pruning working.
-            let parts: Vec<String> = months
-                .ranges()
-                .iter()
-                .map(|(first, last)| {
-                    let (y0, m0, d0) = first.start_date();
-                    let (y1, m1, d1) = last.end_exclusive_date();
-                    format!(
-                        "({col} >= '{y0:04}-{m0:02}-{d0:02}' AND {col} < '{y1:04}-{m1:02}-{d1:02}')"
-                    )
-                })
-                .collect();
-            if parts.len() == 1 {
-                parts[0]
-                    .trim_start_matches('(')
-                    .trim_end_matches(')')
-                    .to_string()
-            } else {
-                parts.join(" OR ")
-            }
-        }
-    }
+/// The `WHERE` predicate for `months` of this kind of period column.
+fn months_where(kind: &PeriodColumn, col: &str, months: &MonthSet) -> String {
+    let dates = matches!(kind, PeriodColumn::Date(_));
+    months_predicate(dates, col, months, |m| format!("'{m}'"))
 }
 
 /// Stage table name: same database and schema as the target.

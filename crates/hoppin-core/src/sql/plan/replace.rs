@@ -41,8 +41,8 @@ pub fn plan_replace(
         PeriodColumn::Date(_) if days => d.date_text_of_date(&col),
         PeriodColumn::Date(_) => d.year_month_of_date(&col),
     };
-    let in_months = months_predicate(d, period_column, &col, months);
-    let in_deleted = months_predicate(d, period_column, &col, &deleted);
+    let in_months = months_where(d, period_column, &col, months);
+    let in_deleted = months_where(d, period_column, &col, &deleted);
     let label_set = |ps: &[Period]| {
         if ps.is_empty() {
             "NULL".to_string()
@@ -50,7 +50,7 @@ pub fn plan_replace(
             d.quote_str(&MonthSet::new(ps.iter().copied()).label())
         }
     };
-    let label = d.quote_str(&or_none(months));
+    let label = d.quote_str(&months_label(months));
     let skipped = label_set(&meta.skipped);
     let cleared = label_set(&meta.cleared);
     let Common {
@@ -138,7 +138,7 @@ pub fn plan_replace(
                 months,
                 &target.sum_columns,
                 |c| d.quote_ident(c),
-                |m| months_predicate(d, period_column, &col, m),
+                |m| months_where(d, period_column, &col, m),
             );
             steps.extend(checks.into_iter().map(Step::CompareExisting));
             steps.push(Step::EnforceMaxChange { max_percent });
