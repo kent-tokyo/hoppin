@@ -1,8 +1,8 @@
 <script lang="ts">
   import { i18n } from './i18n.svelte';
   import { listToml, plainString, stringList, stringTable, tableToml } from './pipeline';
-  interface Props { type: 'join' | 'lookup'; name: string; fields: Record<string, string>; onchange: (fields: Record<string, string>) => void; }
-  let { type, name, fields, onchange }: Props = $props();
+  interface Props { type: 'join' | 'lookup'; name: string; fields: Record<string, string>; mainColumns?: string[]; refColumns?: string[]; onchange: (fields: Record<string, string>) => void; }
+  let { type, name, fields, mainColumns = [], refColumns = [], onchange }: Props = $props();
   const t = i18n.t;
   let keyLeft = $state(''); let keyRight = $state('');
   let valueFrom = $state(''); let valueTo = $state(''); let error = $state('');
@@ -44,7 +44,7 @@
       {#each keys as [a, b], i (i)}
         <tr><td>{a}</td><td>{b}</td><td><button class="link" aria-label="{t('pe.map.forget')}: {a}" onclick={() => write('keys', keys.filter((_, n) => n !== i))}>{t('pe.map.forget')}</button></td></tr>
       {/each}
-      <tr><td><input class="input" aria-label={t('pe.join.main')} bind:value={keyLeft} /></td><td><input class="input" aria-label={t('pe.join.reference')} bind:value={keyRight} /></td><td><button class="link" onclick={() => add('keys', keyLeft, keyRight)}>{t('pe.expr.add')}</button></td></tr>
+      <tr><td><input class="input" list="join-main-{name}" aria-label={t('pe.join.main')} bind:value={keyLeft} /></td><td><input class="input" list="join-ref-{name}" aria-label={t('pe.join.reference')} bind:value={keyRight} /></td><td><button class="link" onclick={() => add('keys', keyLeft, keyRight)}>{t('pe.expr.add')}</button></td></tr>
     </tbody></table>
     {#if type === 'lookup'}
       <h4>{t('pe.join.values')}</h4>
@@ -52,9 +52,11 @@
         {#each values as [a, b], i (i)}
           <tr><td>{a}</td><td>{b}</td><td><button class="link" aria-label="{t('pe.map.forget')}: {a}" onclick={() => write('values', values.filter((_, n) => n !== i))}>{t('pe.map.forget')}</button></td></tr>
         {/each}
-        <tr><td><input class="input" aria-label={t('pe.join.referenceValue')} bind:value={valueFrom} /></td><td><input class="input" aria-label={t('pe.join.output')} bind:value={valueTo} /></td><td><button class="link" onclick={() => add('values', valueFrom, valueTo)}>{t('pe.expr.add')}</button></td></tr>
+        <tr><td><input class="input" list="join-ref-{name}" aria-label={t('pe.join.referenceValue')} bind:value={valueFrom} /></td><td><input class="input" aria-label={t('pe.join.output')} bind:value={valueTo} /></td><td><button class="link" onclick={() => add('values', valueFrom, valueTo)}>{t('pe.expr.add')}</button></td></tr>
       </tbody></table>
     {/if}
+    <datalist id="join-main-{name}">{#each mainColumns as c (c)}<option value={c}></option>{/each}</datalist>
+    <datalist id="join-ref-{name}">{#each refColumns as c (c)}<option value={c}></option>{/each}</datalist>
     {#if error}<p class="bad" role="alert">{error}</p>{/if}
   {/if}
 </section>

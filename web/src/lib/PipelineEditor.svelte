@@ -68,6 +68,7 @@
   import ConditionEditor from './ConditionEditor.svelte';
   import GroupByEditor from './GroupByEditor.svelte';
   import SortEditor from './SortEditor.svelte';
+  import { localSignature } from './autoColumns';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
@@ -158,6 +159,7 @@
     type RunList,
     type Finding,
     type Pipeline,
+    type Step,
     type CanvasNote,
     type Role,
     type StepType,
@@ -1399,24 +1401,77 @@
   let incomingError = $state<Record<string, string>>({});
   let readingColumns = $state<string | null>(null);
 
-  async function readColumns(step: string) {
+  async function readColumns(step: string, quiet = false) {
     const from = inputOf(p, step);
     if (!from) return;
     readingColumns = step;
     try {
       const a = await previewOf($state.snapshot(p), from);
       const r = a.routes.find((x) => x.to === step) ?? a.routes[0];
-      if (a.problem || !r) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
-      else {
+      if (a.problem || !r) {
+        if (!quiet) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
+      } else {
         incoming = { ...incoming, [step]: r.columns };
         const { [step]: _, ...rest } = incomingError;
         incomingError = rest;
       }
     } catch (e) {
-      incomingError = { ...incomingError, [step]: failure(e) };
+      if (!quiet) incomingError = { ...incomingError, [step]: failure(e) };
     } finally {
-      readingColumns = null;
+      if (readingColumns === step) readingColumns = null;
     }
+  }
+
+  /** The columns each step sends on, read for the choices of a join or lookup. */
+  let sent = $state<Record<string, { name: string; type: string }[]>>({});
+  /** What was last read unasked, so that the same definition is read once. */
+  const readAlready = new Map<string, string>();
+
+  async function readSent(step: string) {
+    try {
+      const a = await previewOf($state.snapshot(p), step);
+      const r = a.routes[0];
+      if (!a.problem && r) sent = { ...sent, [step]: r.columns };
+    } catch {
+      // Without them the names are typed; the preview button says why.
+    }
+  }
+
+  // Columns are read as a step is picked, when that only means reading local files.
+  $effect(() => {
+    const name = selectedName;
+    if (!name || isWf) return;
+    const step = p.steps.find((x) => x.name === name);
+    if (!step) return;
+    const wanted: { key: string; sig: string | null; read: () => void }[] = [];
+    const from = inputOf(p, name);
+    if (from) {
+      wanted.push({ key: `in:${name}`, sig: localSignature(p, from), read: () => void readColumns(name, true) });
+    }
+    if (step.type === 'join' || step.type === 'lookup') {
+      for (const source of new Set([...p.hops.filter((h) => h.to === name).map((h) => h.from)])) {
+        wanted.push({ key: `out:${source}`, sig: localSignature(p, source), read: () => void readSent(source) });
+      }
+    }
+    const due = wanted.filter((w) => w.sig !== null && readAlready.get(w.key) !== w.sig);
+    if (!due.length) return;
+    const timer = setTimeout(() => {
+      for (const w of due) {
+        readAlready.set(w.key, w.sig!);
+        untrack(w.read);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  });
+
+  /** The columns to offer for the keys of a join or lookup, as far as they were read. */
+  function joinColumns(step: Step) {
+    const of = (name: string | null) => (name ? (sent[name] ?? []).map((c) => c.name) : []);
+    const field = (key: string) => plainString(step.fields.find((f) => f.key === key)?.value ?? '');
+    const inputs = p.hops.filter((h) => h.to === step.name).map((h) => h.from);
+    const reference = step.type === 'join' ? field('right') : field('from');
+    const main = step.type === 'join' ? field('left') : (inputs.find((x) => x !== reference) ?? null);
+    return { mainColumns: of(main), refColumns: of(reference) };
   }
 
   /** The files, tables and topics the output steps write to. */
@@ -2623,6 +2678,7 @@
             {#key upstream.name}
               <JoinLookupMap type={upstream.type} name={upstream.name}
                 fields={Object.fromEntries(upstream.fields.map((f) => [f.key, f.value]))}
+                {...joinColumns(upstream)}
                 onchange={(fields) => setFields(upstream.name, fields)} />
             {/key}
           {/if}
@@ -2643,6 +2699,7 @@
           {#key s.name}
             <JoinLookupMap type={s.type} name={s.name}
               fields={Object.fromEntries(s.fields.map((f) => [f.key, f.value]))}
+              {...joinColumns(s)}
               onchange={(fields) => setFields(s.name, fields)} />
           {/key}
         {:else if COLUMN_STEPS[s.type]}
