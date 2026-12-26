@@ -98,6 +98,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'mode': ['Write mode', '書き込み方法', '写入方式', '寫入方式', '쓰기 방식'],
   'keys': ['Key columns', 'キー列', '键列', '鍵欄', '키 열'],
   'update': ['Columns to update', '更新する列', '要更新的列', '要更新的欄', '갱신할 열'],
+  'replace-by': ['Replace rows matching these columns (Snowflake)', 'この列の値が同じ行を置き換える（Snowflake）', '替换这些列相同的行（Snowflake）', '取代這些欄相同的列（Snowflake）', '이 열이 같은 행 바꾸기(Snowflake)'],
   'stage': ['External stage', '外部ステージ', '外部暂存区', '外部暫存區', '외부 스테이지'],
   'stage-url': ['Stage URL', 'ステージの URL', '暂存区 URL', '暫存區 URL', '스테이지 URL'],
   'flag': ['Column with the change type', '変更の種類の列', '变更类型列', '變更類型欄', '변경 유형 열'],

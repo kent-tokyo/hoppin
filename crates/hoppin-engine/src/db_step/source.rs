@@ -35,7 +35,7 @@ pub fn open_source(
     table: Option<&str>,
     point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
-    if url == "snowflake://" {
+    if hoppin_snowflake::is_url(url) {
         let sql = match (query, table) {
             (Some(query), _) => query.to_string(),
             (None, Some(table)) => format!(
@@ -45,6 +45,7 @@ pub fn open_source(
             (None, None) => return Err("Snowflake input needs a query or table".into()),
         };
         let name = table.unwrap_or("Snowflake query").to_string();
+        let url = url.to_string();
         let table = table.map(str::to_string);
         let point_db = point.clone();
         let (tx, rx) = sync_channel(QUEUE);
@@ -52,7 +53,7 @@ pub fn open_source(
             let result = runtime().and_then(|rt| rt.block_on(async {
                 use hoppin_snowflake::Executor;
                 use hoppin_snowflake::replace::{quote_ident, quote_name, quote_str};
-                let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+                let config = hoppin_snowflake::SnowflakeConfig::from_url(&url).map_err(|e| e.to_string())?;
                 let mut session = hoppin_snowflake::connect(&config).await.map_err(|e| e.to_string())?;
                 let mut checkpoint_columns = Vec::new();
                 let sql = if let Some(point) = &point_db {

@@ -102,6 +102,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "mode",
             "keys",
             "update",
+            "replace-by",
             "stage",
             "stage-url",
         ],

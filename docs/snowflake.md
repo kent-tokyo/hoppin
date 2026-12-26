@@ -18,8 +18,26 @@ Credentials are never written in job definitions or the repository; they come fr
 | `HOPPIN_SNOWFLAKE_PASSWORD` | Password authentication (for interactive use, since MFA may be required) |
 | `HOPPIN_SNOWFLAKE_ROLE` / `_WAREHOUSE` / `_DATABASE` / `_SCHEMA` | Session defaults |
 | `HOPPIN_SNOWFLAKE_QUERY_TIMEOUT_SECS` | Time limit per statement (default 600 seconds) |
+| `HOPPIN_SNOWFLAKE_PRIVATE_KEY` | The PEM text of the private key, instead of a file (line breaks may be written as `\n`) |
+| `HOPPIN_SNOWFLAKE_TOKEN` | Programmatic access token |
+| `HOPPIN_SNOWFLAKE_MFA_PASSCODE` | MFA code to send with a password (a code works once and briefly, so this is for runs by hand) |
+| `HOPPIN_SNOWFLAKE_HOST` | Host name to connect to, such as a PrivateLink host |
+| `HOPPIN_SNOWFLAKE_QUERY_TAG` | `QUERY_TAG` of the session (default `hoppin`), to find Hoppin's statements in the query history |
 
-Authentication uses the first one configured, in this order: key pair, OAuth, password.
+Authentication uses the first one configured, in this order: key file, key text, access token, OAuth, password. Connecting is retried twice when Snowflake cannot be reached; a refused sign-in is not retried.
+
+### More than one connection
+
+`url = "snowflake://PROD"` in a pipeline or workflow reads the variables `HOPPIN_SNOWFLAKE_PROD_ACCOUNT`, `HOPPIN_SNOWFLAKE_PROD_USER` and so on. A named connection takes nothing from the unnamed one. Names use letters, digits and `_`. For `hoppin replace` and other commands, set `HOPPIN_SNOWFLAKE_CONNECTION=PROD`.
+
+### Checking the connection
+
+```sh
+hoppin snowflake-check --table SALES.PUBLIC.ORDERS \
+  --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin
+```
+
+It prints the account, user, role, warehouse, database and schema of the session, and checks that the table and the stage can be seen and that the stage points at `--stage-url`. Nothing is changed. The exit code is 1 when there is no warehouse or a check fails. `--connection NAME` picks a named connection. A workflow `check-db` action accepts a `snowflake://` URL too.
 
 ## Required privileges
 
@@ -39,6 +57,14 @@ The role needs:
 5. On any failure: `ROLLBACK`, and record `status = 'failed'` with the error in the load history
 6. With `--notify` and related options, send the result to a webhook ([notifications.md](notifications.md))
 
+### Values and column types
+
+Hoppin reads the column types of the target and converts CSV text before sending it, because Snowflake would round or cut some values without an error. A number with more decimal places or digits than a `NUMBER(p,s)` column holds, or a time of day other than midnight in a `DATE` column, stops the load and names the file, row and column. `1,234.50`, `▲234` and `1.5E+3` are loaded as numbers. Dates Hoppin does not recognize are left to Snowflake.
+
+For other number and date formats, give `--decimal`, `--date-order` or `--locale`, as for `hoppin db load` (see `hoppin inspect --help`). They are then applied strictly to CSV files. Spreadsheet cells are read as they are.
+
+`VARIANT`, `OBJECT` and `ARRAY` columns take JSON text, and `BINARY` columns take hexadecimal text. Invalid JSON, or an array where an object is expected, stops the load before the target changes.
+
 CSV columns are matched to `--columns` by the header names (column order does not matter). A single unreadable row stops the load. In `--sum-columns` columns, amounts written as `1,234`, `▲234`, `(234)` or `¥1,234` are loaded as numbers (Snowflake would reject them as they are), and any other text stops the load. Totals are computed as 128-bit decimals, never floating point.
 
 Excel files are matched by column name too, and read with the same options as `hoppin inspect`: `--sheet` (name or number, default the first sheet), `--header-row` (the default `auto` skips title rows to find the header), `--header-rows`, `--data-start`, `--merged fill`, `--skip-hidden`, `--password-env` and so on. Date cells are loaded as `YYYY-MM-DD` (`YYYY-MM-DD HH:MM:SS` with a time); an error cell such as `#N/A` stops the load. CSV and Excel files can be mixed. These settings are part of the load fingerprint, so changing the sheet or the header row reloads even with `--skip-unchanged`.
@@ -52,6 +78,8 @@ hoppin replace --execute … --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3:/
 ```
 
 Hoppin then writes the rows (with amounts converted and totalled as above) as gzip CSV files of 500,000 rows to a new folder of this run under `--stage-url`. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that the table holds as many rows as were written, and deletes the files. When the copy fails, the files are kept (the message says where) so you can see what Snowflake was given; delete them when done. Every value is quoted in the files, so empty strings stay empty strings, NULL stays NULL, and line breaks, quotes and CJK text arrive unchanged. The rest of the run (checks, the transaction and the load history) is the same as without `--stage`.
+
+Before writing anything, Hoppin compares `--stage-url` with where the stage points and stops when they differ.
 
 Set up once in Snowflake (a storage integration is the usual way to give Snowflake access to the bucket):
 
@@ -129,8 +157,15 @@ statements are executed in order and each uses the parameters from the start.
 Like other `db-query` executions, statements take effect during the pipeline
 run, independently of later output commits.
 
-Snowflake `db-query` currently does not return query rows or row counts and
-rejects dollar-quoted scripts. Use `db-input` for a query that produces rows.
+Without `execute`, a Snowflake `db-query` is a lookup, like on the other
+databases: one `SELECT` with a `?` for each column in `params`, run once per
+input row, whose columns are added to the row. It may not be another kind of
+statement, and `query-column` is not available for lookups. With `execute =
+true`, `inserted`, `updated`, `deleted` and `read` name columns that receive the
+row counts Snowflake reports.
+
+A lookup sends one query per input row, which is slow and costs warehouse time
+for large inputs. For those, use `db-lookup`, which reads the table once.
 
 
 ## Reading Snowflake in a pipeline
@@ -252,6 +287,21 @@ unchanged. `stage` and `stage-url` support variable substitution and must be
 specified together. Currently this path supports unquoted stage names and S3,
 with ASCII letters, digits, `_`, `-` and `.` in folder names.
 
+### Replacing the rows that arrive (`replace-by`)
+
+```toml
+[[steps]]
+name = "Load Snowflake"
+type = "db-output"
+url = "snowflake://"
+table = "SALES.PUBLIC.ORDERS"
+replace-by = ["ORDER_DATE"]
+```
+
+In one transaction, Hoppin first deletes the target rows that have the same values in these columns as any incoming row, then inserts the incoming rows. Days that did not arrive are left as they are. An empty (NULL) value in a `replace-by` column stops the run without changes. `replace-by` cannot be combined with `mode` or `truncate`.
+
+Text values are converted to the column types as described under [Values and column types](#values-and-column-types).
+
 Both output paths use the target's column metadata to parse JSON text for
 VARIANT, OBJECT and ARRAY and decode BINARY text as hexadecimal. Invalid JSON
 or a value of the wrong JSON container type stops the load before the target
@@ -344,6 +394,15 @@ hoppin snowflake-schema --table SALES.PUBLIC.ORDERS \
   --column 'ID=NUMBER(38,0)' --column '商品名=VARCHAR(200)' \
   --column 'ORDERED_AT=TIMESTAMP_TZ(9)'
 ```
+
+Instead of listing every column, `--from FILE` reads the column names and types from a CSV or Excel file (every row is looked at), and `--column` replaces the type of one of them:
+
+```bash
+hoppin snowflake-schema --table SALES.PUBLIC.ORDERS --from orders.xlsx \
+  --column 'ID=NUMBER(20,0)'
+```
+
+Whole numbers become `NUMBER(38,0)`, decimals `NUMBER(38,scale)`, and dates, timestamps and booleans their Snowflake types; anything else is text. This is meant for creating a table: against an existing table with other types it reports the differences and changes nothing.
 
 Names are quoted and case-sensitive. Provide Snowflake credentials and a role
 that can inspect the database and schema; execution additionally needs the

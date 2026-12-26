@@ -604,3 +604,54 @@ fn insert_update_delete_and_sync() {
     );
     refused("Delete", &lookup(key, ""), "no database connection");
 }
+
+#[test]
+fn snowflake_bulk_loader() {
+    let base = |extra: &str| {
+        tags(&[
+            ("connection", "sf"),
+            ("target_schema", "PUBLIC"),
+            ("target_table", "SALES"),
+            ("data_type", "csv"),
+            ("on_error", "abort"),
+        ]) + extra
+    };
+    ok(
+        "SnowflakeBulkLoader",
+        &base(""),
+        &[
+            "(\"SF_URL\", \"snowflake://\")",
+            "table: \"PUBLIC.SALES\"",
+            "truncate: false",
+        ],
+        &["matches them by name"],
+    );
+    ok(
+        "SnowflakeBulkLoader",
+        &base(
+            "<truncate>Y</truncate><only_when_have_rows>Y</only_when_have_rows>\
+               <specify_fields>Y</specify_fields><fields><field><stream_field>a</stream_field>\
+               <table_field>A</table_field></field></fields>",
+        ),
+        &["truncate: true", "min_rows: 1", "Rename"],
+        &["keeps the table"],
+    );
+    for (extra, want) in [
+        ("<on_error>continue</on_error>", "on_error"),
+        ("<data_type>json</data_type>", "json"),
+        ("<trim_whitespace>Y</trim_whitespace>", "trim_whitespace"),
+        ("<null_if>NA</null_if>", "null_if"),
+    ] {
+        // The first tag of a name counts, so put the change first.
+        let body = extra.to_string() + &base("");
+        let error = import("SnowflakeBulkLoader", &body, true).unwrap_err();
+        assert!(error.contains(want), "{extra}: {error}");
+    }
+    let error = import(
+        "SnowflakeBulkLoader",
+        &tags(&[("connection", "pg"), ("target_table", "t")]),
+        true,
+    )
+    .unwrap_err();
+    assert!(error.contains("not a Snowflake"), "{error}");
+}

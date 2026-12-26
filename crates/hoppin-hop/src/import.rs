@@ -890,6 +890,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "PGBulkLoader"
         | "MySqlBulkLoader"
         | "MsSqlServerBulkLoader"
+        | "SnowflakeBulkLoader"
         | "InsertUpdate"
         | "Update"
         | "Delete"

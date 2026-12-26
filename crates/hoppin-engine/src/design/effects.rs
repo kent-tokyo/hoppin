@@ -625,11 +625,12 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                 table,
                 truncate,
                 mode,
+                replace_by,
                 ..
             } => {
                 let act = if *truncate {
                     Act::Wipe
-                } else if mode.is_none() {
+                } else if mode.is_none() && replace_by.is_empty() {
                     Act::Append
                 } else {
                     Act::Change
@@ -697,8 +698,10 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             table,
             truncate: false,
             mode: None,
+            replace_by,
             ..
         } = &s.kind
+            && replace_by.is_empty()
             && let Some(target) = env.table(url, table)
             && match adds_again(def, &s.name) {
                 Again::Always => true,

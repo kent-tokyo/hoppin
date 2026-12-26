@@ -151,10 +151,143 @@ impl DbQuery {
     }
 }
 
+impl DbQuery {
+    /// The input's columns (unless dropped), then the query's.
+    fn lookup_schema(&mut self, input: &Schema, described: Schema) -> Result<Schema, DataError> {
+        let mut fields = if self.o.drop_input {
+            Vec::new()
+        } else {
+            input.fields.clone()
+        };
+        self.types.clear();
+        for f in described.fields {
+            if fields.iter().any(|x| x.name == f.name) {
+                return Err(self.err(
+                    None,
+                    format!(
+                        "the query returns a column `{}` the rows already have; rename it in the query (AS)",
+                        f.name
+                    ),
+                ));
+            }
+            self.types.push(f.ty);
+            fields.push(Field::new(f.name, f.ty));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    /// The input row joined with each row found, or with NULLs (`outer`).
+    fn join_found(&self, row: Row, found: Vec<Vec<Value>>) -> Outcome {
+        let base = |mut r: Row| {
+            if self.o.drop_input {
+                r.values.clear();
+            }
+            r
+        };
+        if found.is_empty() {
+            if !self.o.outer {
+                return Outcome::Skip;
+            }
+            let mut r = base(row);
+            r.values
+                .extend(std::iter::repeat_n(Value::Null, self.types.len()));
+            return Outcome::Keep(r);
+        }
+        let mut out = Vec::with_capacity(found.len());
+        for values in found {
+            let mut r = base(row.clone());
+            r.values.extend(values);
+            out.push(r);
+        }
+        if out.len() == 1 {
+            Outcome::Keep(out.remove(0))
+        } else {
+            Outcome::Many(out)
+        }
+    }
+
+    fn snowflake_rows(
+        &mut self,
+        sql: &str,
+        binds: Vec<Option<String>>,
+    ) -> Result<(Schema, Vec<Vec<Value>>), String> {
+        let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
+            return Err("not connected".into());
+        };
+        let mut sink = Collected::default();
+        rt.block_on(session.query_bound(sql, binds, &mut sink))
+            .map_err(|e| e.to_string())?;
+        Ok((
+            sink.schema.unwrap_or_else(|| Schema::new(Vec::new())),
+            sink.rows,
+        ))
+    }
+}
+
+/// The rows of one Snowflake query.
+#[derive(Default)]
+struct Collected {
+    schema: Option<Schema>,
+    rows: Vec<Vec<Value>>,
+}
+
+impl hoppin_core::data::RecordSink for Collected {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.schema = Some(schema.clone());
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.rows.push(row.values.clone());
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        Ok(())
+    }
+}
+
+/// A Snowflake lookup must be one `SELECT` with a `?` for each parameter:
+/// it runs for every row, and once to read its columns, so it may not
+/// change anything.
+fn lookup_sql(sql: &str, params: usize) -> Result<String, String> {
+    match snowflake_statements(sql)?.as_slice() {
+        [(sql, count)] if statement_kind(sql) == Some(3) && !sql.contains("->>") => {
+            if *count != params {
+                return Err(format!(
+                    "the query has {count} `?` but `params` has {params} columns"
+                ));
+            }
+            Ok(sql.to_string())
+        }
+        _ => Err(
+            "a Snowflake lookup is one SELECT statement; use execute = true to change data".into(),
+        ),
+    }
+}
+
+/// Rows a change reports: Snowflake answers with columns such as
+/// `number of rows inserted`.
+fn changed_rows(schema: &Schema, rows: &[Vec<Value>]) -> i64 {
+    let mut total = 0;
+    for (i, field) in schema.fields.iter().enumerate() {
+        if field
+            .name
+            .to_ascii_lowercase()
+            .starts_with("number of rows")
+        {
+            total += rows
+                .iter()
+                .filter_map(|r| r.get(i))
+                .filter_map(|v| v.to_string().parse::<i64>().ok())
+                .sum::<i64>();
+        }
+    }
+    total
+}
+
 impl Transform for DbQuery {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
         if let Some(expected) = self.o.copy_expected_rows.as_deref()
-            && (self.o.url != "snowflake://"
+            && (!hoppin_snowflake::is_url(&self.o.url)
                 || !self.o.execute
                 || self.o.query_column.is_some()
                 || !self.o.params.is_empty()
@@ -164,7 +297,9 @@ impl Transform for DbQuery {
             return Err(self.err(None, "copy-expected-rows requires one direct Snowflake COPY and a positive expected row count".into()));
         }
         if self.o.single_statement
-            && (self.o.url != "snowflake://" || !self.o.execute || !self.o.params.is_empty())
+            && (!hoppin_snowflake::is_url(&self.o.url)
+                || !self.o.execute
+                || !self.o.params.is_empty())
         {
             return Err(self.err(
                 None,
@@ -188,17 +323,21 @@ impl Transform for DbQuery {
             })
             .collect::<Result<_, _>>()?;
         let rt = crate::db_step::runtime().map_err(|e| self.err(None, e))?;
-        if self.o.url == "snowflake://" {
-            if !self.o.execute {
-                return Err(self.err(None, "Snowflake db-query currently supports execute = true; use db-input for a query".into()));
-            }
-            if !self.o.counts().is_empty() {
+        if hoppin_snowflake::is_url(&self.o.url) {
+            if !self.o.counts().is_empty()
+                && (self.o.single_statement || self.o.copy_expected_rows.is_some())
+            {
                 return Err(self.err(
                     None,
-                    "Snowflake db-query does not yet support row count columns".into(),
+                    "row count columns cannot be used with single-statement or copy-expected-rows"
+                        .into(),
                 ));
             }
-            let config = hoppin_snowflake::SnowflakeConfig::from_env()
+            // Without `execute`, nothing may change: each SQL is checked.
+            if !self.o.execute && self.o.query_column.is_none() {
+                lookup_sql(&self.o.query, self.pi.len()).map_err(|e| self.err(None, e))?;
+            }
+            let config = hoppin_snowflake::SnowflakeConfig::from_url(&self.o.url)
                 .map_err(|e| self.err(None, e.to_string()))?;
             self.snowflake = Some(
                 rt.block_on(hoppin_snowflake::connect(&config))
@@ -239,6 +378,21 @@ impl Transform for DbQuery {
             return Ok(Schema::new(fields));
         }
         // The result's columns: the query with NULL for every value.
+        if self.snowflake.is_some() {
+            if self.qi.is_some() {
+                return Err(self.err(
+                    None,
+                    "a Snowflake lookup cannot take its query from a column".into(),
+                ));
+            }
+            let sql = lookup_sql(&self.o.query, self.pi.len()).map_err(|e| self.err(None, e))?;
+            let (described, _) = self
+                .snowflake_rows(&sql, vec![None; self.pi.len()])
+                .map_err(|e| {
+                    self.err(None, format!("cannot read the columns of the query: {e}"))
+                })?;
+            return self.lookup_schema(input, described);
+        }
         let nulls = vec![Value::Null; self.pi.len()];
         let sql = self.fill(&nulls).map_err(|e| self.err(None, e))?;
         let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
@@ -253,30 +407,26 @@ impl Transform for DbQuery {
                 ),
             )
         })?;
-        let mut fields = if self.o.drop_input {
-            Vec::new()
-        } else {
-            input.fields.clone()
-        };
-        self.types.clear();
-        for f in described.fields {
-            if fields.iter().any(|x| x.name == f.name) {
-                return Err(self.err(
-                    None,
-                    format!(
-                        "the query returns a column `{}` the rows already have; rename it in the query (AS)",
-                        f.name
-                    ),
-                ));
-            }
-            self.types.push(f.ty);
-            fields.push(Field::new(f.name, f.ty));
-        }
-        Ok(Schema::new(fields))
+        self.lookup_schema(input, described)
     }
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
         let values: Vec<Value> = self.pi.iter().map(|&i| row.values[i].clone()).collect();
+        if !self.o.execute && self.snowflake.is_some() {
+            let sql =
+                lookup_sql(&self.o.query, values.len()).map_err(|e| self.err(Some(row.row), e))?;
+            let binds = values
+                .iter()
+                .map(|v| match v {
+                    Value::Null => None,
+                    value => Some(value.to_string()),
+                })
+                .collect();
+            let (_, found) = self
+                .snowflake_rows(&sql, binds)
+                .map_err(|e| self.err(Some(row.row), e))?;
+            return Ok(self.join_found(row, found));
+        }
         if self.o.execute && self.snowflake.is_some() {
             use hoppin_snowflake::Executor;
             let script = match self.qi {
@@ -329,8 +479,10 @@ impl Transform for DbQuery {
                     format!("the query has more `?` than `params` ({})", values.len()),
                 ));
             }
+            let counted = !self.o.counts().is_empty();
+            let mut n = [0i64; 4];
             for (sql, count) in parts {
-                let binds = values
+                let binds: Vec<Option<String>> = values
                     .iter()
                     .take(count)
                     .map(|v| match v {
@@ -338,18 +490,34 @@ impl Transform for DbQuery {
                         value => Some(value.to_string()),
                     })
                     .collect();
-                let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
-                    return Err(self.err(Some(row.row), "not connected".into()));
-                };
-                let result = if count == 0 {
-                    rt.block_on(session.execute(sql))
+                let result = if counted {
+                    self.snowflake_rows(sql, binds).map(|(schema, rows)| {
+                        if let Some(k) = statement_kind(sql) {
+                            n[k] += if k == 3 {
+                                rows.len() as i64
+                            } else {
+                                changed_rows(&schema, &rows)
+                            };
+                        }
+                    })
                 } else {
-                    rt.block_on(session.execute_bound(sql, binds))
+                    let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
+                        return Err(self.err(Some(row.row), "not connected".into()));
+                    };
+                    if count == 0 {
+                        rt.block_on(session.execute(sql))
+                    } else {
+                        rt.block_on(session.execute_bound(sql, binds))
+                    }
+                    .map_err(|e| e.to_string())
                 };
                 if let Err(error) = result {
+                    let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
+                        return Err(self.err(Some(row.row), error));
+                    };
                     let rollback = rt.block_on(session.execute("ROLLBACK"));
                     let reason = match rollback {
-                        Ok(()) => error.to_string(),
+                        Ok(()) => error,
                         Err(rollback) => format!("{error}; rollback failed: {rollback}"),
                     };
                     return Err(self.err(Some(row.row), reason));
@@ -358,6 +526,9 @@ impl Transform for DbQuery {
             let mut result = row;
             if self.o.drop_input {
                 result.values.clear();
+            }
+            for (k, _) in self.o.counts() {
+                result.values.push(Value::Int(n[k]));
             }
             return Ok(Outcome::Keep(result));
         }
@@ -420,44 +591,51 @@ impl Transform for DbQuery {
                 format!("step `{}` (db-query): {e}", self.step),
             )
         })?;
-        if found.is_empty() {
-            if !self.o.outer {
-                return Ok(Outcome::Skip);
-            }
-            let mut r = row;
-            if self.o.drop_input {
-                r.values.clear();
-            }
-            r.values
-                .extend(std::iter::repeat_n(Value::Null, self.types.len()));
-            return Ok(Outcome::Keep(r));
-        }
-        let mut out = Vec::with_capacity(found.len());
+        let mut typed = Vec::with_capacity(found.len());
         for texts in found {
-            let mut r = row.clone();
-            if self.o.drop_input {
-                r.values.clear();
-            }
+            let mut values = Vec::with_capacity(self.types.len());
             for (t, ty) in texts.into_iter().zip(&self.types) {
-                r.values.push(match t {
+                values.push(match t {
                     None => Value::Null,
                     Some(t) => crate::transform::cast(&Value::Text(t), *ty)
                         .map_err(|e| self.err(Some(row.row), e))?,
                 });
             }
-            out.push(r);
+            typed.push(values);
         }
-        Ok(if out.len() == 1 {
-            Outcome::Keep(out.pop().unwrap_or(row))
-        } else {
-            Outcome::Many(out)
-        })
+        Ok(self.join_found(row, typed))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snowflake_lookups_are_single_selects() {
+        assert_eq!(
+            lookup_sql("SELECT A FROM T WHERE ID = ?;", 1).unwrap(),
+            "SELECT A FROM T WHERE ID = ?"
+        );
+        for sql in [
+            "DELETE FROM T",
+            "SELECT 1; DELETE FROM T",
+            "SELECT 1 ->> DELETE FROM T",
+        ] {
+            assert!(lookup_sql(sql, 0).is_err(), "{sql}");
+        }
+        assert!(lookup_sql("SELECT ?", 0).is_err());
+    }
+
+    #[test]
+    fn change_counts_come_from_the_result_columns() {
+        let schema = Schema::new(vec![
+            Field::new("number of rows inserted", DataType::Integer),
+            Field::new("number of rows updated", DataType::Integer),
+        ]);
+        let rows = vec![vec![Value::Decimal("2".into()), Value::Decimal("3".into())]];
+        assert_eq!(changed_rows(&schema, &rows), 5);
+    }
 
     #[test]
     fn guarded_copy_never_disables_itself_for_empty_or_invalid_count() {

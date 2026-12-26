@@ -12,12 +12,20 @@
 //! | `HOPPIN_SNOWFLAKE_PASSWORD` | password auth (interactive use; MFA may apply) |
 //! | `HOPPIN_SNOWFLAKE_OAUTH_TOKEN` | OAuth access token |
 //! | `HOPPIN_SNOWFLAKE_ROLE`, `_WAREHOUSE`, `_DATABASE`, `_SCHEMA` | session defaults |
+//! | `HOPPIN_SNOWFLAKE_PRIVATE_KEY` | the key's PEM text instead of a file |
+//! | `HOPPIN_SNOWFLAKE_TOKEN` | programmatic access token |
+//! | `HOPPIN_SNOWFLAKE_MFA_PASSCODE` | MFA code, with a password |
+//! | `HOPPIN_SNOWFLAKE_HOST` | host name, for PrivateLink |
+//! | `HOPPIN_SNOWFLAKE_QUERY_TAG` | query tag (default `hoppin`) |
+//!
+//! A URL `snowflake://NAME` reads `HOPPIN_SNOWFLAKE_NAME_…` instead.
 
 use std::fmt;
 use std::time::Duration;
 
 use snowflake_connector_rs::{
-    AuthConfig, Client, ClientConfig, KeyPairConfig, QueryConfig, Session, SessionConfig, Statement,
+    AuthConfig, Client, ClientConfig, EndpointConfig, ErrorKind, KeyPairConfig, PasswordConfig,
+    QueryConfig, Session, SessionConfig, Statement,
 };
 
 use crate::exec::{ExecError, Executor};
@@ -32,6 +40,8 @@ pub enum Auth {
     },
     Password(String),
     OAuth(String),
+    /// Programmatic access token, sent where the password goes.
+    AccessToken(String),
 }
 
 impl fmt::Debug for Auth {
@@ -41,6 +51,7 @@ impl fmt::Debug for Auth {
             Auth::KeyPair { .. } => "KeyPair(…)",
             Auth::Password(_) => "Password(…)",
             Auth::OAuth(_) => "OAuth(…)",
+            Auth::AccessToken(_) => "AccessToken(…)",
         })
     }
 }
@@ -57,6 +68,13 @@ pub struct SnowflakeConfig {
     pub schema: Option<String>,
     /// Longest wait for one statement.
     pub query_timeout: Duration,
+    /// MFA passcode to send with a password.
+    pub mfa_passcode: Option<String>,
+    /// Host to connect to instead of `ACCOUNT.snowflakecomputing.com`.
+    pub host: Option<String>,
+    /// Set as the session's `QUERY_TAG`, to find Hoppin's statements in the
+    /// query history.
+    pub query_tag: String,
 }
 
 /// Error reading the connection settings.
@@ -73,10 +91,46 @@ impl std::error::Error for ConfigError {}
 
 const PREFIX: &str = "HOPPIN_SNOWFLAKE_";
 
+/// Whether `url` names a Snowflake connection (`snowflake://` or
+/// `snowflake://NAME`).
+pub fn is_url(url: &str) -> bool {
+    url.starts_with("snowflake://")
+}
+
+/// The connection name in a Snowflake URL: `None` for `snowflake://`.
+fn connection_name(url: &str) -> Result<Option<String>, ConfigError> {
+    let name = url
+        .strip_prefix("snowflake://")
+        .ok_or_else(|| ConfigError("not a snowflake:// URL".into()))?
+        .trim_end_matches('/');
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(ConfigError(
+            "a Snowflake URL is snowflake:// or snowflake://NAME (letters, digits and _); \
+             the account and the credentials come from environment variables"
+                .into(),
+        ));
+    }
+    Ok(Some(name.to_ascii_uppercase()))
+}
+
 impl SnowflakeConfig {
-    /// Read settings from `HOPPIN_SNOWFLAKE_*` environment variables.
+    /// Read settings from `HOPPIN_SNOWFLAKE_*` environment variables, or
+    /// those of the connection named by `HOPPIN_SNOWFLAKE_CONNECTION`.
     pub fn from_env() -> Result<SnowflakeConfig, ConfigError> {
-        Self::from_lookup(|k| std::env::var(k).ok(), |p| std::fs::read_to_string(p))
+        let name = std::env::var(format!("{PREFIX}CONNECTION")).unwrap_or_default();
+        Self::from_url(&format!("snowflake://{}", name.trim()))
+    }
+
+    /// Read the settings of the connection a `snowflake://` URL names.
+    pub fn from_url(url: &str) -> Result<SnowflakeConfig, ConfigError> {
+        Self::from_named(
+            connection_name(url)?.as_deref(),
+            |k| std::env::var(k).ok(),
+            |p| std::fs::read_to_string(p),
+        )
     }
 
     /// Read settings through `get` (variable lookup) and `read_file` (for the
@@ -85,33 +139,67 @@ impl SnowflakeConfig {
         get: impl Fn(&str) -> Option<String>,
         read_file: impl Fn(&str) -> std::io::Result<String>,
     ) -> Result<SnowflakeConfig, ConfigError> {
+        Self::from_named(None, get, read_file)
+    }
+
+    /// [`from_lookup`](Self::from_lookup) for the connection `name`, whose
+    /// variables are `HOPPIN_SNOWFLAKE_<name>_*`. A named connection takes
+    /// nothing from the unnamed one.
+    pub fn from_named(
+        name: Option<&str>,
+        get: impl Fn(&str) -> Option<String>,
+        read_file: impl Fn(&str) -> std::io::Result<String>,
+    ) -> Result<SnowflakeConfig, ConfigError> {
+        let prefix = match name {
+            Some(name) => format!("{PREFIX}{}_", name.to_ascii_uppercase()),
+            None => PREFIX.to_string(),
+        };
+        let raw = |key: &str| get(&format!("{prefix}{key}"));
         let var = |name: &str| {
-            get(&format!("{PREFIX}{name}"))
+            raw(name)
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
         let required =
-            |name: &str| var(name).ok_or_else(|| ConfigError(format!("{PREFIX}{name} is not set")));
+            |name: &str| var(name).ok_or_else(|| ConfigError(format!("{prefix}{name} is not set")));
         let auth = if let Some(path) = var("PRIVATE_KEY_PATH") {
             let pem = read_file(&path).map_err(|e| {
                 ConfigError(format!(
-                    "cannot read {PREFIX}PRIVATE_KEY_PATH ({path}): {e}"
+                    "cannot read {prefix}PRIVATE_KEY_PATH ({path}): {e}"
                 ))
             })?;
             Auth::KeyPair {
                 pem,
-                passphrase: get(&format!("{PREFIX}PRIVATE_KEY_PASSPHRASE")),
+                passphrase: raw("PRIVATE_KEY_PASSPHRASE"),
             }
+        } else if let Some(pem) = var("PRIVATE_KEY") {
+            Auth::KeyPair {
+                // Some secret stores keep the line breaks as `\n`.
+                pem: pem.replace("\\n", "\n"),
+                passphrase: raw("PRIVATE_KEY_PASSPHRASE"),
+            }
+        } else if let Some(t) = var("TOKEN") {
+            Auth::AccessToken(t)
         } else if let Some(t) = var("OAUTH_TOKEN") {
             Auth::OAuth(t)
-        } else if let Some(p) = get(&format!("{PREFIX}PASSWORD")).filter(|p| !p.is_empty()) {
+        } else if let Some(p) = raw("PASSWORD").filter(|p| !p.is_empty()) {
             Auth::Password(p)
         } else {
             return Err(ConfigError(format!(
-                "no Snowflake credentials: set {PREFIX}PRIVATE_KEY_PATH (recommended), \
-                 {PREFIX}OAUTH_TOKEN or {PREFIX}PASSWORD"
+                "no Snowflake credentials: set {prefix}PRIVATE_KEY_PATH (recommended), \
+                 {prefix}PRIVATE_KEY, {prefix}TOKEN, {prefix}OAUTH_TOKEN or {prefix}PASSWORD"
             )));
         };
+        let host = var("HOST");
+        if let Some(h) = &host
+            && !h
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+        {
+            return Err(ConfigError(format!(
+                "{prefix}HOST is a host name such as org-account.privatelink.snowflakecomputing.com"
+            )));
+        }
         Ok(SnowflakeConfig {
             account: required("ACCOUNT")?,
             user: required("USER")?,
@@ -125,6 +213,9 @@ impl SnowflakeConfig {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(600),
             ),
+            mfa_passcode: var("MFA_PASSCODE"),
+            host,
+            query_tag: var("QUERY_TAG").unwrap_or_else(|| "hoppin".into()),
         })
     }
 }
@@ -143,10 +234,20 @@ pub async fn connect(config: &SnowflakeConfig) -> Result<SnowflakeSession, ExecE
             Some(p) => KeyPairConfig::from_encrypted_pem(pem.clone(), p.as_bytes().to_vec()),
             None => KeyPairConfig::from_pem(pem.clone()),
         }),
-        Auth::Password(p) => AuthConfig::password(p.clone()),
+        Auth::Password(p) => {
+            let password = PasswordConfig::new(p.clone());
+            AuthConfig::password(match &config.mfa_passcode {
+                Some(code) => password.with_passcode(code.clone()),
+                None => password,
+            })
+        }
+        Auth::AccessToken(t) => AuthConfig::password(t.clone()),
         Auth::OAuth(t) => AuthConfig::oauth(t.clone()),
     };
-    let mut session_config = SessionConfig::new();
+    let mut session_config = SessionConfig::new().with_session_parameter(
+        "QUERY_TAG",
+        serde_json::Value::String(config.query_tag.clone()),
+    );
     if let Some(v) = &config.role {
         session_config = session_config.with_role(v.clone());
     }
@@ -159,13 +260,30 @@ pub async fn connect(config: &SnowflakeConfig) -> Result<SnowflakeSession, ExecE
     if let Some(v) = &config.schema {
         session_config = session_config.with_schema(v.clone());
     }
-    let client = Client::new(
-        ClientConfig::new(config.user.clone(), config.account.clone(), auth)
-            .with_session(session_config)
-            .with_query(QueryConfig::new().with_query_response_timeout(config.query_timeout)),
-    )
-    .map_err(driver_error)?;
-    let session = client.create_session().await.map_err(driver_error)?;
+    let mut client_config = ClientConfig::new(config.user.clone(), config.account.clone(), auth)
+        .with_session(session_config)
+        .with_query(QueryConfig::new().with_query_response_timeout(config.query_timeout));
+    if let Some(host) = &config.host {
+        let url = url::Url::parse(&format!("https://{host}"))
+            .map_err(|e| ExecError(format!("invalid Snowflake host {host:?}: {e}")))?;
+        client_config = client_config.with_endpoint(EndpointConfig::custom_base_url(url));
+    }
+    let client = Client::new(client_config).map_err(driver_error)?;
+    let mut attempt = 0;
+    let session = loop {
+        match client.create_session().await {
+            Ok(session) => break session,
+            // Only failures to reach Snowflake: retrying a refused sign-in
+            // can lock the user out.
+            Err(e)
+                if attempt < 2 && matches!(e.kind(), ErrorKind::Network | ErrorKind::Timeout) =>
+            {
+                attempt += 1;
+                std::thread::sleep(Duration::from_secs(attempt * 2));
+            }
+            Err(e) => return Err(driver_error(e)),
+        }
+    };
     Ok(SnowflakeSession {
         _client: client,
         session,
@@ -204,7 +322,21 @@ impl SnowflakeSession {
         sql: &str,
         sink: &mut dyn hoppin_core::data::RecordSink,
     ) -> Result<(u64, String), QueryReportError> {
-        self.copy_query_impl(sql, sink, &[]).await
+        self.copy_query_impl(sql, sink, &[], Vec::new()).await
+    }
+
+    /// Run `sql` with `?` placeholders bound to text values (`None` = NULL)
+    /// and stream what it returns: a query's rows, or a change's counts.
+    pub async fn query_bound(
+        &mut self,
+        sql: &str,
+        binds: Vec<Option<String>>,
+        sink: &mut dyn hoppin_core::data::RecordSink,
+    ) -> Result<u64, ExecError> {
+        self.copy_query_impl(sql, sink, &[], binds)
+            .await
+            .map(|(count, _)| count)
+            .map_err(|report| report.error)
     }
 
     /// Fetch rows while preserving types needed for checkpoint comparison.
@@ -214,7 +346,7 @@ impl SnowflakeSession {
         sink: &mut dyn hoppin_core::data::RecordSink,
         checkpoint_columns: &[String],
     ) -> Result<u64, ExecError> {
-        self.copy_query_impl(sql, sink, checkpoint_columns)
+        self.copy_query_impl(sql, sink, checkpoint_columns, Vec::new())
             .await
             .map(|(count, _)| count)
             .map_err(|report| report.error)
@@ -225,18 +357,24 @@ impl SnowflakeSession {
         sql: &str,
         sink: &mut dyn hoppin_core::data::RecordSink,
         checkpoint_columns: &[String],
+        binds: Vec<Option<String>>,
     ) -> Result<(u64, String), QueryReportError> {
         use hoppin_core::data::{DataType, Field, Row, Schema};
         use snowflake_connector_rs::ColumnType;
 
-        let mut cursor =
-            self.session
-                .query(sql.to_string())
-                .await
-                .map_err(|error| QueryReportError {
-                    query_id: error.query_id().map(str::to_owned),
-                    error: driver_error(error),
-                })?;
+        let submitted = if binds.is_empty() {
+            self.session.query(sql.to_string()).await
+        } else {
+            let mut statement = Statement::new_positional(sql.to_string());
+            for bind in binds {
+                statement = statement.bind(bind);
+            }
+            self.session.query(statement).await
+        };
+        let mut cursor = submitted.map_err(|error| QueryReportError {
+            query_id: error.query_id().map(str::to_owned),
+            error: driver_error(error),
+        })?;
         let query_id = cursor.query_id().to_string();
         let result = async {
         let metadata = cursor.schema().columns();
@@ -504,6 +642,48 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.0.contains("/x"));
+    }
+
+    #[test]
+    fn tokens_key_text_and_named_connections() {
+        let c = SnowflakeConfig::from_named(
+            Some("prod"),
+            lookup(&[
+                ("PROD_ACCOUNT", "a"),
+                ("PROD_USER", "u"),
+                ("PROD_TOKEN", "pat"),
+                ("PROD_HOST", "a.privatelink.snowflakecomputing.com"),
+                ("PASSWORD", "other"),
+            ]),
+            no_file,
+        )
+        .unwrap();
+        assert_eq!(c.auth, Auth::AccessToken("pat".into()));
+        assert_eq!(
+            c.host.as_deref(),
+            Some("a.privatelink.snowflakecomputing.com")
+        );
+        assert_eq!(c.query_tag, "hoppin");
+        // A named connection takes nothing from the unnamed one.
+        let e = SnowflakeConfig::from_named(
+            Some("dev"),
+            lookup(&[("ACCOUNT", "a"), ("USER", "u"), ("PASSWORD", "p")]),
+            no_file,
+        )
+        .unwrap_err();
+        assert!(e.0.contains("HOPPIN_SNOWFLAKE_DEV_"), "{e}");
+        let c = SnowflakeConfig::from_lookup(
+            lookup(&[("ACCOUNT", "a"), ("USER", "u"), ("PRIVATE_KEY", "A\\nB")]),
+            no_file,
+        )
+        .unwrap();
+        assert!(matches!(c.auth, Auth::KeyPair { ref pem, .. } if pem == "A\nB"));
+        assert_eq!(connection_name("snowflake://").unwrap(), None);
+        assert_eq!(
+            connection_name("snowflake://prod").unwrap().as_deref(),
+            Some("PROD")
+        );
+        assert!(connection_name("snowflake://user:pw@acct/db").is_err());
     }
 
     #[test]

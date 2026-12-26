@@ -1,6 +1,7 @@
 //! Loading into Snowflake.
 
 use super::*;
+use hoppin_snowflake::exec::insert_sql as snowflake_insert_sql;
 
 /// Read column types together with their names, preserving quoted names.
 /// Fail closed when metadata is unavailable: an unknown binary or JSON type
@@ -46,42 +47,6 @@ pub(super) async fn snowflake_output_types<E: hoppin_snowflake::Executor>(
         .collect())
 }
 
-/// Snowflake cannot implicitly insert VARCHAR into semi-structured columns.
-/// Parse those values in a SELECT over the bound VALUES; use explicit HEX for
-/// BINARY so session-level BINARY_INPUT_FORMAT cannot change their meaning.
-pub(super) fn snowflake_insert_sql(
-    stage: &str,
-    names: &str,
-    placeholders: &str,
-    batch_rows: usize,
-    types: Option<&[String]>,
-) -> String {
-    let values = vec![placeholders; batch_rows].join(", ");
-    let Some(types) = types.filter(|types| {
-        types
-            .iter()
-            .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY" | "BINARY"))
-    }) else {
-        return format!("INSERT INTO {stage} ({names}) VALUES {values}");
-    };
-    let expressions = types
-        .iter()
-        .enumerate()
-        .map(|(i, ty)| {
-            let column = format!("column{}", i + 1);
-            match ty.as_str() {
-                "VARIANT" => format!("PARSE_JSON({column})"),
-                "OBJECT" => format!("PARSE_JSON({column})::OBJECT"),
-                "ARRAY" => format!("PARSE_JSON({column})::ARRAY"),
-                "BINARY" => format!("TO_BINARY({column}, 'HEX')"),
-                _ => column,
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("INSERT INTO {stage} ({names}) SELECT {expressions} FROM VALUES {values}")
-}
-
 /// Snowflake's casts from VARIANT to OBJECT/ARRAY return NULL for a
 /// mismatched type, so check before sending instead of losing data silently.
 pub(super) fn validate_snowflake_complex_row(
@@ -107,6 +72,24 @@ pub(super) fn validate_snowflake_complex_row(
 pub(super) struct SnowflakeRows<'a> {
     pub(super) source: &'a mut RecvSource,
     pub(super) columns: Vec<String>,
+    pub(super) types: Vec<ColumnType>,
+}
+
+/// Fit text values to the target's column types, so that Snowflake cannot
+/// round or truncate them unnoticed. Typed values are left as they are, as
+/// for the other databases.
+pub(super) fn fit_snowflake_row(
+    row: &mut Row,
+    columns: &[String],
+    types: &[ColumnType],
+) -> Result<(), String> {
+    for (i, (value, ty)) in row.values.iter_mut().zip(types).enumerate() {
+        if let Value::Text(text) = value {
+            *text = hoppin_snowflake::values::fit_text(*ty, &Default::default(), text)
+                .map_err(|why| format!("row {}, column {}: {why}", row.row, columns[i]))?;
+        }
+    }
+    Ok(())
 }
 
 impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
@@ -115,7 +98,7 @@ impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
     }
     fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
         match self.source.next_item().map_err(|e| e.to_string())? {
-            Some(Item::Row(row)) => {
+            Some(Item::Row(mut row)) => {
                 if row.values.len() != self.columns.len() {
                     return Err(format!(
                         "row {} has {} values, expected {}",
@@ -124,6 +107,7 @@ impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
                         self.columns.len()
                     ));
                 }
+                fit_snowflake_row(&mut row, &self.columns, &self.types)?;
                 Ok(Some(
                     row.values
                         .into_iter()
@@ -146,6 +130,7 @@ pub(crate) fn minimum_rows_error(output: &str, count: u64, minimum: u64) -> Stri
 }
 
 pub(super) async fn load_snowflake(
+    url: String,
     table: String,
     how: Write,
     source_name: String,
@@ -169,7 +154,7 @@ pub(super) async fn load_snowflake(
         (None, None) => None,
         _ => return Err("`stage` and `stage-url` must be specified together".into()),
     };
-    let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+    let config = hoppin_snowflake::SnowflakeConfig::from_url(&url).map_err(|e| e.to_string())?;
     let mut session = hoppin_snowflake::connect(&config)
         .await
         .map_err(|e| e.to_string())?;
@@ -180,6 +165,9 @@ pub(super) async fn load_snowflake(
     if let Some(stage) = &staged {
         stage.check(&mut session).await?;
     }
+    let types = hoppin_snowflake::values::column_types(&mut session, &table, &columns)
+        .await?
+        .unwrap_or_else(|| vec![ColumnType::Other; columns.len()]);
     let target = quote_name(&table);
     let keys = if how.mode.is_some() && how.keys.is_empty() {
         let sql = format!(
@@ -202,6 +190,11 @@ pub(super) async fn load_snowflake(
             if !columns.contains(name) {
                 return Err(format!("key or update column {name:?} is not in the input"));
             }
+        }
+    }
+    for name in &how.replace_by {
+        if !columns.contains(name) {
+            return Err(format!("replace-by column {name:?} is not in the input"));
         }
     }
     let stage_name = format!("HOPPIN_STAGE_{:016X}", fastrand::u64(..));
@@ -248,6 +241,7 @@ pub(super) async fn load_snowflake(
             let mut rows = SnowflakeRows {
                 source: &mut source,
                 columns: columns.clone(),
+                types: types.clone(),
             };
             hoppin_snowflake::exec::load_rows_staged(
                 &mut session,
@@ -269,7 +263,7 @@ pub(super) async fn load_snowflake(
                 let item = source.next_item().map_err(|e| e.to_string())?;
                 let done = item.is_none();
                 match item {
-                    Some(Item::Row(row)) => {
+                    Some(Item::Row(mut row)) => {
                         if row.values.len() != width {
                             return Err(format!(
                                 "row {} has {} values, expected {width}",
@@ -277,6 +271,7 @@ pub(super) async fn load_snowflake(
                                 row.values.len()
                             ));
                         }
+                        fit_snowflake_row(&mut row, &columns, &types)?;
                         if check_json {
                             validate_snowflake_complex_row(&row, &columns, &target_types)?;
                         }
@@ -336,6 +331,14 @@ pub(super) async fn load_snowflake(
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        if !how.replace_by.is_empty() {
+            let (nulls, delete) = replace_by_sql(&target, &stage, &how.replace_by);
+            // A NULL would match no row, so the old rows would stay.
+            if session.query_i64(&nulls).await.map_err(|e| e.to_string())? > 0 {
+                return Err("a replace-by column has NULL values; no rows were changed".into());
+            }
+            session.execute(&delete).await.map_err(|e| e.to_string())?;
+        }
         if let Some((duplicate_check, target_duplicate_check, missing_check, statement)) = &merge {
             if session
                 .query_i64(duplicate_check)
@@ -386,6 +389,27 @@ pub(super) async fn load_snowflake(
         let _ = session.execute("ROLLBACK").await;
     }
     result
+}
+
+/// The NULL check and the delete of the rows `replace-by` replaces.
+pub(super) fn replace_by_sql(target: &str, stage: &str, columns: &[String]) -> (String, String) {
+    use hoppin_snowflake::replace::quote_ident;
+    let quoted: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+    let null = quoted
+        .iter()
+        .map(|c| format!("{c} IS NULL"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let on = quoted
+        .iter()
+        .map(|c| format!("t.{c} = s.{c}"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let names = quoted.join(", ");
+    (
+        format!("SELECT COUNT(*) FROM {stage} WHERE {null}"),
+        format!("DELETE FROM {target} t USING (SELECT DISTINCT {names} FROM {stage}) s WHERE {on}"),
+    )
 }
 
 /// Validate and build the duplicate check, missing-key check and MERGE.

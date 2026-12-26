@@ -642,6 +642,7 @@ pub(super) fn step(
                     table,
                     min_rows: 0,
                     work_table: None,
+                    replace_by: Vec::new(),
                     truncate: yes(e, "truncate") == Some(true),
                     mode: None,
                     keys: Vec::new(),
@@ -760,8 +761,131 @@ pub(super) fn step(
                     table,
                     min_rows: 0,
                     work_table: None,
+                    replace_by: Vec::new(),
                     truncate,
                     mode,
+                    keys: Vec::new(),
+                    update: Vec::new(),
+                },
+                note: None,
+            });
+            Ok(out)
+        }
+        "SnowflakeBulkLoader" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let text = |name: &str| e.text_of(name).unwrap_or("").trim().to_string();
+            let table = text("target_table");
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let schema = text("target_schema");
+            let table = if schema.is_empty() {
+                table
+            } else {
+                format!("{schema}.{table}")
+            };
+            let data_type = text("data_type");
+            if !matches!(data_type.as_str(), "" | "csv") {
+                return Err(format!("loading {data_type} data is not supported"));
+            }
+            let on_error = text("on_error");
+            if !matches!(on_error.as_str(), "" | "abort") {
+                return Err(format!(
+                    "on_error {on_error:?} is not supported: db-output stops on the first bad row"
+                ));
+            }
+            if yes(e, "trim_whitespace") == Some(true) {
+                return Err("trim_whitespace is not supported; add a step that trims".into());
+            }
+            if !text("null_if").is_empty() {
+                return Err("null_if is not supported; add a step that sets NULL".into());
+            }
+            let url = db.url(conn, notes)?;
+            let snowflake = db
+                .urls
+                .iter()
+                .any(|(key, value)| value == "snowflake://" && url == format!("${{{key}}}"));
+            if !snowflake && !url.starts_with("snowflake://") {
+                return Err("the connection is not a Snowflake connection".into());
+            }
+            notes.push(format!(
+                "{}: the Snowflake Bulk Loader became db-output: rows go into a temporary table and \
+                  from there into the target in one transaction; for large files set `stage` and \
+                  `stage-url`",
+                s.name
+            ));
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            if yes(e, "specify_fields") == Some(true) {
+                for m in e
+                    .child("fields")
+                    .map(|f| f.children_named("field").collect::<Vec<_>>())
+                    .unwrap_or_default()
+                {
+                    let column = m.text_of("table_field").unwrap_or("").trim().to_string();
+                    if column.is_empty() {
+                        continue;
+                    }
+                    let stream = m
+                        .text_of("stream_field")
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or(&column)
+                        .to_string();
+                    if stream != column {
+                        rename.push((stream.clone(), column));
+                    }
+                    keep.push(stream);
+                }
+            } else {
+                notes.push(format!(
+                    "{}: Hop fills the table's columns in order; db-output matches them by name, \
+                     so the input's names must be the column names",
+                    s.name
+                ));
+            }
+            let truncate = yes(e, "truncate") == Some(true);
+            let min_rows = u64::from(truncate && yes(e, "only_when_have_rows") == Some(true));
+            if min_rows > 0 {
+                notes.push(format!(
+                    "{}: with no input rows Hop keeps the table and succeeds; this stops with an \
+                     error instead and keeps the table",
+                    s.name
+                ));
+            }
+            let mut out = Vec::new();
+            if !keep.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "fields"),
+                    kind: StepKind::Select {
+                        columns: keep,
+                        keep_unspecified: false,
+                    },
+                    note: None,
+                });
+            }
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "column names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
+                    url,
+                    table,
+                    min_rows,
+                    work_table: None,
+                    replace_by: Vec::new(),
+                    truncate,
+                    mode: None,
                     keys: Vec::new(),
                     update: Vec::new(),
                 },
@@ -956,6 +1080,7 @@ pub(super) fn step(
                     table,
                     min_rows: 0,
                     work_table: None,
+                    replace_by: Vec::new(),
                     truncate: false,
                     mode: Some(mode),
                     keys: keys.into_iter().map(|(_, c)| c).collect(),
