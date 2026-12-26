@@ -9,6 +9,7 @@
 //! changes are written in one transaction when the run succeeds, together
 //! with the outputs; a failed run writes nothing.
 
+use crate::text_of;
 use std::collections::HashMap;
 
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
@@ -67,14 +68,6 @@ pub struct DimensionSpec {
 
 fn error(reason: String) -> DataError {
     DataError::new(Location::default(), reason)
-}
-
-fn text_of(v: &Value) -> Option<String> {
-    match v {
-        Value::Null => None,
-        Value::Text(t) => Some(t.clone()),
-        other => Some(other.to_string()),
-    }
 }
 
 /// A value as compared with the table: numbers by value, text trimmed.

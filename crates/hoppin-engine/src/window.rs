@@ -153,13 +153,6 @@ impl Window {
             pending: VecDeque::new(),
         }
     }
-
-    fn missing(name: &str, schema: &Schema) -> DataError {
-        DataError::new(
-            Location::default(),
-            crate::suggest::unknown_column(name, schema),
-        )
-    }
 }
 
 impl Transform for Window {
@@ -167,7 +160,11 @@ impl Transform for Window {
         self.group_idx = self
             .group
             .iter()
-            .map(|g| input.index_of(g).ok_or_else(|| Self::missing(g, input)))
+            .map(|g| {
+                input
+                    .index_of(g)
+                    .ok_or_else(|| crate::missing_column(g, input))
+            })
             .collect::<Result<_, _>>()?;
         self.col_idx = self
             .funcs
@@ -175,7 +172,7 @@ impl Transform for Window {
             .map(|f| {
                 input
                     .index_of(&f.column)
-                    .ok_or_else(|| Self::missing(&f.column, input))
+                    .ok_or_else(|| crate::missing_column(&f.column, input))
             })
             .collect::<Result<_, _>>()?;
         let mut fields = input.fields.clone();
