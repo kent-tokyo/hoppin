@@ -6,29 +6,6 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-/// Pipelines that carry BigNumber values through: Hop writes `3.0` where
-/// Hoppin writes `3`, so numbers in these are compared by value.
-fn by_value(name: &str) -> bool {
-    name.starts_with("fn")
-        || name.starts_with("cvNumber")
-        || name.starts_with("cvBigNumber")
-        || name == "cvsn"
-        || name == "roundBigNumber"
-}
-
-fn number(cell: &str) -> String {
-    let t = cell.trim();
-    if t.parse::<f64>().is_err() {
-        return cell.to_string();
-    }
-    let t = if t.contains('.') && !t.contains(['e', 'E']) {
-        t.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        t
-    };
-    if t == "-0" { "0" } else { t }.to_string()
-}
-
 /// XML without the declaration and the space between tags, where only the
 /// layout differs.
 fn xml(path: &Path) -> String {
@@ -55,17 +32,7 @@ fn records(path: &Path, name: &str) -> Vec<Vec<String>> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut rows: Vec<Vec<String>> = text
         .lines()
-        .map(|line| {
-            line.split(',')
-                .map(|c| {
-                    if by_value(name) {
-                        number(c)
-                    } else {
-                        c.to_string()
-                    }
-                })
-                .collect()
-        })
+        .map(|line| line.split(',').map(str::to_string).collect())
         .collect();
     if !name.starts_with("sort") && rows.len() > 1 {
         rows[1..].sort();

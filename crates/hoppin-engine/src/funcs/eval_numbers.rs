@@ -51,11 +51,11 @@ impl Func {
                     } else {
                         f.ceil()
                     }),
-                    Some(Num::Dec(d)) => dec_value(if self.f == F::Floor {
+                    Some(Num::Dec(d)) => dec_value(unsigned_zero(if self.f == F::Floor {
                         d.floor()
                     } else {
                         d.ceil()
-                    }),
+                    })),
                 }
             }
             F::Abs => {
@@ -210,4 +210,12 @@ pub(crate) fn uuid() -> String {
         &h[16..20],
         &h[20..]
     )
+}
+
+/// A decimal has no `-0`.
+pub(super) fn unsigned_zero(mut d: Decimal) -> Decimal {
+    if d.is_zero() {
+        d.set_sign_positive(true);
+    }
+    d
 }
