@@ -268,7 +268,7 @@ fn whole_file() {
     let a = action("success", "");
     bad("zz = 1", "zz");
     bad("x = [", "not a valid workflow file");
-    bad("format = 2", "format must be 1");
+    bad("format = 2", "needs a newer Hoppin");
     bad("name = \"w\"", "needs [[actions]]");
     bad("actions = [1]", "actions[1] must be a table");
     bad(&format!("keep-failures = 1\n{a}"), "true or false");
