@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Imported pipelines keep each field's number and date format through more transforms (string operations, Value Mapper, Number Range, Coalesce, Set Value, Analytic Query, JavaScript, lookups, table outputs and others), so a Text File Output writes them as Hop does.
+- An imported Calculator division with a Number result is written as a Number (`3.0`), also for two Integer inputs.
 - `file-list` given a file instead of a folder lists that file, as Hop's Get File Names does.
 - Hop import: found by comparing with Apache Hop 2.20 and fixed: XML Output ignored the fields' format masks and wrote booleans as `true` / `false`; Calculator's string length of an empty value is 0 and `CEIL` / `FLOOR` with an Integer result are whole numbers; a Boolean changed to String or Integer by Select Values is `Y` / `N` or 1 / 0.
 

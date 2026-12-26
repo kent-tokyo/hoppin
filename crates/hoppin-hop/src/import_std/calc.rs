@@ -49,6 +49,10 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
         "ADD" => format!("{} + {}", a()?, b()?),
         "SUBTRACT" => format!("{} - {}", a()?, b()?),
         "MULTIPLY" => format!("{} * {}", a()?, b()?),
+        // A Number result stays a Number when both inputs are whole.
+        "DIVIDE" if txt(c, "value_type") == Some("Number") => {
+            format!("to_float(hop_divide({}, {}))", a()?, b()?)
+        }
         "DIVIDE" => format!("hop_divide({}, {})", a()?, b()?),
         "SQUARE" => format!("{} * {}", a()?, a()?),
         "SQUARE_ROOT" => format!("power({}, 0.5)", a()?),

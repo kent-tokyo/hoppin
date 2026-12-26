@@ -220,6 +220,95 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
                 };
             }
         }
+        // These only add or rewrite a text field; the others keep their format.
+        "StringOperations" | "ReplaceString" | "StringCut" => {
+            for f in list(e, "fields", "field") {
+                let written = txt(f, "out_stream_name").or_else(|| txt(f, "in_stream_name"));
+                if let Some(name) = written {
+                    out.remove(name);
+                }
+            }
+        }
+        "ValueMapper" => {
+            if let Some(name) = txt(e, "target_field").or_else(|| txt(e, "field_to_use")) {
+                out.remove(name);
+            }
+        }
+        "NumberRange" => {
+            if let Some(name) = txt(e, "outputField") {
+                out.remove(name);
+            }
+        }
+        "SplitFieldToRows3" => {
+            for name in [txt(e, "newfield"), txt(e, "rownum_field")]
+                .into_iter()
+                .flatten()
+            {
+                out.remove(name);
+            }
+        }
+        "Coalesce" => {
+            for f in list(e, "fields", "field") {
+                if let Some(name) = txt(f, "name") {
+                    out.remove(name);
+                }
+            }
+        }
+        // A value replaced in place keeps the field's format.
+        "SetValueConstant"
+        | "SetValueField"
+        | "SetVariable"
+        | "Validator"
+        | "Abort"
+        | "TableOutput"
+        | "InsertUpdate"
+        | "Update"
+        | "Delete"
+        | "SynchronizeAfterMerge" => {}
+        // These add fields; a name they write again loses its old format.
+        "GetVariable" | "SystemInfo" => {
+            for f in list(e, "fields", "field") {
+                if let Some(name) = txt(f, "name") {
+                    out.remove(name);
+                }
+            }
+        }
+        "ScriptValueMod" => {
+            for f in list(e, "fields", "field") {
+                for key in ["name", "rename"] {
+                    if let Some(name) = txt(f, key) {
+                        out.remove(name);
+                    }
+                }
+            }
+        }
+        "Formula" => {
+            for f in e.children_named("formula") {
+                for key in ["field_name", "replace_field"] {
+                    if let Some(name) = txt(f, key) {
+                        out.remove(name);
+                    }
+                }
+            }
+        }
+        "DBLookup" => {
+            for f in list(e, "lookup", "value") {
+                if let Some(name) = txt(f, "rename").or_else(|| txt(f, "name")) {
+                    out.remove(name);
+                }
+            }
+        }
+        // LAG and LEAD copy a value along with its format.
+        "AnalyticQuery" => {
+            for f in list(e, "fields", "field") {
+                if let (Some(name), Some(subject)) = (txt(f, "aggregate"), txt(f, "subject")) {
+                    match out.get(subject).cloned() {
+                        Some(c) => out.insert(name.to_string(), c),
+                        None => out.remove(name),
+                    };
+                }
+            }
+        }
         "SelectValues" => {
             let fields = list(e, "fields", "field");
             let renamed: Vec<_> = fields
