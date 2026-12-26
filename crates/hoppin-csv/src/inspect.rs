@@ -396,7 +396,8 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-fn human_bytes(n: u64) -> String {
+#[doc(hidden)]
+pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut v = n as f64;
     let mut u = 0;
@@ -523,7 +524,8 @@ impl Inspection {
 }
 
 /// Terminal width: CJK and full-width characters take two columns.
-fn display_width(s: &str) -> usize {
+#[doc(hidden)]
+pub fn display_width(s: &str) -> usize {
     s.chars()
         .map(|c| {
             let u = c as u32;
@@ -540,7 +542,8 @@ fn display_width(s: &str) -> usize {
         .sum()
 }
 
-fn pad(s: &str, width: usize) -> String {
+#[doc(hidden)]
+pub fn pad(s: &str, width: usize) -> String {
     let w = display_width(s);
     format!("{s}{}", " ".repeat(width.saturating_sub(w)))
 }

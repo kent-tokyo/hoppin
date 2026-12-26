@@ -54,27 +54,16 @@ pub fn compare_keyed_sorted_with_options_policy(
     options: &Options<'_>,
     policy: &ComparePolicy,
 ) -> Result<Report, String> {
-    let mut a = reader(before, delimiter, policy.before_encoding)?;
-    let mut b = reader(after, delimiter, policy.after_encoding)?;
-    let headers = a
-        .headers()
-        .map_err(|e| format!("{}: {e}", before.display()))?
-        .clone();
-    let other = b
-        .headers()
-        .map_err(|e| format!("{}: {e}", after.display()))?
-        .clone();
-    if headers.is_empty() || other.is_empty() {
-        return Err("both CSV files need a header row".into());
-    }
-    if headers != other {
+    let Some(KeyedInputs {
+        a,
+        b,
+        headers,
+        indices,
+        mut rules,
+    }) = open_keyed(before, after, delimiter, keys, options, policy)?
+    else {
         return compare_with_options_policy(before, after, delimiter, options, policy);
-    }
-    let indices = key_indices(&headers, keys)?;
-    let mut rules = Rules::new(&headers, options, policy)?;
-    if indices.iter().any(|&i| rules.ignored[i]) {
-        return Err("a key column cannot also be ignored".into());
-    }
+    };
     let mut left = SortedReader::new(
         a,
         before,
