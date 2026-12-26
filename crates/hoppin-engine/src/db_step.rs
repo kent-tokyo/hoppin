@@ -19,10 +19,12 @@ mod snowflake;
 mod source;
 mod writer;
 use channel::{Msg, RecvSource, SendSink};
+#[cfg(test)]
+use hoppin_snowflake::exec::insert_sql as snowflake_insert_sql;
 use snowflake::load_snowflake;
 pub(crate) use snowflake::minimum_rows_error;
 #[cfg(test)]
-use snowflake::{snowflake_insert_sql, snowflake_merge_sql, snowflake_output_types};
+use snowflake::{snowflake_merge_sql, snowflake_output_types};
 pub use source::open_source;
 #[cfg(test)]
 use source::validate_snowflake_checkpoint;

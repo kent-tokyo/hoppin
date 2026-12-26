@@ -29,6 +29,17 @@ pub async fn column_types<E: Executor>(
     table: &str,
     columns: &[String],
 ) -> Result<Option<Vec<ColumnType>>, String> {
+    Ok(columns_info(exec, table, columns)
+        .await?
+        .map(|info| info.into_iter().map(|(_, ty)| ty).collect()))
+}
+
+/// [`column_types`] with each column's `DATA_TYPE` name.
+pub async fn columns_info<E: Executor>(
+    exec: &mut E,
+    table: &str,
+    columns: &[String],
+) -> Result<Option<Vec<(String, ColumnType)>>, String> {
     let sql = columns_query(table).replacen(
         "SELECT COLUMN_NAME FROM",
         "SELECT TO_JSON(OBJECT_CONSTRUCT('n', COLUMN_NAME, 't', DATA_TYPE, \
@@ -52,7 +63,10 @@ pub async fn column_types<E: Executor>(
         let number = |key: &str| json[key].as_u64().and_then(|n| u32::try_from(n).ok());
         found.push((
             name.to_string(),
-            column_type(data_type, number("p"), number("s")),
+            (
+                data_type.to_string(),
+                column_type(data_type, number("p"), number("s")),
+            ),
         ));
     }
     columns
@@ -61,7 +75,7 @@ pub async fn column_types<E: Executor>(
             found
                 .iter()
                 .find(|(name, _)| name == c)
-                .map(|(_, ty)| *ty)
+                .map(|(_, info)| info.clone())
                 .ok_or_else(|| format!("table {table} has no column {c:?}"))
         })
         .collect::<Result<Vec<_>, _>>()

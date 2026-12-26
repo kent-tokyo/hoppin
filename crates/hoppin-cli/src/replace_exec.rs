@@ -16,7 +16,7 @@ use hoppin_core::fingerprint::Sha256Hasher;
 use hoppin_csv::{CsvOptions, CsvReader, Row};
 use hoppin_excel::{Cell, ExcelOptions, ExcelReader};
 use hoppin_snowflake::{
-    RowSource, RunOptions, SnowflakeConfig, StageFiles, connect, is_unchanged, run_plan_staged,
+    RowSource, RunOptions, SnowflakeConfig, StageFiles, connect, is_unchanged, run_plan_typed,
 };
 
 use crate::replace_plan::{Prepared, prepare};
@@ -142,7 +142,7 @@ pub(crate) fn execute(
             });
         }
         hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
-        let types = typed_columns(&mut session, p, source.columns()).await?;
+        let (data_types, types) = typed_columns(&mut session, p, source.columns()).await?;
         if let Some(stage) = &p.stage {
             check_stage_url(&mut session, stage).await?;
         }
@@ -160,12 +160,13 @@ pub(crate) fn execute(
             enabled: p.profile,
             read_ns: 0,
         };
-        let result = run_plan_staged(
+        let result = run_plan_typed(
             &mut session,
             plan,
             &mut timed_source,
             RunOptions::default(),
             files,
+            data_types.as_deref(),
         )
         .await;
         let read_ns = timed_source.read_ns;
@@ -220,8 +221,15 @@ async fn typed_columns<E: hoppin_snowflake::Executor>(
     session: &mut E,
     p: &Prepared,
     columns: &[String],
-) -> Result<Vec<ColumnType>, String> {
-    let types = hoppin_snowflake::values::column_types(session, &p.table, columns).await?;
+) -> Result<(Option<Vec<String>>, Vec<ColumnType>), String> {
+    let info = hoppin_snowflake::values::columns_info(session, &p.table, columns).await?;
+    let (data_types, types): (Option<Vec<String>>, Option<Vec<ColumnType>>) = match info {
+        Some(info) => {
+            let (names, types) = info.into_iter().unzip();
+            (Some(names), Some(types))
+        }
+        None => (None, None),
+    };
     let format = !p.csv.format.is_default();
     let mut types = match types {
         Some(types) => types,
@@ -248,7 +256,7 @@ async fn typed_columns<E: hoppin_snowflake::Executor>(
             }
         }
     }
-    Ok(types)
+    Ok((data_types, types))
 }
 
 /// `--stage-url` must be where the stage points, or the files would be

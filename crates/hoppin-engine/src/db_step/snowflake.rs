@@ -1,6 +1,7 @@
 //! Loading into Snowflake.
 
 use super::*;
+use hoppin_snowflake::exec::insert_sql as snowflake_insert_sql;
 
 /// Read column types together with their names, preserving quoted names.
 /// Fail closed when metadata is unavailable: an unknown binary or JSON type
@@ -44,42 +45,6 @@ pub(super) async fn snowflake_output_types<E: hoppin_snowflake::Executor>(
             types[pos].clone()
         })
         .collect())
-}
-
-/// Snowflake cannot implicitly insert VARCHAR into semi-structured columns.
-/// Parse those values in a SELECT over the bound VALUES; use explicit HEX for
-/// BINARY so session-level BINARY_INPUT_FORMAT cannot change their meaning.
-pub(super) fn snowflake_insert_sql(
-    stage: &str,
-    names: &str,
-    placeholders: &str,
-    batch_rows: usize,
-    types: Option<&[String]>,
-) -> String {
-    let values = vec![placeholders; batch_rows].join(", ");
-    let Some(types) = types.filter(|types| {
-        types
-            .iter()
-            .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY" | "BINARY"))
-    }) else {
-        return format!("INSERT INTO {stage} ({names}) VALUES {values}");
-    };
-    let expressions = types
-        .iter()
-        .enumerate()
-        .map(|(i, ty)| {
-            let column = format!("column{}", i + 1);
-            match ty.as_str() {
-                "VARIANT" => format!("PARSE_JSON({column})"),
-                "OBJECT" => format!("PARSE_JSON({column})::OBJECT"),
-                "ARRAY" => format!("PARSE_JSON({column})::ARRAY"),
-                "BINARY" => format!("TO_BINARY({column}, 'HEX')"),
-                _ => column,
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("INSERT INTO {stage} ({names}) SELECT {expressions} FROM VALUES {values}")
 }
 
 /// Snowflake's casts from VARIANT to OBJECT/ARRAY return NULL for a

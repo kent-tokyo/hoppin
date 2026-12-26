@@ -110,11 +110,6 @@ pub(super) async fn copy_into<E: Executor, S: RowSource>(
         ));
     }
     let sums = sum_positions(&columns, totals);
-    let json_types = types.filter(|types| {
-        types
-            .iter()
-            .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY"))
-    });
     let file_rows = options.run.file_rows.max(1) as u64;
     let location = files.location().to_string();
     let upload = |e: String| RunErrorKind::Sql(format!("uploading to {location}: {e}"));
@@ -122,20 +117,8 @@ pub(super) async fn copy_into<E: Executor, S: RowSource>(
     let mut line = Vec::new();
     while let Some(mut row) = source.next_row().map_err(RunErrorKind::Source)? {
         prepare_row(&mut row, width, total + 1, &sums, totals)?;
-        if let Some(types) = json_types {
-            for (i, ty) in types.iter().enumerate() {
-                if matches!(ty.as_str(), "VARIANT" | "OBJECT" | "ARRAY")
-                    && let Some(text) = &row[i]
-                {
-                    validate_json_value(ty, text).map_err(|e| {
-                        RunErrorKind::BadSource(format!(
-                            "row {}, column {}: {e}",
-                            total + 1,
-                            columns[i]
-                        ))
-                    })?;
-                }
-            }
+        if let Some(types) = types {
+            validate_json_row(&row, &columns, types, total + 1)?;
         }
         line.clear();
         csv_line(&row, &mut line);
@@ -163,26 +146,8 @@ pub(super) async fn copy_into<E: Executor, S: RowSource>(
             .map(|n| crate::replace::quote_str(n))
             .collect::<Vec<_>>()
             .join(", ");
-        let from = if let Some(types) = types.filter(|types| {
-            types
-                .iter()
-                .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY" | "BINARY"))
-        }) {
-            let expressions = types
-                .iter()
-                .enumerate()
-                .map(|(i, ty)| {
-                    let column = format!("t.${}", i + 1);
-                    match ty.as_str() {
-                        "VARIANT" => format!("PARSE_JSON({column})"),
-                        "OBJECT" => format!("PARSE_JSON({column})::OBJECT"),
-                        "ARRAY" => format!("PARSE_JSON({column})::ARRAY"),
-                        "BINARY" => format!("TO_BINARY({column}, 'HEX')"),
-                        _ => column,
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+        let from = if let Some(types) = types.filter(|types| needs_parsing(types)) {
+            let expressions = parsed_columns(types, "t.$");
             format!("(SELECT {expressions} FROM {} t)", files.location())
         } else {
             files.location().to_string()
@@ -216,6 +181,7 @@ pub(super) async fn load_stage<E: Executor, S: RowSource>(
     source: &mut S,
     options: RunOptions,
     totals: &mut [(String, DecimalTotal)],
+    types: Option<&[String]>,
 ) -> Result<u64, RunErrorKind> {
     let columns = source.columns().to_vec();
     let sums = sum_positions(&columns, totals);
@@ -223,6 +189,11 @@ pub(super) async fn load_stage<E: Executor, S: RowSource>(
         return Err(RunErrorKind::BadSource("the source has no columns".into()));
     }
     let width = columns.len();
+    if types.is_some_and(|types| types.len() != width) {
+        return Err(RunErrorKind::BadSource(
+            "column types do not match source columns".into(),
+        ));
+    }
     let cols = columns
         .iter()
         .map(|c| crate::replace::quote_ident(c))
@@ -242,15 +213,16 @@ pub(super) async fn load_stage<E: Executor, S: RowSource>(
         let row = source.next_row().map_err(RunErrorKind::Source)?;
         let done = row.is_none();
         if let Some(mut row) = row {
-            prepare_row(&mut row, width, total + in_batch as u64 + 1, &sums, totals)?;
+            let number = total + in_batch as u64 + 1;
+            prepare_row(&mut row, width, number, &sums, totals)?;
+            if let Some(types) = types {
+                validate_json_row(&row, &columns, types, number)?;
+            }
             batch.extend(row);
             in_batch += 1;
         }
         if in_batch > 0 && (in_batch == per_batch || done) {
-            let sql = format!(
-                "INSERT INTO {stage_table} ({cols}) VALUES {}",
-                vec![placeholders.as_str(); in_batch].join(", ")
-            );
+            let sql = insert_sql(stage_table, &cols, &placeholders, in_batch, types);
             exec.execute_bound(&sql, std::mem::take(&mut batch))
                 .await
                 .map_err(|e| RunErrorKind::Sql(e.0))?;
@@ -261,4 +233,70 @@ pub(super) async fn load_stage<E: Executor, S: RowSource>(
             return Ok(total);
         }
     }
+}
+
+/// Whether a column cannot take bound or staged text as it is.
+fn needs_parsing(types: &[String]) -> bool {
+    types
+        .iter()
+        .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY" | "BINARY"))
+}
+
+/// The select list over text columns named `{prefix}1`, `{prefix}2`, …
+fn parsed_columns(types: &[String], prefix: &str) -> String {
+    types
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| {
+            let column = format!("{prefix}{}", i + 1);
+            match ty.as_str() {
+                "VARIANT" => format!("PARSE_JSON({column})"),
+                "OBJECT" => format!("PARSE_JSON({column})::OBJECT"),
+                "ARRAY" => format!("PARSE_JSON({column})::ARRAY"),
+                "BINARY" => format!("TO_BINARY({column}, 'HEX')"),
+                _ => column,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `INSERT` of one batch of bound rows. Snowflake cannot implicitly
+/// insert VARCHAR into semi-structured columns, so those are parsed in a
+/// SELECT over the bound VALUES; BINARY is read as HEX whatever the session's
+/// `BINARY_INPUT_FORMAT` says.
+pub fn insert_sql(
+    table: &str,
+    names: &str,
+    placeholders: &str,
+    batch_rows: usize,
+    types: Option<&[String]>,
+) -> String {
+    let values = vec![placeholders; batch_rows].join(", ");
+    match types.filter(|types| needs_parsing(types)) {
+        Some(types) => {
+            let columns = parsed_columns(types, "column");
+            format!("INSERT INTO {table} ({names}) SELECT {columns} FROM VALUES {values}")
+        }
+        None => format!("INSERT INTO {table} ({names}) VALUES {values}"),
+    }
+}
+
+/// OBJECT and ARRAY casts return NULL on a mismatch, so check before sending.
+fn validate_json_row(
+    row: &[Option<String>],
+    columns: &[String],
+    types: &[String],
+    number: u64,
+) -> Result<(), RunErrorKind> {
+    for (i, ty) in types.iter().enumerate() {
+        if matches!(ty.as_str(), "VARIANT" | "OBJECT" | "ARRAY")
+            && let Some(text) = &row[i]
+        {
+            validate_json_value(ty, text).map_err(|e| {
+                RunErrorKind::BadSource(format!("row {number}, column {}: {e}", columns[i]))
+            })?;
+        }
+    }
+    Ok(())
 }
