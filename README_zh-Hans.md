@@ -9,7 +9,9 @@
 
 [English](README.md) | [日本語](README_ja.md) | 简体中文
 
-**单一可执行文件、轻量高速的 ETL 工具。** Hoppin 是一款用 Rust 编写的 ETL 工具，可作为 Apache Hop 的迁移目标：它把 CSV、Excel、JSON、Parquet、数据库和 REST API 的数据加载到 Snowflake、PostgreSQL、MySQL、SQL Server、Oracle 等，运行从 Hop 导入的管道和工作流，并安全地重新加载指定期间的数据。它能读取任何编码的业务文件，对中文、日文和韩文数据的支持尤其完善。
+官方网站：[hoppin-data.com](https://hoppin-data.com/zh-cn/)
+
+**用 Rust 编写、单一可执行文件、轻量高速的 ETL 工具。** Hoppin 也可作为 Apache Hop 的迁移目标：它把 CSV、Excel、JSON、Parquet、数据库和 REST API 的数据加载到 Snowflake、PostgreSQL、MySQL、SQL Server、Oracle 等，运行从 Hop 导入的管道和工作流，并安全地重新加载指定期间的数据。它能读取任何编码的业务文件，对中文、日文和韩文数据的支持尤其完善。
 
 ![运行后的管道编辑器：筛选销售明细 CSV，按分店汇总并写入 CSV 文件；每个步骤下方显示行数，底部预览汇总结果](docs/images/pipeline-editor.zh-Hans.png)
 

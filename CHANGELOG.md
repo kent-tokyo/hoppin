@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The crates.io and PyPI pages and the READMEs link to the website, [hoppin-data.com](https://hoppin-data.com/), and `hoppin-hop` and `hoppin-excel` have keywords and categories on crates.io.
+
 ## [0.8.18] - 2026-12-26
 
 If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff` shows which formulas lost brackets and what a new import would change.

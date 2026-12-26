@@ -16,4 +16,6 @@ df = t.to_pandas()
     .write_csv("totals.csv"))
 ```
 
+Website: [hoppin-data.com](https://hoppin-data.com/)
+
 See [docs/python.md](https://github.com/kent-tokyo/hoppin/blob/main/docs/python.md).
