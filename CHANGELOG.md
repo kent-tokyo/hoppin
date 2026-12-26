@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Imported pipelines write numbers as Apache Hop does: a Number turned into text is `100.0`, a new BigNumber keeps one decimal (`0.0`), and rounding a decimal never writes `-0`.
+
 ## [0.8.17] - 2026-12-26
 
 Import Hop pipelines again if they have a JavaScript step with brackets in its arithmetic: earlier versions dropped the brackets, which can change results without an error.

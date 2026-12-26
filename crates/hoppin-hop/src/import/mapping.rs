@@ -74,14 +74,19 @@ pub(super) fn select_values(
                         .unwrap_or(name);
                     if let Some(c) = carried
                         .and_then(|all| all.get(source))
-                        .filter(|c| !c.mask.is_empty())
+                        .filter(|c| !c.mask.is_empty() || c.number)
                     {
+                        let mask = if c.mask.is_empty() {
+                            "0.0###################"
+                        } else {
+                            &c.mask
+                        };
                         dates.push((
                             name.to_string(),
                             format!(
                                 "hop_to_string({}, '{}')",
                                 column(name),
-                                c.mask.replace('\'', "''")
+                                mask.replace('\'', "''")
                             ),
                         ));
                         continue;
