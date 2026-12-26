@@ -65,6 +65,9 @@
   import { UnitTests } from './editor/unitTests.svelte';
   import { definitionDiff, type DiffLine } from './definitionDiff';
   import ColumnMap from './ColumnMap.svelte';
+  import ConditionEditor from './ConditionEditor.svelte';
+  import GroupByEditor from './GroupByEditor.svelte';
+  import SortEditor from './SortEditor.svelte';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
@@ -2664,6 +2667,43 @@
           {@const kind = fieldKind(s.type, k)}
           {@const plain = plainString(v)}
           {@const bad = problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``))}
+          {#if k === 'condition' && s.type === 'filter' && (plain !== null || !v.trim())}
+            {#key s.name}
+              <ConditionEditor
+                step={s.name}
+                value={plain ?? ''}
+                columns={incoming[s.name] ?? null}
+                reading={readingColumns === s.name}
+                error={incomingError[s.name] ?? ''}
+                onread={() => readColumns(s.name)}
+                onchange={(x) => setField(s.name, k, x ? tomlString(x) : '')}
+              />
+            {/key}
+          {/if}
+          {#if k === 'columns' && s.type === 'sort'}
+            {#key s.name}
+              <SortEditor
+                value={v}
+                columns={incoming[s.name] ?? null}
+                reading={readingColumns === s.name}
+                error={incomingError[s.name] ?? ''}
+                onread={() => readColumns(s.name)}
+                onchange={(x) => setField(s.name, k, x)}
+              />
+            {/key}
+          {:else if k === 'group' && (s.type === 'group-by' || s.type === 'group-by-all')}
+            {#key s.name}
+              <GroupByEditor
+                group={v}
+                aggregates={fieldValue(s.name, 'aggregates')}
+                columns={incoming[s.name] ?? null}
+                reading={readingColumns === s.name}
+                error={incomingError[s.name] ?? ''}
+                onread={() => readColumns(s.name)}
+                onchange={(values) => setFields(s.name, values)}
+              />
+            {/key}
+          {/if}
           <div class="setting">
           <label class="field" class:bad class:step-description={k === 'note'}>
             <span class="setting-name">
