@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A backslash in a regular expression replacement is taken as Java takes it.
   - Data Grid and Generate Rows read whole numbers with leading zeros and numbers with their own decimal symbol.
   - Notes now name shared sequence counters, the checksum compatibility mode and YAML lists; `getVariable` of a Java system property is not translated.
+- Import of KNIME workflows, checked against the output of KNIME itself:
+  - A missing join key matched another missing key.
+  - A Constant Value Column that replaces a column appended one; `INT`, `STRING` and `DOUBLE` constants of the old node were refused.
+  - `join()` of String Manipulation and conditions of Math Formula took missing values as values; comparisons gave `true` / `false` instead of 1 / 0.
+  - GroupBy column names lacked KNIME's `*`, and `Mean_V4.6`, `Concatenate_V2.4` and standard deviation were refused.
+  - The current Sorter format was read as sorting by row ID.
+
+### Added
+
+- KNIME import: `replace()` and `substr()` in String Manipulation; `if`, `mod`, `pow`, `round`, `floor`, `ceil` and comparisons in Math Formula.
 
 ## [0.8.21] - 2026-12-26
 
