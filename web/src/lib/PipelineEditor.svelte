@@ -69,6 +69,7 @@
   import GroupByEditor from './GroupByEditor.svelte';
   import SortEditor from './SortEditor.svelte';
   import { localSignature } from './autoColumns';
+  import { readProblem } from './problemText';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
@@ -1474,6 +1475,19 @@
     return { mainColumns: of(main), refColumns: of(reference) };
   }
 
+  /** The problem in the interface language, when it is one of the usual ones. */
+  const said = $derived.by(() => {
+    const found = problem ? readProblem(problem.message) : null;
+    if (!found || !problem?.step) return null;
+    const label = (key: string) => t('pe.msg.list', { name: settingLabel(found.type, key, i18n.locale) });
+    if (found.kind === 'needs') {
+      const settings = found.keys.map(label).join(t('pe.msg.separator'));
+      return t(found.either ? 'pe.msg.either' : 'pe.msg.needs', { step: problem.step, settings });
+    }
+    const text = t('pe.msg.unknown', { step: problem.step, key: found.key });
+    return found.suggestion ? `${text} ${t('pe.msg.suggest', { to: found.suggestion })}` : text;
+  });
+
   /** The files, tables and topics the output steps write to. */
   function writeTargets(): string[] {
     const outputs = new Set(types.filter((x) => x.role === 'output' && x.kind === 'pipeline').map((x) => x.type));
@@ -2141,8 +2155,12 @@
         else if (problem.hop !== null) sel = { kind: 'hop', index: problem.hop };
       }}
     >
-      <TriangleAlert size={16} strokeWidth={1.5} /><span class="mono">{problem.message}</span>
+      <TriangleAlert size={16} strokeWidth={1.5} />
+      {#if said}<span>{said}</span>{:else}<span class="mono">{problem.message}</span>{/if}
     </button>
+    {#if said}
+      <details class="problem-detail"><summary>{t('pe.detail')}</summary><p class="mono">{problem.message}</p></details>
+    {/if}
   {/if}
 
   {#if findings.length && p.steps.length}
@@ -3298,6 +3316,8 @@
     border-color: var(--line-strong);
   }
 
+  .problem-detail { margin: -2px 0 0; padding: 0 12px; font-size: 12px; color: var(--muted); }
+  .problem-detail p { margin: 4px 0; white-space: pre-wrap; }
   .banner {
     display: flex;
     gap: 8px;
