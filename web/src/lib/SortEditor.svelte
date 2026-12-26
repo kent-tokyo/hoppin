@@ -8,11 +8,10 @@
     value: string;
     columns: { name: string; type: string }[] | null;
     reading: boolean;
-    error: string;
     onread: () => void;
     onchange: (value: string) => void;
   }
-  let { value, columns, reading, error, onread, onchange }: Props = $props();
+  let { value, columns, reading, onread, onchange }: Props = $props();
   const t = i18n.t;
 
   let rows = $state<SortRow[]>([]);
@@ -64,8 +63,6 @@
       {#each columns ?? [] as c (c.name)}<option value={c.name}>{c.type}</option>{/each}
     </datalist>
     <button type="button" class="link add" onclick={() => rows.push(blank())}><Plus size={13} strokeWidth={1.5} />{t('pe.form.add')}</button>
-    {#if !columns}<button type="button" class="link" disabled={reading} onclick={onread}>{t('pe.col.read')}</button>{/if}
-    {#if error}<p class="err small">{error}</p>{/if}
   {/if}
 </section>
 

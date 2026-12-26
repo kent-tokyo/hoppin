@@ -13,11 +13,10 @@
     value: string;
     columns: { name: string; type: string }[] | null;
     reading: boolean;
-    error: string;
     onread: () => void;
     onchange: (expression: string) => void;
   }
-  let { step, value, columns, reading, error, onread, onchange }: Props = $props();
+  let { step, value, columns, reading, onread, onchange }: Props = $props();
   const t = i18n.t;
 
   const LABEL: Record<ConditionOp, string> = {
@@ -116,10 +115,6 @@
     <button type="button" class="link add" onclick={() => rows.push(blank())}>
       <Plus size={13} strokeWidth={1.5} />{t('pe.cond.add')}
     </button>
-    {#if !columns}
-      <button type="button" class="link" disabled={reading} onclick={onread}>{t('pe.col.read')}</button>
-    {/if}
-    {#if error}<p class="err small">{error}</p>{/if}
   {/if}
 </section>
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: a filter's condition can be built from rows of column, comparison and value, and the totals of a group-by and the order of a sort from rows too. An expression the rows cannot show is left as typed.
+- Web UI: column names are read when a step is picked, if only local files are read for it, and are offered for the keys of a join or lookup.
+- Web UI: the library shows the next scheduled runs, and a file can be scheduled from its row.
+
+### Changed
+
+- Web UI: a missing or unknown setting is said in the interface language, with the engine's message under "Details".
+- Web UI: the map is shrunk to the width of the page, down to half size.
+
 ## [0.8.18] - 2026-12-26
 
 If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff` shows which formulas lost brackets and what a new import would change.

@@ -13,11 +13,10 @@
     aggregates: string;
     columns: { name: string; type: string }[] | null;
     reading: boolean;
-    error: string;
     onread: () => void;
     onchange: (values: { group: string; aggregates: string }) => void;
   }
-  let { group, aggregates, columns, reading, error, onread, onchange }: Props = $props();
+  let { group, aggregates, columns, reading, onread, onchange }: Props = $props();
   const t = i18n.t;
   const LABEL: Record<AggregateFn, string> = {
     sum: 'pe.agg.sum', count: 'pe.agg.count', count_values: 'pe.agg.countValues',
@@ -116,9 +115,7 @@
       {#each columns ?? [] as c (c.name)}<option value={c.name}>{c.type}</option>{/each}
     </datalist>
     <button type="button" class="link add" onclick={() => { rows.push(blank()); auto.push(true); }}><Plus size={13} strokeWidth={1.5} />{t('pe.groupForm.addTotal')}</button>
-    {#if !columns}<button type="button" class="link" disabled={reading} onclick={onread}>{t('pe.col.read')}</button>{/if}
     {#if message}<p class="err small">{message}</p>{/if}
-    {#if error}<p class="err small">{error}</p>{/if}
   {/if}
 </section>
 

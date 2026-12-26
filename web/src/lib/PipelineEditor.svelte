@@ -2759,7 +2759,6 @@
                 value={plain ?? ''}
                 columns={incoming[s.name] ?? null}
                 reading={readingColumns === s.name}
-                error={incomingError[s.name] ?? ''}
                 onread={() => readColumns(s.name)}
                 onchange={(x) => setField(s.name, k, x ? tomlString(x) : '')}
               />
@@ -2771,7 +2770,6 @@
                 value={v}
                 columns={incoming[s.name] ?? null}
                 reading={readingColumns === s.name}
-                error={incomingError[s.name] ?? ''}
                 onread={() => readColumns(s.name)}
                 onchange={(x) => setField(s.name, k, x)}
               />
@@ -2783,7 +2781,6 @@
                 aggregates={fieldValue(s.name, 'aggregates')}
                 columns={incoming[s.name] ?? null}
                 reading={readingColumns === s.name}
-                error={incomingError[s.name] ?? ''}
                 onread={() => readColumns(s.name)}
                 onchange={(values) => setFields(s.name, values)}
               />
