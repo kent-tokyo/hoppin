@@ -1160,3 +1160,96 @@ fn strict_check_fails_on_findings_until_accepted() {
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 findings accepted"));
 }
+
+#[test]
+fn strict_run_refuses_and_approvals_are_updated_in_the_file() {
+    let dir = temp("approvals");
+    let actions = "[[actions]]\nname = \"mk\"\ntype = \"create-folder\"\nfolder = \"made\"\n\
+                   [[actions]]\nname = \"ins\"\ntype = \"sql\"\nurl = \"sqlite:x.db\"\n\
+                   sql = \"INSERT INTO sales VALUES (1)\"\n\
+                   [[actions]]\nname = \"later\"\ntype = \"sql\"\nurl = \"sqlite:x.db\"\n\
+                   sql = \"SELECT 1\"\n[[hops]]\nfrom = \"mk\"\nto = \"ins\"\n\
+                   [[hops]]\nfrom = \"ins\"\nto = \"later\"\n";
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(["run", "w.toml"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    std::fs::write(dir.join("w.toml"), actions).unwrap();
+    let out = run(&["--strict=notes"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(!dir.join("made").exists(), "nothing may run");
+    let file = format!("# kept\naccept-findings = [\"rerun-adds-again@ins\"] # why\n{actions}");
+    std::fs::write(dir.join("w.toml"), &file).unwrap();
+    let out = run(&["--check", "--update-approvals"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let after = std::fs::read_to_string(dir.join("w.toml")).unwrap();
+    assert!(after.contains("\"rerun-adds-again@ins#"), "{after}");
+    let mark = after.split('#').nth(2).unwrap().split('"').next().unwrap();
+    assert_eq!(after.replace(&format!("#{mark}"), ""), file);
+    // Nothing left to update, and the marked entry accepts.
+    let out = run(&["--check", "--update-approvals", "--strict=notes"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("w.toml")).unwrap(), after);
+    // A changed statement is not approved again by the update.
+    std::fs::write(
+        dir.join("w.toml"),
+        after.replace("INTO sales", "INTO other"),
+    )
+    .unwrap();
+    let out = run(&["--check", "--update-approvals", "--strict=notes"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(
+        std::fs::read_to_string(dir.join("w.toml"))
+            .unwrap()
+            .contains(mark)
+    );
+    assert_eq!(run(&["--update-approvals"]).status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strict_run_refuses_a_formula_that_lost_brackets() {
+    let dir = temp("brackets");
+    let source = include_str!("../../../fixtures/hop/convert/スクリプト.hpl")
+        .replace("数量 * 単価;", "(数量 + 0) * 単価;");
+    std::fs::write(dir.join("p.hpl"), source).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["hop", "import", "p.hpl", "-o", "p.hoppin.toml"]);
+    let converted = std::fs::read_to_string(dir.join("p.hoppin.toml")).unwrap();
+    assert!(
+        converted.contains("(数量 + 0) * 単価"),
+        "{out:?}\n{converted}"
+    );
+    let check = ["run", "p.hoppin.toml", "--check", "--strict"];
+    let out = run(&check);
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("dropped brackets"),
+        "{out:?}"
+    );
+    // As 0.8.16 wrote it.
+    let old = converted.replace("(数量 + 0) * 単価", "数量 + 0 * 単価");
+    std::fs::write(dir.join("p.hoppin.toml"), old).unwrap();
+    let out = run(&["run", "p.hoppin.toml", "--strict"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("dropped brackets"));
+    assert_eq!(run(&check).status.code(), Some(3));
+    // Also through a workflow that runs it.
+    std::fs::write(
+        dir.join("w.toml"),
+        "[[actions]]\nname = \"a\"\ntype = \"pipeline\"\nfile = \"p.hoppin.toml\"\n",
+    )
+    .unwrap();
+    let out = run(&["run", "w.toml", "--strict"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
