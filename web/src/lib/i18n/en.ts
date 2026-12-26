@@ -555,6 +555,7 @@ const en = {
   'dc.title': "Design check",
   'dc.warnings': "{n} to fix",
   'dc.notes': "{n} to know",
+  'dc.changed': "Accepted before, but the content has changed since. Check it again.",
   'dc.hint': "Nothing was run",
   'dc.warning': "Warning",
   'dc.note': "Note",

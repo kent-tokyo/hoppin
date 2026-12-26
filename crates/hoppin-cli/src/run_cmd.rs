@@ -614,10 +614,28 @@ fn print_check(
 fn print_findings(found: &[design::Finding], strict: Option<design::Level>) -> u8 {
     for f in found.iter().filter(|f| !f.accepted) {
         println!("{}: `{}`: {} [{}]", f.level.name(), f.at, f.message, f.code);
+        if f.changed {
+            println!("  accepted before, but what it does has changed since: check it again");
+        }
+        println!("  to accept: accept-findings = [{:?}]", f.entry);
     }
     let accepted = found.iter().filter(|f| f.accepted).count();
     if accepted > 0 {
         println!("{accepted} findings accepted by `accept-findings` are not shown");
+    }
+    let unmarked: std::collections::BTreeMap<String, &str> = found
+        .iter()
+        .filter(|f| f.unmarked)
+        .map(|f| (f.key(), f.entry.as_str()))
+        .collect();
+    if !unmarked.is_empty() {
+        println!(
+            "accepted without a content mark, so they stay accepted when the table or the \
+             processing changes. Check them, then replace each one:"
+        );
+        for (key, entry) in unmarked {
+            println!("  {key:?} -> {entry:?}");
+        }
     }
     let status = strict_status(found, strict);
     if status != 0 {

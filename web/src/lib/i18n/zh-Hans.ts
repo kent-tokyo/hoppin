@@ -557,6 +557,7 @@ const zhHans: Dict = {
   'dc.title': "设计检查",
   'dc.warnings': "{n} 条警告",
   'dc.notes': "{n} 条提示",
+  'dc.changed': "此前已确认，但之后内容发生了变化。请重新检查。",
   'dc.hint': "未执行任何操作",
   'dc.warning': "警告",
   'dc.note': "提示",

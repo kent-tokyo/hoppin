@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+If you use `accept-findings`, run `hoppin run <file> --check` once and replace each entry with the one it prints: **an entry written for 0.8.17 has no content mark, so it keeps accepting its finding even after the table written to or the processing changes.**
+
+### Changed
+
+- Design check: `--check` prints an `accept-findings` entry with a mark of the content (`code@name#3f9a1c07b2de`). When what the action or the pipeline does changes, the finding shows again, fails `--strict` and says that it was accepted before. Entries without a mark still work as in 0.8.17, and `--check` lists them with the marked form. Hoppin 0.8.17 does not match entries with a mark and shows those findings.
+
+### Added
+
+- Python: the guide has a strict setup for production (rejected rows stop the job).
+
 ## [0.8.17] - 2026-12-26
 
 Import Hop pipelines again if they have a JavaScript step with brackets in its arithmetic: earlier versions dropped the brackets, which can change results without an error.

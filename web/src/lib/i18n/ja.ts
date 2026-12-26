@@ -557,6 +557,7 @@ const ja: Dict = {
   'dc.title': "設計チェック",
   'dc.warnings': "警告 {n} 件",
   'dc.notes': "注意 {n} 件",
+  'dc.changed': "以前に承認されましたが、その後内容が変わっています。もう一度確認してください。",
   'dc.hint': "実行はしていません",
   'dc.warning': "警告",
   'dc.note': "注意",

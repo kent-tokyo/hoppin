@@ -13,7 +13,7 @@ use crate::workflow::{self, ActionKind, WorkflowDef};
 use super::sql::{self, Does};
 
 /// Children this deep are not looked at.
-const MAX_DEPTH: usize = 6;
+pub(super) const MAX_DEPTH: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Target {
@@ -197,11 +197,11 @@ impl Effects {
 #[derive(Clone)]
 pub(super) struct Env<'a> {
     opts: &'a RunOptions,
-    base: PathBuf,
+    pub(super) base: PathBuf,
     values: Vec<(String, String)>,
     /// Names whose value is set on the way.
     changing: BTreeSet<String>,
-    depth: usize,
+    pub(super) depth: usize,
 }
 
 impl<'a> Env<'a> {
@@ -247,7 +247,7 @@ impl<'a> Env<'a> {
 
     /// `s` with the known values filled in; names without one stay as they
     /// are. `None` when it uses a value set on the way.
-    fn text(&self, s: &str) -> Option<String> {
+    pub(super) fn text(&self, s: &str) -> Option<String> {
         let changing = RefCell::new(false);
         let find = |n: &str| {
             if self.changing.contains(n) {
@@ -355,12 +355,16 @@ fn tidy(p: &Path) -> String {
 }
 
 /// A child file, when its name is known and it reads correctly.
-enum Child {
+pub(super) enum Child {
     Pipeline(PipelineDef),
     Workflow(WorkflowDef),
 }
 
-fn child<'a>(env: &Env<'a>, file: &str, params: &[(String, String)]) -> Option<(Child, Env<'a>)> {
+pub(super) fn child<'a>(
+    env: &Env<'a>,
+    file: &str,
+    params: &[(String, String)],
+) -> Option<(Child, Env<'a>)> {
     if env.depth >= MAX_DEPTH {
         return None;
     }

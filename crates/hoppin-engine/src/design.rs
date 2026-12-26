@@ -13,6 +13,7 @@ use crate::definition::PipelineDef;
 use crate::runner::RunOptions;
 use crate::workflow::{ActionKind, ChildWait, When, WorkflowDef};
 
+mod approval;
 mod effects;
 mod explore;
 mod sql;
@@ -53,6 +54,15 @@ pub struct Finding {
     /// Listed in the file's `accept-findings`: meant that way.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub accepted: bool,
+    /// The `accept-findings` entry that approves it as it is now.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub entry: String,
+    /// It was approved, but the content has changed since.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// Accepted by an entry without a mark, which also covers later changes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unmarked: bool,
 }
 
 impl Finding {
@@ -70,6 +80,9 @@ impl Finding {
             params: params.iter().map(|(k, v)| (*k, v.to_string())).collect(),
             message,
             accepted: false,
+            entry: String::new(),
+            changed: false,
+            unmarked: false,
         }
     }
 
@@ -133,7 +146,12 @@ pub fn check_pipeline(def: &PipelineDef, opts: &RunOptions) -> Vec<Finding> {
             ),
         ));
     }
-    done(out, &def.accept_findings)
+    let env = Env::top(opts, &def.parameters);
+    let mut mark = None;
+    done(out, &def.accept_findings, |_| {
+        mark.get_or_insert_with(|| approval::of_pipeline(def, &env))
+            .clone()
+    })
 }
 
 /// Checks a workflow. The pipelines, workflows and SQL files it runs are
@@ -167,17 +185,68 @@ pub fn check_workflow(def: &WorkflowDef, opts: &RunOptions) -> Vec<Finding> {
     });
     c.joins(arrived.difference(&ran).copied().collect());
     c.not_told();
-    done(c.out, &def.accept_findings)
+    let found = c.out;
+    done(found, &def.accept_findings, |names| {
+        approval::of_actions(def, &env, names)
+    })
 }
 
-/// One finding per code, place and parameters, warnings first.
-fn done(found: Vec<Finding>, accept: &[String]) -> Vec<Finding> {
+/// One finding per code, place and parameters, warnings first. `mark` gives
+/// the mark of what the actions a finding names do.
+fn done(
+    found: Vec<Finding>,
+    accept: &[String],
+    mut mark: impl FnMut(&[&str]) -> String,
+) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
-    for mut f in found {
-        f.accepted = accept.contains(&f.key());
+    for f in found {
         if !out.contains(&f) {
             out.push(f);
         }
+    }
+    // One mark for all findings of a key: one entry approves them.
+    let mut names: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for f in &out {
+        let all = names.entry(f.key()).or_default();
+        all.insert(&f.at);
+        all.extend(
+            f.params
+                .iter()
+                .filter(|(k, _)| {
+                    matches!(**k, "a" | "b" | "action" | "after" | "writer" | "reader")
+                })
+                .map(|(_, v)| v.as_str()),
+        );
+    }
+    let entries: BTreeMap<String, String> = names
+        .into_iter()
+        .map(|(key, names)| {
+            let names: Vec<&str> = names.into_iter().collect();
+            let entry = format!("{key}#{}", mark(&names));
+            (key, entry)
+        })
+        .collect();
+    for f in &mut out {
+        let key = f.key();
+        f.entry.clone_from(&entries[&key]);
+        let now = approval::entry(&f.entry).1;
+        let (mut bare, mut marked, mut same) = (false, false, false);
+        for (k, m) in accept.iter().map(|a| approval::entry(a)) {
+            if k != key {
+                continue;
+            }
+            match m {
+                Some(m) => {
+                    marked = true;
+                    same |= Some(m.to_ascii_lowercase().as_str()) == now;
+                }
+                None => bare = true,
+            }
+        }
+        // A mark that no longer matches counts over an entry without one.
+        f.accepted = same || (bare && !marked);
+        f.changed = marked && !same;
+        f.unmarked = f.accepted && !same;
     }
     out.sort_by_key(|f| f.level);
     out
