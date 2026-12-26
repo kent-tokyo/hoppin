@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Excel files are read and written with elixcee 1.4.0. Writing `.xlsx` reports a failure in a compression thread as an error instead of possibly hanging or leaving a damaged file.
+- `.xlsx` files whose path is not UTF-8, or with sheet names that differ only in case, are read with the faster reader too.
 - Hop JavaScript is now computed with JavaScript's rules instead of SQL-like ones: `+` joins text when either side is text, an empty field is `null` (0 in sums, `null` in text), Integer fields drop the fraction, `Math.round` rounds `.5` up, `==` between two fields is false unless both are empty, `replace()` takes a regular expression, and `num2str` / `str2num` / `parseInt` / `parseFloat` behave as in Hop. A result that is not a number is rejected with the reason. Convert your pipelines again to use this.
 - The crates.io and PyPI pages and the READMEs link to the website, [hoppin-data.com](https://hoppin-data.com/), and `hoppin-hop` and `hoppin-excel` have keywords and categories on crates.io.
 - Snowflake loads (`replace` and `db-output`) convert text to the target column's type first. A value Snowflake would have rounded or cut without an error, such as extra decimal places, now stops the load.
