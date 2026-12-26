@@ -106,13 +106,15 @@ impl GroupBy {
         (key, states)
     }
 
-    pub(super) fn output(&self, key: Vec<Value>, states: Vec<State>) -> Row {
+    pub(super) fn output(&self, key: Vec<Value>, states: Vec<State>) -> Result<Row, DataError> {
         let mut values = key;
         for ((s, (_, a)), ty) in states.into_iter().zip(&self.aggs).zip(&self.out_types) {
-            let v = s.result(a.func, a.separator.as_deref().unwrap_or(", "));
+            let v = s
+                .result(a.func, a.separator.as_deref().unwrap_or(", "))
+                .map_err(|e| DataError::new(Location::default(), e))?;
             values.push(crate::expr::conform_into(v, *ty));
         }
-        Row { row: 0, values }
+        Ok(Row { row: 0, values })
     }
 }
 
@@ -338,18 +340,18 @@ impl Transform for GroupBy {
             // No group columns: one row, also for no input.
             let states = self.aggs.iter().map(|(_, a)| State::new(a.func)).collect();
             let row = self.output(Vec::new(), states);
-            return Ok(Box::new(std::iter::once(Ok(row))));
+            return Ok(Box::new(std::iter::once(row)));
         }
         if self.runs.is_empty() {
             let rows = self.take_sorted();
-            let out: Vec<Row> = rows
+            let out: Vec<Result<Row, DataError>> = rows
                 .into_iter()
                 .map(|r| {
                     let (k, s) = self.split(r);
                     self.output(k, s)
                 })
                 .collect();
-            return Ok(Box::new(out.into_iter().map(Ok)));
+            return Ok(Box::new(out.into_iter()));
         }
         if !self.states.is_empty() {
             self.spill()?;
@@ -373,7 +375,7 @@ impl Transform for GroupBy {
                     }
                     Ok(None) => {
                         done = true;
-                        return pending.take().map(|(k, s)| Ok(this.output(k, s)));
+                        return pending.take().map(|(k, s)| this.output(k, s));
                     }
                     Ok(Some(r)) => r,
                 };
@@ -389,7 +391,7 @@ impl Transform for GroupBy {
                     }
                     _ => {
                         if let Some((pk, ps)) = pending.replace((k, s)) {
-                            return Some(Ok(this.output(pk, ps)));
+                            return Some(this.output(pk, ps));
                         }
                     }
                 }

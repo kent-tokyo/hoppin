@@ -59,6 +59,24 @@ pub(super) fn pairs(v: &Value, what: &str) -> Result<Vec<(String, String)>, Stri
 const MAX_TAGS: usize = 20;
 const MAX_TAG_CHARS: usize = 50;
 
+/// Reads `accept-findings = ["retry-adds-again@load"]`.
+pub fn parse_accept_findings(value: &Value) -> Result<Vec<String>, String> {
+    let shape = "accept-findings must be a list like [\"retry-adds-again@load\"] (code@name, as \
+                 `hoppin run --check` shows them)";
+    value
+        .as_array()
+        .ok_or(shape)?
+        .iter()
+        .map(|v| {
+            let v = v.as_str().ok_or(shape)?;
+            match v.split_once('@') {
+                Some((code, at)) if !code.is_empty() && !at.is_empty() => Ok(v.to_string()),
+                _ => Err(format!("{shape}; `{v}` has no code@name")),
+            }
+        })
+        .collect()
+}
+
 /// Reads `tags = ["monthly", "sales"]`: trimmed, each one once.
 pub fn parse_tags(value: &Value) -> Result<Vec<String>, String> {
     let shape = "tags must be a list of texts, like tags = [\"monthly\", \"sales\"]";
@@ -109,6 +127,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "description",
         "tags",
         "fail-on-rejected",
+        "accept-findings",
         "parameters",
         "steps",
         "hops",
@@ -249,6 +268,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         name,
         description,
         tags,
+        accept_findings: root
+            .get("accept-findings")
+            .map(parse_accept_findings)
+            .transpose()?
+            .unwrap_or_default(),
         fail_on_rejected: root
             .get("fail-on-rejected")
             .map(|v| v.as_bool().ok_or("fail-on-rejected must be true or false"))

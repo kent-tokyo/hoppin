@@ -20,6 +20,7 @@ test('step timing is opt-in and shown for a completed run', async ({ page }) => 
   await toggle.check();
   page.on('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Run', exact: true }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Run', exact: true }).click();
   await expect(page.locator('.node[data-name="Source"]')).toContainText('Processing:');
   await expect(page.locator('.node[data-name="Filter"]')).toContainText('Processing:');
   await expect(page.locator('.node[data-name="Output"]')).toContainText('Processing:');

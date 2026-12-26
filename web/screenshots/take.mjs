@@ -146,6 +146,7 @@ async function take(browser, lang) {
     await page.goto(`${URL}/#pipeline`);
     await page.locator('.status[data-state="ok"]').waitFor();
     await page.locator('.toolbar').getByRole('button', { name: l.ui['pe.runNow'], exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: l.ui['pe.runNow'], exact: true }).click();
     await page.locator('.banner.ok').waitFor();
     await page.locator('.banner.ok button.icon').click();
     await page.locator(`.node[data-name="${l.steps[2]}"]`).click();

@@ -10,9 +10,10 @@ mod strings;
 #[cfg(test)]
 use calc::calculation;
 use calc::{calculator, formula};
+pub(crate) use fields::concat_fields;
 use fields::{
-    checksum, coalesce, concat_fields, field_splitter, if_null, random_value, repeat_fields,
-    sequence, value_mapper, without_leading_zeros,
+    checksum, coalesce, field_splitter, if_null, random_value, repeat_fields, sequence,
+    value_mapper, without_leading_zeros,
 };
 use grid::grid;
 pub(crate) use rows::group_by;
@@ -210,7 +211,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "StreamLookup" => stream_lookup(s, notes),
         "SwitchCase" => switch_case(s),
         "Validator" => validator(s, notes),
-        "ConcatFields" => concat_fields(s, notes),
+        "ConcatFields" => concat_fields(s, notes, None),
         "Coalesce" => coalesce(s),
         "CheckSum" => checksum(s, notes),
         "Sequence" | "FieldsChangeSequence" => sequence(s),

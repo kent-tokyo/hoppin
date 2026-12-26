@@ -160,7 +160,10 @@ python3 benchmarks/compare_builds.py \
 ```
 
 `run.sh` and `load_tests.py` write to `benchmarks/results/`, which is not
-committed. The CSV files come from the `gen_sales` example: sales rows in
+committed. To compare two versions built the same way (both with or both without
+PGO), run the **Benchmark** workflow (Actions tab; also weekly): it builds the
+latest release and the branch on one runner and fails when a task is more than
+15% slower. The CSV files come from the `gen_sales` example: sales rows in
 Japanese (`伝票番号,売上日,店舗,商品名,...`) with half-width katakana, CP932
 extension characters and quoted commas.
 

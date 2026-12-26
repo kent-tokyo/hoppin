@@ -19,7 +19,6 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::ai::mask::secrets;
 use crate::auth::{self, Who};
@@ -493,7 +492,7 @@ fn saved(scope: &Scope, path: &str, may: fn(Can) -> bool) -> Result<Saved, No> {
     let hidden = if scope.all() { Vec::new() } else { secrets(&p) };
     Ok(Saved {
         path: path.into(),
-        version: fingerprint(&text),
+        version: files::fingerprint(&text),
         may_give: scope.parameters(path, &p),
         problem: answer.problem.map(|mut p| {
             p.message = edits::hide_text(&p.message, &hidden);
@@ -504,13 +503,6 @@ fn saved(scope: &Scope, path: &str, may: fn(Can) -> bool) -> Result<Saved, No> {
         allowed,
         all: scope.all(),
     })
-}
-
-fn fingerprint(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// Runs `f` on a thread that may block.
@@ -625,7 +617,7 @@ async fn save_file(
             return Err(s.bad(problem.message));
         }
         files::save_text(&base_dir().join(&s.path), &answer.toml).map_err(No::Bad)?;
-        Ok(fingerprint(&answer.toml))
+        Ok(files::fingerprint(&answer.toml))
     });
     match saved.await {
         Ok(version) => Json(serde_json::json!({ "version": version })).into_response(),

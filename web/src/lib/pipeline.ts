@@ -1,6 +1,6 @@
 // The pipeline editor's model and API (`/api/pipeline/*`).
 
-import { ApiError } from './api';
+import { ApiError, postJson } from './api';
 
 export type Role = 'input' | 'transform' | 'output' | 'action';
 /** Pipelines: rows, true, false, error. Workflows: success, failure, always. */
@@ -84,6 +84,8 @@ export interface Pipeline {
   /** `fail-on-rejected` and `keep-failures`, kept as the file has them. */
   fail_on_rejected?: boolean;
   keep_failures?: boolean;
+  /** `accept-findings`, kept as the file has them. */
+  accept_findings?: string[];
 }
 
 export interface Problem {
@@ -407,6 +409,10 @@ export interface Schedule {
   catch_up: CatchUp;
   /** The starts it missed the last time hoppin serve was not running. */
   missed: Missed | null;
+  /** Turns skipped since it was saved because the previous run was still going. */
+  skipped: { count: number; last_at: number } | null;
+  /** Its last run was cut off by a stop of hoppin serve. */
+  stopped: boolean;
   /** Problems with its timing. */
   findings: Finding[];
 }
@@ -784,6 +790,10 @@ export function removeStep(p: Pipeline, name: string): Pipeline {
 }
 
 /** File name for downloading: the pipeline's name, else `pipeline`. */
+/** Writes a definition to a file that is not there yet. */
+export const createFile = (path: string, pipeline: Pipeline) =>
+  postJson<{ path: string; version: string }>('/api/pipeline/files/new', { path, pipeline });
+
 export function fileName(p: Pipeline): string {
   const base = (p.name || 'pipeline').replace(/[\\/:*?"<>|]/g, '_').trim() || 'pipeline';
   return `${base}.hoppin.toml`;

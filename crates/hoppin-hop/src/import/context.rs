@@ -127,7 +127,8 @@ impl DbCtx<'_> {
                 get("databaseName").trim_start_matches('/')
             ));
         }
-        if !get("manualUrl").is_empty() {
+        let manual = crate::project::manual_url(&json).map(|(_, rest)| rest);
+        if !get("manualUrl").is_empty() && manual.is_none() {
             notes.push(format!(
                 "connection `{name}` uses a manual JDBC URL; check the default of {param}"
             ));
@@ -136,6 +137,12 @@ impl DbCtx<'_> {
         let db = get("databaseName").trim_start_matches('/').to_string();
         let url = if scheme == "sqlite" {
             format!("sqlite://{db}")
+        } else if manual.as_ref().is_some_and(|m| m.contains('@')) {
+            // Credentials written in the URL are not copied into the file.
+            notes.push(format!(
+                "connection `{name}`: the JDBC URL holds credentials; set {param}"
+            ));
+            String::new()
         } else {
             let user = get("username");
             let password = get("password");
@@ -160,7 +167,10 @@ impl DbCtx<'_> {
             } else {
                 format!("{user}{password}@")
             };
-            format!("{scheme}://{at}{}{port}/{db}", get("hostname"))
+            match &manual {
+                Some(rest) => format!("{scheme}://{at}{rest}"),
+                None => format!("{scheme}://{at}{}{port}/{db}", get("hostname")),
+            }
         };
         self.urls.push((param.clone(), url));
         Ok(format!("${{{param}}}"))

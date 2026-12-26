@@ -18,7 +18,7 @@ test('picks an input file from the folder hoppin serve runs in', async ({ page }
 });
 
 test('a checked file starts a pipeline that reads it the same way', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#inspect');
   await page.evaluate(() => {
     localStorage.setItem('hoppin.locale', 'en');
     // Left over from a file opened before: the new pipeline is not that file.

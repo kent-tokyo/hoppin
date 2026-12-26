@@ -156,6 +156,9 @@ pub fn to_mysql_text(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
         Value::Bool(b) => Some(if *b { "1" } else { "0" }.to_string()),
+        // The same text as `Display`, without going through the formatter.
+        Value::Int(n) => Some(n.to_string()),
+        Value::Decimal(s) | Value::Text(s) => Some(s.clone()),
         other => Some(other.to_string()),
     }
 }

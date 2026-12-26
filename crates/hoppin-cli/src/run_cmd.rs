@@ -86,6 +86,8 @@ struct RunArgs<'a> {
     params: Vec<(String, String)>,
     env_file: Vec<(String, String)>,
     check: bool,
+    /// With `--check`: the least level that makes the exit status 3.
+    strict: Option<design::Level>,
     full: bool,
     recoverable: Option<PathBuf>,
     atomic_incremental: Option<&'a String>,
@@ -105,6 +107,7 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
     let mut params = Vec::new();
     let mut env_file = Vec::new();
     let mut check = false;
+    let mut strict = None;
     let mut full = false;
     let mut recoverable = None;
     let mut atomic_incremental = None;
@@ -125,6 +128,8 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
                 return Ok(None);
             }
             "--check" => check = true,
+            "--strict" => strict = Some(design::Level::Warning),
+            "--strict=notes" => strict = Some(design::Level::Note),
             "--full" => full = true,
             "--atomic-incremental" => {
                 atomic_incremental =
@@ -212,6 +217,9 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
     {
         return Err("--batch-size requires --atomic-incremental; atomic runs cannot use --check, --full, --recoverable or --resume".into());
     }
+    if strict.is_some() && !check {
+        return Err("--strict requires --check".into());
+    }
     if reconcile && (atomic_incremental.is_none() || missing_keys.is_none() || batch_size.is_some())
     {
         return Err(
@@ -228,6 +236,7 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
         params,
         env_file,
         check,
+        strict,
         full,
         recoverable,
         atomic_incremental,
@@ -248,6 +257,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         params,
         env_file,
         check,
+        strict,
         full,
         recoverable,
         atomic_incremental,
@@ -330,7 +340,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             capture: None,
             fail_on_rejected: false,
         };
-        return run_workflow(&file, &def, &opts, check, json);
+        return run_workflow(&file, &def, &opts, check, strict, json);
     }
     if resume_from.is_some() {
         return Err("--resume-from requires a workflow".into());
@@ -441,10 +451,13 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                     serde_json::json!({ "name": s.name, "type": s.kind.type_name(), "columns": columns })
                 })
                 .collect();
-            print_check(serde_json::json!({
-                "ok": true, "kind": "pipeline", "name": label, "steps": steps, "findings": found,
-            }));
-            return Ok(0);
+            return Ok(print_check(
+                serde_json::json!({
+                    "ok": true, "kind": "pipeline", "name": label, "steps": steps,
+                }),
+                found,
+                strict,
+            ));
         }
         println!("{label}: {} -> {}", ends(&plan.inputs), ends(&plan.outputs));
         for (s, schema) in plan.steps.iter().zip(&plan.schemas) {
@@ -456,8 +469,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             println!("  {} ({}): {}", s.name, s.kind.type_name(), cols.join(", "));
         }
         println!("ok: every step's columns check out; nothing was written");
-        print_findings(&found);
-        return Ok(0);
+        return Ok(print_findings(&found, strict));
     }
     let r = runner::run(&def, &opts)?;
     let rep = &r.report;
@@ -570,15 +582,48 @@ pub(crate) fn split_param(s: &str) -> Result<(String, String), String> {
     Ok((k.to_string(), v.to_string()))
 }
 
-fn print_check(answer: serde_json::Value) {
-    println!("{}", serde_json::to_string_pretty(&answer).expect("JSON"));
+/// 3 when `--strict` is given and a finding of that level or worse is left.
+fn strict_status(found: &[design::Finding], strict: Option<design::Level>) -> u8 {
+    match strict {
+        Some(least) if found.iter().any(|f| !f.accepted && f.level <= least) => 3,
+        _ => 0,
+    }
 }
 
-/// The design check's findings, after the result of `--check`.
-fn print_findings(found: &[design::Finding]) {
-    for f in found {
+/// The result of `--check --json`; returns the exit status.
+fn print_check(
+    mut answer: serde_json::Value,
+    found: Vec<design::Finding>,
+    strict: Option<design::Level>,
+) -> u8 {
+    let status = strict_status(&found, strict);
+    let (accepted, left): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| f.accepted);
+    answer["findings"] = serde_json::json!(left);
+    if !accepted.is_empty() {
+        answer["accepted"] = serde_json::json!(accepted);
+    }
+    if strict.is_some() {
+        answer["strict_failed"] = serde_json::json!(status != 0);
+    }
+    println!("{}", serde_json::to_string_pretty(&answer).expect("JSON"));
+    status
+}
+
+/// The design check's findings, after the result of `--check`; returns the
+/// exit status.
+fn print_findings(found: &[design::Finding], strict: Option<design::Level>) -> u8 {
+    for f in found.iter().filter(|f| !f.accepted) {
         println!("{}: `{}`: {} [{}]", f.level.name(), f.at, f.message, f.code);
     }
+    let accepted = found.iter().filter(|f| f.accepted).count();
+    if accepted > 0 {
+        println!("{accepted} findings accepted by `accept-findings` are not shown");
+    }
+    let status = strict_status(found, strict);
+    if status != 0 {
+        eprintln!("--strict: the design check has findings");
+    }
+    status
 }
 
 fn ends(list: &[(String, runner::Endpoint)]) -> String {
@@ -596,6 +641,7 @@ fn run_workflow(
     def: &workflow::WorkflowDef,
     opts: &RunOptions,
     check: bool,
+    strict: Option<design::Level>,
     json: bool,
 ) -> Result<u8, String> {
     let label = if def.name.is_empty() {
@@ -634,19 +680,21 @@ fn run_workflow(
         }
         let found = design::check_workflow(def, opts);
         if json {
-            print_check(serde_json::json!({
-                "ok": true, "kind": "workflow", "name": label, "actions": def.actions.len(),
-                "hops": def.hops.len(), "findings": found,
-            }));
-            return Ok(0);
+            return Ok(print_check(
+                serde_json::json!({
+                    "ok": true, "kind": "workflow", "name": label, "actions": def.actions.len(),
+                    "hops": def.hops.len(),
+                }),
+                found,
+                strict,
+            ));
         }
         println!(
             "{label}: {} actions, {} hops; ok: the files they run read correctly; nothing was run",
             def.actions.len(),
             def.hops.len()
         );
-        print_findings(&found);
-        return Ok(0);
+        return Ok(print_findings(&found, strict));
     }
     let r = workflow::run(def, opts)?;
     if json {

@@ -142,7 +142,7 @@ pub fn transform(type_id: &str) -> Support {
         "LoadFileInput" => eq("file-list"),
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
-        "AdvancedXMLOutput" => eq("xml-output"),
+        "AdvancedXMLOutput" | "XMLOutput" => eq("xml-output"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
         "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"
@@ -155,7 +155,6 @@ pub fn transform(type_id: &str) -> Support {
         // Phase 5: connectors and load strategies.
         "JsonOutput"
         | "XMLInputStream"
-        | "XMLOutput"
         | "AddXML"
         | "SnowflakeBulkLoader"
         | "OraBulkLoader"

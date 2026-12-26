@@ -153,13 +153,15 @@ pub(crate) fn file_running(file: &str) -> bool {
     })
 }
 
-/// Start a scheduled run and return its completion independently of the
-/// bounded list of recently active jobs. A dropped sender means the worker
-/// ended without producing a result.
+/// Starts the scheduled run already noted in the history as `id`, and
+/// returns its completion independently of the bounded list of recently
+/// active jobs. A dropped sender means the worker ended without producing a
+/// result.
 pub(crate) async fn start_scheduled(
     p: Pipeline,
     base_dir: PathBuf,
     trigger: String,
+    noted: (u64, u64),
 ) -> (u64, tokio::sync::oneshot::Receiver<RunAnswer>) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let id = start_job(
@@ -171,6 +173,7 @@ pub(crate) async fn start_scheduled(
         None,
         RunSettings {
             completion: Some(tx),
+            noted: Some(noted),
             ..RunSettings::default()
         },
     )
@@ -189,6 +192,8 @@ pub(super) struct RunSettings {
     pub(super) completion: Option<tokio::sync::oneshot::Sender<RunAnswer>>,
     /// The file in the folder that runs.
     pub(super) file: Option<String>,
+    /// Id and start of a run already noted in the history.
+    pub(super) noted: Option<(u64, u64)>,
 }
 
 pub(super) async fn start_job(
@@ -204,6 +209,7 @@ pub(super) async fn start_job(
         profile_steps,
         completion,
         file,
+        noted,
     } = settings;
     let origin = history::Origin {
         again_of,
@@ -211,10 +217,11 @@ pub(super) async fn start_job(
         started_by: STARTED_BY.try_with(Clone::clone).ok().flatten(),
         file,
     };
-    let started_at = history::now_millis();
-    let stored = match history::store() {
-        Some(s) => s.begin(&p, started_at, &origin).await.ok(),
-        None => None,
+    let started_at = noted.map_or_else(history::now_millis, |(_, at)| at);
+    let stored = match (noted, history::store()) {
+        (Some((id, _)), _) => Some(id),
+        (None, Some(s)) => s.begin(&p, started_at, &origin).await.ok(),
+        (None, None) => None,
     };
     let mut list = jobs().lock().expect("not poisoned");
     let id = stored.unwrap_or_else(|| list.iter().map(|j| j.id).max().map_or(1, |m| m + 1));

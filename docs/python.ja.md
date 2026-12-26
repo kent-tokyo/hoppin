@@ -30,17 +30,19 @@ print(r["rows_read"], r["rows_written"])
 - `params`: `${NAME}` の値。環境変数より先に使い、その次が `env_file`、最後がファイル内の既定値。
 - `env_file`: `NAME=VALUE` の行を並べたファイル。
 - `full=True`: 増分入力に全行を読ませる。
+- `on_rejected`: 拒否行があるときに、件数の記録以外に何をするか。`"warn"`（既定）は `hoppin.RejectedRowsWarning` を出し、`"ignore"` は何もせず、`"raise"` は `HoppinError` を送出する。`"raise"` を指定したパイプラインは何も書き込まない。ワークフローは実行後に送出するので、書き込んだ内容は残る。`Pipeline.run` も同じ引数を受け付け、`collect()` は警告を出す。
 
 戻り値は dict で、パイプラインでは次のキーを持つ。
 
 - `ok`、`kind`（`"pipeline"`）
+- `status`: `"success"` か `"rejected_rows"`（実行は終わったが、書かれなかった行がある。`ok` は true のまま）
 - `rows_read`、`rows_written`、`rows_skipped`、`rows_rejected`
 - `inputs` と `outputs`（ステップと読み書き先）
 - `steps`（ステップごとの件数）
 - `rejects`（最初の不正行と、その場所・理由）
 - `variables`
 
-ワークフローでは `kind` が `"workflow"` になり、`actions` に各アクションの `ok` と `message` が入る。失敗した実行は、コマンドと同じメッセージで `hoppin.HoppinError` を送出する。`check=False` を指定すると、失敗したワークフローは例外を出さず、`ok` が false の結果を返す。
+ワークフローでは `kind` が `"workflow"` になり、`status` は `"failed"` にもなり、`rows_rejected` はパイプラインの拒否行の合計、`actions` に各アクションの `ok` と `message`（パイプラインは `rows_read` と `rows_rejected` も）が入る。失敗した実行は、コマンドと同じメッセージで `hoppin.HoppinError` を送出する。`check=False` を指定すると、失敗したワークフローは例外を出さず、`ok` が false の結果を返す。
 
 ## Apache Hop のファイルを取り込む
 

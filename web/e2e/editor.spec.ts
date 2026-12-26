@@ -100,6 +100,12 @@ test('the TOML shown, downloaded and reopened is the same', async ({ page }) => 
   expect(await toml(page)).toBe(saved);
 });
 
+/** Run, then the page's own question about what is written. */
+async function pressRun(page: Page) {
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Run', exact: true }).click();
+}
+
 test('a step can be previewed and the pipeline run', async ({ page }) => {
   await openWith(page, FILTER);
   await page.locator('.node[data-name="東京"]').click();
@@ -111,7 +117,7 @@ test('a step can be previewed and the pipeline run', async ({ page }) => {
   await expect(preview).not.toContainText('みかん');
 
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.banner.ok')).toContainText('read 4 rows, wrote 2');
   expect(readFileSync(join(WORK, '東京.csv'), 'utf8')).toBe('店舗,商品,金額\n東京,りんご,1200\n東京,ぶどう,3000\n');
 });
@@ -127,7 +133,7 @@ test('a workflow can be built from the palette and run', async ({ page }) => {
   await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
 
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.banner.ok')).toContainText('1 actions ran');
   expect(await toml(page)).toContain('[[actions]]');
 });
@@ -137,7 +143,7 @@ test('the step a run stopped at is marked and selected', async ({ page }) => {
   broken.steps[1].fields = [field('condition', '"地域 = \'東京\'"')];
   await openWith(page, broken);
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.banner.bad')).toContainText('地域');
   const node = page.locator('.node[data-name="東京"]');
   await expect(node).toHaveClass(/bad/);
@@ -228,7 +234,7 @@ test('columns are picked, renamed and typed from the columns coming in', async (
   await expect(page.locator('pre.toml')).toContainText('columns = { "売上金額" = "decimal(12,2)" }');
 
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.banner.ok')).toBeVisible();
   expect(readFileSync(join(WORK, '列.csv'), 'utf8').split('\n')[0]).toBe('店舗,売上金額');
 });
@@ -236,7 +242,7 @@ test('columns are picked, renamed and typed from the columns coming in', async (
 test('runs are listed in the history kept on disk', async ({ page }) => {
   await openWith(page, FILTER);
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.banner.ok')).toBeVisible();
   await page.locator('.toolbar button', { hasText: 'History' }).click();
   const history = page.locator('section.history');
@@ -286,7 +292,7 @@ test('a long run shows rows per second for each step', async ({ page }) => {
     }
   });
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   try {
     await expect(page.locator('.node[data-name="出力"] .rate')).toContainText(/rows\/s/, { timeout: 15_000 });
   } finally {
@@ -311,7 +317,7 @@ test('a run can be stopped and writes nothing', async ({ page }) => {
     layout: {},
   });
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.node[data-name="出力"] .rate')).toBeVisible({ timeout: 15_000 });
   await page.locator('.toolbar button', { hasText: 'Stop' }).click();
   await expect(page.locator('.banner.neutral')).toContainText('Nothing was written', { timeout: 30_000 });
@@ -336,7 +342,7 @@ test('rejected rows can be downloaded', async ({ page }) => {
     layout: {},
   });
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.banner.ok')).toContainText('wrote 1');
   const download = page.waitForEvent('download');
   await page.locator('.banner.ok a', { hasText: 'Download the rejected rows' }).click();
@@ -478,11 +484,12 @@ test('a failed workflow resumes from the action that failed', async ({ page }) =
     layout: {},
   });
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   const resume = page.getByRole('button', { name: 'Resume from 確認' });
   await expect(resume).toBeVisible();
   writeFileSync(join(WORK, '再開用.csv'), 'a\n1\n');
   await resume.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Run', exact: true }).click();
   await expect(page.locator('.banner.ok')).toContainText('2 actions ran');
 });
 
@@ -557,7 +564,7 @@ test('a data grid is an input that can be run', async ({ page }) => {
   });
   await expect(page.locator('.palette li button', { hasText: 'Data grid' })).toBeVisible();
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   await expect(page.locator('.banner.ok')).toContainText('wrote 2');
   expect(readFileSync(join(WORK, '固定値.csv'), 'utf8')).toContain('東京');
 });
@@ -626,7 +633,7 @@ test('a run that wrote some outputs says which, and a rerun recovers it', async 
     layout: { 入力: [40, 40], A: [280, 40], B: [280, 160] },
   });
   page.on('dialog', (d) => d.accept());
-  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await pressRun(page);
   const state = page.locator('.run-state');
   await expect(state).toHaveAttribute('data-state', 'partial');
   await expect(state).toContainText('Partly written');
@@ -637,6 +644,7 @@ test('a run that wrote some outputs says which, and a rerun recovers it', async 
   fix.exec('INSERT INTO shops VALUES (2)');
   fix.close();
   await page.locator('.retry').getByRole('button', { name: 'Run again' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Run', exact: true }).click();
   await expect(page.locator('.banner.ok')).toBeVisible();
   await page.locator('.toolbar button', { hasText: 'History' }).click();
   const row = page.locator('section.history tbody tr', { hasText: 'Partly written' }).first();

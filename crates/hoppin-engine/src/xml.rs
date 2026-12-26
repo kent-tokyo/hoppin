@@ -10,18 +10,20 @@
 //! depth.
 
 use std::io::BufRead;
+use std::sync::Arc;
 
 use hoppin_core::data::{
     DataError, DataType, Field, Item, Location, RecordSource, Row, Schema, Value,
 };
 use quick_xml::Reader;
+use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 
 /// An element of the current row, with its attributes and string value.
 #[derive(Debug, Default)]
 struct Node {
-    name: String,
-    attrs: Vec<(String, String)>,
+    name: Arc<str>,
+    attrs: Vec<(Arc<str>, String)>,
     /// The text directly inside the element.
     own: String,
     children: Vec<Node>,
@@ -40,11 +42,14 @@ impl Node {
 /// Whether an element name matches a path step (`ns:a` also matches `a`).
 fn matches(name: &str, step: &str) -> bool {
     // The part after the last `:`, compared without searching for it.
-    step == "*"
-        || name == step
-        || name
-            .strip_suffix(step)
-            .is_some_and(|prefix| prefix.ends_with(':') && !step.contains(':'))
+    // The `:` is looked at before comparing: most names that do not match
+    // then cost no comparison.
+    name == step
+        || step == "*"
+        || name.len() > step.len()
+            && name.as_bytes()[name.len() - step.len() - 1] == b':'
+            && name.ends_with(step)
+            && !step.contains(':')
 }
 
 /// A field path, checked when the definition is read.
@@ -83,26 +88,63 @@ fn field_path(p: &str) -> Result<FieldPath, String> {
     Ok(FieldPath { steps, attr })
 }
 
-fn eval(node: &Node, path: &FieldPath) -> Value {
+/// The value of `path` in the row's element; `take` moves it out instead of
+/// copying, for a value no other field reads (see [`movable`]).
+fn eval(node: &mut Node, path: &FieldPath, take: bool) -> Value {
     let mut at = node;
     for s in &path.steps {
-        match at.children.iter().find(|c| matches(&c.name, s)) {
+        match at.children.iter_mut().find(|c| matches(&c.name, s)) {
             Some(c) => at = c,
             None => return Value::Null,
         }
     }
+    let owned = |v: &mut String| {
+        if take { std::mem::take(v) } else { v.clone() }
+    };
     match &path.attr {
         Some(a) => at
             .attrs
-            .iter()
+            .iter_mut()
             .find(|(k, _)| matches(k, a))
-            .map_or(Value::Null, |(_, v)| Value::Text(v.clone())),
+            .map_or(Value::Null, |(_, v)| Value::Text(owned(v))),
+        None if at.children.is_empty() => Value::Text(owned(&mut at.own)),
         None => {
             let mut s = String::new();
             at.string_value(&mut s);
             Value::Text(s)
         }
     }
+}
+
+/// Whether two path steps can match the same name.
+fn overlap(a: &str, b: &str) -> bool {
+    a == "*" || b == "*" || matches(a, b) || matches(b, a)
+}
+
+/// For each field, whether what it reads is read by no other field.
+fn movable(paths: &[FieldPath]) -> Vec<bool> {
+    let prefix = |a: &[String], b: &[String]| {
+        a.len() <= b.len() && a.iter().zip(b).all(|(x, y)| overlap(x, y))
+    };
+    paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            !paths.iter().enumerate().any(|(j, q)| {
+                i != j
+                    && match (&p.attr, &q.attr) {
+                        (Some(a), Some(b)) => {
+                            overlap(a, b)
+                                && p.steps.len() == q.steps.len()
+                                && prefix(&p.steps, &q.steps)
+                        }
+                        // The text of an element holds that of those inside.
+                        (None, None) => prefix(&q.steps, &p.steps),
+                        _ => false,
+                    }
+            })
+        })
+        .collect()
 }
 
 /// Checks a `loop` path and field paths (for the definition parser).
@@ -150,8 +192,10 @@ pub struct XmlSource {
     loop_steps: Vec<String>,
     anchored: bool,
     fields: Vec<FieldPath>,
+    movable: Vec<bool>,
     /// Names of the open elements outside the current row.
-    stack: Vec<String>,
+    stack: Vec<Arc<str>>,
+    shapes: Shapes,
     count: u64,
 }
 
@@ -192,8 +236,10 @@ impl XmlSource {
             buf: Vec::new(),
             loop_steps,
             anchored,
+            movable: movable(&paths),
             fields: paths,
             stack: Vec::new(),
+            shapes: Shapes::default(),
             count: 0,
         })
     }
@@ -206,7 +252,7 @@ impl XmlSource {
         }
         let names = self.stack[depth - n..]
             .iter()
-            .map(String::as_str)
+            .map(|s| &**s)
             .chain(std::iter::once(name));
         names.zip(&self.loop_steps).all(|(a, s)| matches(a, s))
     }
@@ -231,9 +277,9 @@ impl XmlSource {
                 Err(e) => return Err(self.err(e)),
             };
             match ev {
-                Event::Start(e) => open.push(node(&e).map_err(|e| self.err(e))?),
+                Event::Start(e) => open.push(self.shapes.node(&e).map_err(|e| self.err(e))?),
                 Event::Empty(e) => {
-                    let n = node(&e).map_err(|e| self.err(e))?;
+                    let n = self.shapes.node(&e).map_err(|e| self.err(e))?;
                     open.last_mut().expect("open").children.push(n);
                 }
                 Event::End(_) => {
@@ -278,7 +324,7 @@ impl XmlSource {
             };
             match ev {
                 Event::Start(e) => {
-                    let n = node(&e).map_err(|e| self.err(e))?;
+                    let n = self.shapes.node(&e).map_err(|e| self.err(e))?;
                     if self.is_loop(&n.name) {
                         self.buf = buf;
                         return self.read_node(n).map(Some);
@@ -286,7 +332,7 @@ impl XmlSource {
                     self.stack.push(n.name);
                 }
                 Event::Empty(e) => {
-                    let n = node(&e).map_err(|e| self.err(e))?;
+                    let n = self.shapes.node(&e).map_err(|e| self.err(e))?;
                     if self.is_loop(&n.name) {
                         self.buf = buf;
                         return Ok(Some(n));
@@ -305,20 +351,70 @@ impl XmlSource {
     }
 }
 
-fn node(e: &BytesStart) -> Result<Node, String> {
-    let mut attrs = Vec::new();
-    for a in e.attributes() {
-        let a = a.map_err(|e| e.to_string())?;
-        let v = a
-            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .map_err(|e| e.to_string())?;
-        attrs.push((a.key.as_ref().to_string(), v.into_owned()));
+/// The names of elements and attributes seen so far, so that a file of like
+/// rows does not copy and check them again for every row.
+#[derive(Default)]
+struct Shapes(Vec<(Arc<str>, Vec<Arc<str>>)>);
+
+/// Shapes remembered; other elements are read the ordinary way.
+const SHAPES: usize = 16;
+
+impl Shapes {
+    fn node(&mut self, e: &BytesStart) -> Result<Node, String> {
+        let element = e.name();
+        let element: &str = element.as_ref();
+        if let Some(node) = self.0.iter().find_map(|s| like(e, element, s)) {
+            return Ok(node);
+        }
+        let mut attrs = Vec::new();
+        for a in e.attributes() {
+            let a = a.map_err(|e| e.to_string())?;
+            attrs.push((Arc::from(a.key.as_ref()), value_of(&a)?));
+        }
+        let name: Arc<str> = Arc::from(element);
+        if self.0.len() < SHAPES {
+            let keys = attrs
+                .iter()
+                .map(|(k, _): &(Arc<str>, _)| k.clone())
+                .collect();
+            self.0.push((name.clone(), keys));
+        }
+        Ok(Node {
+            name,
+            attrs,
+            ..Node::default()
+        })
     }
-    Ok(Node {
-        name: e.name().as_ref().to_string(),
+}
+
+/// The node, if it has this name and exactly these attributes: they are then
+/// known to be distinct. `None` also for anything wrong, which the ordinary
+/// reading reports.
+fn like(e: &BytesStart, element: &str, (name, keys): &(Arc<str>, Vec<Arc<str>>)) -> Option<Node> {
+    if **name != *element {
+        return None;
+    }
+    let mut found = e.attributes();
+    found.with_checks(false);
+    let mut attrs = Vec::with_capacity(keys.len());
+    for key in keys {
+        let a = found.next()?.ok()?;
+        if a.key.as_ref() != &**key {
+            return None;
+        }
+        attrs.push((key.clone(), value_of(&a).ok()?));
+    }
+    found.next().is_none().then(|| Node {
+        name: name.clone(),
         attrs,
         ..Node::default()
     })
+}
+
+fn value_of(a: &Attribute) -> Result<String, String> {
+    a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn entity(r: &quick_xml::events::BytesRef, out: &mut String) {
@@ -349,11 +445,12 @@ impl RecordSource for XmlSource {
         let node = self
             .next_node()
             .map_err(|e| DataError::new(Location::file(&self.name), e))?;
-        Ok(node.map(|n| {
+        Ok(node.map(|mut n| {
             self.count += 1;
+            let fields = self.fields.iter().zip(&self.movable);
             Item::Row(Row {
                 row: self.count,
-                values: self.fields.iter().map(|p| eval(&n, p)).collect(),
+                values: fields.map(|(p, &take)| eval(&mut n, p, take)).collect(),
             })
         }))
     }
@@ -414,6 +511,49 @@ mod tests {
         // Unanchored: every `order`, at any depth.
         let r = rows(xml, "order", &[("id", "@id")]);
         assert_eq!(r, vec![vec![t("1")], vec![t("x")], vec![t("2")]]);
+    }
+
+    #[test]
+    fn values_read_twice_are_there_twice() {
+        let xml = "<r><a x=\"1\"><x:b>t</x:b></a><a x=\"2\"><x:b>u</x:b></a></r>";
+        let r = rows(
+            xml,
+            "/r/a",
+            &[
+                ("p", "@x"),
+                ("q", "@*"),
+                ("all", "."),
+                ("b", "b"),
+                ("c", "x:b"),
+            ],
+        );
+        assert_eq!(
+            r,
+            vec![
+                vec![t("1"), t("1"), t("t"), t("t"), t("t")],
+                vec![t("2"), t("2"), t("u"), t("u"), t("u")],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_repeated_attribute_is_rejected_after_like_elements() {
+        let dir = std::env::temp_dir().join(format!("hoppin-xml-dup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for bad in [
+            "<a x=\"3\" x=\"4\"/>",
+            "<a x=\"3\" y=\"4\" x=\"5\"/>",
+            "<a x=3/>",
+        ] {
+            let f = dir.join(format!("{}.xml", bad.len()));
+            std::fs::write(&f, format!("<r><a x=\"1\"/><a x=\"2\" y=\"2\"/>{bad}</r>")).unwrap();
+            let mut s =
+                XmlSource::open(&f, "/r/a", &[("x".to_string(), "@x".to_string())]).unwrap();
+            assert!(s.next_item().unwrap().is_some());
+            assert!(s.next_item().unwrap().is_some());
+            let e = s.next_item().unwrap_err().to_string();
+            assert!(e.contains("not valid XML near byte"), "{e}");
+        }
     }
 
     #[test]

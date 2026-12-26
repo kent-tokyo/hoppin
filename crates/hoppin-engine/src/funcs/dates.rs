@@ -417,19 +417,27 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
         *rest = &rest[n..];
         Some(v)
     };
-    for x in p {
+    for (i, x) in p.iter().enumerate() {
+        // `MM` also reads one digit, as Hop does, when a separator or the end
+        // follows and the reading is still unambiguous.
+        let separated = match p.get(i + 1) {
+            None => true,
+            Some(Pat::Lit(l)) => !l.starts_with(|c: char| c.is_ascii_digit()),
+            Some(_) => false,
+        };
+        let least = |w: &bool| if *w && !separated { 2 } else { 1 };
         match x {
             Pat::Year4 => y = digits(&mut rest, 4, 4)? as u16,
             Pat::Year2 => y = two_digit_year(digits(&mut rest, 2, 2)? as u16),
-            Pat::Month(w) => mo = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Month(w) => mo = digits(&mut rest, least(w), 2)? as u8,
             Pat::MonthName(_) => mo = read_name(&mut rest, &MONTHS)? as u8 + 1,
-            Pat::Day(w) => d = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Day(w) => d = digits(&mut rest, least(w), 2)? as u8,
             // The weekday is read and not checked, as the date gives it.
             Pat::DayName(_) => {
                 read_name(&mut rest, &WEEKDAYS)?;
             }
             Pat::Hour12(w) => {
-                h12 = Some(digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8);
+                h12 = Some(digits(&mut rest, least(w), 2)? as u8);
             }
             Pat::AmPm => {
                 let x = rest.get(..2)?;
@@ -443,9 +451,9 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
             Pat::DayNumber(_) | Pat::DayOfYear(_) | Pat::Hour11(_) | Pat::Hour24(_) => {
                 return None;
             }
-            Pat::Hour(w) => h = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
-            Pat::Minute(w) => mi = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
-            Pat::Second(w) => se = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Hour(w) => h = digits(&mut rest, least(w), 2)? as u8,
+            Pat::Minute(w) => mi = digits(&mut rest, least(w), 2)? as u8,
+            Pat::Second(w) => se = digits(&mut rest, least(w), 2)? as u8,
             Pat::Fraction(n) => {
                 let before = rest.len();
                 let v = digits(&mut rest, 1, 9)?;

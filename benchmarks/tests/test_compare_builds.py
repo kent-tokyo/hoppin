@@ -35,6 +35,16 @@ class CompareBuildsTest(unittest.TestCase):
                   for name, content in contents.items()}
         return benchmark.execute(builds, generator, 5, 3, 2, 1, root)
 
+    def test_names_only_tasks_that_are_clearly_slower(self):
+        def task(name, before, after):
+            return {'task': name, 'builds': {'base': {'median_seconds': before}, 'head': {'median_seconds': after}}}
+
+        report = {'builds': {'base': {}, 'head': {}},
+                  'results': [task('slow', 1.0, 1.3), task('tiny', 0.01, 0.02), task('same', 1.0, 1.1)]}
+        found = benchmark.slowdowns(report, 15)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith('slow:'))
+
     def test_reports_every_build_and_cleans_scratch(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -574,7 +574,7 @@ pub(super) fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec
         .ok_or("no loop XPath is set")?
         .to_string();
     let mut fields = Vec::new();
-    let mut casts = Vec::new();
+    let mut declared = Vec::new();
     for fld in e
         .child("fields")
         .map(|f| f.children_named("field").collect::<Vec<_>>())
@@ -596,25 +596,12 @@ pub(super) fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec
                 None => format!("@{path}"),
             };
         }
-        if fld.text_of("trim_type").is_some_and(|t| t.trim() != "none") {
-            note(format!(
-                "field `{name}` is trimmed in Hop; add a calc step with trim() if it matters"
-            ));
-        }
         if fld.text_of("repeat").is_some_and(|t| t.trim() == "Y") {
             note(format!(
                 "field `{name}` repeats the previous value when empty in Hop; this is not carried over"
             ));
         }
-        if let Some(t) = fld
-            .text_of("type")
-            .map(str::trim)
-            .filter(|t| !t.is_empty() && *t != "String" && *t != "None")
-        {
-            let ty = hop_type(t, fld.text_of("length"), fld.text_of("precision"))
-                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
-            casts.push((name.clone(), parse_type(&ty)?));
-        }
+        declared.push(fld);
         fields.push((name, path));
     }
     hoppin_engine::xml::check(&lp, &fields)?;
@@ -634,13 +621,9 @@ pub(super) fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec
         },
         note: None,
     }];
-    if !casts.is_empty() {
-        out.push(StepDef {
-            name: named(&s.name, "types"),
-            kind: StepKind::Cast { columns: casts },
-            note: None,
-        });
-    }
+    out.extend(super::text::declared_conversions(
+        &s.name, &declared, false,
+    )?);
     Ok(out)
 }
 

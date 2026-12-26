@@ -62,17 +62,95 @@ pub(super) fn missed_starts(when: &When, first: u64, now: u64) -> (u32, u64) {
 /// Moves schedule `id` from the start at `at` on to `next`. False when
 /// someone else has moved it: another `hoppin serve` took this start, or the
 /// schedule was changed.
-pub(super) async fn claim(s: &Store, id: u64, at: u64, next: Option<u64>) -> Result<bool, String> {
+pub(super) async fn claim<'e>(
+    ex: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    id: u64,
+    at: u64,
+    next: Option<u64>,
+) -> Result<bool, String> {
     let done = sqlx::query(
         "UPDATE schedules SET next_at = ? WHERE id = ? AND next_at = ? AND enabled = 1",
     )
     .bind(next.map(|x| x as i64))
     .bind(id as i64)
     .bind(at as i64)
-    .execute(&s.pool)
+    .execute(ex)
     .await
     .map_err(|e| e.to_string())?;
     Ok(done.rows_affected() == 1)
+}
+
+/// What a due start turns into.
+pub(super) struct Turn {
+    pub at: u64,
+    pub next: Option<u64>,
+    pub now: u64,
+    pub late: bool,
+    /// Run it.
+    pub run: bool,
+    /// Skipped because the previous run is still going.
+    pub skip: bool,
+}
+
+/// Takes the turn and notes what became of it, all in one transaction, so
+/// that a stop at any point leaves either the turn still due or a record of
+/// it (formal/tla/Scheduler.tla). `None` when someone else took it; else the
+/// id and start of the run noted in the history, if it is to run.
+pub(super) async fn take(
+    s: &Store,
+    sch: &Schedule,
+    p: &Pipeline,
+    turn: &Turn,
+) -> Result<Option<Option<(u64, u64)>>, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let mut tx = s.pool.begin().await.map_err(err)?;
+    if !claim(&mut *tx, sch.id, turn.at, turn.next).await? {
+        return Ok(None);
+    }
+    let mut noted = None;
+    if turn.run {
+        let started_at = now_millis();
+        let origin = history::Origin {
+            trigger: Some(sch.name.clone()),
+            ..history::Origin::default()
+        };
+        let id = Store::insert_run(&mut *tx, p, started_at, &origin).await?;
+        sqlx::query("UPDATE schedules SET last_run = ? WHERE id = ?")
+            .bind(id as i64)
+            .bind(sch.id as i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+        noted = Some((id, started_at));
+    }
+    if turn.skip {
+        sqlx::query(
+            "UPDATE schedules SET skipped = COALESCE(skipped, 0) + 1, skipped_last = ? WHERE id = ?",
+        )
+        .bind(turn.at as i64)
+        .bind(sch.id as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?;
+    }
+    // Also an on-time start can pass over later ones (every minute, a tick
+    // 90 seconds late).
+    let (count, last_at) = missed_starts(&sch.when, turn.at, turn.now);
+    if turn.late || count > 1 {
+        sqlx::query(
+            "UPDATE schedules SET missed = ?, missed_first = ?, missed_last = ?, caught_up_run = ? WHERE id = ?",
+        )
+        .bind(i64::from(count))
+        .bind(turn.at as i64)
+        .bind(last_at as i64)
+        .bind(noted.map(|(id, _)| id as i64))
+        .bind(sch.id as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?;
+    }
+    tx.commit().await.map_err(err)?;
+    Ok(Some(noted))
 }
 
 /// [`tick`] with the schedules in `s`.
@@ -95,47 +173,28 @@ pub(super) async fn tick_with_webhook(
             continue;
         };
         let busy = sch.last_run.is_some_and(run::is_running);
-        let next = next_millis(&sch.when, now.max(at));
         let late = now.saturating_sub(at) > GRACE_MS;
-        let mut ran = None;
         let catch_up = sch.catch_up == CatchUp::Once && open_at_millis(&sch.when, now);
+        let wanted = !late || catch_up;
+        let turn = Turn {
+            at,
+            next: next_millis(&sch.when, now.max(at)),
+            now,
+            late,
+            run: wanted && !busy,
+            skip: wanted && busy,
+        };
         // Take the turn before starting the run, so that a stop or a failed
-        // write here cannot start it twice (formal/tla/Scheduler.tla).
-        if !claim(s, sch.id, at, next).await? {
+        // write here cannot start it twice.
+        let Some(Some(noted)) = take(s, &sch, &p, &turn).await? else {
             continue;
+        };
+        let (id, completion) =
+            run::start_scheduled(p, base_dir.to_path_buf(), sch.name.clone(), noted).await;
+        if let Some(url) = webhook.clone() {
+            crate::schedule_notify::watch(sch.name.clone(), id, url, completion);
         }
-        if !busy && (!late || catch_up) {
-            let id = if let Some(url) = webhook.clone() {
-                let (id, completion) =
-                    run::start_scheduled(p, base_dir.to_path_buf(), sch.name.clone()).await;
-                crate::schedule_notify::watch(sch.name.clone(), id, url, completion);
-                id
-            } else {
-                run::start_triggered(p, base_dir.to_path_buf(), sch.name.clone()).await
-            };
-            started.push(id);
-            ran = Some(id);
-            sqlx::query("UPDATE schedules SET last_run = ? WHERE id = ?")
-                .bind(id as i64)
-                .bind(sch.id as i64)
-                .execute(&s.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        if late {
-            let (count, last_at) = missed_starts(&sch.when, at, now);
-            sqlx::query(
-                "UPDATE schedules SET missed = ?, missed_first = ?, missed_last = ?, caught_up_run = ? WHERE id = ?",
-            )
-            .bind(i64::from(count))
-            .bind(at as i64)
-            .bind(last_at as i64)
-            .bind(ran.map(|x| x as i64))
-            .bind(sch.id as i64)
-            .execute(&s.pool)
-            .await
-            .map_err(|e| e.to_string())?;
-        }
+        started.push(id);
     }
     Ok(started)
 }
@@ -143,8 +202,12 @@ pub(super) async fn tick_with_webhook(
 /// Checks the schedules every 15 seconds while `hoppin serve` runs.
 pub fn spawn(base_dir: PathBuf) {
     tokio::spawn(async move {
+        let mut told = false;
         loop {
-            if history::store().is_some() {
+            if let Some(s) = history::store() {
+                if !std::mem::replace(&mut told, true) {
+                    crate::schedule_notify::interrupted(&s.interrupted);
+                }
                 let _ = tick(now_millis(), &base_dir).await;
             }
             tokio::time::sleep(Duration::from_secs(15)).await;

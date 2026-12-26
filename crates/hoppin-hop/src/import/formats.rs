@@ -14,7 +14,10 @@ pub(super) const DEFAULT_DATE: &str = "yyyy/MM/dd HH:mm:ss.SSS";
 /// Written with the locale's symbols, whatever the input used.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Carried {
+    /// Empty: the value is written the way its type is written.
     pub(crate) mask: String,
+    /// The value is still the text of the file and is written as it is.
+    pub(crate) as_read: bool,
 }
 
 /// Field name → format, for the fields that leave one transform.
@@ -30,14 +33,22 @@ fn declared(f: &Element, ty: &str, mask_key: &str) -> Option<Carried> {
         // A Timestamp without a format keeps Hoppin's text.
         "Timestamp" if !mask.is_empty() => mask,
         "Number" | "BigNumber" | "Integer" if !matches!(mask.as_str(), "" | "#") => mask,
+        // Hop writes a BigNumber without a format as `7.0` and `2.5`.
+        "BigNumber" if mask.is_empty() => "0.0###################".to_string(),
+        "Number" | "BigNumber" | "Integer" | "Timestamp" | "Boolean" => String::new(),
         _ => return None,
     };
-    let known = if date {
+    let known = if mask.is_empty() {
+        true
+    } else if date {
         hoppin_engine::funcs::check_date_pattern(&mask).is_ok()
     } else {
         hoppin_engine::supports_hop_number_mask(&mask)
     };
-    known.then_some(Carried { mask })
+    known.then_some(Carried {
+        mask,
+        as_read: false,
+    })
 }
 
 fn list<'a>(e: &'a Element, parent: &str, child: &'a str) -> Vec<&'a Element> {
@@ -59,23 +70,99 @@ fn declared_fields(s: &Step, out: &mut Formats) {
     }
 }
 
-fn after(s: &Step, inputs: Vec<(&str, Formats)>) -> Formats {
+/// The fields of a lazy CSV input that stay as the file wrote them. Hop writes
+/// every one of them that way into a joined field, but converts an integer for
+/// a Text File Output.
+fn text_as_read(file: &HopFile, s: &Step) -> Formats {
+    let joined = reaches_concat(file, &s.name);
+    list(&s.element, "fields", "field")
+        .into_iter()
+        .filter(|f| !matches!(txt(f, "type"), None | Some("String")))
+        .filter(|f| match txt(f, "type") {
+            Some("Integer") => {
+                joined
+                    && ["format", "decimal", "group"]
+                        .iter()
+                        .any(|k| txt(f, k).is_some())
+            }
+            _ => true,
+        })
+        .filter_map(|f| {
+            let text = Carried {
+                mask: String::new(),
+                as_read: true,
+            };
+            Some((txt(f, "name")?.to_string(), text))
+        })
+        .collect()
+}
+
+fn reaches_concat(file: &HopFile, name: &str) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = vec![name];
+    while let Some(from) = queue.pop() {
+        for hop in file.enabled_hops().filter(|h| h.from == from) {
+            if seen.insert(hop.to.as_str()) {
+                if file
+                    .step(&hop.to)
+                    .is_some_and(|s| s.type_id == "ConcatFields")
+                {
+                    return true;
+                }
+                queue.push(&hop.to);
+            }
+        }
+    }
+    false
+}
+
+/// Whether every step after `name` only passes fields through or writes them.
+fn only_passes_through(file: &HopFile, name: &str) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = vec![name];
+    while let Some(from) = queue.pop() {
+        for hop in file.enabled_hops().filter(|h| h.from == from) {
+            if !seen.insert(hop.to.as_str()) {
+                continue;
+            }
+            let Some(step) = file.step(&hop.to) else {
+                return false;
+            };
+            let unread = match step.type_id.as_str() {
+                "Dummy" | "ConcatFields" | "WriteToLog" | "TransformMetaStructure" => true,
+                // A format of its own needs a typed value to apply to.
+                "TextFileOutput" => list(&step.element, "fields", "field")
+                    .iter()
+                    .all(|f| txt(f, "format").is_none()),
+                "SelectValues" => list(&step.element, "fields", "meta").is_empty(),
+                _ => false,
+            };
+            if !unread {
+                return false;
+            }
+            queue.push(&hop.to);
+        }
+    }
+    true
+}
+
+fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) -> Formats {
     let e = &s.element;
     let mut out = Formats::new();
     for (_, formats) in inputs.iter().rev() {
         out.extend(formats.clone());
     }
     match s.type_id.as_str() {
-        // Lazy conversion keeps the bytes of the file, not a format.
-        "CSVInput" | "CsvInput" if yes(e, "lazy_conversion") => {
-            for f in list(e, "fields", "field") {
-                if let Some(name) = txt(f, "name") {
-                    out.remove(name);
-                }
-            }
+        // Text that is kept as it came has no format, but integers are
+        // converted all the same.
+        "CSVInput" | "CsvInput" if keeps_text.is_some() => {
+            declared_fields(s, &mut out);
+            out.extend(keeps_text.unwrap_or_default());
         }
         "TextFileInput" | "TextFileInput2" | "CSVInput" | "CsvInput" | "DataGrid"
-        | "FieldSplitter" => declared_fields(s, &mut out),
+        | "FieldSplitter" | "JsonInput" | "getXMLData" | "ExcelInput" => {
+            declared_fields(s, &mut out)
+        }
         "Constant" => declared_fields(s, &mut out),
         "Dummy"
         | "SortRows"
@@ -98,6 +185,15 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>) -> Formats {
         | "FieldsChangeSequence"
         | "CheckSum"
         | "Delay" => {}
+        // The joined field is new; the others pass through.
+        "ConcatFields" => {
+            if let Some(target) = e
+                .child("ConcatFields")
+                .and_then(|c| txt(c, "targetFieldName"))
+            {
+                out.remove(target);
+            }
+        }
         "StreamLookup" => {
             // The stream keeps its formats; looked-up values bring theirs.
             let from = txt(e, "from").unwrap_or_default();
@@ -218,22 +314,43 @@ pub(super) fn incoming_formats(file: &HopFile) -> HashMap<String, Formats> {
             .filter(|h| h.to == name)
             .map(|h| (h.from.as_str(), leaving(file, &h.from, done, depth + 1)))
             .collect();
-        let out = after(step, inputs);
+        let as_read = keeps_text(file, step).then(|| text_as_read(file, step));
+        let out = after(step, inputs, as_read);
         done.insert(name, out.clone());
         out
     }
     let mut done = HashMap::new();
-    file.steps
+    let mut found: HashMap<String, Formats> = file
+        .steps
         .iter()
-        .filter(|s| matches!(s.type_id.as_str(), "TextFileOutput" | "SelectValues"))
-        .map(|s| {
-            let mut all = Formats::new();
-            for h in file.enabled_hops().filter(|h| h.to == s.name) {
-                all.extend(leaving(file, &h.from, &mut done, 0));
-            }
-            (s.name.clone(), all)
-        })
-        .collect()
+        .filter(|s| keeps_text(file, s))
+        .map(|s| (s.name.clone(), text_as_read(file, s)))
+        .collect();
+    found.extend(
+        file.steps
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.type_id.as_str(),
+                    "TextFileOutput" | "SelectValues" | "ConcatFields"
+                )
+            })
+            .map(|s| {
+                let mut all = Formats::new();
+                for h in file.enabled_hops().filter(|h| h.to == s.name) {
+                    all.extend(leaving(file, &h.from, &mut done, 0));
+                }
+                (s.name.clone(), all)
+            }),
+    );
+    found
+}
+
+/// A lazy CSV input whose numbers and dates may stay as the file wrote them.
+fn keeps_text(file: &HopFile, s: &Step) -> bool {
+    matches!(s.type_id.as_str(), "CSVInput" | "CsvInput")
+        && yes(&s.element, "lazy_conversion")
+        && only_passes_through(file, &s.name)
 }
 
 fn txt<'a>(e: &'a Element, name: &str) -> Option<&'a str> {

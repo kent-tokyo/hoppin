@@ -82,32 +82,32 @@
   }
 </script>
 
-<section class="output-compare" aria-labelledby="output-title">
+<section class="panel output-compare" aria-labelledby="output-title">
   <h1 id="output-title">{t('outputDiff.title')}</h1>
   <p>{t(mode === 'text' ? 'outputDiff.hint' : 'outputDiff.csvHint')}</p>
   <div class="files">
     <label>{t('outputDiff.mode')}
-      <select bind:value={mode} onchange={resetComparison}>
+      <select class="select" bind:value={mode} onchange={resetComparison}>
         <option value="text">{t('outputDiff.textMode')}</option>
         <option value="csv">{t('outputDiff.csvMode')}</option>
       </select>
     </label>
     {#if mode === 'csv'}
       <label>{t('outputDiff.delimiter')}
-        <select bind:value={separator} onchange={resetComparison}>
+        <select class="select" bind:value={separator} onchange={resetComparison}>
           <option value=",">{t('outputDiff.comma')}</option>
           <option value={'\t'}>{t('outputDiff.tab')}</option>
         </select>
       </label>
       <label>{t('outputDiff.matching')}
-        <select bind:value={matching} onchange={resetComparison}>
+        <select class="select" bind:value={matching} onchange={resetComparison}>
           <option value="order">{t('outputDiff.matchOrder')}</option>
           <option value="key">{t('outputDiff.matchKey')}</option>
         </select>
       </label>
       <label><input type="checkbox" bind:checked={serverCompare} onchange={resetComparison} /> {t('outputDiff.csvServerOption')}</label>
       {#if matching === 'key'}
-        <label>{t('outputDiff.keyColumn')} <input type="text" bind:value={keyColumn} oninput={resetComparison} /></label>
+        <label>{t('outputDiff.keyColumn')} <input class="input" type="text" bind:value={keyColumn} oninput={resetComparison} /></label>
       {/if}
     {/if}
     {#if mode === 'csv' && (serverCompare || (before?.size ?? 0) > MAX_OUTPUT_BYTES || (after?.size ?? 0) > MAX_OUTPUT_BYTES)}
@@ -115,7 +115,7 @@
     {/if}
     <label>{t('outputDiff.before')} <input type="file" onchange={e => choose('before', e.currentTarget.files?.[0] ?? null)} /></label>
     <label>{t('outputDiff.after')} <input type="file" onchange={e => choose('after', e.currentTarget.files?.[0] ?? null)} /></label>
-    <button class="compare" onclick={compare} disabled={!before || !after || running}>{t('outputDiff.compare')}</button>
+    <button class="btn primary" onclick={compare} disabled={!before || !after || running}>{t('outputDiff.compare')}</button>
   </div>
   {#if error}<p role="alert" class="error">{error}</p>{/if}
   {#if csvResult}
@@ -161,19 +161,15 @@
 </section>
 
 <style>
-  .output-compare { max-width: 1100px; margin: 28px auto; padding: 24px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
-  h1 { margin: 0 0 12px; font-size: 1.3rem; }
   p { line-height: 1.5; }
   .files { display: flex; align-items: end; gap: 16px; flex-wrap: wrap; }
   label { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
   input { max-width: 100%; font-weight: 400; }
-  .compare { padding: 8px 16px; cursor: pointer; }
-  .compare:disabled { cursor: not-allowed; }
   .error { color: var(--negative); }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; table-layout: fixed; }
   th, td { border: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
   th:first-child { width: 5em; }
   code { white-space: pre-wrap; }
-  @media (max-width: 600px) { .output-compare { margin: 12px 0; padding: 14px; } .table-wrap { min-width: 0; } table { min-width: 550px; } }
+  @media (max-width: 600px) { .table-wrap { min-width: 0; } table { min-width: 550px; } }
 </style>

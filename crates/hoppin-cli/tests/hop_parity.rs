@@ -73,7 +73,10 @@ fn output_matches_apache_hop() {
     // The files the pipelines read.
     for e in std::fs::read_dir(&fixtures).unwrap() {
         let path = e.unwrap().path();
-        if path.extension().is_some_and(|x| x == "txt") {
+        if path
+            .extension()
+            .is_some_and(|x| x == "txt" || x == "json" || x == "xml")
+        {
             std::fs::copy(&path, work.join(path.file_name().unwrap())).unwrap();
         }
     }

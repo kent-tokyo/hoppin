@@ -34,6 +34,7 @@ test('replays cached input rows and rejects changed upstream steps', async ({ pa
     await openWith(page, pipeline);
     await page.locator('.node[data-name="東京"]').click();
     const box = page.locator('section[aria-label="Cached input rows"]');
+    await page.locator('.inspect-tools > summary').click();
     await box.getByRole('button', { name: 'Cache input rows' }).click();
     await expect(box).toContainText('売上: 4');
     writeFileSync(file, '店舗,商品,金額\n名古屋,新規,99\n');
@@ -66,6 +67,7 @@ test('pauses on matching cached rows, continues and cancels', async ({ page }) =
   await openWith(page, pipeline);
   await page.locator('.node[data-name="東京"]').click();
   const box = page.locator('section[aria-label="Cached input rows"]');
+  await page.locator('.inspect-tools > summary').click();
   await box.getByRole('button', { name: 'Cache input rows' }).click();
   await expect(box).toContainText('売上: 4');
   await box.getByLabel('Break when').fill("店舗 = '東京'");
@@ -121,6 +123,7 @@ test('live expression previews do not run while a breakpoint is paused', async (
   page.on('request', (request) => { if (request.url().endsWith('/api/pipeline/preview')) previews++; });
   await expression.getByLabel('Update preview after changes').check();
   await expect(expression.locator('.preview-table')).toContainText('りんご');
+  await page.locator('.inspect-tools > summary').click();
   await box.getByRole('button', { name: 'Cache input rows' }).click();
   await expect(box).toContainText('売上: 4');
   const before = previews;
