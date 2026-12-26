@@ -35,6 +35,7 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
         "name",
         "description",
         "tags",
+        "accept-findings",
         "parameters",
         "actions",
         "hops",
@@ -66,6 +67,11 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
         tags: root
             .get("tags")
             .map(definition::parse_tags)
+            .transpose()?
+            .unwrap_or_default(),
+        accept_findings: root
+            .get("accept-findings")
+            .map(definition::parse_accept_findings)
             .transpose()?
             .unwrap_or_default(),
         keep_failures: root

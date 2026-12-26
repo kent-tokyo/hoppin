@@ -20,13 +20,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop import: a run configuration that is plainly Hop's local engine is no longer reported.
 - Hop import: canvas notes keep their drop shadow, and a note is reported only when it has a setting the web editor does not show.
 - Hop import: a Data Grid or Generate Rows without fields sends rows with no columns, as in Hop, instead of an added `row` column.
-- Hop import: the XML Output transform becomes an `xml-output` step.
 
 ### Fixed
 
 - `file-list` given a file instead of a folder lists that file, as Hop's Get File Names does.
 - Hop import: found by comparing with Apache Hop 2.20 and fixed: XML Output ignored the fields' format masks and wrote booleans as `true` / `false`; Calculator's string length of an empty value is 0 and `CEIL` / `FLOOR` with an Integer result are whole numbers; a Boolean changed to String or Integer by Select Values is `Y` / `N` or 1 / 0.
+
+## [0.8.17] - 2026-12-26
+
+Import Hop pipelines again if they have a JavaScript step with brackets in its arithmetic: earlier versions dropped the brackets, which can change results without an error.
+
+### Added
+
+- Web pipeline and workflow editor: a new definition can be saved under a name into the folder `hoppin serve` runs in ("Save", or "Save as" for an opened file). An existing file is never overwritten.
+- Web pipeline editor: when a step names a column that does not exist, a button puts in the closest column that does; column names can be picked into the settings of a step.
+- Web pipeline editor: a run is confirmed in the page, which lists the files and tables it will write.
+- Web UI: the pipeline editor and the Library page can be used on a phone screen; on the recovery and migration check pages, server paths can be picked from the folder.
+- Web UI: a file can be run from the Library page, with its parameters asked for and the result shown under its row.
+- Web UI: the files a run wrote inside the folder `hoppin serve` runs in can be looked at and downloaded.
+- Schedules: a taken turn and its run history entry are saved together, so a stop can no longer lose a run without a trace. The list shows runs cut off by a stop and starts skipped because the previous run was still going, and the failure webhook reports cut-off runs after a restart.
+- Python: run results have a `status` (`success`, `rejected_rows`, `failed`), rejected rows raise a `RejectedRowsWarning` by default, and `on_rejected="raise"` turns them into an error. Workflow results also report rejected rows.
+- Design check: rows added by a single `INSERT ... VALUES` in a `sql` action are reported as a note when a retry or a rerun would add them again.
+- `accept-findings = ["code@name"]` in a pipeline or workflow file accepts a finding that is meant. Files with it cannot be read by 0.8.16 or earlier.
+- `hoppin run --check --strict` (or `--strict=notes`) exits with status 3 when findings are left.
+- Hop import: the XML Output transform becomes an `xml-output` step.
+- Each deliberately broken design of the TLA+ models is now tied to a Rust test that puts the code in the same situation (`formal/tla/tests.txt`), and CI fails when a case has no test. New tests cover two resumes at once, a join fed twice from one input, and that what `hoppin run --check` warns about does happen. The models also check three workers at once.
+
+### Changed
+
+- Web UI: every step and action has a name in all five UI languages, the cache and pause tools of a step are folded under one heading, and the recovery and output comparison pages look like the other pages.
+- Web UI: it starts on the Library page when the folder has files; the recovery, output comparison and Hop migration pages are under "More"; a definition is shown whole when opened; a failed run is one box; the browser tab says what is running or ran.
+- A decimal division or average whose result is too small for 28 decimal places is now an error (a rejected row where rows can be rejected) instead of a silent 0.
+- Faster database loads (about 1.2x into SQLite for 200k rows): the next batch of rows is prepared while the database inserts the current one.
+- Faster JSON Lines input (about 1.3-1.5x) for flat records, and XML input (about 1.2-1.4x) for rows of like elements.
+
+### Fixed
+
 - Hop import: brackets in a JavaScript step's arithmetic were dropped, so `(a + b) * 2` was imported as `a + b * 2`. Pipelines with bracketed scripts should be imported again. `+=`, `-=`, `*=` and `/=` on a variable the script set are now translated.
+- Imported lazy-conversion CSV inputs are typed again when any step reads their fields, so sorting, filtering, calculations, aggregates and lookups no longer compare numbers as text.
+- Imported JSON and XML inputs convert the declared types, date formats and trimming, and JSON, XML and Excel inputs pass their number and date formats on to outputs.
+- Imported Concat Fields steps write each value with the format it was read with, and Booleans as `Y`/`N`.
+- Dates with a one-digit month, day or time part are read where a separator keeps them unambiguous.
+- BigNumber values without a format are written like Hop writes them (`7.0`, `2.5`).
+- A Row Denormaliser count with no matching rows is 0, not empty.
 - Hop import: a connection with a manual PostgreSQL, MySQL or MariaDB JDBC URL takes its host, port and database from the URL, as Hop does; a "Generic database" connection with such a URL is imported.
 
 ## [0.8.16] - 2026-12-26
@@ -1140,7 +1176,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.16...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.17...HEAD
+[0.8.17]: https://github.com/kent-tokyo/hoppin/compare/v0.8.16...v0.8.17
 [0.8.16]: https://github.com/kent-tokyo/hoppin/compare/v0.8.15...v0.8.16
 [0.8.15]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...v0.8.15
 [0.8.14]: https://github.com/kent-tokyo/hoppin/compare/v0.8.13...v0.8.14

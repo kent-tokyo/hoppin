@@ -13,6 +13,9 @@
 //! * a failed run is recorded in the load history (best effort).
 
 use std::fmt;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
 
 use super::change::{Comparison, enforce};
 use super::{Dialect, Plan, Step};
@@ -344,74 +347,101 @@ async fn load_stage<S: Session>(
                 .min(options.batch_values / columns.len().max(1))
         })
         .max(1);
+    // Reads rows until the batch is full; `true` at the end of the source.
+    let mut fill = |batch: &mut Vec<Vec<Value>>, report: &mut RunReport| {
+        while batch.len() < per_batch {
+            let item = source
+                .next_item()
+                .map_err(|e: DataError| RunErrorKind::Source(e.to_string()))?;
+            let done = item.is_none();
+            match item {
+                Some(Item::Row(row)) => {
+                    let mut values: Vec<Value> = index
+                        .iter()
+                        .map(|&i| row.values.get(i).cloned().unwrap_or(Value::Null))
+                        .collect();
+                    for &(i, t) in &sums {
+                        let (column, total) = &mut totals[t];
+                        let bad = |why: String| {
+                            RunErrorKind::BadSource(format!(
+                                "{}, row {}, column {column}: {why}",
+                                source.name(),
+                                row.row
+                            ))
+                        };
+                        let plain = match &values[i] {
+                            Value::Null => continue,
+                            Value::Int(n) => n.to_string(),
+                            Value::Decimal(d) => d.clone(),
+                            Value::Float(f) if f.is_finite() => parse_number(&f.to_string())
+                                .ok_or_else(|| bad(format!("{f} is not a decimal number")))?,
+                            Value::Text(t) => {
+                                let n = parse_number(t).ok_or_else(|| {
+                                    bad(format!("{t:?} is not a number, so it cannot be totalled"))
+                                })?;
+                                // Load the number, not the formatted text.
+                                values[i] = Value::Decimal(n.clone());
+                                n
+                            }
+                            other => {
+                                return Err(bad(format!(
+                                    "{other} is not a number, so it cannot be totalled"
+                                )));
+                            }
+                        };
+                        total.add(&plain).map_err(bad)?;
+                    }
+                    batch.push(values);
+                }
+                Some(Item::Rejected(r)) => {
+                    report.rejected += 1;
+                    if report.rejected > options.max_rejected {
+                        return Err(RunErrorKind::BadSource(format!(
+                            "rejected row at {}: {}",
+                            r.location, r.reason
+                        )));
+                    }
+                }
+                None => {}
+            }
+            if done {
+                return Ok(true);
+            }
+        }
+        Ok::<bool, RunErrorKind>(false)
+    };
     let mut batch: Vec<Vec<Value>> = Vec::with_capacity(per_batch);
-    loop {
-        let item = source
-            .next_item()
-            .map_err(|e: DataError| RunErrorKind::Source(e.to_string()))?;
-        let done = item.is_none();
-        match item {
-            Some(Item::Row(row)) => {
-                let mut values: Vec<Value> = index
-                    .iter()
-                    .map(|&i| row.values.get(i).cloned().unwrap_or(Value::Null))
-                    .collect();
-                for &(i, t) in &sums {
-                    let (column, total) = &mut totals[t];
-                    let bad = |why: String| {
-                        RunErrorKind::BadSource(format!(
-                            "{}, row {}, column {column}: {why}",
-                            source.name(),
-                            row.row
-                        ))
-                    };
-                    let plain = match &values[i] {
-                        Value::Null => continue,
-                        Value::Int(n) => n.to_string(),
-                        Value::Decimal(d) => d.clone(),
-                        Value::Float(f) if f.is_finite() => parse_number(&f.to_string())
-                            .ok_or_else(|| bad(format!("{f} is not a decimal number")))?,
-                        Value::Text(t) => {
-                            let n = parse_number(t).ok_or_else(|| {
-                                bad(format!("{t:?} is not a number, so it cannot be totalled"))
-                            })?;
-                            // Load the number, not the formatted text.
-                            values[i] = Value::Decimal(n.clone());
-                            n
-                        }
-                        other => {
-                            return Err(bad(format!(
-                                "{other} is not a number, so it cannot be totalled"
-                            )));
-                        }
-                    };
-                    total.add(&plain).map_err(bad)?;
-                }
-                batch.push(values);
-            }
-            Some(Item::Rejected(r)) => {
-                report.rejected += 1;
-                if report.rejected > options.max_rejected {
-                    return Err(RunErrorKind::BadSource(format!(
-                        "rejected row at {}: {}",
-                        r.location, r.reason
-                    )));
-                }
-            }
-            None => {}
+    let mut next: Vec<Vec<Value>> = Vec::with_capacity(per_batch);
+    let mut done = fill(&mut batch, report)?;
+    while !batch.is_empty() {
+        // The insert is started, then the next batch is read while the
+        // database works on this one.
+        let rejected = report.rejected;
+        let (inserted, filled) = {
+            let mut insert = pin!(session.insert_rows(stage, columns, &batch));
+            let started = poll_fn(|cx| Poll::Ready(insert.as_mut().poll(cx))).await;
+            let filled = if done {
+                Ok(true)
+            } else {
+                fill(&mut next, report)
+            };
+            let inserted = match started {
+                Poll::Ready(result) => result,
+                Poll::Pending => insert.await,
+            };
+            (inserted, filled)
+        };
+        if let Err(e) = inserted {
+            // As if the rows after this batch had not been read.
+            report.rejected = rejected;
+            return Err(RunErrorKind::Sql(e));
         }
-        if batch.len() >= per_batch || (done && !batch.is_empty()) {
-            session
-                .insert_rows(stage, columns, &batch)
-                .await
-                .map_err(RunErrorKind::Sql)?;
-            report.rows += batch.len() as u64;
-            batch.clear();
-        }
-        if done {
-            return Ok(());
-        }
+        report.rows += batch.len() as u64;
+        done = filled?;
+        batch.clear();
+        std::mem::swap(&mut batch, &mut next);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -420,9 +450,7 @@ mod tests {
     use crate::data::{DataType, Field, Location, Rejected, Row, Schema};
     use crate::sql::{LoadMeta, PeriodColumn, Target, plan_append, plan_replace};
     use crate::{MonthSet, Period};
-    use std::future::Future;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
+    use std::task::{Context, Waker};
 
     #[test]
     fn stage_duplicate_key_is_explained() {

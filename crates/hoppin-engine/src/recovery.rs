@@ -787,6 +787,7 @@ pub(crate) fn step_digest(step: &crate::definition::StepDef) -> Option<String> {
         description: None,
         tags: Vec::new(),
         fail_on_rejected: false,
+        accept_findings: Vec::new(),
         parameters: Vec::new(),
         steps: vec![step.clone()],
         hops: Vec::new(),

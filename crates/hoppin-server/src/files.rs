@@ -235,6 +235,15 @@ pub(crate) fn changing() -> std::sync::MutexGuard<'static, ()> {
     CHANGING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The version of a definition, to notice that it was changed since opened.
+pub(crate) fn fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Replaces the file `path` with `text`: written next to it first, so a
 /// stop in the middle leaves the old one.
 pub(crate) fn save_text(path: &Path, text: &str) -> Result<(), String> {

@@ -357,6 +357,14 @@
                 {#each x.findings as f (f.code + f.message)}
                   <span class="caution small">{findingText(f)}</span>
                 {/each}
+                {#if x.stopped}
+                  <span class="caution small">{t('sch.stopped')}</span>
+                {/if}
+                {#if x.skipped}
+                  <span class="caution small">
+                    {t('sch.skipped', { n: i18n.number(x.skipped.count), at: when(x.skipped.last_at) })}
+                  </span>
+                {/if}
                 {#if x.missed}
                   <span class="caution small missed">
                     {t('sch.missed', { n: i18n.number(x.missed.count), from: when(x.missed.first_at), to: when(x.missed.last_at) })}

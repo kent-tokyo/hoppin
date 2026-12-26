@@ -26,6 +26,7 @@ mod files;
 mod finish;
 mod formats;
 pub(crate) mod graph;
+pub(crate) use formats::Formats;
 mod guards;
 mod inject;
 mod mapping;
@@ -558,6 +559,7 @@ fn convert_with_year_guards(
             description: None,
             tags: Vec::new(),
             fail_on_rejected: false,
+            accept_findings: Vec::new(),
             parameters,
             steps,
             hops,
@@ -817,6 +819,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     };
     if matches!(s.type_id.as_str(), "GroupBy" | "MemoryGroupBy") {
         return crate::import_std::group_by(s, &db.integer_fields, notes);
+    }
+    if s.type_id == "ConcatFields" {
+        return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));
     }
     if let Some(r) = crate::import_std::standard(s, notes) {
         return r;

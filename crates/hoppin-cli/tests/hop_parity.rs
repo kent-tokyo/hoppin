@@ -93,7 +93,10 @@ fn output_matches_apache_hop() {
     // The files the pipelines read.
     for e in std::fs::read_dir(&fixtures).unwrap() {
         let path = e.unwrap().path();
-        if path.extension().is_some_and(|x| x == "txt" || x == "json") {
+        if path
+            .extension()
+            .is_some_and(|x| x == "txt" || x == "json" || x == "xml")
+        {
             std::fs::copy(&path, work.join(path.file_name().unwrap())).unwrap();
         }
     }
@@ -120,7 +123,8 @@ fn output_matches_apache_hop() {
             failures.push(format!("{name}: run failed: {err}"));
             continue;
         }
-        if fixtures.join(format!("{name}.xml")).exists() {
+        // An .xml beside an expected .csv is the pipeline's input.
+        if !fixtures.join(format!("{name}.csv")).exists() {
             let expected = xml(&fixtures.join(format!("{name}.xml")));
             let actual = xml(&work.join(format!("out/{name}.xml")));
             if expected != actual {

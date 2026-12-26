@@ -185,6 +185,7 @@
 <style>
   .report { width: 100%; max-width: 1100px; margin: 0 auto; display: grid; gap: 28px; }
   header { display: grid; gap: 6px; }
+  h1 { font-size: 1.3rem; }
   .lead, .hint, .filename { color: var(--muted); }
   .upload { display: grid; justify-items: start; gap: 9px; padding: 18px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-card); }
   .upload label { font-weight: 600; }

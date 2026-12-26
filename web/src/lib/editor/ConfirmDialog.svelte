@@ -8,7 +8,14 @@
     message,
     choices,
     onpick,
-  }: { message: string; choices: { id: string; label: string }[]; onpick: (id: string | null) => void } = $props();
+    items = [],
+  }: {
+    message: string;
+    choices: { id: string; label: string }[];
+    onpick: (id: string | null) => void;
+    /** What the choice is about, one per line. */
+    items?: string[];
+  } = $props();
 
   let dialog: HTMLDialogElement;
   onMount(() => dialog.showModal());
@@ -24,6 +31,11 @@
   onkeydown={(e) => e.stopPropagation()}
 >
   <p>{message}</p>
+  {#if items.length}
+    <ul>
+      {#each items as item, i (i)}<li class="mono">{item}</li>{/each}
+    </ul>
+  {/if}
   <div class="row">
     <button type="button" class="btn" onclick={() => onpick(null)}>{t('pe.ask.cancel')}</button>
     <!-- The first choice is the one most likely wanted. -->
@@ -49,6 +61,15 @@
 
   p {
     margin: 0 0 16px;
+    overflow-wrap: anywhere;
+  }
+
+  ul {
+    max-height: 40vh;
+    overflow: auto;
+    margin: -8px 0 16px;
+    padding-left: 18px;
+    font-size: 13px;
     overflow-wrap: anywhere;
   }
 

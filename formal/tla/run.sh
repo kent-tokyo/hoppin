@@ -15,9 +15,28 @@ echo "$sha256  $jar" | sha256sum -c --quiet -
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# tests.txt: every case of cases.txt that must violate something has a Rust
+# test, and that test is still there.
+failed=0
+while read -r spec expect constants; do
+  case $spec in '' | '#'*) continue ;; esac
+  [ "$expect" = pass ] && continue
+  bug=$(grep -o 'BUG=[^ ]*' <<<"$constants")
+  if ! awk -v s="$spec" -v b="${bug#BUG=}" '$1 == s && $2 == b { found = 1 } END { exit !found }' tests.txt; then
+    echo "FAIL $spec $bug: no Rust test in tests.txt"
+    failed=1
+  fi
+done <cases.txt
+while read -r spec bug file name; do
+  case $spec in '' | '#'*) continue ;; esac
+  if ! grep -Eq "fn $name\(" "../../$file"; then
+    echo "FAIL $spec $bug: no test $name in $file"
+    failed=1
+  fi
+done <tests.txt
+
 # cases.txt: spec, expected result ("pass" or what must be violated), and the
 # constants of that case as NAME=VALUE.
-failed=0
 while read -r spec expect constants; do
   case $spec in '' | '#'*) continue ;; esac
   if [ $# -gt 0 ] && [[ " $* " != *" $spec "* ]]; then continue; fi

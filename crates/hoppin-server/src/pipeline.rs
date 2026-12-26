@@ -28,6 +28,9 @@ pub struct Pipeline {
     pub description: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// `accept-findings`, kept as the file has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept_findings: Vec<String>,
     #[serde(default)]
     pub parameters: Vec<(String, String)>,
     #[serde(default)]
@@ -229,6 +232,10 @@ fn model(root: &Table) -> Pipeline {
         tags: root
             .get("tags")
             .and_then(|v| definition::parse_tags(v).ok())
+            .unwrap_or_default(),
+        accept_findings: root
+            .get("accept-findings")
+            .and_then(|v| definition::parse_accept_findings(v).ok())
             .unwrap_or_default(),
         ..Pipeline::default()
     };
@@ -442,6 +449,7 @@ pub fn compose(p: &Pipeline) -> Answer {
         let _ = writeln!(o, "keep-failures = true");
     }
     definition::write_tags(&mut o, &p.tags);
+    definition::write_accept_findings(&mut o, &p.accept_findings);
     if !p.parameters.is_empty() {
         let _ = writeln!(o, "\n[parameters]");
         for (k, v) in &p.parameters {

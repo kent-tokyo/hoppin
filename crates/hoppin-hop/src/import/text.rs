@@ -43,6 +43,9 @@ pub(super) fn step(
                 },
                 true,
             )?;
+            // `carried` is only given here when every step after this one
+            // passes its fields through unread.
+            let keeps_text = yes(e, "lazy_conversion") == Some(true) && carried.is_some();
             let mut casts = Vec::new();
             let mut values = Vec::new();
             let mut unsupported = Vec::new();
@@ -60,22 +63,12 @@ pub(super) fn step(
                     if field.text_of("type").unwrap_or("String") == "String" {
                         continue;
                     }
-                    // Lazy conversion keeps the bytes of the file for what
-                    // only passes through, so formatted fields stay text.
-                    if yes(e, "lazy_conversion") == Some(true) {
-                        let formatted = ["format", "currency", "decimal", "group"]
-                            .iter()
-                            .any(|key| field.text_of(key).is_some());
-                        match field.text_of("type").unwrap_or_default() {
-                            ty @ ("Integer" | "Number" | "Boolean") if !formatted => {
-                                let ty = if ty == "Number" { "float" } else { ty };
-                                casts.push((
-                                    name.to_string(),
-                                    hoppin_engine::definition::parse_type(&ty.to_lowercase())?,
-                                ));
-                            }
-                            _ => unsupported.push(name.to_string()),
-                        }
+                    // Lazy conversion keeps the bytes of the file, so a number or
+                    // date that only passes through to an output stays as
+                    // text. Hop rewrites integers, and a field that any step
+                    // reads has to be typed.
+                    let as_read = carried.is_some_and(|c| c.contains_key(name));
+                    if keeps_text && (as_read || field.text_of("type") != Some("Integer")) {
                         continue;
                     }
                     match text_input_type(field, name) {
@@ -621,7 +614,8 @@ pub(super) fn step(
                 .filter_map(|f| f.text_of("name"))
                 .collect();
             for (name, c) in carried.into_iter().flatten() {
-                if own.contains(&name.as_str())
+                if c.mask.is_empty()
+                    || own.contains(&name.as_str())
                     || formats.iter().any(|(n, _)| n == name)
                     || (!fields_listed.is_empty() && !fields_listed.contains(name))
                 {
@@ -1152,4 +1146,95 @@ pub(super) fn input_file(e: &Element) -> Result<String, String> {
             Err("reads several files or folders; one file or one folder with a mask for now".into())
         }
     }
+}
+
+/// Converts the fields an input declares, the way Hop reads them. With
+/// `from_json` the values arrive typed, so they are turned into text first.
+pub(super) fn declared_conversions(
+    step_name: &str,
+    fields: &[&Element],
+    from_json: bool,
+) -> Result<Vec<StepDef>, String> {
+    let mut values = Vec::new();
+    let mut casts = Vec::new();
+    for field in fields {
+        let Some(name) = field.text_of("name").map(str::trim) else {
+            continue;
+        };
+        let ty = field.text_of("type").map_or("String", str::trim);
+        let mut value = column(name);
+        if from_json {
+            value = format!("to_text({value})");
+        }
+        let trim = match field.text_of("trim_type").map(str::trim) {
+            Some("left") => Some("ltrim"),
+            Some("right") => Some("rtrim"),
+            Some("both") => Some("trim"),
+            _ => None,
+        };
+        if let Some(trim) = trim {
+            value = format!("{trim}({value})");
+        }
+        if matches!(ty, "" | "String" | "None") {
+            if value != column(name) {
+                values.push((name.to_string(), value));
+            }
+            continue;
+        }
+        let date = matches!(ty, "Date" | "Timestamp");
+        let masked = field.text_of("format").is_some();
+        // A number from JSON is exact as read. It is only converted to
+        // apply a format, or for a BigNumber, and never through a float.
+        if from_json && matches!(ty, "Integer" | "Number" | "BigNumber") {
+            if ty == "BigNumber" || masked {
+                let ty = if ty == "Integer" {
+                    "integer"
+                } else {
+                    "decimal(38,10)"
+                };
+                casts.push((name.to_string(), hoppin_engine::definition::parse_type(ty)?));
+            }
+            continue;
+        }
+        // A date without a format, and a mask Hoppin does not read, are
+        // left to the plain conversion.
+        let typed = (ty != "BigNumber" && (!date || masked))
+            .then(|| text_input_type(field, name).ok())
+            .flatten()
+            .filter(|t| t.cast.is_some());
+        let cast = match typed {
+            Some(typed) => {
+                let (converted, cast) = typed_value(value, &typed);
+                values.push((name.to_string(), converted));
+                cast
+            }
+            None => {
+                if value != column(name) {
+                    values.push((name.to_string(), value));
+                }
+                let ty = hop_type(ty, field.text_of("length"), field.text_of("precision"))
+                    .ok_or_else(|| format!("field `{name}`: type {ty} is not supported"))?;
+                Some(hoppin_engine::definition::parse_type(&ty)?)
+            }
+        };
+        if let Some(cast) = cast {
+            casts.push((name.to_string(), cast));
+        }
+    }
+    let mut steps = Vec::new();
+    if !values.is_empty() {
+        steps.push(StepDef {
+            name: named(step_name, "values"),
+            kind: StepKind::Calc { columns: values },
+            note: None,
+        });
+    }
+    if !casts.is_empty() {
+        steps.push(StepDef {
+            name: named(step_name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(steps)
 }

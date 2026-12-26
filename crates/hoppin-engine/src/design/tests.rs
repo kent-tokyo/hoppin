@@ -486,3 +486,56 @@ fn a_large_workflow_is_checked_quickly() {
     assert_eq!(codes(&check(&actions, &hops)), []);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+/// The rows of a single `INSERT ... VALUES` are told as a note, unless it is
+/// accepted or it records an earlier failure.
+#[test]
+fn single_inserts_that_can_repeat_are_noted() {
+    let ins = "ins sql sql = \"INSERT INTO sales VALUES (1)\"";
+    // One row, then a later action fails and everything runs again.
+    let f = check(&[ins, "later sql"], &["ins later"]);
+    assert_eq!(codes(&f), [("rerun-adds-again", "ins")]);
+    assert_eq!(f[0].level, Level::Note);
+    // Retried as a whole with the statements after it.
+    let two = "s sql sql = \"INSERT INTO sales VALUES (1); UPDATE t SET a = 1\"\nretries = 2";
+    let f = check(&[two], &[]);
+    assert_eq!(codes(&f), [("retry-adds-again", "s")]);
+    assert_eq!(f[0].level, Level::Note);
+    // A row added from a query is still a warning.
+    let many =
+        "s sql sql = \"INSERT INTO sales SELECT * FROM stg; UPDATE t SET a = 1\"\nretries = 2";
+    assert_eq!(check(&[many], &[])[0].level, Level::Warning);
+    // On its own nothing is left behind.
+    assert_eq!(codes(&check(&[&format!("{ins}\nretries = 2")], &[])), []);
+    // A log written because something failed.
+    let f = check(
+        &["work sql", ins, "end fail"],
+        &["work ins failure", "ins end"],
+    );
+    assert_eq!(codes(&f), []);
+}
+
+#[test]
+fn accepted_findings_are_marked() {
+    let mut def = flow(
+        &["ins sql sql = \"INSERT INTO log VALUES (1)\"", "later sql"],
+        &["ins later"],
+    );
+    def.accept_findings = vec!["rerun-adds-again@ins".into()];
+    let f = check_workflow(&def, &opts(Path::new("/x")));
+    assert!(f.iter().all(|f| f.accepted), "{f:?}");
+    assert_eq!(f.len(), 1);
+    // Kept in the file.
+    assert!(
+        def.to_toml()
+            .contains("accept-findings = [\"rerun-adds-again@ins\"]")
+    );
+    assert_eq!(
+        parse(&def.to_toml()).unwrap().accept_findings,
+        def.accept_findings
+    );
+    let bad = workflow::parse(
+        "accept-findings = [\"rerun-adds-again\"]\n[[actions]]\nname = \"a\"\ntype = \"success\"\n",
+    );
+    assert!(bad.unwrap_err().contains("code@name"));
+}

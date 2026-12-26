@@ -45,9 +45,10 @@ test('shows file and output-test denominators separately, and filters diagnostic
 
 test('keeps navigation and report usable on a narrow screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await page.goto('/#inspect');
   await page.evaluate(() => localStorage.setItem('hoppin.locale', 'en'));
   await page.reload();
+  await page.locator('.more summary').click();
   await page.getByRole('link', { name: 'Hop migration' }).click();
   await page.getByLabel('Choose analysis JSON').setInputFiles(upload('report.json', diagnostic));
   await expect(page.getByRole('heading', { name: 'Apache Hop migration report' })).toBeVisible();

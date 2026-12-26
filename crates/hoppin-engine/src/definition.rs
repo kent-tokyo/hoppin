@@ -48,12 +48,15 @@ mod write;
 
 pub use keys::step_keys;
 pub use notes::*;
-pub use parse::{csv_enclosure, parse, parse_sha256, parse_tags, validate_expected_file_name};
+pub use parse::{
+    csv_enclosure, parse, parse_accept_findings, parse_sha256, parse_tags,
+    validate_expected_file_name,
+};
 pub(crate) use parse::{list, parse_layout};
 pub(crate) use subst::substitute_only;
 pub use subst::{resolve_path, substitute};
 use write::q;
-pub use write::write_tags;
+pub use write::{write_accept_findings, write_tags};
 
 /// A pipeline definition.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +65,8 @@ pub struct PipelineDef {
     pub description: Option<String>,
     /// Labels to find and group definitions by; not used when running.
     pub tags: Vec<String>,
+    /// Design-check findings meant that way: `code@step`.
+    pub accept_findings: Vec<String>,
     /// Roll back outputs if any row is rejected.
     pub fail_on_rejected: bool,
     /// Parameters and their default values, in file order.

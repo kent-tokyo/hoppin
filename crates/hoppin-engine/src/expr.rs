@@ -878,6 +878,21 @@ pub(crate) fn round_quotient(q: Decimal) -> Decimal {
         .normalize()
 }
 
+/// `x / y` (`y` not 0), kept as [`round_quotient`] does. A quotient too small
+/// for 28 decimal places is an error, not a silent 0.
+pub(crate) fn divide(x: Decimal, y: Decimal) -> Result<Decimal, String> {
+    let q = x
+        .checked_div(y)
+        .ok_or("the result has more digits than can be kept (28 at most)")?;
+    if q.is_zero() && !x.is_zero() {
+        return Err(TOO_SMALL.into());
+    }
+    Ok(round_quotient(q))
+}
+
+const TOO_SMALL: &str = "the result is too small to keep (28 decimal places at most) and would \
+                         become 0. Multiply before dividing, or use a float";
+
 /// The value as a number; `Ok(None)` for NULL; `Err` names the expression.
 pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
     let text = |t: &str| -> Option<Num> {
@@ -964,7 +979,7 @@ fn arith(a: &Expr, x: &Value, op: Arith, b: &Expr, y: &Value) -> Result<Value, S
         Arith::Sub => exact_add(x, -y),
         Arith::Mul => exact_mul(x, y),
         Arith::Div if y.is_zero() => return Err(zero()),
-        Arith::Div => x.checked_div(y).map(round_quotient),
+        Arith::Div => return divide(x, y).map(dec_value),
         Arith::Rem if y.is_zero() => return Err(zero()),
         Arith::Rem => x.checked_rem(y),
     };
@@ -1477,5 +1492,24 @@ mod tests {
             decimal_cmp("12345678901234567.1", "12345678901234567.09"),
             Ordering::Greater
         );
+    }
+}
+
+#[cfg(test)]
+mod too_small {
+    use super::*;
+
+    #[test]
+    fn a_quotient_that_would_become_0_is_an_error() {
+        let tiny = Decimal::new(1, 28);
+        assert!(
+            divide(tiny, Decimal::from(10))
+                .unwrap_err()
+                .contains("too small")
+        );
+        assert_eq!(divide(Decimal::ZERO, Decimal::from(10)), Ok(Decimal::ZERO));
+        assert_eq!(divide(tiny, Decimal::ONE), Ok(tiny));
+        // avg() of 1e-28 and 0 divides the sum by 2.
+        assert!(divide(tiny, Decimal::from(2)).is_err_and(|e| e.contains("too small")));
     }
 }

@@ -1,0 +1,87 @@
+name: Benchmark
+
+# Times two versions of Hoppin built the same way on one runner, taking turns,
+# so that a difference is the code's and not the build's (with or without PGO)
+# or the machine's. Weekly and by hand; on a pull request only when the
+# benchmark itself changes.
+
+on:
+  schedule:
+    - cron: "0 17 * * 0"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Tag or commit to compare with (default the latest release tag)
+        type: string
+        default: ""
+      pgo:
+        description: Build both with profile-guided optimization, as releases are
+        type: boolean
+        default: true
+      max-slowdown:
+        description: Fail when a task is this many percent slower
+        type: string
+        default: "15"
+  pull_request:
+    paths:
+      - .github/workflows/bench.yml
+      - benchmarks/compare_builds.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  compare:
+    name: compare with the base
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      BASE: ${{ inputs.base }}
+      PGO: ${{ github.event_name != 'workflow_dispatch' || inputs.pgo }}
+      MAX_SLOWDOWN: ${{ inputs.max-slowdown || '15' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+      - name: Check out the base
+        run: |
+          base=${BASE:-$(git tag --list 'v*' --sort=-v:refname | head -1)}
+          git worktree add --detach ../base "$base"
+          echo "BASE_COMMIT=$(git -C ../base rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "base: $base"
+          # The same training run for both.
+          cp scripts/pgo_build.py ../base/scripts/pgo_build.py
+      - name: Build both the same way
+        run: |
+          for dir in ../base .; do
+            if [ "$PGO" = true ]; then
+              (cd "$dir" && python3 scripts/pgo_build.py build)
+            else
+              (cd "$dir" && cargo build --release --locked -p hoppin)
+            fi
+          done
+          cargo build --release --locked -p hoppin-csv --example gen_sales
+      - name: Compare
+        run: |
+          echo "base $BASE_COMMIT, head $(git rev-parse HEAD), PGO $PGO" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 benchmarks/compare_builds.py \
+            --generator target/release/examples/gen_sales \
+            --build base=../base/target/release/hoppin --build head=target/release/hoppin \
+            --max-slowdown "$MAX_SLOWDOWN" --output "$RUNNER_TEMP/bench.json" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: benchmark
+          path: ${{ runner.temp }}/bench.json
+          if-no-files-found: ignore
