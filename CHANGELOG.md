@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Internal
+
+- Code written twice is now in one place: the `WHERE` clause of a period replace (Snowflake and the other databases), keyed CSV comparison setup, the rows shown by the two file previews in the web UI, preview and cached-replay outputs, `--param` / `--env-file` parsing and a few small helpers. No behavior changes.
+
 ## [0.8.21] - 2026-12-26
 
 ### Added
