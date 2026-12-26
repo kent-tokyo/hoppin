@@ -565,6 +565,8 @@ const en = {
   'pe.msg.suggest': 'Did you mean “{to}”?',
   'pe.msg.list': '“{name}”',
   'pe.msg.separator': ', ',
+  'lib.schedule': 'Schedule',
+  'lib.upcoming': 'Upcoming scheduled runs',
   'pe.save': 'Download',
   'pe.toml': 'TOML',
   'pe.valid': 'Ready to run',

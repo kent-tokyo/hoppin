@@ -56,8 +56,11 @@
   }
   /** Picked in the library, for the editor to open. */
   let toOpen = $state<string | null>(null);
-  function openInEditor(path: string) {
+  /** Whether the editor is to show the schedule form for it. */
+  let toSchedule = $state(false);
+  function openInEditor(path: string, schedule = false) {
     toOpen = path;
+    toSchedule = schedule;
     location.hash = '#pipeline';
   }
   let file = $state<File | null>(null);
@@ -252,11 +255,11 @@
     {#if page === 'workflows'}
       <Workflows />
     {:else if page === 'pipeline'}
-      <PipelineEditor openPath={toOpen} onopened={() => (toOpen = null)} />
+      <PipelineEditor openPath={toOpen} scheduleOnOpen={toSchedule} onopened={() => { toOpen = null; toSchedule = false; }} />
     {:else if page === 'map'}
       <MapView onopen={openInEditor} />
     {:else if page === 'library'}
-      <LibraryView onopen={openInEditor} />
+      <LibraryView onopen={openInEditor} onschedule={(path) => openInEditor(path, true)} />
     {:else if page === 'audit'}
       <AuditView />
     {:else if page === 'promote'}

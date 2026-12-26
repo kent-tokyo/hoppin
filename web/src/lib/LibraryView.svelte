@@ -1,16 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Folder, FolderInput, History, FolderOpen, Play, Search, Tag, X } from '@lucide/svelte';
+  import { CalendarClock, Folder, FolderInput, History, FolderOpen, Play, Search, Tag, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { failure } from './editor/failure';
   import { library as lib } from './library.svelte';
   import { COL, folderOf, moveFile, readTags, saveTags, type LibraryFile, type Moved, type ResultFilter } from './library';
   import { ariaSort } from './table';
+  import { access } from './access.svelte';
+  import { schedules, type Schedule } from './pipeline';
   import SortButton from './SortButton.svelte';
   import LibraryRun from './LibraryRun.svelte';
   import VersionsPanel from './VersionsPanel.svelte';
 
-  let { onopen }: { onopen: (path: string) => void } = $props();
+  let { onopen, onschedule }: { onopen: (path: string) => void; onschedule: (path: string) => void } = $props();
 
   const t = i18n.t;
   const RESULTS: ResultFilter[] = ['ok', 'failed', 'cancelled', 'running', 'never'];
@@ -26,7 +28,18 @@
   /** Files with their run panel open. */
   let running = $state<Record<string, boolean>>({});
 
-  onMount(() => void lib.load());
+  /** Schedules are for administrators, or for anyone when there are no users. */
+  const admin = $derived(!access.me || access.me.admin);
+  let upcoming = $state<Schedule[]>([]);
+
+  onMount(() => {
+    void lib.load();
+    if (admin) {
+      schedules()
+        .then((all) => (upcoming = all.filter((x) => x.enabled && x.next_at !== null).sort((a, b) => a.next_at! - b.next_at!).slice(0, 5)))
+        .catch(() => (upcoming = []));
+    }
+  });
 
   const when = (ms: number) =>
     new Date(ms).toLocaleString(i18n.locale, { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -71,6 +84,17 @@
     <h1 id="library-title">{t('lib.title')}</h1>
     {#if lib.answer}<span class="muted mono folder-name" title={lib.answer.folder}>{lib.answer.folder}</span>{/if}
   </header>
+
+  {#if upcoming.length}
+    <section class="upcoming" aria-labelledby="upcoming-title">
+      <h2 id="upcoming-title">{t('lib.upcoming')}</h2>
+      <ul>
+        {#each upcoming as x (x.id)}
+          <li><span class="name-of">{x.name}</span><span class="muted">{when(x.next_at!)}</span></li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
   <div class="tools">
     <label class="search">
@@ -173,6 +197,9 @@
                   {#if f.format !== 'hop' && !f.problem}
                     <button class="btn sm" aria-label="{t('pe.runNow')}: {f.name}" aria-expanded={!!running[f.path]} onclick={() => (running[f.path] = !running[f.path])}><Play size={14} strokeWidth={1.5} />{t('pe.runNow')}</button>
                   {/if}
+                  {#if admin && f.format !== 'hop' && !f.problem}
+                    <button class="btn ghost sm" title={t('lib.schedule')} aria-label="{t('lib.schedule')}: {f.name}" onclick={() => onschedule(f.path)}><CalendarClock size={16} strokeWidth={1.5} /></button>
+                  {/if}
                   <button class="btn ghost sm" title={t('pe.history.open')} aria-label="{t('pe.history.open')}: {f.name}" onclick={() => onopen(f.path)}><FolderOpen size={16} strokeWidth={1.5} /></button>
                   <button
                     class="btn ghost sm"
@@ -270,6 +297,12 @@
   .bad { color: var(--negative); overflow-wrap: anywhere; }
   .hint { padding: 4px 8px; font-size: 13px; }
   .folder-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .upcoming { border: 1px solid var(--line); border-radius: var(--r-card); padding: 8px 12px; }
+  .upcoming h2 { padding: 0 0 4px; }
+  .upcoming ul { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+  .upcoming li { display: flex; gap: 8px; }
+  .name-of { font-weight: 500; }
 
   .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .search { position: relative; flex: 0 1 360px; min-width: 200px; }

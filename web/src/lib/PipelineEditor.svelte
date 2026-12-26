@@ -175,8 +175,9 @@
     limited = null,
     onclose = () => {},
     openPath = null,
+    scheduleOnOpen = false,
     onopened = () => {},
-  }: { limited?: OpenedFile | null; onclose?: () => void; openPath?: string | null; onopened?: () => void } = $props();
+  }: { limited?: OpenedFile | null; onclose?: () => void; openPath?: string | null; scheduleOnOpen?: boolean; onopened?: () => void } = $props();
   // The file does not change while the editor is open.
   // svelte-ignore state_referenced_locally
   const file = limited;
@@ -551,7 +552,14 @@
     fitSoon();
     if (!file) loadLibrary();
     if (openPath) {
-      openFound({ path: openPath } as FoundFile).finally(onopened);
+      openFound({ path: openPath } as FoundFile)
+        .then(async (ok) => {
+          if (!ok || !scheduleOnOpen) return;
+          sch.show = true;
+          await sch.load();
+          if (answer && !answer.problem) sch.add();
+        })
+        .finally(onopened);
     }
     stepTypes()
       .then((x) => (types = x))
@@ -1125,12 +1133,12 @@
   // --- Finding pipelines in the folder -----------------------------------
 
   async function openFound(f: FoundFile) {
-    if (!(await replaceOk())) return;
+    if (!(await replaceOk())) return false;
     try {
       const a = await openFile(f.path);
       if (!a.pipeline) {
         loadError = a.problem?.message ?? 'error';
-        return;
+        return false;
       }
       // Only a definition of Hoppin's own can be written back.
       const saved = /\.toml$/i.test(f.path) ? await openAllowed(f.path).catch(() => null) : null;
@@ -1146,8 +1154,10 @@
       preview = null;
       runResult = null;
       counts = {};
+      return true;
     } catch (e) {
       finder.error = failure(e);
+      return false;
     }
   }
 

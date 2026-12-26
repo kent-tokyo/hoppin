@@ -567,6 +567,8 @@ const ja: Dict = {
   'pe.msg.suggest': 'もしかして「{to}」ですか？',
   'pe.msg.list': '「{name}」',
   'pe.msg.separator': '、',
+  'lib.schedule': '定期実行',
+  'lib.upcoming': '今後の定期実行',
   'pe.save': 'ダウンロード',
   'pe.toml': 'TOML',
   'pe.valid': '実行できます',

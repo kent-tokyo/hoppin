@@ -567,6 +567,8 @@ const zhHans: Dict = {
   'pe.msg.suggest': '是否想用“{to}”？',
   'pe.msg.list': '“{name}”',
   'pe.msg.separator': '、',
+  'lib.schedule': '定时运行',
+  'lib.upcoming': '即将定时运行',
   'pe.save': '下载',
   'pe.toml': 'TOML',
   'pe.valid': '可以运行',

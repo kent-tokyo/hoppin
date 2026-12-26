@@ -567,6 +567,8 @@ const ko: Dict = {
   'pe.msg.suggest': '"{to}"을(를) 말씀하신 건가요?',
   'pe.msg.list': '"{name}"',
   'pe.msg.separator': ', ',
+  'lib.schedule': '예약 실행',
+  'lib.upcoming': '예정된 예약 실행',
   'pe.save': '다운로드',
   'pe.toml': 'TOML',
   'pe.valid': '실행 가능',
