@@ -65,6 +65,11 @@
   import { UnitTests } from './editor/unitTests.svelte';
   import { definitionDiff, type DiffLine } from './definitionDiff';
   import ColumnMap from './ColumnMap.svelte';
+  import ConditionEditor from './ConditionEditor.svelte';
+  import GroupByEditor from './GroupByEditor.svelte';
+  import SortEditor from './SortEditor.svelte';
+  import { localSignature } from './autoColumns';
+  import { readProblem } from './problemText';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
@@ -155,6 +160,7 @@
     type RunList,
     type Finding,
     type Pipeline,
+    type Step,
     type CanvasNote,
     type Role,
     type StepType,
@@ -169,8 +175,9 @@
     limited = null,
     onclose = () => {},
     openPath = null,
+    scheduleOnOpen = false,
     onopened = () => {},
-  }: { limited?: OpenedFile | null; onclose?: () => void; openPath?: string | null; onopened?: () => void } = $props();
+  }: { limited?: OpenedFile | null; onclose?: () => void; openPath?: string | null; scheduleOnOpen?: boolean; onopened?: () => void } = $props();
   // The file does not change while the editor is open.
   // svelte-ignore state_referenced_locally
   const file = limited;
@@ -545,7 +552,14 @@
     fitSoon();
     if (!file) loadLibrary();
     if (openPath) {
-      openFound({ path: openPath } as FoundFile).finally(onopened);
+      openFound({ path: openPath } as FoundFile)
+        .then(async (ok) => {
+          if (!ok || !scheduleOnOpen) return;
+          sch.show = true;
+          await sch.load();
+          if (answer && !answer.problem) sch.add();
+        })
+        .finally(onopened);
     }
     stepTypes()
       .then((x) => (types = x))
@@ -1119,12 +1133,12 @@
   // --- Finding pipelines in the folder -----------------------------------
 
   async function openFound(f: FoundFile) {
-    if (!(await replaceOk())) return;
+    if (!(await replaceOk())) return false;
     try {
       const a = await openFile(f.path);
       if (!a.pipeline) {
         loadError = a.problem?.message ?? 'error';
-        return;
+        return false;
       }
       // Only a definition of Hoppin's own can be written back.
       const saved = /\.toml$/i.test(f.path) ? await openAllowed(f.path).catch(() => null) : null;
@@ -1140,8 +1154,10 @@
       preview = null;
       runResult = null;
       counts = {};
+      return true;
     } catch (e) {
       finder.error = failure(e);
+      return false;
     }
   }
 
@@ -1396,25 +1412,91 @@
   let incomingError = $state<Record<string, string>>({});
   let readingColumns = $state<string | null>(null);
 
-  async function readColumns(step: string) {
+  async function readColumns(step: string, quiet = false) {
     const from = inputOf(p, step);
     if (!from) return;
     readingColumns = step;
     try {
       const a = await previewOf($state.snapshot(p), from);
       const r = a.routes.find((x) => x.to === step) ?? a.routes[0];
-      if (a.problem || !r) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
-      else {
+      if (a.problem || !r) {
+        if (!quiet) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
+      } else {
         incoming = { ...incoming, [step]: r.columns };
         const { [step]: _, ...rest } = incomingError;
         incomingError = rest;
       }
     } catch (e) {
-      incomingError = { ...incomingError, [step]: failure(e) };
+      if (!quiet) incomingError = { ...incomingError, [step]: failure(e) };
     } finally {
-      readingColumns = null;
+      if (readingColumns === step) readingColumns = null;
     }
   }
+
+  /** The columns each step sends on, read for the choices of a join or lookup. */
+  let sent = $state<Record<string, { name: string; type: string }[]>>({});
+  /** What was last read unasked, so that the same definition is read once. */
+  const readAlready = new Map<string, string>();
+
+  async function readSent(step: string) {
+    try {
+      const a = await previewOf($state.snapshot(p), step);
+      const r = a.routes[0];
+      if (!a.problem && r) sent = { ...sent, [step]: r.columns };
+    } catch {
+      // Without them the names are typed; the preview button says why.
+    }
+  }
+
+  // Columns are read as a step is picked, when that only means reading local files.
+  $effect(() => {
+    const name = selectedName;
+    if (!name || isWf) return;
+    const step = p.steps.find((x) => x.name === name);
+    if (!step) return;
+    const wanted: { key: string; sig: string | null; read: () => void }[] = [];
+    const from = inputOf(p, name);
+    if (from) {
+      wanted.push({ key: `in:${name}`, sig: localSignature(p, from), read: () => void readColumns(name, true) });
+    }
+    if (step.type === 'join' || step.type === 'lookup') {
+      for (const source of new Set([...p.hops.filter((h) => h.to === name).map((h) => h.from)])) {
+        wanted.push({ key: `out:${source}`, sig: localSignature(p, source), read: () => void readSent(source) });
+      }
+    }
+    const due = wanted.filter((w) => w.sig !== null && readAlready.get(w.key) !== w.sig);
+    if (!due.length) return;
+    const timer = setTimeout(() => {
+      for (const w of due) {
+        readAlready.set(w.key, w.sig!);
+        untrack(w.read);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  });
+
+  /** The columns to offer for the keys of a join or lookup, as far as they were read. */
+  function joinColumns(step: Step) {
+    const of = (name: string | null) => (name ? (sent[name] ?? []).map((c) => c.name) : []);
+    const field = (key: string) => plainString(step.fields.find((f) => f.key === key)?.value ?? '');
+    const inputs = p.hops.filter((h) => h.to === step.name).map((h) => h.from);
+    const reference = step.type === 'join' ? field('right') : field('from');
+    const main = step.type === 'join' ? field('left') : (inputs.find((x) => x !== reference) ?? null);
+    return { mainColumns: of(main), refColumns: of(reference) };
+  }
+
+  /** The problem in the interface language, when it is one of the usual ones. */
+  const said = $derived.by(() => {
+    const found = problem ? readProblem(problem.message) : null;
+    if (!found || !problem?.step) return null;
+    const label = (key: string) => t('pe.msg.list', { name: settingLabel(found.type, key, i18n.locale) });
+    if (found.kind === 'needs') {
+      const settings = found.keys.map(label).join(t('pe.msg.separator'));
+      return t(found.either ? 'pe.msg.either' : 'pe.msg.needs', { step: problem.step, settings });
+    }
+    const text = t('pe.msg.unknown', { step: problem.step, key: found.key });
+    return found.suggestion ? `${text} ${t('pe.msg.suggest', { to: found.suggestion })}` : text;
+  });
 
   /** The files, tables and topics the output steps write to. */
   function writeTargets(): string[] {
@@ -2083,8 +2165,12 @@
         else if (problem.hop !== null) sel = { kind: 'hop', index: problem.hop };
       }}
     >
-      <TriangleAlert size={16} strokeWidth={1.5} /><span class="mono">{problem.message}</span>
+      <TriangleAlert size={16} strokeWidth={1.5} />
+      {#if said}<span>{said}</span>{:else}<span class="mono">{problem.message}</span>{/if}
     </button>
+    {#if said}
+      <details class="problem-detail"><summary>{t('pe.detail')}</summary><p class="mono">{problem.message}</p></details>
+    {/if}
   {/if}
 
   {#if findings.length && p.steps.length}
@@ -2620,6 +2706,7 @@
             {#key upstream.name}
               <JoinLookupMap type={upstream.type} name={upstream.name}
                 fields={Object.fromEntries(upstream.fields.map((f) => [f.key, f.value]))}
+                {...joinColumns(upstream)}
                 onchange={(fields) => setFields(upstream.name, fields)} />
             {/key}
           {/if}
@@ -2640,6 +2727,7 @@
           {#key s.name}
             <JoinLookupMap type={s.type} name={s.name}
               fields={Object.fromEntries(s.fields.map((f) => [f.key, f.value]))}
+              {...joinColumns(s)}
               onchange={(fields) => setFields(s.name, fields)} />
           {/key}
         {:else if COLUMN_STEPS[s.type]}
@@ -2664,6 +2752,40 @@
           {@const kind = fieldKind(s.type, k)}
           {@const plain = plainString(v)}
           {@const bad = problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``))}
+          {#if k === 'condition' && s.type === 'filter' && (plain !== null || !v.trim())}
+            {#key s.name}
+              <ConditionEditor
+                step={s.name}
+                value={plain ?? ''}
+                columns={incoming[s.name] ?? null}
+                reading={readingColumns === s.name}
+                onread={() => readColumns(s.name)}
+                onchange={(x) => setField(s.name, k, x ? tomlString(x) : '')}
+              />
+            {/key}
+          {/if}
+          {#if k === 'columns' && s.type === 'sort'}
+            {#key s.name}
+              <SortEditor
+                value={v}
+                columns={incoming[s.name] ?? null}
+                reading={readingColumns === s.name}
+                onread={() => readColumns(s.name)}
+                onchange={(x) => setField(s.name, k, x)}
+              />
+            {/key}
+          {:else if k === 'group' && (s.type === 'group-by' || s.type === 'group-by-all')}
+            {#key s.name}
+              <GroupByEditor
+                group={v}
+                aggregates={fieldValue(s.name, 'aggregates')}
+                columns={incoming[s.name] ?? null}
+                reading={readingColumns === s.name}
+                onread={() => readColumns(s.name)}
+                onchange={(values) => setFields(s.name, values)}
+              />
+            {/key}
+          {/if}
           <div class="setting">
           <label class="field" class:bad class:step-description={k === 'note'}>
             <span class="setting-name">
@@ -3201,6 +3323,8 @@
     border-color: var(--line-strong);
   }
 
+  .problem-detail { margin: -2px 0 0; padding: 0 12px; font-size: 12px; color: var(--muted); }
+  .problem-detail p { margin: 4px 0; white-space: pre-wrap; }
   .banner {
     display: flex;
     gap: 8px;
