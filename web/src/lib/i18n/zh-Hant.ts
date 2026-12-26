@@ -570,6 +570,7 @@ const zhHant: Dict = {
   'dc.note': "提示",
   'dc.same-output': "「{a}」和「{b}」都寫入 {target}，可能只留下其中一方的列。請合併到同一個輸出。",
   'dc.adds-again': "每次執行都會向 {table} 附加列。用同樣的輸入再次執行，相同的列會重複寫入。依鍵更新、先清空資料表或增量讀取都可以避免。",
+  'dc.incremental-adds-again': "如果在向 {table} 附加列之後、儲存讀取位置之前停止，下次執行會再次寫入相同的列。依鍵更新或使用 --atomic-incremental 可以避免。",
   'dc.never-runs': "「{action}」不會執行：沒有可以到達它的連線。",
   'dc.endless-loop': "只要不失敗，就會一直回到「{action}」，工作流程不會結束。請在迴圈中加入可以跳出的動作，例如判斷某個值。",
   'dc.not-waited': "「{action}」啟動後不等待結束，因此失敗時無人知曉。",

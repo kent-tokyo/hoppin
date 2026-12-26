@@ -552,3 +552,76 @@ fn errors() {
     assert!(err("to_boolean('maybe')").contains("valid boolean"));
     assert!(err("to_float('not a number')").contains("valid float"));
 }
+
+/// Writes what the rounding functions answer, for
+/// `formal/rounding/Check.lean` to compare with its model.
+#[test]
+fn rounding_matrix() {
+    let Ok(file) = std::env::var("HOPPIN_ROUNDING_CASES") else {
+        return;
+    };
+    // Around zero, around halves, and near the most digits a number holds.
+    let mut units: Vec<i128> = (-260..=260).collect();
+    for big in [10i128.pow(18), 10i128.pow(27), 7 * 10i128.pow(27)] {
+        for near in [-1, 0, 1, 500, 2500] {
+            units.extend([big + near, -(big + near)]);
+        }
+    }
+    let mut out = String::new();
+    for function in [
+        "round",
+        "round_half_even",
+        "round_up",
+        "round_down",
+        "hop_round",
+    ] {
+        for places in -22i32..=4 {
+            let mut x = parse(&format!("{function}(金額, {places})")).unwrap();
+            x.resolve(&schema()).unwrap();
+            for scale in [0u32, 1, 2, 3, 20] {
+                for &n in &units {
+                    let mut row = row();
+                    let d = rust_decimal::Decimal::from_i128_with_scale(n, scale);
+                    row[1] = Value::Decimal(d.to_string().parse().unwrap());
+                    let Value::Decimal(r) = x.value(&row).unwrap().into_owned() else {
+                        panic!("{function}({d}, {places}): not a decimal");
+                    };
+                    let r: rust_decimal::Decimal = r.to_string().parse().unwrap();
+                    // In the units of the number asked about (written out,
+                    // as that can be more than a decimal holds).
+                    let zeros = scale.checked_sub(r.scale()).expect("no more decimals");
+                    let units = match r.mantissa() {
+                        0 => "0".to_string(),
+                        m => format!("{m}{}", "0".repeat(zeros as usize)),
+                    };
+                    out.push_str(&format!("{function} {n} {scale} {places} {units}\n"));
+                }
+            }
+        }
+    }
+    std::fs::write(file, out).unwrap();
+}
+
+#[test]
+fn rounding_to_tens_and_more_is_exact_and_never_panics() {
+    let value = |e: &str| {
+        let mut x = parse(e).unwrap();
+        x.resolve(&schema()).unwrap();
+        x.value(&row()).map(|v| v.into_owned().to_string())
+    };
+    assert_eq!(
+        value("round(123456789012345678901, -19)").unwrap(),
+        "120000000000000000000"
+    );
+    assert_eq!(
+        value("round_half_even(25.00000000000000000000000001, -1)").unwrap(),
+        "30"
+    );
+    for too_large in [
+        "round_up(79228162514264337593543950335, -1)",
+        "round_up(79228162514264337593543950335, -18)",
+        "round(9000000000000000000, -19)",
+    ] {
+        assert!(value(too_large).is_err(), "{too_large}");
+    }
+}

@@ -568,6 +568,7 @@ const en = {
   'dc.note': "Note",
   'dc.same-output': "“{a}” and “{b}” both write {target}, so only the rows of one of them may be left. Lead both to one output step.",
   'dc.adds-again': "Every run adds rows to {table}. Running it again with the same input adds the same rows twice. An update by key, emptying the table first, or an incremental input prevents that.",
+  'dc.incremental-adds-again': "If the run stops after adding rows to {table} and before the position is saved, the next run adds them again. An update by key, or --atomic-incremental, prevents that.",
   'dc.never-runs': "“{action}” never runs, because no hop that can be followed leads to it.",
   'dc.endless-loop': "The hops from “{action}” lead back to it as long as nothing fails, so the workflow never ends by itself. Add an action to the loop that can leave it, such as a check of a value.",
   'dc.not-waited': "“{action}” is started without waiting, so nobody notices when it fails.",

@@ -97,3 +97,30 @@ fn an_approval_does_not_write_over_another_change() {
     let refused = write("no-such.hoppin.toml", "the version seen", "name = \"x\"\n");
     assert_eq!(refused.unwrap_err().0, StatusCode::CONFLICT);
 }
+
+/// Writes what [`Rules::covers`] answers, for `formal/access/Check.lean`.
+#[test]
+fn access_matrix_of_folders() {
+    let Ok(file) = std::env::var("HOPPIN_FOLDER_CASES") else {
+        return;
+    };
+    let mut out = String::new();
+    for folder in ["a", "A", "a/b", "ab", "本番"] {
+        for path in [
+            "a",
+            "a/x",
+            "A/x",
+            "a/b",
+            "a/b/x",
+            "ab/x",
+            "a.toml",
+            "b/a/x",
+            "本番/x",
+            "本番2/x",
+        ] {
+            let waits = Rules(vec![folder.into()]).covers(path);
+            out.push_str(&format!("{folder} {path} {}\n", u8::from(waits)));
+        }
+    }
+    std::fs::write(file, out).unwrap();
+}

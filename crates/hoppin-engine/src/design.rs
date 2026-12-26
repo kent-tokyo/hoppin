@@ -147,6 +147,19 @@ pub fn check_pipeline(def: &PipelineDef, opts: &RunOptions) -> Vec<Finding> {
             ),
         ));
     }
+    for (step, table) in &e.resumed {
+        out.push(Finding::new(
+            Level::Note,
+            "incremental-adds-again",
+            step,
+            &[("step", step), ("table", table)],
+            format!(
+                "if the run stops after adding rows to `{table}` and before the position is \
+                 saved, the next run adds them again. To prevent that, use mode = \"upsert\" \
+                 with `keys`, or run with --atomic-incremental"
+            ),
+        ));
+    }
     let env = Env::top(opts, &def.parameters);
     let mut mark = None;
     done(out, &def.accept_findings, |_| {

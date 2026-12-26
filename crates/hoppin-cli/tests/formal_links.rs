@@ -221,6 +221,7 @@ fn an_incremental_append_adds_twice_when_the_mark_was_not_saved() {
              [[hops]]\nfrom = \"in\"\nto = \"out\"\n"
         ),
     );
+    assert!(findings(&file).contains(&"incremental-adds-again".into()));
     run(&file, true);
     run(&file, true);
     assert_eq!(rows(&url, "t"), "2", "the saved mark skips the rows");
