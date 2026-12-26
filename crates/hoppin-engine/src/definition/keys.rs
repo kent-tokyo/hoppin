@@ -223,6 +223,9 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "clickhouse-input" => &["url", "query", "table"],
         "clickhouse-output" => &["url", "table"],
+        "elasticsearch-input" => &["url", "index", "query", "columns"],
+        "elasticsearch-output" => &["url", "index", "id-column"],
+        "trino-input" => &["url", "query", "table"],
         "mongodb-input" => &[
             "url",
             "user",

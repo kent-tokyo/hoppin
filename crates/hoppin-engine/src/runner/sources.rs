@@ -59,6 +59,16 @@ pub(crate) fn open_source(
             &step.name, &columns, rows, 1,
         )));
     }
+    if let StepKind::ElasticInput(e) = &step.kind {
+        let source = crate::elasticsearch::Source::open(e)
+            .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        return Ok(Box::new(source));
+    }
+    if let StepKind::TrinoInput(t) = &step.kind {
+        let source =
+            crate::trino::Source::open(t).map_err(|e| format!("step `{}`: {e}", step.name))?;
+        return Ok(Box::new(source));
+    }
     if let StepKind::ClickHouseInput(c) = &step.kind {
         let source =
             crate::clickhouse::Source::open(c).map_err(|e| format!("step `{}`: {e}", step.name))?;

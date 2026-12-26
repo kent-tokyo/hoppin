@@ -227,6 +227,17 @@ impl Segment {
                 step: step.name.clone(),
             });
         }
+        if let StepKind::ElasticOutput(e) = &step.kind {
+            let mut sink: Box<dyn FileOut> = Box::new(super::outputs::ElasticOut(
+                crate::elasticsearch::Output::new(&step.name, (**e).clone()),
+            ));
+            sink.begin(&spec.schema)?;
+            return Ok(Sink::File {
+                sink,
+                rep,
+                step: step.name.clone(),
+            });
+        }
         let path = spec.endpoint.path().expect("a file output").to_path_buf();
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
