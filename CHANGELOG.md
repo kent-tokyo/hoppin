@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Faster loads into SQLite (about 1.3x for 200k rows): whole numbers for columns with a declared type are passed as numbers.
+- Faster JSON Lines input (about 1.4x for 200k rows): lines are parsed on several threads, at the cost of about 20 MB more memory.
+- Faster CSV input and Apache Hop number conversion (group, filter and lookup over 1M rows about 1.1-1.25x).
 - Faster type conversion in pipelines imported from Apache Hop: a number column that needs no cleaning is left as read (group-by over 1M rows about 2.8x faster than in 0.8.17).
 
 ## [0.8.17] - 2026-12-26

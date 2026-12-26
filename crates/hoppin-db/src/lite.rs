@@ -13,9 +13,48 @@ use std::time::Duration;
 use hoppin_core::data::{DataType, Value};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
-use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use sqlx::{AssertSqlSafe, Row as _};
 
 use crate::{DbError, value};
+
+/// For each of `columns`, whether `table` declares it with a type affinity, so
+/// that a whole number and its text are stored as the same value. All `false`
+/// when the table's columns cannot be read.
+pub(crate) async fn takes_numbers(
+    c: &mut SqliteConnection,
+    table: &str,
+    columns: &[String],
+) -> Vec<bool> {
+    let sql = format!("PRAGMA table_info({table})");
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .fetch_all(c)
+        .await
+        .unwrap_or_default();
+    let declared: Vec<(String, String)> = rows
+        .iter()
+        .filter_map(|r| Some((r.try_get("name").ok()?, r.try_get("type").ok()?)))
+        .collect();
+    columns
+        .iter()
+        .map(|column| {
+            declared
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(column))
+                .is_some_and(|(_, ty)| has_affinity(ty))
+        })
+        .collect()
+}
+
+/// SQLite's rule for a declared type: everything but no type and `BLOB` has
+/// an affinity that reads `5` and `'5'` alike.
+fn has_affinity(declared: &str) -> bool {
+    let t = declared.to_ascii_uppercase();
+    ["INT", "CHAR", "CLOB", "TEXT"]
+        .iter()
+        .any(|k| t.contains(k))
+        || !(t.is_empty() || t.contains("BLOB"))
+}
 
 /// The file a `sqlite:` URL opens; `None` for an in-memory database (a
 /// second connection would see another one) or a URL sqlx can't read.

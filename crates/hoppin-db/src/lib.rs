@@ -67,6 +67,10 @@ pub struct Db {
     version: String,
     /// SQLite: the file, read directly by [`Db::copy_query`].
     lite: Option<std::path::PathBuf>,
+    /// SQLite: [`lite::takes_numbers`] for the last table and columns loaded,
+    /// so that only the first batch waits for it. Forgotten when a statement
+    /// may have changed a table.
+    numbers: Option<(String, Vec<String>, Vec<bool>)>,
 }
 
 /// Which database a URL points to, from its scheme.
@@ -186,6 +190,7 @@ impl Db {
                 dialect,
                 version,
                 lite: None,
+                numbers: None,
             });
         } else if dialect == Dialect::SqlServer {
             Db {
@@ -193,6 +198,7 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: None,
+                numbers: None,
             }
         } else if dialect == Dialect::Sqlite {
             Db {
@@ -200,6 +206,7 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: lite::file_of(url),
+                numbers: None,
             }
         } else if dialect == Dialect::Postgres {
             let conn = PgConnection::connect(url).await?;
@@ -208,6 +215,7 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: None,
+                numbers: None,
             };
             // UTF-8 on the wire whatever the server default is; literals
             // where only `'` is special (as Dialect::Postgres quotes them);
@@ -232,6 +240,7 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: None,
+                numbers: None,
             };
             db.set_mysql_mode().await?;
             db
@@ -299,11 +308,13 @@ impl Db {
 
     /// Run statements (several may be separated by `;`).
     pub async fn execute(&mut self, sql: &str) -> Result<(), DbError> {
+        self.numbers = None;
         run(&mut self.conn, sql).await
     }
 
     /// Run statements and return how many rows they changed.
     pub async fn execute_count(&mut self, sql: &str) -> Result<u64, DbError> {
+        self.numbers = None;
         run_count(&mut self.conn, sql).await
     }
 
@@ -754,6 +765,7 @@ impl Session for Db {
     }
 
     async fn execute(&mut self, sql: &str) -> Result<(), String> {
+        self.numbers = None;
         run(&mut self.conn, sql).await.map_err(|e| e.0)
     }
 
@@ -823,7 +835,14 @@ impl Session for Db {
             }
             Conn::Lite(c) => {
                 // Text values; SQLite's column affinity turns numbers into
-                // INTEGER / REAL and keeps dates as ISO text.
+                // INTEGER / REAL and keeps dates as ISO text. A whole number
+                // for a column with such an affinity is bound as itself: it
+                // is stored the same, without a copy and a parse per value.
+                if !matches!(&self.numbers, Some((t, c, _)) if t == table && c == columns) {
+                    let found = lite::takes_numbers(c, table, columns).await;
+                    self.numbers = Some((table.to_owned(), columns.to_vec(), found));
+                }
+                let numeric = self.numbers.as_ref().map_or(&[][..], |n| &n.2);
                 let one = format!("({})", vec!["?"; columns.len()].join(", "));
                 let sql = format!(
                     "INSERT INTO {table} ({cols}) VALUES {}",
@@ -831,8 +850,17 @@ impl Session for Db {
                 );
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for row in rows {
-                    for v in row {
-                        q = q.bind(value::to_mysql_text(v));
+                    for (i, v) in row.iter().enumerate() {
+                        q = match v {
+                            // Past 2^53 a REAL column would read the number
+                            // and its text differently.
+                            Value::Int(n)
+                                if numeric.get(i) == Some(&true) && n.unsigned_abs() <= 1 << 53 =>
+                            {
+                                q.bind(*n)
+                            }
+                            v => q.bind(value::to_mysql_text(v)),
+                        };
                     }
                 }
                 q.execute(c).await.map(|_| ()).map_err(|e| e.to_string())
