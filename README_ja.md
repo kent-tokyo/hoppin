@@ -153,6 +153,8 @@ hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、そ�
 
 定義ファイル候補の Git 上の変更は `hoppin git status` で確認できます（[詳細](docs/git-status.ja.md)）。
 
+`hoppin lineage` と Web 画面の「つながり」で、各ジョブが読み書きするテーブルとファイル、依存関係を確認できます（[詳細](docs/lineage.ja.md)）。
+
 ## Python
 
 ```python

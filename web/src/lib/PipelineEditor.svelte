@@ -274,6 +274,11 @@
       return true;
     } catch (e) {
       loadError = failure(e);
+      // Sent for approval: it is not unsaved work to ask about again.
+      if (e instanceof ApiError && e.code === 'proposed') {
+        to.saved = JSON.stringify(snapshot);
+        return true;
+      }
       return false;
     } finally {
       saving = false;
@@ -1170,6 +1175,7 @@
       savedNote = true;
     } catch (e) {
       loadError = failure(e);
+      if (e instanceof ApiError && e.code === 'proposed') savedText = JSON.stringify(snapshot);
     } finally {
       saving = false;
     }

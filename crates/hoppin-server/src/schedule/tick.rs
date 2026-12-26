@@ -115,8 +115,9 @@ pub(super) async fn take(
             ..history::Origin::default()
         };
         let id = Store::insert_run(&mut *tx, p, started_at, &origin).await?;
-        sqlx::query("UPDATE schedules SET last_run = ? WHERE id = ?")
+        sqlx::query("UPDATE schedules SET last_run = ?, due_at = ? WHERE id = ?")
             .bind(id as i64)
+            .bind(sch.limit.due(turn.at, started_at).map(|x| x as i64))
             .bind(sch.id as i64)
             .execute(&mut *tx)
             .await
@@ -168,6 +169,12 @@ pub(super) async fn tick_with_webhook(
     webhook: Option<String>,
 ) -> Result<Vec<u64>, String> {
     let mut started = Vec::new();
+    // Before new starts: a start replaces the run whose limit is watched.
+    for late in super::sla::check(s, now).await? {
+        if let Some(url) = webhook.clone() {
+            crate::schedule_notify::overdue(late.name, late.run, late.millis, url);
+        }
+    }
     for (sch, p) in all(s).await? {
         let Some(at) = sch.next_at.filter(|&at| sch.enabled && at <= now) else {
             continue;

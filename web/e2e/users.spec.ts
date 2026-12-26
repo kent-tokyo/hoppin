@@ -145,6 +145,24 @@ test('an administrator gives a role, and its user can do that and no more', asyn
     await t.locator('.node[data-name="keep"]').click();
     await t.screenshot({ path: `${process.env.SHOTS}/user-edit.png`, fullPage: true });
   }
+  // With approval on, their change waits and an administrator approves it.
+  await page.goto('/#/approvals');
+  await page.getByLabel('Folders that need approval').fill('*');
+  await page.getByRole('button', { name: 'Save folders' }).click();
+  await expect(page.getByText('Folders saved.')).toBeVisible();
+  await t.locator('.node[data-name="keep"]').click();
+  await t.locator('.inspector').getByRole('textbox', { name: 'condition', exact: false }).first().fill('amount > 0');
+  await t.keyboard.press('Tab');
+  await t.getByRole('button', { name: 'Save to file' }).click();
+  await expect(t.getByText(/Sent for approval/)).toBeVisible();
+  expect(readFileSync(join(work, 'rates.hoppin.toml'), 'utf8')).toContain('amount > 2');
+  await page.reload();
+  await page.getByRole('button', { name: /rates\.hoppin\.toml/ }).click();
+  await expect(page.getByRole('group', { name: 'rates.hoppin.toml' })).toContainText('amount > 0');
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await expect(page.getByText('Approved and written.')).toBeVisible();
+  expect(readFileSync(join(work, 'rates.hoppin.toml'), 'utf8')).toContain('amount > 0');
+
   await t.getByRole('button', { name: /Sign out|ログアウト/ }).click();
   await expect(t.getByRole('button', { name: /Sign in|ログイン/ })).toBeVisible();
   await theirs.close();

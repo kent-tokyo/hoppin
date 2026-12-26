@@ -27,6 +27,7 @@ mod hop_fallback;
 mod hop_staged_policy;
 mod hop_year_policy;
 mod kettle_cmd;
+mod lineage_cmd;
 mod load_columns;
 mod mcp;
 mod mcp_load;
@@ -63,6 +64,7 @@ Usage:
   hoppin users add|list|password|remove|off  who may sign in to hoppin serve (see `hoppin users --help`)
   hoppin service install|uninstall|status    start hoppin serve with the computer (see `hoppin service --help`)
   hoppin git status [--folder DIR] [--json]  Git changes to definition candidates
+  hoppin lineage [--folder DIR] [--json|--mermaid]  what reads, writes and runs what
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin mcp review DIR PLAN_ID             review and approve a saved load in a terminal
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
@@ -146,6 +148,13 @@ fn main() -> ExitCode {
             Err(e) => {
                 eprintln!("error: {e}");
                 ExitCode::FAILURE
+            }
+        },
+        Some("lineage") => match lineage_cmd::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
             }
         },
         Some("users") => match users_cmd::run(&args[1..]) {
