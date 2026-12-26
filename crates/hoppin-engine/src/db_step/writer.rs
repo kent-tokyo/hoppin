@@ -201,11 +201,11 @@ pub(super) async fn load(
     gate: Gate,
     marker: Option<(String, String)>,
 ) -> Result<u64, String> {
-    if url == "snowflake://" {
+    if hoppin_snowflake::is_url(&url) {
         if marker.is_some() {
             return Err("recoverable output is not supported for Snowflake".into());
         }
-        return load_snowflake(table, how, source_name, rx, gate).await;
+        return load_snowflake(url, table, how, source_name, rx, gate).await;
     }
     if how.work_table.is_some() {
         return Err("`work-table` is only supported for snowflake:// outputs".into());

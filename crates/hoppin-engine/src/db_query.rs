@@ -154,7 +154,7 @@ impl DbQuery {
 impl Transform for DbQuery {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
         if let Some(expected) = self.o.copy_expected_rows.as_deref()
-            && (self.o.url != "snowflake://"
+            && (!hoppin_snowflake::is_url(&self.o.url)
                 || !self.o.execute
                 || self.o.query_column.is_some()
                 || !self.o.params.is_empty()
@@ -164,7 +164,9 @@ impl Transform for DbQuery {
             return Err(self.err(None, "copy-expected-rows requires one direct Snowflake COPY and a positive expected row count".into()));
         }
         if self.o.single_statement
-            && (self.o.url != "snowflake://" || !self.o.execute || !self.o.params.is_empty())
+            && (!hoppin_snowflake::is_url(&self.o.url)
+                || !self.o.execute
+                || !self.o.params.is_empty())
         {
             return Err(self.err(
                 None,
@@ -188,7 +190,7 @@ impl Transform for DbQuery {
             })
             .collect::<Result<_, _>>()?;
         let rt = crate::db_step::runtime().map_err(|e| self.err(None, e))?;
-        if self.o.url == "snowflake://" {
+        if hoppin_snowflake::is_url(&self.o.url) {
             if !self.o.execute {
                 return Err(self.err(None, "Snowflake db-query currently supports execute = true; use db-input for a query".into()));
             }
@@ -198,7 +200,7 @@ impl Transform for DbQuery {
                     "Snowflake db-query does not yet support row count columns".into(),
                 ));
             }
-            let config = hoppin_snowflake::SnowflakeConfig::from_env()
+            let config = hoppin_snowflake::SnowflakeConfig::from_url(&self.o.url)
                 .map_err(|e| self.err(None, e.to_string()))?;
             self.snowflake = Some(
                 rt.block_on(hoppin_snowflake::connect(&config))

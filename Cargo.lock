@@ -2343,6 +2343,7 @@ dependencies = [
  "serde_json",
  "snowflake-connector-rs",
  "tokio",
+ "url",
 ]
 
 [[package]]

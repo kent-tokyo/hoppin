@@ -165,6 +165,7 @@ pub(crate) fn minimum_rows_error(output: &str, count: u64, minimum: u64) -> Stri
 }
 
 pub(super) async fn load_snowflake(
+    url: String,
     table: String,
     how: Write,
     source_name: String,
@@ -188,7 +189,7 @@ pub(super) async fn load_snowflake(
         (None, None) => None,
         _ => return Err("`stage` and `stage-url` must be specified together".into()),
     };
-    let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+    let config = hoppin_snowflake::SnowflakeConfig::from_url(&url).map_err(|e| e.to_string())?;
     let mut session = hoppin_snowflake::connect(&config)
         .await
         .map_err(|e| e.to_string())?;

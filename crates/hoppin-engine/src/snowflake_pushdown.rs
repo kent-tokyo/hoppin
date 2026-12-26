@@ -65,6 +65,15 @@ struct Shape<'a> {
     target: &'a str,
 }
 
+/// The URL of the first step: pushdown runs on one session, so both ends
+/// must be the same connection.
+fn input_url(plan: &Plan) -> Option<&String> {
+    match &plan.steps.first()?.kind {
+        StepKind::DbInput { url, .. } => Some(url),
+        _ => None,
+    }
+}
+
 fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
     if opts.progress.is_some()
         || opts.cancel.is_some()
@@ -93,7 +102,7 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
             query: None,
             incremental: None,
             ..
-        } if url == "snowflake://" => table.as_str(),
+        } if hoppin_snowflake::is_url(url) => table.as_str(),
         _ => return None,
     };
     let target = match &plan.steps.last()?.kind {
@@ -108,7 +117,7 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
             update,
             stage: None,
             stage_url: None,
-        } if url == "snowflake://" && keys.is_empty() && update.is_empty() => table.as_str(),
+        } if Some(url) == input_url(plan) && keys.is_empty() && update.is_empty() => table.as_str(),
         _ => return None,
     };
     let transforms = &plan.steps[1..plan.steps.len() - 1];
@@ -525,7 +534,10 @@ pub(crate) fn try_run(plan: &Plan, opts: &RunOptions) -> Result<Option<RunResult
         return Ok(None);
     }
     let started = Instant::now();
-    let Ok(config) = hoppin_snowflake::SnowflakeConfig::from_env() else {
+    let Some(url) = input_url(plan) else {
+        return Ok(None);
+    };
+    let Ok(config) = hoppin_snowflake::SnowflakeConfig::from_url(url) else {
         return Ok(None);
     };
     let rt = crate::db_step::runtime()?;
