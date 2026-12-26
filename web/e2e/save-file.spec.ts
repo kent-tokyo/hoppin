@@ -51,6 +51,6 @@ test('saves the opened file back, and asks before unsaved work is replaced', asy
   // Someone else changed the file: it is not written over.
   writeFileSync(file, definition);
   await page.keyboard.press('Control+s');
-  await expect(page.locator('.banner.bad')).toContainText('changed');
+  await expect(page.locator('.banner.bad')).toContainText('Someone else saved this file');
   expect(readFileSync(file, 'utf8')).toBe(definition);
 });
