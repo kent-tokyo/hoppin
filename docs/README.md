@@ -31,6 +31,11 @@ For installation and a first run, start with the [project README](../README.md).
 
 - [Web UI guide](web-ui.md)
 - [Users and roles](users.md)
+- [Lineage and dependencies](lineage.md)
+- [Versions of definitions](versions.md)
+- [Change approval](approvals.md)
+- [Audit log](audit.md)
+- [Moving between environments](promote.md)
 - [AI clients (MCP)](mcp.md)
 - [Library of pipelines and workflows](library.md)
 - [AI chat](ai-chat.md)

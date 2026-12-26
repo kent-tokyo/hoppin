@@ -31,6 +31,11 @@
 
 - [Web UI ガイド](web-ui.ja.md)
 - [ユーザーとロール](users.ja.md)
+- [データリネージュと依存関係](lineage.ja.md)
+- [定義ファイルの版](versions.ja.md)
+- [変更の承認](approvals.ja.md)
+- [監査ログ](audit.ja.md)
+- [環境間の移送](promote.ja.md)
 - [AI クライアント（MCP）](mcp.ja.md)
 - [パイプラインとワークフローの一覧](library.ja.md)
 - [AI チャット](ai-chat.ja.md)

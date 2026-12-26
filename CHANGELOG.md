@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `file-list` given a file instead of a folder lists that file, as Hop's Get File Names does.
 - Hop import: found by comparing with Apache Hop 2.20 and fixed: XML Output ignored the fields' format masks and wrote booleans as `true` / `false`; Calculator's string length of an empty value is 0 and `CEIL` / `FLOOR` with an Integer result are whole numbers; a Boolean changed to String or Integer by Select Values is `Y` / `N` or 1 / 0.
 
+### Changed
+
+- Documentation: an index of all guides (`docs/README.md`), the short Hop notes merged into `docs/hop-transforms.md`, old plans moved to `docs/archive/`, shorter READMEs with new Web UI, MCP and Pentaho guides, and new benchmark records for 0.8.17. CI checks documentation links and the index.
+
 ## [0.8.17] - 2026-12-26
 
 Import Hop pipelines again if they have a JavaScript step with brackets in its arithmetic: earlier versions dropped the brackets, which can change results without an error.
