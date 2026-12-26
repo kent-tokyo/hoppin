@@ -38,6 +38,8 @@ fn transforms() {
         transform,
         &[
             "NumberRange",
+            "XMLOutput",
+            "CombinationLookup",
             "NumberRange",
             "CSVInput",
             "CsvInput",
@@ -144,7 +146,6 @@ fn transforms() {
         ],
         &[
             "MultiwayMergeJoin",
-            "CombinationLookup",
             "SampleRows",
             "ReservoirSampling",
             "FilesFromResult",
@@ -154,7 +155,6 @@ fn transforms() {
             "GetFilesRowsCount",
             "JsonOutput",
             "XMLInputStream",
-            "XMLOutput",
             "AddXML",
             "SnowflakeBulkLoader",
             "OraBulkLoader",
