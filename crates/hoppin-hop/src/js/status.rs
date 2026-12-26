@@ -31,6 +31,7 @@ pub fn row_status(script: &str) -> Result<Option<RowStatus>, String> {
         t: tokens,
         i: 0,
         vars: Vec::new(),
+        texts: Default::default(),
         notes: Vec::new(),
         depth: 0,
         ops: 0,

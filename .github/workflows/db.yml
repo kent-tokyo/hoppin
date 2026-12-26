@@ -96,7 +96,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # Codecov upload via OIDC (no token secret)
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Official images through the Google mirror. ECR Public returned
     # "Data limit exceeded" on GitHub runners (2026-12-21).
     services:

@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `hop import --diff`, `hoppin run` and `--strict` see again that a definition converted by 0.8.16 or earlier lost brackets of JavaScript arithmetic. 0.8.20 changed how the import writes these formulas, and the comparison of texts no longer matched them.
+- Importing Hop JavaScript with a long chain of operators, such as twenty or more fields joined with `+`, no longer takes minutes or never ends (since 0.8.20), and long joined texts convert.
 - An `ldaps://` connection (`ldap-input`, `ldap-output`) stopped the program with a panic instead of connecting.
 - An LDAP server that stopped answering was waited for without limit; each answer now has 60 seconds.
 - MongoDB errors are a sentence instead of the driver's internal dump, and a refused document names its row.

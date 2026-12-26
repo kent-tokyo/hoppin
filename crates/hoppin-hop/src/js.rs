@@ -51,6 +51,7 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
         t: tokens,
         i: 0,
         vars: Vec::new(),
+        texts: Default::default(),
         notes: Vec::new(),
         depth: 0,
         ops: 0,
@@ -97,6 +98,17 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
         }
         let boxed = p.boxed(&e);
         let (text, _) = p.emit(&e).map_err(|m| format!("line {line}: {m}"))?;
+        if text.len() > 1_000_000
+            || hoppin_engine::expr::parse(&text).is_err_and(|m| m.contains("nested too deeply"))
+        {
+            return Err(format!(
+                "line {line}: the expression of `{name}` is too long to convert; split it into several steps"
+            ));
+        }
+        match p.pieces(&e).map_err(|m| format!("line {line}: {m}"))? {
+            Some(pieces) => p.texts.insert(name.clone(), pieces),
+            None => p.texts.remove(&name),
+        };
         p.vars.retain(|(n, ..)| *n != name);
         p.vars.push((name.clone(), text.clone(), boxed));
         out.retain(|a| a.name != name);
@@ -177,6 +189,39 @@ mod tests {
         }
         let both = translate(r#"out = "say \"hello\" and 'bye'";"#).unwrap();
         assert!(both.0[0].expr.contains("''bye''"));
+    }
+
+    /// Each `+` used to double the time, and a long line was nested too deep.
+    #[test]
+    fn long_joined_texts_convert_quickly_and_give_the_same_text() {
+        use hoppin_core::data::Value;
+        let value = |script: &str| {
+            let (out, _) = translate(script).unwrap();
+            let text = &out.last().unwrap().expr;
+            let e = hoppin_engine::expr::parse(text).unwrap();
+            e.value(&[]).unwrap().into_owned()
+        };
+        let n = 300;
+        let line = format!("out = 1 + 2{};", " + ',' + 7 + (1 + 1)".repeat(n));
+        let wanted = Value::Text(format!("3{}", ",72".repeat(n)));
+        assert_eq!(value(&line), wanted);
+        // Statement by statement; the short form and the long form agree.
+        let steps = format!(
+            "var s = '3';{} out = s;",
+            " s += ','; s = s + 7 + 2;".repeat(n)
+        );
+        assert_eq!(value(&steps), wanted);
+        let short = value("out = 'a' + 1 + 2 + null + true;");
+        let long = value(&format!(
+            "out = 'a' + 1 + 2 + null + true{};",
+            " + ''".repeat(40)
+        ));
+        assert_eq!(short, long);
+        // Numbers cannot be regrouped: a clear refusal, not a broken file.
+        let sum = format!("out = a{};", " + b".repeat(300));
+        assert!(translate(&sum).unwrap_err().contains("too long"));
+        assert!(translate(&format!("a = 'x';{}", " a = a + a;".repeat(60))).is_err());
+        assert!(translate(&format!("a = b;{}", " a = a + a;".repeat(60))).is_err());
     }
 
     #[test]

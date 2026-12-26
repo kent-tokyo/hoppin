@@ -1411,6 +1411,9 @@ mod tests {
                     assert!(parse(&text).is_err());
                 }
                 parse(&format!("{}1{}", "(".repeat(90), ")".repeat(90))).unwrap();
+                let calls = "hop_js('add', ".repeat(95);
+                let calls = parse(&format!("{calls}'a'{}", ", 'b')".repeat(95))).unwrap();
+                assert!(calls.value(&[]).is_ok());
                 let long = parse(&vec!["1"; 500].join(" + ")).unwrap();
                 assert!(long.value(&[]).is_ok());
             })
