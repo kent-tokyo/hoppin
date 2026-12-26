@@ -5,6 +5,7 @@ pub mod exec;
 pub mod replace;
 pub mod schema;
 pub mod staged_copy;
+pub mod values;
 
 pub use connect::{QueryReportError, SnowflakeConfig, SnowflakeSession, connect};
 pub use exec::{

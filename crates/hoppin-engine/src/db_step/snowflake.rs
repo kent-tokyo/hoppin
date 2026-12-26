@@ -107,6 +107,24 @@ pub(super) fn validate_snowflake_complex_row(
 pub(super) struct SnowflakeRows<'a> {
     pub(super) source: &'a mut RecvSource,
     pub(super) columns: Vec<String>,
+    pub(super) types: Vec<ColumnType>,
+}
+
+/// Fit text values to the target's column types, so that Snowflake cannot
+/// round or truncate them unnoticed. Typed values are left as they are, as
+/// for the other databases.
+pub(super) fn fit_snowflake_row(
+    row: &mut Row,
+    columns: &[String],
+    types: &[ColumnType],
+) -> Result<(), String> {
+    for (i, (value, ty)) in row.values.iter_mut().zip(types).enumerate() {
+        if let Value::Text(text) = value {
+            *text = hoppin_snowflake::values::fit_text(*ty, &Default::default(), text)
+                .map_err(|why| format!("row {}, column {}: {why}", row.row, columns[i]))?;
+        }
+    }
+    Ok(())
 }
 
 impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
@@ -115,7 +133,7 @@ impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
     }
     fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
         match self.source.next_item().map_err(|e| e.to_string())? {
-            Some(Item::Row(row)) => {
+            Some(Item::Row(mut row)) => {
                 if row.values.len() != self.columns.len() {
                     return Err(format!(
                         "row {} has {} values, expected {}",
@@ -124,6 +142,7 @@ impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
                         self.columns.len()
                     ));
                 }
+                fit_snowflake_row(&mut row, &self.columns, &self.types)?;
                 Ok(Some(
                     row.values
                         .into_iter()
@@ -180,6 +199,9 @@ pub(super) async fn load_snowflake(
     if let Some(stage) = &staged {
         stage.check(&mut session).await?;
     }
+    let types = hoppin_snowflake::values::column_types(&mut session, &table, &columns)
+        .await?
+        .unwrap_or_else(|| vec![ColumnType::Other; columns.len()]);
     let target = quote_name(&table);
     let keys = if how.mode.is_some() && how.keys.is_empty() {
         let sql = format!(
@@ -248,6 +270,7 @@ pub(super) async fn load_snowflake(
             let mut rows = SnowflakeRows {
                 source: &mut source,
                 columns: columns.clone(),
+                types: types.clone(),
             };
             hoppin_snowflake::exec::load_rows_staged(
                 &mut session,
@@ -269,7 +292,7 @@ pub(super) async fn load_snowflake(
                 let item = source.next_item().map_err(|e| e.to_string())?;
                 let done = item.is_none();
                 match item {
-                    Some(Item::Row(row)) => {
+                    Some(Item::Row(mut row)) => {
                         if row.values.len() != width {
                             return Err(format!(
                                 "row {} has {} values, expected {width}",
@@ -277,6 +300,7 @@ pub(super) async fn load_snowflake(
                                 row.values.len()
                             ));
                         }
+                        fit_snowflake_row(&mut row, &columns, &types)?;
                         if check_json {
                             validate_snowflake_complex_row(&row, &columns, &target_types)?;
                         }

@@ -1,9 +1,11 @@
 //! `hoppin replace`: build the period replace plan and, with `--execute`, run
 //! it on Snowflake, then send the webhook notification.
 
+use hoppin_core::locale::ValueFormat;
 use hoppin_core::rowfilter::{RowFilter, Rule};
+use hoppin_core::sql::ColumnType;
 use hoppin_core::unpivot::{Bound, Unpivot};
-use hoppin_engine::snowflake_stage::S3Stage;
+use hoppin_engine::snowflake_stage::{S3Stage, StageLocation};
 use std::path::Path;
 use std::time::Instant;
 
@@ -109,15 +111,6 @@ pub(crate) fn execute(
             ));
         }
     }
-    if !p.csv.format.is_default() {
-        // Snowflake would read 1.234 as one point two three four: numbers
-        // need the target's column types, which this path does not read yet.
-        return Err(format!(
-            "--decimal / --date-order / --locale ({}) are not supported for Snowflake yet; \
-             convert the files first, or load them with `hoppin db load`",
-            p.csv.format
-        ));
-    }
     let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
     let mut source = CsvFiles::new(input.to_vec(), p.columns.clone())
         .with_original_paths(input, &p.files)
@@ -149,12 +142,21 @@ pub(crate) fn execute(
             });
         }
         hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
+        let types = typed_columns(&mut session, p, source.columns()).await?;
+        if let Some(stage) = &p.stage {
+            check_stage_url(&mut session, stage).await?;
+        }
         let mut stage = p.stage.as_ref().map(|s| S3Stage::new(&s.stage, &s.url));
         let files = stage.as_mut().map(|s| s as &mut dyn StageFiles);
         let preflight = std::mem::take(&mut session.timings);
         let plan_started = Instant::now();
+        let mut typed_source = TypedRows {
+            files: &mut source,
+            types,
+            format: p.csv.format,
+        };
         let mut timed_source = TimedRowSource {
-            inner: &mut source,
+            inner: &mut typed_source,
             enabled: p.profile,
             read_ns: 0,
         };
@@ -209,6 +211,105 @@ pub(crate) fn execute(
                 e.to_string()
             })
     })
+}
+
+/// The target's column types. Without them (the executor cannot list rows)
+/// values are sent as read, which is refused when a number or date format
+/// was given.
+async fn typed_columns<E: hoppin_snowflake::Executor>(
+    session: &mut E,
+    p: &Prepared,
+    columns: &[String],
+) -> Result<Vec<ColumnType>, String> {
+    let types = hoppin_snowflake::values::column_types(session, &p.table, columns).await?;
+    let format = !p.csv.format.is_default();
+    let mut types = match types {
+        Some(types) => types,
+        None if format => {
+            return Err(format!(
+                "--decimal / --date-order / --locale ({}) need the column types of {}, \
+                 which could not be read",
+                p.csv.format, p.table
+            ));
+        }
+        None => vec![ColumnType::Other; columns.len()],
+    };
+    // A total of a text column still has to read `1.234,56` as a number.
+    if format && let Some(plan) = &p.plan {
+        for step in &plan.steps {
+            if let hoppin_snowflake::Step::ExpectSourceTotal { column, .. } = step
+                && let Some(i) = columns.iter().position(|c| c == column)
+                && types[i] == ColumnType::Other
+            {
+                types[i] = ColumnType::Decimal {
+                    precision: None,
+                    scale: None,
+                };
+            }
+        }
+    }
+    Ok(types)
+}
+
+/// `--stage-url` must be where the stage points, or the files would be
+/// uploaded somewhere Snowflake does not read. Checked before anything is
+/// written; a stage name this check cannot read is left to `COPY INTO`.
+async fn check_stage_url<E: hoppin_snowflake::Executor>(
+    session: &mut E,
+    stage: &crate::replace_plan::StageTarget,
+) -> Result<(), String> {
+    match StageLocation::parse(&stage.stage, &stage.url) {
+        Ok(location) => location.check(session).await,
+        Err(why) => {
+            eprintln!("warning: the stage URL is not checked before the load: {why}");
+            Ok(())
+        }
+    }
+}
+
+/// Source rows fitted to the target's column types, so that Snowflake cannot
+/// round or truncate a value unnoticed.
+struct TypedRows<'a> {
+    files: &'a mut CsvFiles,
+    types: Vec<ColumnType>,
+    format: ValueFormat,
+}
+
+impl RowSource for TypedRows<'_> {
+    fn columns(&self) -> &[String] {
+        self.files.columns()
+    }
+    fn source_hashes(&self) -> Option<Vec<String>> {
+        self.files.source_hashes()
+    }
+    fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
+        let Some(mut row) = self.files.next_row()? else {
+            return Ok(None);
+        };
+        // Spreadsheet cells come as plain numbers and ISO dates.
+        let format = if self.files.reading_spreadsheet() {
+            ValueFormat::default()
+        } else {
+            self.format
+        };
+        for (i, (value, ty)) in row.iter_mut().zip(&self.types).enumerate() {
+            let Some(text) = value else { continue };
+            match hoppin_snowflake::values::fit_text(*ty, &format, text) {
+                Ok(fitted) => *value = Some(fitted),
+                Err(why) => {
+                    self.files.rejected += 1;
+                    let column = &self.files.columns()[i];
+                    return Err(match self.files.position() {
+                        Some((file, line)) => {
+                            format!("{file} row {line}, column {column}: {why}")
+                        }
+                        None => format!("column {column}: {why}"),
+                    });
+                }
+            }
+        }
+        Ok(Some(row))
+    }
 }
 
 /// Times row retrieval only when profiling is enabled. It includes decoding,
