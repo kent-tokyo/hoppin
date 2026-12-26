@@ -111,7 +111,7 @@ hoppin hop import --diff --env ./environments/prod.json sales.hpl
 
 Give the same options as for the original import (`--env`, policies, `-o` for a definition saved elsewhere). Steps and settings are compared; comments, canvas positions, notes and tags are not. Changes you made by hand show up too, so read the diff before you replace a file with `--force`. A `.hoppin.toml` whose Hop file is no longer beside it is listed for checking by hand. Exit status: 0 same, 2 different, 1 error. `--json` returns the same report.
 
-Versions up to 0.8.16 dropped the brackets of JavaScript arithmetic, so `(a + b) * 2` was converted as `a + b * 2`. `--diff` names these lines, and `hoppin run` warns when it runs such a definition that still has its `.hpl` beside it.
+Versions up to 0.8.16 dropped the brackets of JavaScript arithmetic, so `(a + b) * 2` was converted as `a + b * 2`. `--diff` names these lines, and `hoppin run` warns when it runs such a definition that still has its `.hpl` beside it, also from a workflow. With `--strict` it does not run it (exit status 3). Without the `.hpl`, or for a file named only through `${...}`, this cannot be told.
 
 ## SFTP workflow actions
 

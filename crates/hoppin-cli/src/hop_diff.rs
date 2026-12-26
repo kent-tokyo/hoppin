@@ -169,36 +169,104 @@ pub(crate) fn without_source(folder: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// Warns before a run when the definition lost the brackets of its Hop
-/// file's JavaScript (converted by 0.8.16 or earlier).
-pub(crate) fn warn_lost_brackets(file: &Path) {
+/// Whether a definition converted from a Hop file still has the formulas
+/// that file means.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Conversion {
+    Fine,
+    /// Brackets of JavaScript arithmetic were dropped (0.8.16 or earlier).
+    LostBrackets(std::path::PathBuf),
+    /// The Hop file has JavaScript, but it cannot be compared.
+    Unknown(std::path::PathBuf, String),
+}
+
+fn conversion(file: &Path) -> Conversion {
     let Some(stem) = file
         .file_name()
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_suffix(".hoppin.toml"))
     else {
-        return;
+        return Conversion::Fine;
     };
     let source = file.with_file_name(format!("{stem}.hpl"));
     if !std::fs::read_to_string(&source).is_ok_and(|s| s.contains("<type>ScriptValueMod</type>")) {
+        return Conversion::Fine;
+    }
+    let compared = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|existing| {
+            let fresh = hoppin_hop::import::import_with_year_guards(&source, &[], false, &[])?;
+            changes(&existing, &fresh.definition.to_toml())
+        });
+    match compared {
+        Ok(found) if found.lost_brackets.is_empty() => Conversion::Fine,
+        Ok(_) => Conversion::LostBrackets(source),
+        Err(e) => Conversion::Unknown(source, e),
+    }
+}
+
+/// The problem of each converted definition that `file` is or runs, as far
+/// as the names of the files are written out.
+pub(crate) fn old_conversions(file: &Path, base: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    walk(file, base, &mut seen, &mut found);
+    found
+}
+
+fn walk(
+    file: &Path,
+    base: &Path,
+    seen: &mut std::collections::HashSet<std::path::PathBuf>,
+    found: &mut Vec<String>,
+) {
+    use hoppin_engine::{definition, workflow};
+    if !seen.insert(file.to_path_buf()) {
         return;
     }
-    let (Ok(existing), Ok(fresh)) = (
-        std::fs::read_to_string(file),
-        hoppin_hop::import::import_with_year_guards(&source, &[], false, &[]),
-    ) else {
-        return;
-    };
-    let Ok(found) = changes(&existing, &fresh.definition.to_toml()) else {
-        return;
-    };
-    if !found.lost_brackets.is_empty() {
-        eprintln!(
-            "warning: {} was converted by an older Hoppin that dropped brackets in JavaScript \
+    match conversion(file) {
+        Conversion::Fine => {}
+        Conversion::LostBrackets(source) => found.push(format!(
+            "{} was converted by an older Hoppin that dropped brackets in JavaScript \
              arithmetic, so results can be wrong. Check it with `hoppin hop import --diff {}`.",
             file.display(),
             source.display()
-        );
+        )),
+        Conversion::Unknown(source, e) => found.push(format!(
+            "{} cannot be compared with {}, so dropped brackets cannot be ruled out: {e}",
+            file.display(),
+            source.display()
+        )),
+    }
+    let Ok(src) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let mut names = Vec::new();
+    if workflow::is_workflow(&src) {
+        let Ok(def) = workflow::parse(&src) else {
+            return;
+        };
+        for a in &def.actions {
+            use workflow::ActionKind as A;
+            match &a.kind {
+                A::Pipeline { file, .. }
+                | A::PipelineEachRow { file, .. }
+                | A::Workflow { file, .. } => names.push(file.clone()),
+                A::Repeat(r) => names.push(r.file.clone()),
+                _ => {}
+            }
+        }
+    } else if let Ok(def) = definition::parse(&src) {
+        for s in &def.steps {
+            if let definition::StepKind::RunEach(r) = &s.kind {
+                names.push(r.file.clone());
+            }
+        }
+    }
+    for name in names.iter().filter(|n| !n.is_empty() && !n.contains("${")) {
+        let child = definition::resolve_path(name, base);
+        let folder = child.parent().unwrap_or(base).to_path_buf();
+        walk(&child, &folder, seen, found);
     }
 }
 

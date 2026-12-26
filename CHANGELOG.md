@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin run --strict` without `--check`: nothing runs (exit status 3) when the strict check would fail.
+- `hoppin run --check --update-approvals` gives `accept-findings` entries without a content mark one, in the file. Entries whose content has changed are not rewritten.
+
+### Changed
+
+- `--strict` also fails on a definition whose JavaScript brackets were dropped by the import of 0.8.16 or earlier, and the warning about it now covers pipelines run through child workflows and `run-each` steps.
+
 ## [0.8.19] - 2026-12-26
 
 0.8.18 is on crates.io and GitHub, but not on PyPI: building its Linux wheels failed.

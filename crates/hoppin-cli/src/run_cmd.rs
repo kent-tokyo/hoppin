@@ -1,5 +1,7 @@
 //! `hoppin run`: runs a pipeline or workflow definition file.
 
+mod approvals;
+
 use std::path::PathBuf;
 
 use hoppin_engine::runner::{self, RunOptions};
@@ -37,6 +39,11 @@ Options:
                       Also warns about likely mistakes in the design (hidden
                       failures, rows added twice, ...); see
                       docs/design-check.md. The exit status stays 0
+  --strict[=notes]    exit 3 on a warning (or a note) of that check, or when
+                      a definition lost brackets in an older Hop import.
+                      Without --check: run only when the check passes
+  --update-approvals  with --check: give the accept-findings entries without
+                      a content mark one, in the file
   --full              db-input steps with `incremental` read every row, not
                       only the rows after the saved checkpoint (the new
                       checkpoint is still saved, in NAME.state.json next to
@@ -63,7 +70,7 @@ ${NAME:-text} uses text when NAME has no value; any other ${NAME} without
 a value is an error.
 
 Exit status: 0 success, 2 finished but some rows were rejected, 1 error
-(a workflow: 0 success, 1 failed).
+(a workflow: 0 success, 1 failed), 3 stopped or failed by --strict.
 ";
 
 pub fn run(args: &[String]) -> Result<u8, String> {
@@ -88,6 +95,7 @@ struct RunArgs<'a> {
     check: bool,
     /// With `--check`: the least level that makes the exit status 3.
     strict: Option<design::Level>,
+    update_approvals: bool,
     full: bool,
     recoverable: Option<PathBuf>,
     atomic_incremental: Option<&'a String>,
@@ -108,6 +116,7 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
     let mut env_file = Vec::new();
     let mut check = false;
     let mut strict = None;
+    let mut update_approvals = false;
     let mut full = false;
     let mut recoverable = None;
     let mut atomic_incremental = None;
@@ -130,6 +139,7 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
             "--check" => check = true,
             "--strict" => strict = Some(design::Level::Warning),
             "--strict=notes" => strict = Some(design::Level::Note),
+            "--update-approvals" => update_approvals = true,
             "--full" => full = true,
             "--atomic-incremental" => {
                 atomic_incremental =
@@ -217,8 +227,8 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
     {
         return Err("--batch-size requires --atomic-incremental; atomic runs cannot use --check, --full, --recoverable or --resume".into());
     }
-    if strict.is_some() && !check {
-        return Err("--strict requires --check".into());
+    if update_approvals && !check {
+        return Err("--update-approvals requires --check".into());
     }
     if reconcile && (atomic_incremental.is_none() || missing_keys.is_none() || batch_size.is_some())
     {
@@ -237,6 +247,7 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
         env_file,
         check,
         strict,
+        update_approvals,
         full,
         recoverable,
         atomic_incremental,
@@ -258,6 +269,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         env_file,
         check,
         strict,
+        update_approvals,
         full,
         recoverable,
         atomic_incremental,
@@ -278,6 +290,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         if file.is_some()
             || recoverable.is_some()
             || check
+            || strict.is_some()
             || full
             || resume_from.is_some()
             || !params.is_empty()
@@ -320,6 +333,12 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         .filter(|p| !p.as_os_str().is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    // Definitions converted by an older Hoppin: warned about, and a reason
+    // to stop with `--strict`.
+    let old = crate::hop_diff::old_conversions(&file, &base_dir);
+    for message in &old {
+        eprintln!("warning: {message}");
+    }
     if workflow::is_workflow(&src) {
         if recoverable.is_some() || atomic_incremental.is_some() {
             return Err("recoverable and atomic incremental runs require a pipeline".into());
@@ -340,13 +359,23 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             capture: None,
             fail_on_rejected: false,
         };
-        return run_workflow(&file, &def, &opts, check, strict, json);
+        if let Some(level) = strict
+            && !check
+            && let Some(status) = refused(design::check_workflow(&def, &opts), &old, level, json)
+        {
+            return Ok(status);
+        }
+        let checking = check.then_some(Checking {
+            strict,
+            update_approvals,
+            old,
+        });
+        return run_workflow(&file, &def, &opts, checking, json);
     }
     if resume_from.is_some() {
         return Err("--resume-from requires a workflow".into());
     }
     let def = definition::read(&file)?;
-    crate::hop_diff::warn_lost_brackets(&file);
     let opts = RunOptions {
         base_dir: file
             .parent()
@@ -366,6 +395,12 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         capture: None,
         fail_on_rejected: false,
     };
+    if let Some(level) = strict
+        && !check
+        && let Some(status) = refused(design::check_pipeline(&def, &opts), &old, level, json)
+    {
+        return Ok(status);
+    }
     if let Some(name) = atomic_incremental {
         let report = if reconcile {
             hoppin_engine::incremental::reconcile(
@@ -436,8 +471,14 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         def.name.clone()
     };
     if check {
+        let checking = Checking {
+            strict,
+            update_approvals,
+            old,
+        };
         let plan = runner::plan(&def, &opts)?;
-        let found = design::check_pipeline(&def, &opts);
+        let mut found = design::check_pipeline(&def, &opts);
+        checking.update(&file, &mut found)?;
         if json {
             let steps: Vec<serde_json::Value> = plan
                 .steps
@@ -457,7 +498,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                     "ok": true, "kind": "pipeline", "name": label, "steps": steps,
                 }),
                 found,
-                strict,
+                &checking,
             ));
         }
         println!("{label}: {} -> {}", ends(&plan.inputs), ends(&plan.outputs));
@@ -470,7 +511,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             println!("  {} ({}): {}", s.name, s.kind.type_name(), cols.join(", "));
         }
         println!("ok: every step's columns check out; nothing was written");
-        return Ok(print_findings(&found, strict));
+        return Ok(print_findings(&found, &checking));
     }
     let r = runner::run(&def, &opts)?;
     let rep = &r.report;
@@ -591,19 +632,77 @@ fn strict_status(found: &[design::Finding], strict: Option<design::Level>) -> u8
     }
 }
 
+/// What `--check` was asked to do besides checking.
+struct Checking {
+    strict: Option<design::Level>,
+    update_approvals: bool,
+    /// Problems of definitions converted by an older Hoppin.
+    old: Vec<String>,
+}
+
+impl Checking {
+    /// 3 when `--strict` is given and something is left to look at.
+    fn status(&self, found: &[design::Finding]) -> u8 {
+        match self.strict {
+            Some(_) if !self.old.is_empty() => 3,
+            strict => strict_status(found, strict),
+        }
+    }
+
+    /// With `--update-approvals`, gives the entries of `file` that have no
+    /// mark the one of the content as it is now.
+    fn update(&self, file: &std::path::Path, found: &mut [design::Finding]) -> Result<(), String> {
+        if !self.update_approvals {
+            return Ok(());
+        }
+        let n = approvals::update(file, found)?;
+        eprintln!("{n} accept-findings entries updated in {}", file.display());
+        Ok(())
+    }
+}
+
+/// `--strict` without `--check`: the exit status when the definition must
+/// not run.
+fn refused(
+    found: Vec<design::Finding>,
+    old: &[String],
+    level: design::Level,
+    json: bool,
+) -> Option<u8> {
+    if old.is_empty() && strict_status(&found, Some(level)) == 0 {
+        return None;
+    }
+    let left: Vec<_> = found.into_iter().filter(|f| !f.accepted).collect();
+    if json {
+        let answer = serde_json::json!({
+            "ok": false, "strict_failed": true, "findings": left, "old_conversions": old,
+        });
+        println!("{}", serde_json::to_string_pretty(&answer).expect("JSON"));
+    } else {
+        for f in &left {
+            println!("{}: `{}`: {} [{}]", f.level.name(), f.at, f.message, f.code);
+        }
+        eprintln!("--strict: nothing was run. See `--check` for how to accept a finding.");
+    }
+    Some(3)
+}
+
 /// The result of `--check --json`; returns the exit status.
 fn print_check(
     mut answer: serde_json::Value,
     found: Vec<design::Finding>,
-    strict: Option<design::Level>,
+    checking: &Checking,
 ) -> u8 {
-    let status = strict_status(&found, strict);
+    let status = checking.status(&found);
     let (accepted, left): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| f.accepted);
     answer["findings"] = serde_json::json!(left);
     if !accepted.is_empty() {
         answer["accepted"] = serde_json::json!(accepted);
     }
-    if strict.is_some() {
+    if !checking.old.is_empty() {
+        answer["old_conversions"] = serde_json::json!(checking.old);
+    }
+    if checking.strict.is_some() {
         answer["strict_failed"] = serde_json::json!(status != 0);
     }
     println!("{}", serde_json::to_string_pretty(&answer).expect("JSON"));
@@ -612,7 +711,7 @@ fn print_check(
 
 /// The design check's findings, after the result of `--check`; returns the
 /// exit status.
-fn print_findings(found: &[design::Finding], strict: Option<design::Level>) -> u8 {
+fn print_findings(found: &[design::Finding], checking: &Checking) -> u8 {
     for f in found.iter().filter(|f| !f.accepted) {
         println!("{}: `{}`: {} [{}]", f.level.name(), f.at, f.message, f.code);
         if f.changed {
@@ -632,15 +731,16 @@ fn print_findings(found: &[design::Finding], strict: Option<design::Level>) -> u
     if !unmarked.is_empty() {
         println!(
             "accepted without a content mark, so they stay accepted when the table or the \
-             processing changes. Check them, then replace each one:"
+             processing changes. Check them, then replace each one (or run again with \
+             --update-approvals):"
         );
         for (key, entry) in unmarked {
             println!("  {key:?} -> {entry:?}");
         }
     }
-    let status = strict_status(found, strict);
+    let status = checking.status(found);
     if status != 0 {
-        eprintln!("--strict: the design check has findings");
+        eprintln!("--strict: the check has findings");
     }
     status
 }
@@ -659,8 +759,7 @@ fn run_workflow(
     file: &std::path::Path,
     def: &workflow::WorkflowDef,
     opts: &RunOptions,
-    check: bool,
-    strict: Option<design::Level>,
+    checking: Option<Checking>,
     json: bool,
 ) -> Result<u8, String> {
     let label = if def.name.is_empty() {
@@ -668,15 +767,7 @@ fn run_workflow(
     } else {
         def.name.clone()
     };
-    for a in &def.actions {
-        if let workflow::ActionKind::Pipeline { file: f, .. }
-        | workflow::ActionKind::PipelineEachRow { file: f, .. } = &a.kind
-            && !f.contains("${")
-        {
-            crate::hop_diff::warn_lost_brackets(&definition::resolve_path(f, &opts.base_dir));
-        }
-    }
-    if check {
+    if let Some(checking) = checking {
         // Every pipeline and workflow the actions name must read and plan.
         for a in &def.actions {
             let f = match &a.kind {
@@ -705,7 +796,8 @@ fn run_workflow(
                 }
             }
         }
-        let found = design::check_workflow(def, opts);
+        let mut found = design::check_workflow(def, opts);
+        checking.update(file, &mut found)?;
         if json {
             return Ok(print_check(
                 serde_json::json!({
@@ -713,7 +805,7 @@ fn run_workflow(
                     "hops": def.hops.len(),
                 }),
                 found,
-                strict,
+                &checking,
             ));
         }
         println!(
@@ -721,7 +813,7 @@ fn run_workflow(
             def.actions.len(),
             def.hops.len()
         );
-        return Ok(print_findings(&found, strict));
+        return Ok(print_findings(&found, &checking));
     }
     let r = workflow::run(def, opts)?;
     if json {
