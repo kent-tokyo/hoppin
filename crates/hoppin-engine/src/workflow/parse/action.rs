@@ -601,6 +601,23 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
             check.validate().map_err(|e| format!("{what}: {e}"))?;
             ActionKind::CheckSystem(check)
         }
+        "check-table" => {
+            let check = TableCheck {
+                url: req("url")?,
+                table: opt("table")?,
+                query: opt("query")?,
+                min_rows: opt("min-rows")?,
+                max_rows: opt("max-rows")?,
+                max_decrease: opt("max-decrease")?,
+                max_increase: opt("max-increase")?,
+                column: opt("column")?,
+                max_age: opt("max-age")?,
+                time_zone: opt("time-zone")?,
+                result_variable: opt("result-variable")?,
+            };
+            check.validate().map_err(|e| format!("{what}: {e}"))?;
+            ActionKind::CheckTable(Box::new(check))
+        }
         "run-tests" => {
             let mut files = Vec::new();
             if let Some(f) = opt("file")? {

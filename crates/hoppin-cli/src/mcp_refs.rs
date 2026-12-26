@@ -416,6 +416,9 @@ impl Refs {
                         self.database(url, None, &scope, file);
                     }
                 }
+                ActionKind::CheckTable(c) => {
+                    self.database(&c.url, c.query.as_deref(), &scope, file);
+                }
                 ActionKind::CheckSystem(c) => {
                     if let Some(folder) = &c.folder {
                         self.path(folder, &base, &scope, file);

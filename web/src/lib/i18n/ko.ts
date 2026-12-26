@@ -449,6 +449,7 @@ const ko: Dict = {
   'st.check': "값 확인",
   'st.row-count': "행 수 확인",
   'st.check-db': "DB 연결 확인",
+  'st.check-table': '테이블 행 수와 갱신 시각 확인',
   'st.check-system': 'CPU·메모리·디스크 확인',
   'st.shell': "명령 실행",
   'st.copy-files': '파일 복사',

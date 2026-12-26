@@ -163,6 +163,7 @@ pub(super) fn class(k: &ActionKind) -> Class {
         | ActionKind::RowCount { .. }
         | ActionKind::CheckDb { .. }
         | ActionKind::CheckSystem(_)
+        | ActionKind::CheckTable(_)
         | ActionKind::CheckSite(_)
         | ActionKind::RunTests { .. } => Class::Condition,
         ActionKind::Notify { .. }

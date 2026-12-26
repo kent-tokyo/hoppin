@@ -11,6 +11,7 @@ The Snowflake changes are tested against mocks only, not against a real account.
 
 ### Added
 
+- Workflow action `check-table`: fails when a table has too few or too many rows, when its row count fell or grew too much since the last run, or when its newest date is old, so a `failure` hop to `notify` can report it. [Watching a table](docs/workflows.md#watching-a-table)
 - Snowflake sign-in with a programmatic access token, an MFA passcode or the private key's text, and a custom host (PrivateLink). Several connections: `snowflake://NAME`. [Snowflake](docs/snowflake.md)
 - `hoppin snowflake-check` checks the connection, a table and a stage without changing anything; `check-db` works with Snowflake. Sessions carry a query tag, and connecting is retried when Snowflake cannot be reached.
 - Snowflake `db-query` returns lookup rows and row counts.

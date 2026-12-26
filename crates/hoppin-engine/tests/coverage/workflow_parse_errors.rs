@@ -282,3 +282,31 @@ fn whole_file() {
         "zz",
     );
 }
+
+#[test]
+fn check_table_settings() {
+    let base = "url = \"sqlite://x.db\"\ntable = \"t\"";
+    refused("check-table", "table = \"t\"", "needs `url`");
+    refused("check-table", "url = \"u\"", "`table` or `query`");
+    refused(
+        "check-table",
+        "url = \"u\"\ntable = \"t\"\nquery = \"q\"",
+        "`table` or `query`",
+    );
+    for (rest, want) in [
+        ("column = \"at\"", "go together"),
+        ("max-age = \"1d\"", "go together"),
+        ("column = \"at\"\nmax-age = \"soon\"", "such as"),
+        ("min-rows = -1", "number of rows"),
+        ("max-rows = \"many\"", "number of rows"),
+        ("max-decrease = -5", "percentage"),
+        ("max-increase = \"inf\"", "percentage"),
+        ("time-zone = \"Tokyo\"", "Asia/Tokyo"),
+    ] {
+        refused("check-table", &format!("{base}\n{rest}"), want);
+    }
+    accepted(
+        "check-table",
+        &format!("{base}\nmin-rows = \"${{MIN}}\"\nmax-decrease = \"30%\""),
+    );
+}

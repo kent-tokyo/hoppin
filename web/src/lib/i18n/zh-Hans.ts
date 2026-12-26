@@ -449,6 +449,7 @@ const zhHans: Dict = {
   'st.check': "检查值",
   'st.row-count': "检查行数",
   'st.check-db': "检查数据库连接",
+  'st.check-table': '检查表的行数和更新时间',
   'st.check-system': '检查 CPU、内存和磁盘',
   'st.shell': "运行命令",
   'st.copy-files': '复制文件',

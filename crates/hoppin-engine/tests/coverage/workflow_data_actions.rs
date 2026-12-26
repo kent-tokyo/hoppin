@@ -170,3 +170,121 @@ fn checks_and_files() {
     fails(&d, "write-file", "file = \".\"\ntext = \"a\"", "cannot");
     ok(&d, "write-file", "file = \"deep/er/x\"\ntext = \"a\"");
 }
+
+#[test]
+fn check_table() {
+    let d = folder();
+    let url = format!(
+        "url = \"sqlite://{}?mode=rwc\"",
+        d.join("t.db").display().to_string().replace('\\', "/")
+    );
+    let sql = |statement: &str| ok(&d, "sql", &format!("{url}\nsql = \"{statement}\""));
+    let table = |rest: &str| format!("{url}\ntable = \"sales\"\n{rest}");
+    sql("CREATE TABLE sales (id INTEGER, at TEXT)");
+    fails(&d, "check-table", &table(""), "fewer than min-rows 1");
+    fails(
+        &d,
+        "check-table",
+        &table("column = \"at\"\nmax-age = \"1d\""),
+        "no date in at",
+    );
+    sql(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10) \
+         INSERT INTO sales SELECT i, '2000-01-01 00:00:00' FROM n",
+    );
+    ok(&d, "check-table", &table(""));
+    ok(&d, "check-table", &table("min-rows = 10\nmax-rows = 10"));
+    fails(
+        &d,
+        "check-table",
+        &table("max-rows = 9"),
+        "more than max-rows 9",
+    );
+    let fresh = "column = \"at\"\nmax-age = \"2d\"\ntime-zone = \"UTC\"";
+    fails(&d, "check-table", &table(fresh), "older than max-age 2d");
+    sql("INSERT INTO sales VALUES (11, datetime('now'))");
+    ok(&d, "check-table", &table(fresh));
+    sql("UPDATE sales SET at = '9999-12-31' WHERE id = 1");
+    fails(&d, "check-table", &table(fresh), "in the future");
+    sql("UPDATE sales SET at = 'soon' WHERE id = 1");
+    fails(&d, "check-table", &table(fresh), "not a date or a time");
+
+    // The change since the last run: a first run has nothing to compare with.
+    let change = table("max-decrease = 30\nmax-increase = 100");
+    ok(&d, "check-table", &change);
+    sql("DELETE FROM sales WHERE id <= 3");
+    ok(&d, "check-table", &change);
+    sql("DELETE FROM sales WHERE id <= 7");
+    fails(
+        &d,
+        "check-table",
+        &change,
+        "fell by more than max-decrease 30%",
+    );
+    // Told once: the next run compares with what that one counted.
+    ok(&d, "check-table", &change);
+    sql("INSERT INTO sales SELECT * FROM sales; INSERT INTO sales SELECT * FROM sales");
+    fails(
+        &d,
+        "check-table",
+        &change,
+        "grew by more than max-increase 100%",
+    );
+    let state = std::fs::read_to_string(d.join(".hoppin/table-checks.json")).unwrap();
+    assert!(state.contains("\"rows\""), "{state}");
+
+    ok(
+        &d,
+        "check-table",
+        &format!(
+            "{url}\nquery = \"SELECT * FROM sales WHERE id = 8; \"\nmin-rows = 4\nmax-rows = 4"
+        ),
+    );
+    fails(
+        &d,
+        "check-table",
+        &format!("{url}\ntable = \"nothing\""),
+        "nothing",
+    );
+}
+
+#[test]
+fn check_table_retries_and_reports() {
+    let d = folder();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        d.join("r.db").display().to_string().replace('\\', "/")
+    );
+    let run_src = |src: &str| {
+        let def = parse(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let opts = RunOptions {
+            base_dir: d.to_path_buf(),
+            ..RunOptions::default()
+        };
+        run(&def, &opts).unwrap()
+    };
+    let make = format!(
+        "[[actions]]\nname = \"a\"\ntype = \"sql\"\nurl = \"{url}\"\nsql = \"CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (1), (2)\"\n"
+    );
+    assert!(run_src(&make).ok);
+    let watch = format!(
+        "[parameters]\nURL = \"{url}\"\n\
+         [[actions]]\nname = \"count\"\ntype = \"check-table\"\nurl = \"${{URL}}\"\ntable = \"t\"\nmax-decrease = 10\nretries = 1\nresult-variable = \"R\"\n\
+         [[actions]]\nname = \"tell\"\ntype = \"log\"\ntext = \"got ${{R}}\"\n\
+         [[hops]]\nfrom = \"count\"\nto = \"tell\"\nwhen = \"failure\"\n"
+    );
+    assert!(run_src(&watch).ok);
+    assert!(run_src(&format!(
+        "[[actions]]\nname = \"a\"\ntype = \"sql\"\nurl = \"{url}\"\nsql = \"DELETE FROM t WHERE i = 1\"\n"
+    )).ok);
+    // Both tries compare with the run before, so the fall is still seen.
+    let r = run_src(&watch);
+    let told = &r.actions.last().unwrap().message;
+    assert!(
+        told.starts_with("got t: 1 rows (2 the run before, -50.0%)"),
+        "{told}"
+    );
+    // The settings survive writing the workflow out again.
+    let def = parse(&watch).unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap(), def);
+}
