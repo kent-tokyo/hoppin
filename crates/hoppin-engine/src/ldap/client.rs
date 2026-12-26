@@ -11,12 +11,16 @@ use super::{LdapInputOptions, LdapOperation, LdapOutputOptions, values};
 use crate::transform::{Outcome, Transform};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest a server may take to answer one request (each entry of a
+/// search counts as an answer), so that a dead connection ends the run.
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const NO_SUCH_OBJECT: u32 = 32;
 
 fn connect(url: &str, user: &str, password: &str) -> Result<LdapConn, String> {
     if !(url.starts_with("ldap://") || url.starts_with("ldaps://")) {
         return Err("an LDAP url is written ldap://host:389 or ldaps://host:636".into());
     }
+    crate::tls::install_default_provider();
     let settings = LdapConnSettings::new().set_conn_timeout(CONNECT_TIMEOUT);
     let mut conn = LdapConn::with_settings(settings, url)
         .map_err(|e| format!("cannot connect to {url}: {e}"))?;
@@ -25,7 +29,8 @@ fn connect(url: &str, user: &str, password: &str) -> Result<LdapConn, String> {
         if password.is_empty() {
             return Err(format!("no password is set for `{user}`"));
         }
-        conn.simple_bind(user, password)
+        conn.with_timeout(OPERATION_TIMEOUT)
+            .simple_bind(user, password)
             .and_then(|r| r.success())
             .map_err(|e| format!("cannot log in as `{user}`: {e}"))?;
     }
@@ -75,6 +80,7 @@ pub fn read(o: &LdapInputOptions) -> Result<Vec<Vec<String>>, String> {
     };
     let fail = |e: LdapError| format!("search of `{}` failed: {e}", o.base);
     let mut stream = conn
+        .with_timeout(OPERATION_TIMEOUT)
         .streaming_search_with(adapters, &o.base, scope, &filter, names)
         .map_err(fail)?;
     let mut rows = Vec::new();
@@ -192,13 +198,18 @@ impl LdapOutput {
                 .collect::<Vec<_>>()
         };
         let result = match self.o.operation {
-            LdapOperation::Insert => conn.add(&dn, present(collect(false))),
+            LdapOperation::Insert => conn
+                .with_timeout(OPERATION_TIMEOUT)
+                .add(&dn, present(collect(false))),
             LdapOperation::Upsert => {
                 let found = conn
+                    .with_timeout(OPERATION_TIMEOUT)
                     .search(&dn, Scope::Base, "(objectClass=*)", vec!["1.1"])
                     .map_err(|e| format!("`{dn}`: {e}"))?;
                 match found.1.rc {
-                    NO_SUCH_OBJECT => conn.add(&dn, present(collect(false))),
+                    NO_SUCH_OBJECT => conn
+                        .with_timeout(OPERATION_TIMEOUT)
+                        .add(&dn, present(collect(false))),
                     0 => {
                         let mods: Vec<Mod<String>> = present(collect(true))
                             .into_iter()
@@ -207,13 +218,13 @@ impl LdapOutput {
                         if mods.is_empty() {
                             return Ok(());
                         }
-                        conn.modify(&dn, mods)
+                        conn.with_timeout(OPERATION_TIMEOUT).modify(&dn, mods)
                     }
                     _ => return Err(format!("`{dn}`: {}", found.1)),
                 }
             }
             // An empty value replaces the attribute with nothing.
-            LdapOperation::Update => conn.modify(
+            LdapOperation::Update => conn.with_timeout(OPERATION_TIMEOUT).modify(
                 &dn,
                 collect(false)
                     .into_iter()
@@ -228,21 +239,26 @@ impl LdapOutput {
                 if mods.is_empty() {
                     return Ok(());
                 }
-                conn.modify(&dn, mods)
+                conn.with_timeout(OPERATION_TIMEOUT).modify(&dn, mods)
             }
-            LdapOperation::RemoveAttribute => conn.modify(
+            LdapOperation::RemoveAttribute => conn.with_timeout(OPERATION_TIMEOUT).modify(
                 &dn,
                 collect(false)
                     .into_iter()
                     .map(|(a, v)| Mod::Delete(a, v))
                     .collect(),
             ),
-            LdapOperation::Delete => conn.delete(&dn),
+            LdapOperation::Delete => conn.with_timeout(OPERATION_TIMEOUT).delete(&dn),
             LdapOperation::Rename => {
                 let new = text(self.new_dn);
                 let (rdn, parent) =
                     split_dn(&new).ok_or_else(|| format!("`{new}` is not a new DN"))?;
-                conn.modifydn(&dn, rdn, self.o.delete_old_rdn, parent)
+                conn.with_timeout(OPERATION_TIMEOUT).modifydn(
+                    &dn,
+                    rdn,
+                    self.o.delete_old_rdn,
+                    parent,
+                )
             }
         }
         .map_err(|e| format!("`{dn}`: {e}"))?;
