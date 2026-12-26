@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Hop JavaScript is now computed with JavaScript's rules instead of SQL-like ones: `+` joins text when either side is text, an empty field is `null` (0 in sums, `null` in text), Integer fields drop the fraction, `Math.round` rounds `.5` up, `==` between two fields is false unless both are empty, `replace()` takes a regular expression, and `num2str` / `str2num` / `parseInt` / `parseFloat` behave as in Hop. A result that is not a number is rejected with the reason. Convert your pipelines again to use this.
+
+### Added
+
+- Hop import: Filter Rows conditions `LIKE`, `REGEXP` and `XOR`.
+
+### Fixed
+
+- Hop import: a filter condition against empty text also matches empty values; Calculator text `ADD` is empty when either side is empty; Select Values reads Booleans as Hop does (`Y`, `TRUE`, `YES`, `1`, non-zero numbers) and keeps a BigNumber's value whatever its length and precision; If Null's `Date` replacement applies to dates with a time of day.
+
 ## [0.8.18] - 2026-12-26
 
 If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff` shows which formulas lost brackets and what a new import would change.

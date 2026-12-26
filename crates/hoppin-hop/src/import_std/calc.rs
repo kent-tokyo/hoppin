@@ -45,7 +45,13 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
         ),
         "COPY_OF_FIELD" | "COPY_FIELD" => a()?,
         // Hop adds texts by joining them.
-        "ADD" if txt(c, "value_type") == Some("String") => format!("concat({}, {})", a()?, b()?),
+        "ADD" if txt(c, "value_type") == Some("String") => {
+            let (a, b) = (a()?, b()?);
+            format!(
+                "if(hop_empty_to_null({a}) is null or hop_empty_to_null({b}) is null, null, \
+                 concat({a}, {b}))"
+            )
+        }
         "ADD" => format!("{} + {}", a()?, b()?),
         "SUBTRACT" => format!("{} - {}", a()?, b()?),
         "MULTIPLY" => format!("{} * {}", a()?, b()?),

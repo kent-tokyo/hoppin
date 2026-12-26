@@ -313,10 +313,10 @@ fn javascript_string_operations_survive_hop_import_and_execution() {
     <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
       <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
     for (script, expected) in [
-        ("ym = ym.length;", Value::Int(6)),
+        ("ym = ym.length;", Value::Text("6".into())),
         ("ym = ym.substring(3, 1);", Value::Text("😀".into())),
         ("ym = ym.charAt(3);", Value::Text("B".into())),
-        ("ym = ym.indexOf('B');", Value::Int(3)),
+        ("ym = ym.indexOf('B');", Value::Text("3".into())),
         (
             "ym = ym.includes('B') ? 'yes' : 'no';",
             Value::Text("yes".into()),

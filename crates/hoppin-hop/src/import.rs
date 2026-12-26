@@ -1001,6 +1001,9 @@ pub fn condition(c: &Element) -> Result<String, String> {
             let part = condition(sub)?;
             text = Some(match text {
                 None => format!("({part})"),
+                Some(previous) if sub.text_of("operator") == Some("XOR") => {
+                    format!("(({previous} or ({part})) and not ({previous} and ({part})))")
+                }
                 Some(previous) => {
                     let operator = match sub.text_of("operator").unwrap_or("AND") {
                         "AND" => "and",
@@ -1042,11 +1045,35 @@ pub fn condition(c: &Element) -> Result<String, String> {
             "<>" if by_field => format!(
                 "({l} <> {right} or ({l} is null and {right} is not null) or ({l} is not null and {right} is null))"
             ),
+            // Hop reads an empty text value as no value, on either side.
+            "<>" if right == "\"\"" => format!("({l} is not null and {l} <> {right})"),
+            "=" if right == "\"\"" => format!("({l} is null or {l} = {right})"),
             "<>" => format!("({l} is null or {l} <> {right})"),
             "=" if by_field => format!("({l} = {right} or ({l} is null and {right} is null))"),
             ">" if by_field => format!("({l} > {right} or ({l} is not null and {right} is null))"),
             ">=" if by_field => format!("({l} >= {right} or {right} is null)"),
             "=" | "<" | "<=" | ">" | ">=" => format!("{l} {func} {right}"),
+            // A regular expression that must match the whole value. LIKE
+            // also reads `%` as any text and `?` as any one character.
+            "LIKE" | "REGEXP" if by_field => {
+                return Err(format!(
+                    "condition function {func} against a field is not supported yet"
+                ));
+            }
+            "LIKE" | "REGEXP" => {
+                let mut pattern = c
+                    .child("value")
+                    .and_then(|v| v.text_of("text"))
+                    .unwrap_or("")
+                    .to_string();
+                if func == "LIKE" {
+                    pattern = pattern.replace('%', ".*").replace('?', ".");
+                }
+                format!(
+                    "({l} is not null and regex_match({l}, {}))",
+                    literal(&format!("^(?:{pattern})$"), "String")
+                )
+            }
             "IS NULL" => format!("{l} is null"),
             "IS NOT NULL" => format!("{l} is not null"),
             "CONTAINS" => format!("{l} contains {right}"),
@@ -2783,10 +2810,10 @@ mod tests {
         );
         hoppin_engine::expr::parse(&text).unwrap();
         let bad = xml::parse(
-            b"<condition><leftvalue>a</leftvalue><function>REGEXP</function></condition>",
+            b"<condition><leftvalue>a</leftvalue><function>SOUNDS LIKE</function></condition>",
         )
         .unwrap();
-        assert!(condition(&bad).unwrap_err().contains("REGEXP"));
+        assert!(condition(&bad).unwrap_err().contains("SOUNDS LIKE"));
     }
 }
 

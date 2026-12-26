@@ -78,6 +78,13 @@ pub(super) fn select_values(
                     ));
                     continue;
                 }
+                if t == "Boolean" {
+                    dates.push((
+                        name.to_string(),
+                        format!("hop_to_boolean({})", column(name)),
+                    ));
+                    continue;
+                }
                 // A vector: written the way Hop does ([1.0,2.0]).
                 if t == "Vector" {
                     dates.push((name.to_string(), format!("vector_text({})", column(name))));
@@ -235,6 +242,13 @@ pub(super) fn select_values(
                         s.name
                     ));
                 }
+                // Hop's length and precision describe a BigNumber; they do
+                // not change its value.
+                let ty = if t == "BigNumber" {
+                    "decimal".to_string()
+                } else {
+                    ty
+                };
                 casts.push((name.to_string(), parse_type(&ty)?));
             }
         }
