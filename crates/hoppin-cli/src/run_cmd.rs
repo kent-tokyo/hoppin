@@ -346,6 +346,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         return Err("--resume-from requires a workflow".into());
     }
     let def = definition::read(&file)?;
+    crate::hop_diff::warn_lost_brackets(&file);
     let opts = RunOptions {
         base_dir: file
             .parent()
@@ -649,6 +650,14 @@ fn run_workflow(
     } else {
         def.name.clone()
     };
+    for a in &def.actions {
+        if let workflow::ActionKind::Pipeline { file: f, .. }
+        | workflow::ActionKind::PipelineEachRow { file: f, .. } = &a.kind
+            && !f.contains("${")
+        {
+            crate::hop_diff::warn_lost_brackets(&definition::resolve_path(f, &opts.base_dir));
+        }
+    }
     if check {
         // Every pipeline and workflow the actions name must read and plan.
         for a in &def.actions {

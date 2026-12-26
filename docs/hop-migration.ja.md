@@ -102,6 +102,19 @@ Hop の File exists は `file-exists` になる。ローカルの相対パスは
 
 Hop Calculator の `WEEK_OF_YEAR` は、Hop ファイルに保存されない Java 実行環境のロケール設定に依存する。取り込み後は既定で日曜始まり・第 1 週の最少日数 1 日とする。元の環境に合わせて、`HOPPIN_HOP_WEEK_FIRST_DAY`（月曜 1〜日曜 7）と `HOPPIN_HOP_WEEK_MIN_DAYS`（1〜7）を `--param`、環境ファイルまたは環境変数で指定する。ISO の規則なら `1` と `4`。計算は Hoppin の日付・時刻と先発グレゴリオ暦を使うため、Java の歴史的な改暦やタイムゾーン変換とは異なる場合がある。`WEEK_OF_YEAR_ISO8601` はこの設定の影響を受けない。
 
+## Hoppin を更新した後
+
+変換済みの定義は、更新しても書き換わらない。新しい版の取り込みは、同じ Hop ファイルを以前と違う形に変換することがある（不具合の修正後など）。次のコマンドは何も書き込まずに、取り込み直すと何が変わるかを一覧にする。
+
+```bash
+hoppin hop import --diff ./hop-project
+hoppin hop import --diff --env ./environments/prod.json sales.hpl
+```
+
+最初の取り込みと同じオプションを付ける（`--env`、各ポリシー、別の場所に保存した定義なら `-o`）。比べるのはステップと設定で、コメント、画面上の位置、メモ、タグは比べない。手で直した箇所も差分に出るため、`--force` で置き換える前に差分を読む。横に Hop ファイルがない `.hoppin.toml` は、手で確認する対象として一覧に出す。終了ステータスは、同じなら 0、違いがあれば 2、エラーは 1。`--json` で同じ内容を JSON にできる。
+
+0.8.16 以前は JavaScript の計算式の括弧が落ち、`(a + b) * 2` が `a + b * 2` として変換された。`--diff` はこの行を指摘する。`.hpl` が横にある定義を `hoppin run` で実行するときも、警告を出す。
+
 ## `hoppin hop compare`
 
 ```sh
