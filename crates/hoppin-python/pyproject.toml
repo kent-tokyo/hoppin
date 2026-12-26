@@ -22,7 +22,8 @@ polars = ["polars"]
 arrow = ["pyarrow>=14"]
 
 [project.urls]
-Homepage = "https://github.com/kent-tokyo/hoppin"
+Homepage = "https://hoppin-data.com"
+Repository = "https://github.com/kent-tokyo/hoppin"
 Documentation = "https://github.com/kent-tokyo/hoppin/blob/main/docs/python.md"
 
 [tool.maturin]

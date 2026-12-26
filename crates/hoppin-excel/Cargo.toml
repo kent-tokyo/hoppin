@@ -10,6 +10,8 @@ homepage.workspace = true
 authors.workspace = true
 documentation = "https://docs.rs/hoppin-excel"
 readme = "README.md"
+keywords = ["excel", "xlsx", "xls", "ods", "etl"]
+categories = ["parser-implementations"]
 
 [lints]
 workspace = true

@@ -9,7 +9,9 @@
 
 [English](README.md) | 日本語 | [简体中文](README_zh-Hans.md)
 
-**シングルバイナリで動く、軽量・高速な ETL ツール。** Hoppin は Rust 製の ETL ツールで、Apache Hop からの乗り換え先として設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
+公式サイト: [hoppin-data.com](https://hoppin-data.com/ja/)
+
+**シングルバイナリで動く、軽量・高速な Rust製のETLツール。** Hoppin は Apache Hop からの乗り換え先としても設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
 
 ![実行後のパイプライン編集画面。売上明細の CSV を絞り込み、支店ごとに集計して CSV に出力している。各ステップの下に行数、下部に集計結果のプレビューを表示](docs/images/pipeline-editor.ja.png)
 
