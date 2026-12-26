@@ -103,7 +103,7 @@
               <td>{e.by ?? '—'}</td>
               <td>{what(e)}</td>
               <td class="mono">{e.target}</td>
-              <td class:bad={e.status >= 400}>{e.status >= 400 ? t('audit.refused', { status: e.status }) : t('audit.ok')}</td>
+              <td class:bad={e.status >= 400}>{e.status < 400 ? t('audit.ok') : e.method === 'CLI' ? t('audit.failed') : t('audit.refused', { status: e.status })}</td>
             </tr>
           {:else}
             <tr><td colspan="5" class="muted">{t('audit.none')}</td></tr>

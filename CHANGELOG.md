@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The audit log records commands that change or start something (`run`, `users`, `db load`, `replace --execute` and others), without their values. [Audit log](docs/audit.md#commands)
+- Audit entries can be sent outside: `HOPPIN_AUDIT_JSONL` appends them to a file of JSON lines and `HOPPIN_AUDIT_WEBHOOK` posts them. [Audit log](docs/audit.md#send-entries-elsewhere)
+
+### Changed
+
+- Applying a bundle that holds a file needing approval now keeps the whole bundle for one approval, which writes all of it or nothing. Before, the other files were written at once.
+
 ## [0.8.20] - 2026-12-26
 
 ### Added

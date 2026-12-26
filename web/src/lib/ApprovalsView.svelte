@@ -16,6 +16,10 @@
   let note = $state('');
   let busy = $state(false);
 
+  /** How many files are decided with `p`. */
+  const together = (p: { batch: number | null }) =>
+    p.batch === null ? 1 : (data?.proposals.filter((o) => o.batch === p.batch).length ?? 1);
+
   const when = (ms: number) => new Date(ms).toLocaleString(i18n.locale);
   /** The changed lines and a little around them; `null` marks a gap. */
   const lines = $derived.by(() => {
@@ -101,7 +105,7 @@
           <li>
             <button class="pick" aria-pressed={picked === p.id} onclick={() => pick(p.id)}>
               <span class="mono">{p.path}</span>
-              <span class="muted">{t(`approval.status.${p.status}`)} · {p.by} · {when(p.at)}{p.decided_by ? ` · ${p.decided_by}` : ''}</span>
+              <span class="muted">{t(`approval.status.${p.status}`)} · {p.by} · {when(p.at)}{p.decided_by ? ` · ${p.decided_by}` : ''}{together(p) > 1 ? ` · ${t('approval.batch', { id: p.batch!, n: together(p) })}` : ''}</span>
             </button>
           </li>
         {:else}
@@ -116,9 +120,10 @@
 </span>{/if}{/each}</pre>
           {#if shown.status === 'open'}
             {#if shown.by === me}<p class="muted small">{t('approval.own')}</p>{/if}
+            {#if together(shown) > 1}<p class="muted small">{t('approval.batchHint', { n: together(shown) })}</p>{/if}
             <div class="acts">
-              <button class="btn primary" disabled={busy || shown.stale || shown.by === me} onclick={() => act(() => approve(shown!.id), t('approval.approved'))}>{t('approval.approve')}</button>
-              <button class="btn" disabled={busy} onclick={() => act(() => reject(shown!.id), t('approval.rejected'))}>{t('approval.reject')}</button>
+              <button class="btn primary" disabled={busy || shown.stale || shown.by === me} onclick={() => act(() => approve(shown!.id), t('approval.approved'))}>{together(shown) > 1 ? t('approval.approveAll', { n: together(shown) }) : t('approval.approve')}</button>
+              <button class="btn" disabled={busy} onclick={() => act(() => reject(shown!.id), t('approval.rejected'))}>{together(shown) > 1 ? t('approval.rejectAll', { n: together(shown) }) : t('approval.reject')}</button>
             </div>
           {/if}
         </div>

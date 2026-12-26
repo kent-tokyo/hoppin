@@ -10,6 +10,8 @@ export interface Proposal {
   how: string;
   status: 'open' | 'approved' | 'rejected';
   decided_by: string | null;
+  /** Changes with the same number are approved or rejected together. */
+  batch: number | null;
 }
 export interface Approvals {
   on: boolean;

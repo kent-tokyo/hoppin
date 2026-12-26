@@ -6,6 +6,8 @@
 //! This holds what is changed through the Web UI only: whoever has a shell
 //! on the machine writes the files directly.
 
+use std::path::Path;
+
 use axum::Json;
 use axum::extract::{Extension, Path as Id};
 use axum::http::StatusCode;
@@ -31,6 +33,10 @@ CREATE TABLE IF NOT EXISTS proposals (
     decided_at INTEGER,
     decided_by TEXT
 );
+CREATE TABLE IF NOT EXISTS proposal_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    unchanged TEXT NOT NULL
+);
 ";
 
 /// Most folders an administrator names.
@@ -43,6 +49,11 @@ const SHOWN: i64 = 50;
 pub(crate) struct Rules(Vec<String>);
 
 impl Rules {
+    #[cfg(test)]
+    pub(crate) fn of(folder: &str) -> Rules {
+        Rules(vec![folder.to_string()])
+    }
+
     /// Whether a change to `path` waits. The case of letters is not told
     /// apart, as some file systems do not.
     pub(crate) fn covers(&self, path: &str) -> bool {
@@ -76,10 +87,9 @@ pub(crate) struct Change {
     pub how: &'static str,
 }
 
-/// Keeps `change` to be approved; its id.
-pub(crate) async fn propose(change: &Change, who: &Who) -> Result<i64, String> {
-    let store = history::store().ok_or("no history file keeps what waits for approval")?;
-    let user = who.0.as_ref().ok_or("sign in to propose a change")?;
+/// What is kept of `change`: the text with passwords hidden, and the version
+/// of the file it was made to.
+fn kept(change: &Change) -> Result<(String, String), String> {
     let text = versions::hidden(&change.after)
         .ok_or_else(|| format!("{}: this definition cannot be kept", change.path))?;
     // What is hidden must be in the file now, or approving could not write it.
@@ -99,19 +109,75 @@ pub(crate) async fn propose(change: &Change, who: &Who) -> Result<i64, String> {
         .as_deref()
         .map(files::fingerprint)
         .unwrap_or_default();
+    Ok((text, base))
+}
+
+async fn insert(
+    to: &mut sqlx::SqliteConnection,
+    change: &Change,
+    (text, base): (String, String),
+    user: &str,
+    batch: Option<i64>,
+) -> Result<i64, String> {
     sqlx::query(
-        "INSERT INTO proposals (path, at, by_user, how, base, text) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO proposals (path, at, by_user, how, base, text, batch) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&change.path)
     .bind(now_millis() as i64)
-    .bind(&user.name)
+    .bind(user)
     .bind(change.how)
     .bind(base)
     .bind(text)
-    .execute(&store.pool)
+    .bind(batch)
+    .execute(to)
     .await
     .map(|r| r.last_insert_rowid())
     .map_err(|e| e.to_string())
+}
+
+/// Keeps `change` to be approved; its id.
+pub(crate) async fn propose(change: &Change, who: &Who) -> Result<i64, String> {
+    let store = history::store().ok_or("no history file keeps what waits for approval")?;
+    let user = who.0.as_ref().ok_or("sign in to propose a change")?;
+    let keep = kept(change)?;
+    let mut db = store.pool.acquire().await.map_err(|e| e.to_string())?;
+    insert(&mut db, change, keep, &user.name, None).await
+}
+
+/// Keeps `changes` to be approved together: all of them or none are kept,
+/// and later written. `unchanged` (path and version) are files they were
+/// looked at with, which must still be the same when they are written.
+pub(crate) async fn propose_batch(
+    changes: &[Change],
+    unchanged: &[(String, String)],
+    who: &Who,
+) -> Result<(), String> {
+    let store = history::store().ok_or("no history file keeps what waits for approval")?;
+    let user = who.0.as_ref().ok_or("sign in to propose a change")?;
+    keep_batch(store, changes, unchanged, &user.name).await
+}
+
+async fn keep_batch(
+    store: &Store,
+    changes: &[Change],
+    unchanged: &[(String, String)],
+    user: &str,
+) -> Result<(), String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let keeps = changes.iter().map(kept).collect::<Result<Vec<_>, _>>()?;
+    let unchanged = serde_json::to_string(unchanged).map_err(|e| e.to_string())?;
+    let mut tx = store.pool.begin().await.map_err(err)?;
+    let batch = sqlx::query("INSERT INTO proposal_batches (unchanged) VALUES (?)")
+        .bind(unchanged)
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?
+        .last_insert_rowid();
+    for (change, keep) in changes.iter().zip(keeps) {
+        insert(&mut tx, change, keep, user, Some(batch)).await?;
+    }
+    tx.commit().await.map_err(err)
 }
 
 /// The answer to a change that now waits.
@@ -161,6 +227,8 @@ struct Proposal {
     how: String,
     status: String,
     decided_by: Option<String>,
+    /// Changes with the same number are approved or rejected together.
+    batch: Option<i64>,
 }
 
 fn proposal(r: &sqlx::sqlite::SqliteRow) -> Proposal {
@@ -175,6 +243,7 @@ fn proposal(r: &sqlx::sqlite::SqliteRow) -> Proposal {
             s => s,
         },
         decided_by: r.get("decided_by"),
+        batch: r.get("batch"),
     }
 }
 
@@ -271,12 +340,11 @@ pub(crate) async fn set_folders(
 }
 
 /// The file at `path` now; none when it is not there.
-fn current(path: &str) -> Result<Option<String>, String> {
-    let base = base_dir();
+fn current(base: &Path, path: &str) -> Result<Option<String>, String> {
     if std::fs::symlink_metadata(base.join(path)).is_err() {
         return Ok(None);
     }
-    let file = library::definition_path(&base, path)?;
+    let file = library::definition_path(base, path)?;
     std::fs::read_to_string(file)
         .map(Some)
         .map_err(|e| format!("{path}: {e}"))
@@ -320,7 +388,7 @@ pub(crate) async fn show(Id(id): Id<i64>) -> Response {
         Err(r) => return r,
     };
     let path = proposal.path.clone();
-    match tokio::task::spawn_blocking(move || current(&path)).await {
+    match tokio::task::spawn_blocking(move || current(&base_dir(), &path)).await {
         Ok(Ok(now)) => {
             let stale = now.as_deref().map(files::fingerprint).unwrap_or_default() != base;
             let current = now
@@ -340,21 +408,32 @@ pub(crate) async fn show(Id(id): Id<i64>) -> Response {
     }
 }
 
-/// Writes an approved change over the version it was made to; the file
-/// before and after.
-fn write(
-    path: &str,
-    base: &str,
-    text: &str,
-) -> Result<(Option<String>, String), (StatusCode, String)> {
+type Refusal = (StatusCode, String);
+
+/// An approved change checked against the file there now.
+struct Checked {
+    path: String,
+    before: Option<String>,
+    after: String,
+    /// Written already, by an approval that stopped before it was recorded.
+    there: bool,
+}
+
+/// Checks that `text` can be written over the version `base` of `path`. The
+/// caller holds [`files::changing`].
+fn checked(dir: &Path, path: &str, base: &str, text: &str) -> Result<Checked, Refusal> {
     let bad = |e| (StatusCode::BAD_REQUEST, e);
-    let _changing = files::changing();
-    let now = current(path).map_err(bad)?;
-    // Written already, by an approval that stopped before it was recorded.
+    let now = current(dir, path).map_err(bad)?;
+    let done = |before: Option<String>, after: String, there| Checked {
+        path: path.to_string(),
+        before,
+        after,
+        there,
+    };
     if let Some(is) = &now
         && versions::restored_text(text, is).is_ok_and(|t| t == *is)
     {
-        return Ok((now.clone(), is.clone()));
+        return Ok(done(now.clone(), is.clone(), true));
     }
     if now.as_deref().map(files::fingerprint).unwrap_or_default() != base {
         return Err((
@@ -363,22 +442,94 @@ fn write(
         ));
     }
     let after = versions::restored_text(text, now.as_deref().unwrap_or_default()).map_err(bad)?;
-    let dir = base_dir();
-    match now {
+    if now.is_none() && library::new_file_name(path).ok().as_deref() != Some(path) {
+        return Err(bad(format!("{path}: not a file name to write here")));
+    }
+    Ok(done(now, after, false))
+}
+
+fn put(dir: &Path, c: &Checked) -> Result<(), Refusal> {
+    let bad = |e| (StatusCode::BAD_REQUEST, e);
+    match &c.before {
         Some(_) => {
-            let file = library::definition_path(&dir, path).map_err(bad)?;
-            files::save_text(&file, &after).map_err(bad)?;
+            let file = library::definition_path(dir, &c.path).map_err(bad)?;
+            files::save_text(&file, &c.after).map_err(bad)
         }
         None => {
-            library::new_file_name(path)
-                .ok()
-                .filter(|n| n == path)
-                .ok_or_else(|| bad(format!("{path}: not a file name to write here")))?;
-            let file = library::make_folders(&dir, path).map_err(bad)?;
-            files::create_text(&file, &after).map_err(bad)?;
+            let file = library::make_folders(dir, &c.path).map_err(bad)?;
+            files::create_text(&file, &c.after).map_err(bad)
         }
     }
-    Ok((now, after))
+}
+
+/// Undoes [`put`].
+fn take_back(dir: &Path, c: &Checked) -> Result<(), String> {
+    let path = dir.join(&c.path);
+    match &c.before {
+        Some(before) => files::save_text(&path, before),
+        None => std::fs::remove_file(&path).map_err(|e| e.to_string()),
+    }
+}
+
+/// Writes an approved change over the version it was made to; the file
+/// before and after.
+fn write(path: &str, base: &str, text: &str) -> Result<(Option<String>, String), Refusal> {
+    let _changing = files::changing();
+    let dir = base_dir();
+    let c = checked(&dir, path, base, text)?;
+    if !c.there {
+        put(&dir, &c)?;
+    }
+    Ok((c.before, c.after))
+}
+
+/// A proposal of a batch: its path, base and text.
+type Member = (String, String, String);
+
+/// Writes every change of a batch, or none: each is checked, and the files
+/// looked at with them, before the first is written.
+fn write_batch(
+    dir: &Path,
+    members: &[Member],
+    unchanged: &[(String, String)],
+) -> Result<Vec<(Option<String>, String)>, Refusal> {
+    let _changing = files::changing();
+    for (path, version) in unchanged {
+        let now = current(dir, path).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        if now.as_deref().map(files::fingerprint).unwrap_or_default() != *version {
+            return Err((
+                StatusCode::CONFLICT,
+                format!("{path} was changed after this was proposed; propose the change again"),
+            ));
+        }
+    }
+    let all = members
+        .iter()
+        .map(|(path, base, text)| checked(dir, path, base, text))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (n, c) in all.iter().enumerate() {
+        if c.there {
+            continue;
+        }
+        if let Err((status, e)) = put(dir, c) {
+            let left: Vec<&str> = all[..n]
+                .iter()
+                .filter(|done| !done.there && take_back(dir, done).is_err())
+                .map(|done| done.path.as_str())
+                .collect();
+            let e = if left.is_empty() {
+                format!("{}: {e}; no file was changed", c.path)
+            } else {
+                format!(
+                    "{}: {e}; these could not be put back: {}",
+                    c.path,
+                    left.join(", ")
+                )
+            };
+            return Err((status, e));
+        }
+    }
+    Ok(all.into_iter().map(|c| (c.before, c.after)).collect())
 }
 
 /// Marks an open proposal; false when it was decided already.
@@ -399,6 +550,93 @@ async fn decide(
         .await
         .map(|r| r.rows_affected() == 1)
         .map_err(|e| e.to_string())
+}
+
+/// [`decide`] for every change of a batch; false unless all were `from`.
+async fn decide_batch(
+    store: &Store,
+    batch: i64,
+    from: &str,
+    to: &str,
+    by: Option<&str>,
+) -> Result<bool, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let mut tx = store.pool.begin().await.map_err(err)?;
+    let changed = sqlx::query(
+        "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ? \
+         WHERE batch = ? AND status = ?",
+    )
+    .bind(to)
+    .bind(by)
+    .bind(now_millis() as i64)
+    .bind(batch)
+    .bind(from)
+    .execute(&mut *tx)
+    .await
+    .map_err(err)?
+    .rows_affected();
+    let all: i64 = sqlx::query_scalar("SELECT count(*) FROM proposals WHERE batch = ?")
+        .bind(batch)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(err)?;
+    if changed != all as u64 {
+        return Ok(false);
+    }
+    tx.commit().await.map_err(err)?;
+    Ok(true)
+}
+
+/// Approves a whole batch, in the order of [`apply`].
+async fn apply_batch(
+    store: &Store,
+    batch: i64,
+    by: &str,
+    p: Proposal,
+) -> Result<Response, Response> {
+    let failed = |e: sqlx::Error| server_error(e.to_string());
+    let rows = sqlx::query("SELECT * FROM proposals WHERE batch = ? ORDER BY id")
+        .bind(batch)
+        .fetch_all(&store.pool)
+        .await
+        .map_err(failed)?;
+    let unchanged: String =
+        sqlx::query_scalar("SELECT unchanged FROM proposal_batches WHERE id = ?")
+            .bind(batch)
+            .fetch_one(&store.pool)
+            .await
+            .map_err(failed)?;
+    let unchanged: Vec<(String, String)> =
+        serde_json::from_str(&unchanged).map_err(|e| server_error(e.to_string()))?;
+    let members: Vec<Member> = rows
+        .iter()
+        .map(|r| (r.get("path"), r.get("base"), r.get("text")))
+        .collect();
+    let paths: Vec<String> = members.iter().map(|m| m.0.clone()).collect();
+    match decide_batch(store, batch, "open", "applying", Some(by)).await {
+        Ok(true) => {}
+        Ok(false) => return Err(conflict("it was decided already".into())),
+        Err(e) => return Err(server_error(e)),
+    }
+    let done = tokio::task::spawn_blocking(move || write_batch(&base_dir(), &members, &unchanged))
+        .await
+        .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())));
+    let (to, decider) = match done {
+        Ok(_) => ("approved", Some(by)),
+        Err(_) => ("open", None),
+    };
+    decide_batch(store, batch, "applying", to, decider)
+        .await
+        .map_err(server_error)?;
+    match done {
+        Ok(wrote) => {
+            for (path, (before, after)) in paths.iter().zip(wrote) {
+                versions::saved(path, before.as_deref(), &after, Some(&p.by), &p.how).await;
+            }
+            Ok(Json(serde_json::json!({ "path": p.path, "paths": paths })).into_response())
+        }
+        Err((status, e)) => Ok((status, Json(ApiError::new(e))).into_response()),
+    }
 }
 
 fn conflict(e: String) -> Response {
@@ -434,6 +672,9 @@ pub(crate) async fn approve(Extension(who): Extension<Who>, Id(id): Id<i64>) -> 
     let name = user.name.clone();
     // A task of its own: a browser that goes away does not stop it half way.
     let done = tokio::spawn(async move {
+        if let Some(batch) = p.batch {
+            return apply_batch(store, batch, &name, p).await;
+        }
         let path = p.path.clone();
         let wrote = apply(store, id, &name, move || write(&path, &base, &text)).await?;
         match wrote {
@@ -490,7 +731,15 @@ pub(crate) async fn reject(Extension(who): Extension<Who>, Id(id): Id<i64>) -> R
         Err(r) => return r,
     };
     let by = who.0.as_ref().map(|u| u.name.as_str());
-    match decide(store, id, "open", "rejected", by).await {
+    let batch = match found(store, id).await {
+        Ok((p, _, _)) => p.batch,
+        Err(r) => return r,
+    };
+    let done = match batch {
+        Some(b) => decide_batch(store, b, "open", "rejected", by).await,
+        None => decide(store, id, "open", "rejected", by).await,
+    };
+    match done {
         Ok(true) => Json(serde_json::json!({ "rejected": id })).into_response(),
         Ok(false) => conflict("it was decided already".into()),
         Err(e) => server_error(e),

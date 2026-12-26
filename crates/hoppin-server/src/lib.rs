@@ -136,6 +136,7 @@ pub mod ai;
 mod allowed;
 mod approval;
 mod audit;
+pub use audit::{forward::start as start_audit_forwarding, from_cli as audit_command};
 pub mod auth;
 mod column_lineage;
 mod compare_csv;

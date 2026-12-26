@@ -192,6 +192,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 Err(e) => eprintln!("warning: no run history ({e})"),
             }
         }
+        hoppin_server::start_audit_forwarding();
         println!("Press Ctrl+C to stop.");
         if a.open {
             open_browser(&shown);

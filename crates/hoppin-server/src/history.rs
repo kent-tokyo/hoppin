@@ -153,6 +153,9 @@ impl Store {
             .execute(&pool)
             .await
             .map_err(what)?;
+        let _ = sqlx::raw_sql("ALTER TABLE proposals ADD COLUMN batch INTEGER")
+            .execute(&pool)
+            .await;
         // An approval that a stop cut off waits again.
         sqlx::query("UPDATE proposals SET status = 'open' WHERE status = 'applying'")
             .execute(&pool)
