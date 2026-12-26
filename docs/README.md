@@ -46,9 +46,12 @@ For installation and a first run, start with the [project README](../README.md).
 - [HTTP request logs](http-logging.md)
 - [Git status for definitions](git-status.md)
 
-## Moving from Apache Hop or Pentaho
+## Moving from another tool
 
+- [Moving from another tool (start here)](migration.md)
 - [Pentaho (Kettle) import](pentaho.md)
+- [Talend Studio import](talend.md)
+- [KNIME import](knime.md)
 - [Tutorial](hop-migration-tutorial.md)
 - [Moving from Apache Hop (reference)](hop-migration.md)
 - [Behavior of imported transforms](hop-transforms.md)

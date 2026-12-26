@@ -46,9 +46,12 @@
 - [HTTP ログ](http-logging.ja.md)
 - [定義の Git 状態](git-status.ja.md)
 
-## Apache Hop・Pentaho からの移行
+## 他のツールからの乗り換え
 
+- [他のツールからの乗り換え（最初に読む）](migration.ja.md)
 - [Pentaho（Kettle）の取り込み](pentaho.ja.md)
+- [Talend Studio の取り込み](talend.ja.md)
+- [KNIME の取り込み](knime.ja.md)
 - [チュートリアル](hop-migration-tutorial.ja.md)
 - [移行の手引き（仕様）](hop-migration.ja.md)
 - [取り込んだ変換の挙動](hop-transforms.ja.md)

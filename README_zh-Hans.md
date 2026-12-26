@@ -17,6 +17,19 @@
 
 > Hoppin 仍在开发中（0.x，当前版本为 0.8.20）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
 
+## 从其他工具迁移
+
+运行 `hoppin migrate ./project` 即可查看哪些文件可以转换（不会写入任何文件）。参见[从其他 ETL 工具迁移](docs/migration.md)。
+
+| 当前使用的工具 | 首先运行 |
+|---|---|
+| Apache Hop | `hoppin hop analyze`（[指南](docs/hop-migration.md)） |
+| Pentaho Data Integration | `hoppin kettle analyze`（[指南](docs/pentaho.md)） |
+| Talend Studio | `hoppin talend analyze`（[指南](docs/talend.md)） |
+| KNIME | `hoppin knime analyze`（[指南](docs/knime.md)） |
+
+Hop 的覆盖范围最广；Talend 和 KNIME 仅支持基本的文件与数据库作业。
+
 ## 为什么选择 Hoppin
 
 - **轻量、高速**：单一可执行文件，无需 JVM；在我们的[基准测试](benchmarks/README.md)中，六个未经修改直接导入的 Apache Hop 管道在 100 万行（Excel 为 10 万行）时快 7.3–27 倍，1000 万行时快 4.0–8.5 倍；10 GB 的 CSV 只需 42 秒、13 MiB 内存即可完成转换。

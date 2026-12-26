@@ -17,6 +17,19 @@ Website: [hoppin-data.com](https://hoppin-data.com/)
 
 > Hoppin is in development (0.x; the current release is 0.8.20). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
+## Moving from another tool
+
+`hoppin migrate ./project` reports what converts, without writing anything. See [Moving from another ETL tool](docs/migration.md).
+
+| You use | Start with |
+|---|---|
+| Apache Hop | `hoppin hop analyze` ([guide](docs/hop-migration.md)) |
+| Pentaho Data Integration | `hoppin kettle analyze` ([guide](docs/pentaho.md)) |
+| Talend Studio | `hoppin talend analyze` ([guide](docs/talend.md)) |
+| KNIME | `hoppin knime analyze` ([guide](docs/knime.md)) |
+
+Hop has the widest coverage; Talend and KNIME cover basic file and database jobs only.
+
 ## Why Hoppin
 
 - **Light and fast**: one binary, no JVM; in our [benchmark](benchmarks/README.md) six Apache Hop pipelines, imported unedited, run 7.3–27× faster than in Hop at 1 million rows (Excel: 100,000) and 4.0–8.5× faster at 10 million, and a 10 GB CSV file converts in 42 seconds with 13 MiB of memory.
@@ -188,7 +201,7 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # compare outputs of Hop and Hop
 
 Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: whether each pipeline and workflow is Ready, Ready with warnings, Partial, Planned or Unsupported with this version, each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. `hoppin hop import` converts a pipeline to a [pipeline definition](docs/pipelines.md) and a workflow to a [workflow](docs/workflows.md) (with every pipeline and workflow it runs) that `hoppin run` executes, and `hoppin hop compare` runs it on Hop and on Hoppin and compares the outputs. See [Moving from Apache Hop](docs/hop-migration.md) and how much of Hop's own sample projects Hoppin covers today in the [compatibility report](docs/hop-compat-report.md).
 
-`hoppin kettle analyze` and `hoppin kettle import` take a first step from Pentaho Data Integration (Kettle); they convert a limited set of steps. See [Pentaho import](docs/pentaho.md).
+`hoppin kettle analyze` and `hoppin kettle import` convert Pentaho Data Integration (Kettle) transformations and jobs. See [Pentaho import](docs/pentaho.md).
 
 Check a whole project with `hoppin hop import --dry-run --json ./hop-project` before writing converted files. See the [project import guide](docs/hop-project-compatibility.md) and [Snowflake migration guide](docs/hop-snowflake-migration-safety.md).
 

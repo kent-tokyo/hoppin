@@ -17,6 +17,19 @@
 
 > Hoppin は開発中（0.x、現在のリリースは 0.8.20）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
+## 他のツールからの乗り換え
+
+`hoppin migrate ./project` で、何が変換できるかを調べられます（ファイルは書きません）。[他の ETL ツールからの乗り換え](docs/migration.ja.md)を参照してください。
+
+| 現在のツール | 最初に使うコマンド |
+|---|---|
+| Apache Hop | `hoppin hop analyze`（[ガイド](docs/hop-migration.ja.md)） |
+| Pentaho Data Integration | `hoppin kettle analyze`（[ガイド](docs/pentaho.ja.md)） |
+| Talend Studio | `hoppin talend analyze`（[ガイド](docs/talend.ja.md)） |
+| KNIME | `hoppin knime analyze`（[ガイド](docs/knime.ja.md)） |
+
+対応範囲は Hop が最も広く、Talend と KNIME はファイルとデータベースの基本的なジョブが対象です。
+
 ## Hoppin の特長
 
 - **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.ja.md)では Apache Hop のパイプライン 6 種類が、無修正の取り込みで 100 万行（Excel は 10 万行）で 7.3〜27 倍、1,000 万行で 4.0〜8.5 倍速く動き、10 GB の CSV も 13 MiB のメモリで 42 秒で変換
