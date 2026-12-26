@@ -51,7 +51,7 @@ test('keeps navigation and report usable on a narrow screen', async ({ page }) =
   await page.locator('.more summary').click();
   await page.getByRole('link', { name: 'Hop migration' }).click();
   await page.getByLabel('Choose analysis JSON').setInputFiles(upload('report.json', diagnostic));
-  await expect(page.getByRole('heading', { name: 'Apache Hop migration report' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Migration report' })).toBeVisible();
   await expect(page.getByText('warn.hwf')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('link', { name: 'Check a file' }).click();

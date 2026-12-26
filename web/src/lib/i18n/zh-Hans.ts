@@ -16,8 +16,8 @@ const zhHans: Dict = {
   "hm.outputCases": "输出测试用例",
 
   "nav.migration": "Hop 迁移",
-  "hm.title": "Apache Hop 迁移报告",
-  "hm.body": "打开 Hop 分析 JSON，查看导入率和警告。文件仅在浏览器中读取。",
+  "hm.title": "迁移报告",
+  "hm.body": "打开 hoppin migrate（Apache Hop、Pentaho、Talend、KNIME）或 hoppin hop analyze 生成的分析 JSON，查看可转换比例和警告。文件仅在浏览器中读取。",
   "hm.choose": "选择分析 JSON",
   "hm.command": "生成报告：",
   "hm.invalid": "无法读取为 Hop 分析报告。",

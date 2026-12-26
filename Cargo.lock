@@ -2145,6 +2145,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "ureq",
+ "zip",
 ]
 
 [[package]]

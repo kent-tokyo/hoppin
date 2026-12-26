@@ -1,16 +1,16 @@
 {
   "assessment": "trial_conversion_not_execution",
-  "hoppin_revision": "603e8a7",
-  "corpus_revision": "d3007b0a649c7fbf24ce8049e6254e2f2fa08fef",
+  "hoppin_revision": "82f2c66",
+  "corpus_revision": "a28dd01706f950f1bf446b5f6a204f90456a3122",
   "total_files": 406,
   "parsed_files": 404,
   "counts": {
     "importable": 0,
-    "importable_with_notes": 32,
-    "not_importable": 372,
+    "importable_with_notes": 150,
+    "not_importable": 254,
     "unreadable": 2
   },
-  "importable_all_rate": 0.07881773399014778,
-  "importable_parsed_rate": 0.07920792079207921,
+  "importable_all_rate": 0.3694581280788177,
+  "importable_parsed_rate": 0.3712871287128713,
   "warning_free_all_rate": 0.0
 }

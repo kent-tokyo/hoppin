@@ -22,6 +22,7 @@ mongodb = ["hoppin-engine/mongodb"]
 fault-injection = ["hoppin-engine/fault-injection"]
 
 [dependencies]
+zip.workspace = true
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 percent-encoding = "2"
 csv.workspace = true
