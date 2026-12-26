@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Rows>
+<Row><text>a&lt;b&amp;c</text> <key>0001</key></Row>
+<Row><text/> <key>0002</key></Row>
+<Row><text>日本語 "q" 'r'</text> <key>0003</key></Row>
+<Row><text> sp </text> <key>0004</key></Row>
+</Rows>

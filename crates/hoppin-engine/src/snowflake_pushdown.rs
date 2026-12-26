@@ -646,6 +646,10 @@ pub(crate) fn try_run(plan: &Plan, opts: &RunOptions) -> Result<Option<RunResult
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/snowflake_pushdown.rs"]
+mod scripted_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::definition::{PipelineDef, parse};

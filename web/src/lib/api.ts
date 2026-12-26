@@ -217,6 +217,7 @@ export async function postJson<T>(url: string, body: unknown): Promise<T> {
   }
   const json = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(json?.error ?? `HTTP ${res.status}`, false, json?.code, json?.params ?? {});
+  waits(res.status, json);
   return json as T;
 }
 
@@ -242,4 +243,9 @@ export interface MigrationReport {
 
 export function verifyMigration(path: string) {
   return postJson<MigrationReport>('/api/verify-migration', { path });
+}
+
+/** A change that was not written but waits for another person (status 202). */
+export function waits(status: number, body: unknown) {
+  if (status === 202 && (body as { proposed?: number } | null)?.proposed) throw new ApiError('proposed', false, 'proposed');
 }

@@ -367,6 +367,10 @@ fn call(
             let op = if upper == "AND" { " and " } else { " or " };
             Ok(format!("({})", a.join(op)))
         }
+        "IFERROR" => {
+            want(2..=2)?;
+            Ok(format!("if_error({}, {})", a[0], a[1]))
+        }
         "NOT" => {
             want(1..=1)?;
             Ok(format!("not ({})", a[0]))
@@ -557,11 +561,7 @@ mod tests {
         assert_eq!(t("NA()"), "null");
         assert_eq!(t("NETWORKDAYS([a]; [b])"), "workdays_between(a, b)");
         assert_eq!(t("SUM(NA(),1)"), "(null + 1)");
-        assert!(
-            translate("IFERROR(1/0, -1)")
-                .unwrap_err()
-                .contains("IFERROR")
-        );
+        assert_eq!(t("IFERROR(1/0, -1)"), "if_error(1 / 0, (0 - 1))");
         assert!(translate("${FORMULA}").unwrap_err().contains("variable"));
     }
 

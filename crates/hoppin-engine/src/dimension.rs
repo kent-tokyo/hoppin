@@ -54,6 +54,8 @@ pub struct DimensionSpec {
     /// Column the rows get the technical key in (`key` when `None`).
     pub output: Option<String>,
     pub version: Option<String>,
+    /// Empty (with `valid_to`) for a table without history, as Hop's
+    /// combination lookup.
     pub valid_from: String,
     pub valid_to: String,
     /// Stream column with the date of a change (the run's start when
@@ -262,7 +264,12 @@ impl Dimension {
         // Columns: key, version?, valid from, valid to, natural keys,
         // compared.
         let has_version = self.spec.version.is_some();
-        let base = if has_version { 4 } else { 3 };
+        let dated = if self.spec.valid_from.is_empty() {
+            0
+        } else {
+            2
+        };
+        let base = 1 + usize::from(has_version) + dated;
         let nk = self.spec.keys.len();
         let mut current: HashMap<String, Vec<Current>> = HashMap::new();
         for r in rows {
@@ -270,8 +277,16 @@ impl Dimension {
             current.entry(natural).or_default().push(Current {
                 key: tk(&r[0]),
                 version: if has_version { int(&r[1]) } else { 0 },
-                from: r[base - 2].clone().unwrap_or_default(),
-                to: r[base - 1].clone().unwrap_or_default(),
+                from: if dated == 0 {
+                    String::new()
+                } else {
+                    r[base - 2].clone().unwrap_or_default()
+                },
+                to: if dated == 0 {
+                    String::new()
+                } else {
+                    r[base - 1].clone().unwrap_or_default()
+                },
                 values: r[base + nk..].iter().map(|v| norm(v.as_deref())).collect(),
                 pending: None,
             });
@@ -296,8 +311,12 @@ impl Dimension {
 fn table_columns(spec: &DimensionSpec) -> Vec<String> {
     let mut c = vec![spec.key.clone()];
     c.extend(spec.version.clone());
-    c.push(spec.valid_from.clone());
-    c.push(spec.valid_to.clone());
+    c.extend(
+        [&spec.valid_from, &spec.valid_to]
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .cloned(),
+    );
     c.extend(spec.keys.iter().map(|(_, t)| t.clone()));
     for (_, t) in spec
         .fields
@@ -612,8 +631,12 @@ impl Commit for DimensionWrite {
                 }
                 let mut columns = vec![spec.key.clone()];
                 columns.extend(spec.version.clone());
-                columns.push(spec.valid_from.clone());
-                columns.push(spec.valid_to.clone());
+                columns.extend(
+                    [&spec.valid_from, &spec.valid_to]
+                        .into_iter()
+                        .filter(|v| !v.is_empty())
+                        .cloned(),
+                );
                 for (_, c) in spec
                     .keys
                     .iter()
@@ -627,6 +650,9 @@ impl Commit for DimensionWrite {
                     .inserts
                     .into_iter()
                     .map(|mut r| {
+                        if spec.valid_from.is_empty() {
+                            r.drain(2..4);
+                        }
                         if spec.version.is_none() {
                             r.remove(1);
                         }

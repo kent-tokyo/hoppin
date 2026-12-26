@@ -44,6 +44,27 @@ It returns a dict, with these keys for a pipeline:
 
 For a workflow, `kind` is `"workflow"`, `status` can also be `"failed"`, `rows_rejected` is the total of its pipelines, and `actions` gives each action's `ok` and `message` (pipelines also `rows_read` and `rows_rejected`). A failed run raises `hoppin.HoppinError` with the same message the command prints. With `check=False`, a failed workflow returns its result with `ok` false instead.
 
+### A strict setup for production
+
+By default a run that leaves rows out only warns. In a scheduled job, make it stop:
+
+```python
+import sys
+import warnings
+
+import hoppin
+
+# collect() takes no on_rejected: make its warning an error.
+warnings.filterwarnings("error", category=hoppin.RejectedRowsWarning)
+
+try:
+    hoppin.run("monthly.toml", params={"YM": "202611"}, on_rejected="raise")
+except hoppin.HoppinError as e:
+    sys.exit(f"load failed: {e}")  # a non-zero exit status for the scheduler
+```
+
+With `on_rejected="raise"` a pipeline writes nothing when a row is rejected. A workflow raises only after it ran, so put `fail-on-rejected = true` in each pipeline file it runs: then that pipeline fails, the workflow does not go on as if it had succeeded, and failure hops run.
+
 ## Import an Apache Hop file
 
 ```python

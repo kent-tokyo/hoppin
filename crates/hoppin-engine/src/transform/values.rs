@@ -250,6 +250,14 @@ impl Transform for Calc {
         let appended = self.exprs.iter().filter(|e| e.0.is_none()).count();
         row.values.reserve_exact(appended);
         for (at, e, ty, name) in &self.exprs {
+            // A column cleaned in place mostly has nothing to clean.
+            if let Some(i) = *at
+                && *ty == DataType::String
+                && let Value::Text(text) = &row.values[i]
+                && e.keeps(i, text)
+            {
+                continue;
+            }
             let v = match e.value(&row.values) {
                 Ok(v) => crate::expr::conform_into(v.into_owned(), *ty),
                 Err(reason) => {

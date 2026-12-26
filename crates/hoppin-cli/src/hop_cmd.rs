@@ -8,7 +8,7 @@ hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
 Usage:
   hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
   hoppin hop script-fingerprint --step NAME [--json] <file.hpl>
-  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--generator-value] [--guard-csv] [--fallback-policy FILE] [--year-guard-policy FILE] [--csv-manifest FILE] [--staged-replace-policy FILE]
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--diff] [--generator-value] [--guard-csv] [--fallback-policy FILE] [--year-guard-policy FILE] [--csv-manifest FILE] [--staged-replace-policy FILE]
                      <project folder | file.hpl | file.hwf | unit-test.json>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
@@ -33,6 +33,11 @@ import    converts a pipeline to a Hoppin pipeline definition (run it with
           --force), with the unit tests it runs. A pipeline unit test
           (metadata/unit-test/<name>.json) becomes <name>.test.toml next to
           it, for `hoppin test`, and its pipeline is imported too.
+
+          --diff writes nothing: it converts again and shows what that
+          would change in each definition converted before (steps and
+          settings; not comments or canvas positions), for example after
+          upgrading Hoppin. Exit status: 0 same, 2 different, 1 error.
 
 compare   runs a pipeline with Apache Hop and with Hoppin and compares the
           two outputs row by row. --hop names the Hop folder (or set
@@ -169,6 +174,7 @@ struct ImportArgs {
     out: Option<PathBuf>,
     force: bool,
     dry_run: bool,
+    diff: bool,
     generator_value: bool,
     guard_csv: bool,
     fallback_config: Option<PathBuf>,
@@ -185,6 +191,7 @@ fn parse_import_args(args: &[String]) -> Result<Option<ImportArgs>, String> {
     let mut out: Option<PathBuf> = None;
     let mut force = false;
     let mut dry_run = false;
+    let mut diff = false;
     let mut generator_value = false;
     let mut guard_csv = false;
     let mut fallback_config: Option<PathBuf> = None;
@@ -202,6 +209,7 @@ fn parse_import_args(args: &[String]) -> Result<Option<ImportArgs>, String> {
             }
             "--force" => force = true,
             "--dry-run" => dry_run = true,
+            "--diff" => diff = true,
             "--generator-value" => generator_value = true,
             "--guard-csv" => guard_csv = true,
             "--csv-manifest" => {
@@ -257,11 +265,15 @@ fn parse_import_args(args: &[String]) -> Result<Option<ImportArgs>, String> {
             }
         }
     }
+    if diff && (force || dry_run) {
+        return Err("--diff writes nothing; leave out --force and --dry-run".into());
+    }
     Ok(Some(ImportArgs {
         env,
         out,
         force,
         dry_run,
+        diff,
         generator_value,
         guard_csv,
         fallback_config,
@@ -279,6 +291,7 @@ fn import(args: &[String]) -> Result<u8, String> {
         out,
         force,
         dry_run,
+        diff,
         generator_value,
         guard_csv,
         fallback_config,
@@ -407,6 +420,7 @@ fn import(args: &[String]) -> Result<u8, String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut report = Vec::new();
     let mut failed = false;
+    let mut changed = false;
     let mut pending_writes = Vec::new();
     while let Some((dst, src)) = queue.pop() {
         let key = hoppin_core::paths::canonicalize(&src).unwrap_or_else(|_| src.clone());
@@ -414,6 +428,7 @@ fn import(args: &[String]) -> Result<u8, String> {
             continue;
         }
         let top = root.is_none() && src == path;
+        let mut found = None;
         let result = (|| {
             if root.as_ref().is_some_and(|root| !key.starts_with(root)) {
                 return Err("referenced definition is outside the imported project folder".into());
@@ -428,7 +443,7 @@ fn import(args: &[String]) -> Result<u8, String> {
                     previous.display()
                 ));
             }
-            if dst.exists() && !force && !dry_run {
+            if dst.exists() && !force && !dry_run && !diff {
                 if top || guard_csv {
                     return Err(format!(
                         "{} already exists; use --force to replace it or -o for another name",
@@ -439,6 +454,22 @@ fn import(args: &[String]) -> Result<u8, String> {
             }
             let (text, notes, count, runs) =
                 import_definition(&src, &env, generator_value, guard_csv, &policies)?;
+            if diff {
+                if !dst.exists() {
+                    return Ok(("not_imported_yet", notes, runs));
+                }
+                let existing =
+                    std::fs::read_to_string(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+                let c = crate::hop_diff::changes(&existing, &text)
+                    .map_err(|e| format!("{}: {e}", dst.display()))?;
+                let status = if c.diff.is_empty() {
+                    "unchanged"
+                } else {
+                    "changed"
+                };
+                found = Some(c);
+                return Ok((status, notes, runs));
+            }
             if !dry_run {
                 if guard_csv {
                     pending_writes.push((src.clone(), dst.clone(), text, notes.clone(), count));
@@ -470,6 +501,25 @@ fn import(args: &[String]) -> Result<u8, String> {
                         dst.display()
                     );
                 }
+                if diff && !json {
+                    match (status, &found) {
+                        ("changed", Some(c)) => {
+                            println!("{}: a new import would change it", dst.display());
+                            if !c.lost_brackets.is_empty() {
+                                println!(
+                                    "  JavaScript brackets were dropped by the earlier conversion \
+                                     (0.8.16 or earlier): results can be wrong"
+                                );
+                            }
+                            for line in c.diff.lines() {
+                                println!("  {line}");
+                            }
+                        }
+                        ("unchanged", _) => println!("{}: unchanged", dst.display()),
+                        _ => println!("{}: not imported yet", src.display()),
+                    }
+                }
+                changed |= status == "changed";
                 queue.extend(
                     runs.into_iter()
                         .rev()
@@ -487,9 +537,14 @@ fn import(args: &[String]) -> Result<u8, String> {
             }
         };
         if json {
-            report.push(serde_json::json!({
+            let mut item = serde_json::json!({
                 "source": src, "output": dst, "status": status, "notes": notes,
-            }));
+            });
+            if let Some(c) = found {
+                item["diff"] = c.diff.into();
+                item["lost_brackets"] = c.lost_brackets.into();
+            }
+            report.push(item);
         }
     }
     if guard_csv && !dry_run {
@@ -514,6 +569,18 @@ fn import(args: &[String]) -> Result<u8, String> {
             }
         }
     }
+    if diff && let Some(root) = &root {
+        for file in crate::hop_diff::without_source(root) {
+            if json {
+                report.push(serde_json::json!({ "output": file, "status": "source_missing" }));
+            } else {
+                println!(
+                    "{}: its Hop file is not beside it; check it by hand",
+                    file.display()
+                );
+            }
+        }
+    }
     if json {
         println!(
             "{}",
@@ -523,7 +590,11 @@ fn import(args: &[String]) -> Result<u8, String> {
             .map_err(|e| e.to_string())?
         );
     }
-    Ok(u8::from(failed))
+    Ok(match (failed, changed) {
+        (true, _) => 1,
+        (false, true) => 2,
+        (false, false) => 0,
+    })
 }
 
 /// Stops an import before it reads any definition: as a JSON report with

@@ -414,6 +414,174 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 },
             }))
         }
+        "ldap-input" | "ldap-output" => {
+            let required = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
+            let pairs = || -> Result<Vec<(String, String)>, String> {
+                let bad = || {
+                    format!(
+                        "{what}: `attributes` must be a table of column = attribute, such as {{ name = \"cn\" }}"
+                    )
+                };
+                match get("attributes") {
+                    None => Ok(Vec::new()),
+                    Some(Value::Table(t)) => t
+                        .iter()
+                        .map(|(column, v)| {
+                            let v = v.as_str().ok_or_else(bad)?;
+                            Ok((column.clone(), v.to_string()))
+                        })
+                        .collect(),
+                    Some(_) => Err(bad()),
+                }
+            };
+            let columns = |k: &str| -> Result<Vec<String>, String> {
+                let bad = || format!("{what}: `{k}` must be a list of column names");
+                match get(k) {
+                    None => Ok(Vec::new()),
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|v| v.as_str().map(str::to_string).ok_or_else(bad))
+                        .collect(),
+                    Some(_) => Err(bad()),
+                }
+            };
+            let flag = |k: &str| match get(k) {
+                None => Ok(false),
+                Some(Value::Boolean(b)) => Ok(*b),
+                Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+            };
+            let count = |k: &str| match get(k) {
+                None => Ok(0),
+                Some(v) => v
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| format!("{what}: `{k}` must be 0 or more")),
+            };
+            let url = required("url")?;
+            let user = opt("user")?.unwrap_or_default();
+            let password = opt("password")?.unwrap_or_default();
+            let separator = opt("separator")?.unwrap_or_else(|| ";".into());
+            if f.ty == "ldap-input" {
+                let attributes = pairs()?;
+                if attributes.is_empty() {
+                    return Err(format!("{what}: list the `attributes` to read"));
+                }
+                StepKind::LdapInput(Box::new(crate::ldap::LdapInputOptions {
+                    url,
+                    user,
+                    password,
+                    base: required("base")?,
+                    filter: opt("filter")?.unwrap_or_default(),
+                    scope: opt("scope")?.unwrap_or_else(|| "subtree".into()),
+                    attributes,
+                    hex: columns("hex")?,
+                    separator,
+                    page_size: count("page-size")?,
+                    limit: count("limit")?,
+                    time_limit: count("time-limit")?,
+                }))
+            } else {
+                let operation = opt("operation")?.unwrap_or_else(|| "insert".into());
+                let operation = crate::ldap::LdapOperation::parse(&operation).ok_or_else(|| {
+                    let names: Vec<&str> = crate::ldap::LdapOperation::ALL
+                        .iter()
+                        .map(|(n, _)| *n)
+                        .collect();
+                    format!("{what}: `operation` is one of {}", names.join(", "))
+                })?;
+                let rename = operation == crate::ldap::LdapOperation::Rename;
+                let attributes = pairs()?;
+                if attributes.is_empty()
+                    && !rename
+                    && operation != crate::ldap::LdapOperation::Delete
+                {
+                    return Err(format!("{what}: list the `attributes` to write"));
+                }
+                StepKind::LdapOutput(Box::new(crate::ldap::LdapOutputOptions {
+                    url,
+                    user,
+                    password,
+                    operation,
+                    dn: required("dn")?,
+                    new_dn: if rename {
+                        required("new-dn")?
+                    } else {
+                        String::new()
+                    },
+                    attributes,
+                    update: columns("update")?,
+                    separator,
+                    delete_old_rdn: flag("delete-old-rdn")?,
+                    fail_if_missing: flag("fail-if-missing")?,
+                }))
+            }
+        }
+        "mongodb-input" | "mongodb-output" | "mongodb-delete" => mongo(f)?,
+        "neo4j-cypher" => {
+            let pairs = |key: &str| -> Result<Vec<(String, String)>, String> {
+                match get(key) {
+                    None => Ok(Vec::new()),
+                    Some(Value::Table(t)) => t
+                        .iter()
+                        .map(|(name, v)| {
+                            let v = text(v, key).map_err(|e| format!("{what}: {e}"))?;
+                            Ok((name.clone(), v))
+                        })
+                        .collect(),
+                    Some(_) => Err(format!(
+                        "{what}: `{key}` must be a table, such as {{ id = \"ID\" }}"
+                    )),
+                }
+            };
+            let query_column = opt("query-column")?;
+            let query = match &query_column {
+                Some(_) => String::new(),
+                None => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
+            };
+            let (param_types, returns) = (pairs("param-types")?, pairs("returns")?);
+            for (name, ty) in param_types.iter().chain(&returns) {
+                if crate::neo4j::value_type(ty).is_none() {
+                    return Err(format!(
+                        "{what}: `{name}`: `{ty}` is not a type; write string, integer, number or boolean"
+                    ));
+                }
+            }
+            let unwind = opt("unwind")?;
+            if unwind.is_some() && query_column.is_some() {
+                return Err(format!(
+                    "{what}: `unwind` sends many rows to one statement; use `query`, not `query-column`"
+                ));
+            }
+            let batch_size = match get("batch-size") {
+                None => 1000,
+                Some(v) => v
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{what}: `batch-size` must be 1 or more"))?,
+            };
+            let keep_input = match get("keep-input") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `keep-input` must be true or false")),
+            };
+            if keep_input && (unwind.is_none() || !returns.is_empty()) {
+                return Err(format!(
+                    "{what}: `keep-input` goes with `unwind` and without `returns`"
+                ));
+            }
+            StepKind::Cypher(Box::new(crate::neo4j::CypherOptions {
+                keep_input,
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                query,
+                query_column,
+                params: pairs("params")?,
+                param_types,
+                returns,
+                unwind,
+                batch_size,
+            }))
+        }
         "http" => {
             let timeout = |key| {
                 get(key)
@@ -567,5 +735,179 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             }))
         }
         other => unreachable!("`{other}` is read elsewhere"),
+    })
+}
+
+fn mongo(f: &Fields) -> Result<StepKind, String> {
+    use crate::mongo::{
+        COMPARATORS, MongoCondition, MongoDeleteOptions, MongoField, MongoInputOptions,
+        MongoOutputOptions, MongoTarget, When,
+    };
+    let what = &f.what;
+    let opt = |k: &str| f.opt(k).map(Option::unwrap_or_default);
+    let required = |k: &str| text(f.req(k)?, k).map_err(|e| format!("{what}: {e}"));
+    let flag = |k: &str| match f.get(k) {
+        None => Ok(false),
+        Some(Value::Boolean(b)) => Ok(*b),
+        Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+    };
+    let target = MongoTarget {
+        url: required("url")?,
+        user: opt("user")?,
+        password: opt("password")?,
+        auth_database: opt("auth-database")?,
+        database: required("database")?,
+        collection: required("collection")?,
+    };
+    // A list of tables, such as `fields = [{ column = "id" }]`.
+    let tables = |k: &str, keys: &[&str]| -> Result<Vec<&toml::Table>, String> {
+        let bad = || format!("{what}: `{k}` must be a list of tables");
+        match f.get(k) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|v| {
+                    let t = v.as_table().ok_or_else(bad)?;
+                    match t.keys().find(|name| !keys.contains(&name.as_str())) {
+                        Some(name) => Err(format!(
+                            "{what}: `{k}` has no `{name}`; it takes {}",
+                            keys.join(", ")
+                        )),
+                        None => Ok(t),
+                    }
+                })
+                .collect(),
+            Some(_) => Err(bad()),
+        }
+    };
+    let word = |t: &toml::Table, k: &str| -> Result<String, String> {
+        match t.get(k) {
+            None => Ok(String::new()),
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(_) => Err(format!("{what}: `{k}` must be text")),
+        }
+    };
+    let on = |t: &toml::Table, k: &str| match t.get(k) {
+        None => Ok(false),
+        Some(Value::Boolean(b)) => Ok(*b),
+        Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+    };
+    Ok(match f.ty.as_str() {
+        "mongodb-input" => {
+            let columns = match f.get("columns") {
+                None => Vec::new(),
+                Some(Value::Table(t)) => t
+                    .iter()
+                    .map(|(name, path)| {
+                        let path = path
+                            .as_str()
+                            .ok_or_else(|| format!("{what}: `columns` paths must be text"))?;
+                        Ok((name.clone(), path.to_string()))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `columns` must be a table of column = path"
+                    ));
+                }
+            };
+            let document = opt("document")?;
+            if columns.is_empty() && document.is_empty() {
+                return Err(format!(
+                    "{what}: list the `columns`, or name a `document` column"
+                ));
+            }
+            StepKind::MongoInput(Box::new(MongoInputOptions {
+                target,
+                query: opt("query")?,
+                pipeline: flag("pipeline")?,
+                projection: opt("projection")?,
+                columns,
+                document,
+            }))
+        }
+        "mongodb-output" => {
+            let fields = tables(
+                "fields",
+                &[
+                    "column", "path", "match", "operator", "when", "json", "null",
+                ],
+            )?
+            .into_iter()
+            .map(|t| {
+                let column = word(t, "column")?;
+                if column.is_empty() {
+                    return Err(format!("{what}: a field needs a `column`"));
+                }
+                let when = match word(t, "when")?.as_str() {
+                    "" => When::Always,
+                    other => When::parse(other)
+                        .ok_or_else(|| format!("{what}: `when` is always, insert or update"))?,
+                };
+                Ok(MongoField {
+                    path: word(t, "path")?,
+                    matching: on(t, "match")?,
+                    operator: word(t, "operator")?,
+                    when,
+                    json: on(t, "json")?,
+                    null: on(t, "null")?,
+                    column,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+            if fields.is_empty() {
+                return Err(format!("{what}: list the `fields` to write"));
+            }
+            let batch_size = match f.get("batch-size") {
+                None => 100,
+                Some(v) => v
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{what}: `batch-size` must be 1 or more"))?,
+            };
+            StepKind::MongoOutput(Box::new(MongoOutputOptions {
+                target,
+                truncate: flag("truncate")?,
+                update: flag("update")?,
+                upsert: flag("upsert")?,
+                multi: flag("multi")?,
+                batch_size,
+                fields,
+            }))
+        }
+        _ => {
+            let conditions = tables(
+                "conditions",
+                &["path", "operator", "column", "column2", "json"],
+            )?
+            .into_iter()
+            .map(|t| {
+                let c = MongoCondition {
+                    path: word(t, "path")?,
+                    operator: word(t, "operator")?,
+                    column: word(t, "column")?,
+                    column2: word(t, "column2")?,
+                    json: on(t, "json")?,
+                };
+                if c.path.is_empty() || !COMPARATORS.contains(&c.operator.as_str()) {
+                    return Err(format!(
+                        "{what}: a condition needs a `path` and an `operator` out of {}",
+                        COMPARATORS.join(", ")
+                    ));
+                }
+                Ok(c)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+            let query = opt("query")?;
+            if conditions.is_empty() == query.is_empty() {
+                return Err(format!("{what}: give `conditions` or `query`"));
+            }
+            StepKind::MongoDelete(Box::new(MongoDeleteOptions {
+                target,
+                conditions,
+                query,
+            }))
+        }
     })
 }

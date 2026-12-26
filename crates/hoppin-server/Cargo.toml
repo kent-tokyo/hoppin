@@ -42,6 +42,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile = "3"
 toml = { version = "1", features = ["preserve_order"] }
+toml_edit = "0.25"
 unicode-normalization = "0.1"
 ureq.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time"] }

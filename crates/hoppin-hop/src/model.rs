@@ -705,11 +705,30 @@ pub(crate) fn import_source_comments(
     comments
 }
 
+/// Whether the web editor shows every setting of the note (canvasNotes.ts).
+fn shown_note(note: &Element) -> bool {
+    const COLORS: [&str; 3] = ["backgroundcolor", "bordercolor", "fontcolor"];
+    note.children.iter().all(|c| {
+        let value = c.text.trim();
+        match c.name.as_str() {
+            "note" | "xloc" | "yloc" | "width" | "height" | "heigth" | "fontname" => true,
+            "fontsize" => value.parse::<u32>().is_ok_and(|n| (1..=200).contains(&n)),
+            "fontbold" | "fontitalic" | "drawshadow" => matches!(value, "Y" | "N"),
+            name => {
+                COLORS.iter().any(|p| {
+                    name.strip_prefix(p)
+                        .is_some_and(|c| matches!(c, "red" | "green" | "blue"))
+                }) && value.parse::<u8>().is_ok()
+            }
+        }
+    })
+}
+
 pub(crate) fn import_canvas_notes(
     file: &HopFile,
     warnings: &mut Vec<String>,
 ) -> Vec<hoppin_engine::definition::CanvasNote> {
-    if !file.canvas_notes.is_empty() {
+    if file.canvas_notes.iter().any(|note| !shown_note(note)) {
         warnings.push(
             "Hop canvas note styles are approximated; other display settings are preserved but not displayed"
                 .into(),

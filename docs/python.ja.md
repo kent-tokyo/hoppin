@@ -44,6 +44,27 @@ print(r["rows_read"], r["rows_written"])
 
 ワークフローでは `kind` が `"workflow"` になり、`status` は `"failed"` にもなり、`rows_rejected` はパイプラインの拒否行の合計、`actions` に各アクションの `ok` と `message`（パイプラインは `rows_read` と `rows_rejected` も）が入る。失敗した実行は、コマンドと同じメッセージで `hoppin.HoppinError` を送出する。`check=False` を指定すると、失敗したワークフローは例外を出さず、`ok` が false の結果を返す。
 
+### 本番向けの厳格な設定
+
+既定では、書かれなかった行があっても警告だけです。定期ジョブでは止めるようにします。
+
+```python
+import sys
+import warnings
+
+import hoppin
+
+# collect() には on_rejected がないので、警告をエラーにする。
+warnings.filterwarnings("error", category=hoppin.RejectedRowsWarning)
+
+try:
+    hoppin.run("monthly.toml", params={"YM": "202611"}, on_rejected="raise")
+except hoppin.HoppinError as e:
+    sys.exit(f"load failed: {e}")  # スケジューラに 0 以外の終了コードを返す
+```
+
+`on_rejected="raise"` を指定すると、拒否行があるパイプラインは何も書き込みません。ワークフローは実行が終わってから例外を送出します。そのため、ワークフローが実行する各パイプラインのファイルに `fail-on-rejected = true` を書いてください。そのパイプラインが失敗になり、成功したかのように先へ進まず、失敗時のホップが実行されます。
+
 ## Apache Hop のファイルを取り込む
 
 ```python

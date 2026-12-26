@@ -311,22 +311,38 @@ pub(crate) fn plain(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, S
             return Err(format!("`{tag}` is not an XML element name"));
         }
         let mut name = field.to_string();
-        if let Some(mask) = txt(f, "format") {
-            match formatted(field, mask) {
-                Some(expr) => {
-                    name = format!("{field} ({mask})");
-                    calc.push((name.clone(), expr));
+        let mask = txt(f, "format");
+        // As Text File Output writes the value.
+        let expr = match (mask, txt(f, "type")) {
+            (Some(mask), _) => match crate::import::text_output_format(f, field) {
+                Ok(expr) => expr,
+                Err(_) => {
+                    notes.push(format!(
+                        "{}: format {mask} of {field} is not applied",
+                        s.name
+                    ));
+                    None
                 }
-                None => notes.push(format!(
-                    "{}: format {mask} of {field} is not applied",
-                    s.name
-                )),
+            },
+            (None, Some("Boolean")) => {
+                let c = column(field);
+                Some(format!("if({c} is null, null, if({c}, 'Y', 'N'))"))
             }
-        } else if matches!(txt(f, "type"), Some("Number" | "Date" | "Timestamp")) {
-            notes.push(format!(
-                "{}: {field} has no format mask, so its text can differ from Hop's",
-                s.name
-            ));
+            (None, Some("Number" | "Date" | "Timestamp")) => {
+                notes.push(format!(
+                    "{}: {field} has no format mask, so its text can differ from Hop's",
+                    s.name
+                ));
+                None
+            }
+            _ => None,
+        };
+        if let Some(expr) = expr {
+            name = match mask {
+                Some(mask) => format!("{field} ({mask})"),
+                None => format!("{field} (Y/N)"),
+            };
+            calc.push((name.clone(), expr));
         }
         let value = format!(
             "{{{}}}",

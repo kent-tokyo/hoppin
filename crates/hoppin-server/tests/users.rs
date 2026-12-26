@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use hoppin_server::history::Store;
 use hoppin_server::users::{Users, default_path};
 use hoppin_server::{Options, router_with};
 use http_body_util::BodyExt as _;
@@ -126,6 +127,11 @@ async fn roles_decide_what_a_user_may_do() {
     let dir = tempfile::tempdir().unwrap();
     std::env::set_current_dir(dir.path()).unwrap();
     std::fs::write("in.csv", "amount\n1\n2\n3\n").unwrap();
+    // Approvals are kept with the run history.
+    let history = Store::open(std::path::Path::new(".hoppin/history.sqlite"), 30)
+        .await
+        .unwrap();
+    hoppin_server::history::install(history).unwrap();
     for name in ["view", "run", "edit", "all", "none", "broken"] {
         std::fs::write(format!("{name}.toml"), DEF).unwrap();
     }
@@ -369,6 +375,50 @@ async fn roles_decide_what_a_user_may_do() {
     // The administrator sees everything and who ran it.
     let (_, runs) = boss.get("/api/pipeline/runs").await;
     assert_eq!(runs["runs"][0]["started_by"], "tanaka");
+
+    // A folder that needs approval: a change waits for another administrator.
+    std::fs::create_dir("prod").unwrap();
+    let folders = json!({"folders": ["prod"]});
+    assert_eq!(
+        boss.post("/api/approvals/folders", folders).await.0,
+        StatusCode::OK
+    );
+    let users = Users::open(&default_path(dir.path())).await.unwrap();
+    users.add("second", true, &[], FIRST).await.unwrap();
+    let mut second = Browser::sign_in(&app, "second").await;
+    let new = json!({"path": "prod/new", "pipeline": {"name": "n", "steps": [
+        {"name": "in", "type": "data-grid", "fields": [
+            {"key": "columns", "value": "[\"a\"]"}, {"key": "rows", "value": "[[\"1\"]]"}]},
+        {"name": "out", "type": "csv-output", "fields": [{"key": "file", "value": "\"o.csv\""}]},
+    ], "hops": [{"from": "in", "to": "out"}]}});
+    let (status, waits) = boss.post("/api/pipeline/files/new", new).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{waits}");
+    assert!(!std::path::Path::new("prod/new.hoppin.toml").exists());
+    let approve = format!("/api/approvals/{}/approve", waits["proposed"]);
+    let (status, _) = boss.post(&approve, json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "not one's own");
+    let (status, done) = second.post(&approve, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert!(std::path::Path::new("prod/new.hoppin.toml").exists());
+    assert_eq!(
+        second.post(&approve, json!({})).await.0,
+        StatusCode::CONFLICT
+    );
+    let tags = json!({"path": "prod/new.hoppin.toml", "tags": ["x"]});
+    let (status, waits) = boss.post("/api/pipeline/files/tags", tags).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{waits}");
+    let moved = json!({"path": "prod/new.hoppin.toml", "folder": "", "confirm": true});
+    let (status, _) = boss.post("/api/pipeline/files/move", moved).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Changed in the meantime: approving would lose it.
+    std::fs::write("prod/new.hoppin.toml", DEF).unwrap();
+    let approve = format!("/api/approvals/{}/approve", waits["proposed"]);
+    let (status, _) = second.post(&approve, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let reject = format!("/api/approvals/{}/reject", waits["proposed"]);
+    assert_eq!(second.post(&reject, json!({})).await.0, StatusCode::OK);
+    let (_, all) = second.get("/api/approvals").await;
+    assert_eq!(all["proposals"].as_array().unwrap().len(), 2);
     boss.send("POST", "/api/sign-out", Value::Null).await;
     assert_eq!(boss.get("/api/users").await.0, StatusCode::UNAUTHORIZED);
 }

@@ -25,7 +25,10 @@
       <li>
         <button type="button" onclick={() => onselect(f.at)}>
           <span class="tag small" data-level={f.level}>{t(`dc.${f.level}`)}</span>
-          <span>{findingText(f)}</span>
+          <span>
+            {findingText(f)}
+            {#if f.changed}<strong class="changed">{t('dc.changed')}</strong>{/if}
+          </span>
         </button>
       </li>
     {/each}
@@ -72,6 +75,10 @@
   }
   li button:hover {
     background: var(--raised);
+  }
+  .changed {
+    display: block;
+    color: var(--caution);
   }
   .tag {
     flex: none;

@@ -35,6 +35,19 @@
 //!   name), `POST /api/pipeline/files/tags` (`{path, tags}`) and
 //!   `POST /api/pipeline/files/move` (`{path, folder, confirm}`) organize
 //!   them (see [`library`])
+//! - `GET /api/audit?q=WORD[&format=csv]`: who changed or started what
+//!   (see [`audit`])
+//! - `GET /api/versions?path=REL`, `GET /api/versions/{id}`,
+//!   `POST /api/versions/{id}/restore` (`{current}`): earlier versions of a
+//!   definition file (see [`versions`])
+//! - `POST /api/promote/export` (`{paths}`), `/check` and `/apply`: move
+//!   definitions to another environment (see [`promote`])
+//! - `GET /api/approvals`, `/folders`, `/{id}`, `/{id}/approve` and
+//!   `/reject`: changes waiting for a second person (see [`approval`])
+//! - `GET /api/map`: the tables and files the definitions read and write,
+//!   what runs what, and the schedules; `POST /api/map/column`
+//!   (`{path, step, column}`): a column followed back through the files
+//!   that feed it (see [`map`])
 //! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
 //!   `POST /api/pipeline/run` (`{pipeline, secrets}`; answers `{id}`, then
 //!   `GET /api/pipeline/run/{id}` gives the counts so far and, once
@@ -49,6 +62,8 @@
 //!   from the history file `hoppin serve` keeps (`store`: its path and
 //!   retention) or, without one, since it started;
 //!   `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
+//!   `GET /api/pipeline/runs/{id}/repeats`: what running it again would
+//!   add twice;
 //!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again;
 //!   `POST /api/pipeline/runs/{id}/resume` (`{secrets}`): run a workflow
 //!   again from the action that failed;
@@ -110,7 +125,8 @@ use files_api::{
 use replace_api::{replace_files, replace_plan};
 use run_api::{
     pipeline_of_run, pipeline_run, pipeline_run_again, pipeline_run_cancel, pipeline_run_rejected,
-    pipeline_run_resume, pipeline_run_status, pipeline_runs, pipeline_runs_export,
+    pipeline_run_repeats, pipeline_run_resume, pipeline_run_status, pipeline_runs,
+    pipeline_runs_export,
 };
 use schedule_api::{
     schedule_delete, schedule_pipeline, schedules_list, schedules_preview, schedules_save,
@@ -118,6 +134,8 @@ use schedule_api::{
 
 pub mod ai;
 mod allowed;
+mod approval;
+mod audit;
 pub mod auth;
 mod column_lineage;
 mod compare_csv;
@@ -131,10 +149,12 @@ pub mod files;
 pub mod history;
 mod http_logging;
 mod library;
+pub mod map;
 pub mod messages;
 mod metrics;
 mod outputs;
 pub mod pipeline;
+mod promote;
 mod readiness;
 mod reject_sessions;
 pub mod replace;
@@ -145,6 +165,7 @@ pub mod secret;
 pub mod unit_tests;
 pub mod users;
 mod verify;
+mod versions;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -292,7 +313,22 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/pipeline/files/tags", post(library::tags))
         .route("/api/pipeline/files/move", post(library::move_to))
         .route("/api/library", get(library::list))
+        .route("/api/audit", get(audit::list))
+        .route("/api/versions", get(versions::list))
+        .route("/api/versions/{id}", get(versions::show))
+        .route("/api/versions/{id}/restore", post(versions::restore))
+        .route("/api/promote/export", post(promote::export_files))
+        .route("/api/promote/check", post(promote::check))
+        .route("/api/promote/apply", post(promote::apply))
+        .route("/api/approvals", get(approval::list))
+        .route("/api/approvals/folders", post(approval::set_folders))
+        .route("/api/approvals/{id}", get(approval::show))
+        .route("/api/approvals/{id}/approve", post(approval::approve))
+        .route("/api/approvals/{id}/reject", post(approval::reject))
+        .route("/api/map", get(map::map))
+        .route("/api/map/column", post(map::column))
         .route("/api/browse", get(browse_folder))
+        .route("/api/pipeline/runs/{id}/repeats", get(pipeline_run_repeats))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
         .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))
         .route(
@@ -323,6 +359,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .fallback(static_file)
         .with_state(options)
         .layer(axum::Extension(reject_sessions))
+        .layer(axum::middleware::from_fn(audit::record))
         .layer(axum::middleware::from_fn_with_state(access, auth::protect))
         .layer(axum::middleware::from_fn_with_state(
             any_host,

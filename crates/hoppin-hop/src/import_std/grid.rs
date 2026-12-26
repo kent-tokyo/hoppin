@@ -140,15 +140,8 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
         (vec![row], repeat)
     };
     if columns.is_empty() {
-        // Hop's Generate rows with no fields: empty rows, used to trigger
-        // the next transform. Hoppin needs a column.
-        columns.push("row".into());
-        let rows = if rows.is_empty() { vec![vec![]] } else { rows };
-        let rows: Vec<Vec<String>> = rows.into_iter().map(|_| vec!["1".into()]).collect();
-        notes.push(format!(
-            "{}: Hop sends rows with no fields; Hoppin adds a column `row` (value 1)",
-            s.name
-        ));
+        // Rows with no fields, used to trigger the next step.
+        let rows = vec![Vec::new(); rows.len().max(1)];
         let out = vec![StepDef {
             name: s.name.clone(),
             kind: StepKind::DataGrid {

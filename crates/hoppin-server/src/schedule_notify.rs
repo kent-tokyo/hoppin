@@ -79,6 +79,42 @@ pub(crate) fn interrupted(runs: &[(u64, String)]) {
     }
 }
 
+/// What is told of a run that did not finish in time.
+fn overdue_payload(name: &str, id: u64, millis: u64) -> String {
+    let mut report = JobReport::new(name, JobStatus::Failure);
+    report.load_id = Some(id.to_string());
+    report.duration_ms = Some(millis);
+    report.error = Some("did not finish within the time limit of the schedule".into());
+    report.to_payload().to_string()
+}
+
+/// Tells once of a run that passed the time limit of its schedule.
+pub(crate) fn overdue(name: String, id: u64, millis: u64, url: String) {
+    send(url, overdue_payload(&name, id, millis), id);
+}
+
+/// Tells at its start of a run that usually takes longer than its limit
+/// allows.
+pub(crate) fn expected_late(name: String, id: u64, takes: u64, url: String) {
+    let mut report = JobReport::new(name, JobStatus::Failure);
+    report.load_id = Some(id.to_string());
+    report.duration_ms = Some(takes);
+    report.error = Some(
+        "started, but runs usually take longer than the time limit of the schedule allows".into(),
+    );
+    send(url, report.to_payload().to_string(), id);
+}
+
+fn send(url: String, body: String, id: u64) {
+    tokio::spawn(async move {
+        let delivered = tokio::task::spawn_blocking(move || deliver(&url, &body)).await;
+        if !matches!(delivered, Ok(Ok(()))) {
+            // Never log the URL, request body, or the underlying transport error.
+            eprintln!("scheduled run {id}: notification could not be delivered");
+        }
+    });
+}
+
 pub(crate) fn watch(name: String, id: u64, url: String, completion: oneshot::Receiver<RunAnswer>) {
     tokio::spawn(async move {
         let result = completion.await.ok();

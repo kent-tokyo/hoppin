@@ -67,6 +67,7 @@ async fn runs_go_to_the_history_file() {
     // A schedule, due two days from now, starts the same pipeline.
     let p = pipeline::parse_text(SRC).pipeline.unwrap();
     let sch = schedule::save(ScheduleRequest {
+        limit: Default::default(),
         id: None,
         name: "毎朝".into(),
         enabled: true,
@@ -110,6 +111,7 @@ async fn runs_go_to_the_history_file() {
     // Not due again until then; off: never.
     assert!(schedule::tick(later, dir.path()).await.unwrap().is_empty());
     schedule::save(ScheduleRequest {
+        limit: Default::default(),
         id: Some(sch.id),
         name: "毎朝".into(),
         enabled: false,

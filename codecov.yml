@@ -1,0 +1,6 @@
+# CI (Linux) uploads the `ci` flag on every change. The database tests upload
+# the `db` flag only when database code changes (.github/workflows/db.yml), so
+# keep its last value for other commits.
+flag_management:
+  default_rules:
+    carryforward: true

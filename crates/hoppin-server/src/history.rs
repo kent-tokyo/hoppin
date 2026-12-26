@@ -145,6 +145,18 @@ impl Store {
             .await
             .map_err(what)?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        sqlx::raw_sql(crate::audit::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
+        sqlx::raw_sql(crate::approval::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
+        sqlx::raw_sql(crate::versions::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
         // Added after the first version of the file: fails when already there.
         for col in ["trigger TEXT", "started_by TEXT", "file TEXT"] {
             let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -161,6 +173,11 @@ impl Store {
             "caught_up_run INTEGER",
             "skipped INTEGER",
             "skipped_last INTEGER",
+            "finish_by TEXT",
+            "max_minutes INTEGER",
+            "due_at INTEGER",
+            "overdue_run INTEGER",
+            "overdue_due INTEGER",
         ] {
             let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE schedules ADD COLUMN {col}"
@@ -360,6 +377,16 @@ impl Store {
     }
 
     /// How run `id` ended, if it did.
+    /// When run `id` started.
+    pub(crate) async fn started_at(&self, id: u64) -> Result<Option<u64>, String> {
+        sqlx::query_scalar::<_, i64>("SELECT started_at FROM runs WHERE id = ?")
+            .bind(id as i64)
+            .fetch_optional(&self.pool)
+            .await
+            .map(|t| t.map(|t| t as u64))
+            .map_err(|e| e.to_string())
+    }
+
     pub async fn answer(&self, id: u64) -> Result<Option<RunAnswer>, String> {
         let row = sqlx::query("SELECT answer FROM runs WHERE id = ?")
             .bind(id as i64)
