@@ -65,6 +65,9 @@ pub struct Db {
     conn: Conn,
     dialect: Dialect,
     version: String,
+    /// CockroachDB, reached with the PostgreSQL protocol: its tables without
+    /// a primary key carry a hidden `rowid` column.
+    cockroach: bool,
     /// SQLite: the file, read directly by [`Db::copy_query`].
     lite: Option<std::path::PathBuf>,
     /// SQLite: [`lite::takes_numbers`] for the last table and columns loaded,
@@ -80,8 +83,8 @@ pub struct Db {
 pub fn dialect_of_url(url: &str) -> Option<Dialect> {
     let scheme = url.split_once(':')?.0.to_ascii_lowercase();
     match scheme.as_str() {
-        "postgres" | "postgresql" => Some(Dialect::Postgres),
-        "mysql" => Some(Dialect::MySql),
+        "postgres" | "postgresql" | "cockroachdb" | "yugabytedb" => Some(Dialect::Postgres),
+        "mysql" | "tidb" => Some(Dialect::MySql),
         "mariadb" => Some(Dialect::MariaDb),
         "sqlite" => Some(Dialect::Sqlite),
         "sqlserver" | "mssql" => Some(Dialect::SqlServer),
@@ -201,7 +204,7 @@ impl Db {
     pub async fn connect(url: &str) -> Result<Db, DbError> {
         let dialect = dialect_of_url(url).ok_or_else(|| {
             DbError(format!(
-                "unsupported database URL {}: use postgres://, mysql://, mariadb://, sqlserver://, oracle:// or sqlite:",
+                "unsupported database URL {}: use postgres://, mysql://, mariadb://, sqlserver://, oracle://, sqlite:, cockroachdb://, yugabytedb:// or tidb://",
                 redact_url(url)
             ))
         })?;
@@ -214,6 +217,7 @@ impl Db {
                 version,
                 lite: None,
                 numbers: None,
+                cockroach: false,
             });
         } else if dialect == Dialect::SqlServer {
             Db {
@@ -222,6 +226,7 @@ impl Db {
                 version: String::new(),
                 lite: None,
                 numbers: None,
+                cockroach: false,
             }
         } else if dialect == Dialect::Sqlite {
             Db {
@@ -230,16 +235,32 @@ impl Db {
                 version: String::new(),
                 lite: lite::file_of(url),
                 numbers: None,
+                cockroach: false,
             }
         } else if dialect == Dialect::Postgres {
-            let conn = answered(PgConnection::connect(url)).await?;
+            // CockroachDB and YugabyteDB speak PostgreSQL.
+            let url = match url.split_once("://") {
+                Some((_, rest)) => format!("postgres://{rest}"),
+                None => url.to_string(),
+            };
+            let conn = answered(PgConnection::connect(&url)).await?;
             let mut db = Db {
                 conn: Conn::Pg(conn),
                 dialect,
                 version: String::new(),
                 lite: None,
                 numbers: None,
+                cockroach: false,
             };
+            let full = query_texts(&mut db.conn, "SELECT version()").await?;
+            db.cockroach = full
+                .first()
+                .and_then(|r| r.first().cloned().flatten())
+                .is_some_and(|v| v.starts_with("CockroachDB"));
+            if db.cockroach {
+                // Loads are checked in temporary stage tables.
+                run(&mut db.conn, "SET experimental_enable_temp_tables = 'on'").await?;
+            }
             // UTF-8 on the wire whatever the server default is; literals
             // where only `'` is special (as Dialect::Postgres quotes them);
             // ISO dates for the text values read back.
@@ -264,6 +285,7 @@ impl Db {
                 version: String::new(),
                 lite: None,
                 numbers: None,
+                cockroach: false,
             };
             db.set_mysql_mode().await?;
             db
@@ -608,9 +630,10 @@ impl Db {
                     "SELECT column_name, {full}, {nullable}, \
                      CASE WHEN character_maximum_length > 0 THEN character_maximum_length END \
                      FROM information_schema.columns \
-                     WHERE table_schema = {} AND table_name = {} ORDER BY ordinal_position",
+                     WHERE table_schema = {} AND table_name = {}{} ORDER BY ordinal_position",
                     schema.map_or(current.to_string(), |s| d.quote_str(s)),
-                    d.quote_str(name)
+                    d.quote_str(name),
+                    self.shown_only()
                 )
             }
         };
@@ -637,6 +660,15 @@ impl Db {
                 }
             })
             .collect())
+    }
+
+    /// Leaves CockroachDB's hidden columns out of a column listing.
+    fn shown_only(&self) -> &'static str {
+        if self.cockroach {
+            " AND is_hidden = 'NO'"
+        } else {
+            ""
+        }
     }
 
     /// The columns of `table` (optionally `schema.table`) with their types,
@@ -675,9 +707,10 @@ impl Db {
                 format!(
                     "SELECT column_name, data_type, numeric_precision, numeric_scale \
                      FROM information_schema.columns \
-                     WHERE table_schema = {} AND table_name = {} ORDER BY ordinal_position",
+                     WHERE table_schema = {} AND table_name = {}{} ORDER BY ordinal_position",
                     schema.map_or(current.to_string(), |s| d.quote_str(s)),
-                    d.quote_str(name)
+                    d.quote_str(name),
+                    self.shown_only()
                 )
             }
         };
@@ -807,6 +840,7 @@ impl Session for Db {
 
     fn bulk_batch_rows(&self, columns: usize) -> Option<usize> {
         match self.conn {
+            Conn::Pg(_) if self.cockroach => Some(1_000),
             Conn::Pg(_) => Some((500_000 / columns.max(1)).clamp(1_000, 50_000)),
             Conn::Ms(_) => Some(mssql::ROWS_PER_INSERT),
             Conn::Ora(_) => Some(oracle::ROWS_PER_INSERT),
@@ -836,6 +870,29 @@ impl Session for Db {
             Conn::Ora(c) => c
                 .insert_rows(table, &cols, columns.len(), rows)
                 .map_err(|e| e.0),
+            Conn::Pg(c) if self.cockroach => {
+                // CockroachDB's COPY cuts long text and ignores the scale of
+                // a DECIMAL column without a word; INSERT checks both.
+                let rows: Vec<String> = rows
+                    .iter()
+                    .map(|row| {
+                        let values: Vec<String> = row
+                            .iter()
+                            .map(|v| match v {
+                                Value::Null => "NULL".into(),
+                                v => d.quote_str(&v.to_string()),
+                            })
+                            .collect();
+                        format!("({})", values.join(", "))
+                    })
+                    .collect();
+                let sql = format!("INSERT INTO {table} ({cols}) VALUES {}", rows.join(", "));
+                sqlx::raw_sql(AssertSqlSafe(sql))
+                    .execute(c)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
             Conn::Pg(c) => {
                 // COPY in text format: the server converts each value with
                 // the column type's own input function, as for an INSERT.
@@ -934,6 +991,12 @@ mod tests {
         assert_eq!(dialect_of_url("sqlserver://h"), Some(Dialect::SqlServer));
         assert_eq!(dialect_of_url("oracle://h"), Some(Dialect::Oracle));
         assert_eq!(dialect_of_url("db2://h"), None);
+        assert_eq!(
+            dialect_of_url("cockroachdb://h/db"),
+            Some(Dialect::Postgres)
+        );
+        assert_eq!(dialect_of_url("yugabytedb://h/db"), Some(Dialect::Postgres));
+        assert_eq!(dialect_of_url("tidb://h/db"), Some(Dialect::MySql));
         assert_eq!(dialect_of_url("sqlite::memory:"), Some(Dialect::Sqlite));
         assert_eq!(dialect_of_url("sqlite://売上.db"), Some(Dialect::Sqlite));
         assert_eq!(
