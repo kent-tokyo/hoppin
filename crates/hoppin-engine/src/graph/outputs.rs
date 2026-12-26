@@ -305,7 +305,7 @@ impl FileOut for FormatOut {
         self.0.finish().map_err(|e| named(&self.1, e))
     }
     fn pending(&mut self) -> Option<Pending> {
-        self.0.into_file().map(Pending::File)
+        self.0.take_file().map(Pending::File)
     }
 }
 

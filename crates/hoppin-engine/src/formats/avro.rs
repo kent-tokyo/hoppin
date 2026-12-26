@@ -482,7 +482,7 @@ impl super::Writer for Writer {
         Ok(())
     }
 
-    fn into_file(&mut self) -> Option<OutputFile> {
+    fn take_file(&mut self) -> Option<OutputFile> {
         self.file.take()
     }
 }

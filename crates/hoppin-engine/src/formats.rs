@@ -91,7 +91,7 @@ pub(crate) trait Writer: Send {
     fn write(&mut self, row: &hoppin_core::data::Row) -> Result<(), String>;
     fn finish(&mut self) -> Result<(), String>;
     /// The finished file, to commit with the other outputs.
-    fn into_file(&mut self) -> Option<OutputFile>;
+    fn take_file(&mut self) -> Option<OutputFile>;
 }
 
 /// The last part of a path, for messages.

@@ -371,7 +371,7 @@ impl super::Writer for Writer {
             .map_err(|e| e.to_string())
     }
 
-    fn into_file(&mut self) -> Option<OutputFile> {
+    fn take_file(&mut self) -> Option<OutputFile> {
         self.file.take()
     }
 }
