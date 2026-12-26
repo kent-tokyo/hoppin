@@ -222,6 +222,23 @@ fn level(
         } else {
             let settings = xml::parse(&read(&format!("{folder}{file}"))?)
                 .map_err(|e| format!("{name}: {e}"))?;
+            // Old versions of KNIME keep the node's own settings in the file
+            // that `node_file` names.
+            let mut settings = settings;
+            if Config(&settings).at("model").is_none()
+                && let Some(other) = Config(&settings)
+                    .value("node_file")
+                    .filter(|f| f != "settings.xml" && !f.contains(['/', '\\']) && f != "..")
+            {
+                let node = read(&format!("{folder}{directory}/{other}"))
+                    .and_then(|b| xml::parse(&b))
+                    .map_err(|e| format!("{name}: {e}"))?;
+                settings.children.extend(
+                    node.children
+                        .into_iter()
+                        .filter(|c| c.attr("key") == Some("model")),
+                );
+            }
             let factory = Config(&settings).value("factory").unwrap_or_default();
             let component = Config(&settings).value("workflow-file").is_some();
             match factory.rsplit_once('.') {
