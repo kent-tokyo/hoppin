@@ -106,7 +106,7 @@ fn value(cell: &CellValue<'_>, kind: LogicalType) -> Result<Value, String> {
             Value::Text(time(s, micros))
         }
         CellValue::Float64(x) => Value::Float(*x),
-        CellValue::Str(s) if s.is_empty() => Value::Null,
+        CellValue::Str("") => Value::Null,
         CellValue::Str(s) => Value::Text((*s).to_string()),
         CellValue::Bytes(b) => Value::Text(b.iter().map(|x| format!("{x:02x}")).collect()),
         CellValue::Date(d) => Value::Date(date(d.unix_days())?),
