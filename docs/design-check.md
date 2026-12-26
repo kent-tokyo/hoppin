@@ -27,11 +27,15 @@ Exit status 1 still means that the definition is wrong. With `--json`, `strict_f
 
 ## Accept a finding that is meant
 
-List it at the top of the file as `code@action` (in a pipeline, `code@step`), as `--check` shows them:
+`--check` prints an entry under each finding. List it at the top of the file:
 
 ```toml
-accept-findings = ["rerun-adds-again@write-log"]
+accept-findings = ["rerun-adds-again@write-log#3f9a1c07b2de"]
 ```
+
+The part after `#` is a mark of what you approved. For a workflow it covers the actions the finding names, their hops, the parameter defaults they use and the pipelines, workflows and SQL files they run. For a pipeline it covers all of its steps. When any of that changes, for example the table written to, the finding shows again as "accepted before, but what it does has changed since" and fails `--strict` again. Names, notes, descriptions, tags, the editor's layout and comments do not count. A value given when running (`-p`, an environment variable) is not part of the mark. A later version of Hoppin that writes definitions differently can ask once again.
+
+An entry without a mark (`code@action`, as written for 0.8.17) still accepts the finding, **but then a later change to the table or the processing is not noticed**. `--check` lists these entries with the marked form to replace them with.
 
 An accepted finding is not shown in the web editor, is counted apart by `--check` (under `accepted` with `--json`), and does not fail `--strict`. It stops applying when the action or step is renamed. Hoppin 0.8.16 and earlier cannot read a file with `accept-findings`.
 

@@ -563,6 +563,7 @@ const ko: Dict = {
   'dc.title': "설계 검사",
   'dc.warnings': "경고 {n}건",
   'dc.notes': "참고 {n}건",
+  'dc.changed': "이전에 승인했지만 그 후 내용이 바뀌었습니다. 다시 확인해 주세요.",
   'dc.hint': "실행하지 않았습니다",
   'dc.warning': "경고",
   'dc.note': "참고",

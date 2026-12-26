@@ -66,6 +66,10 @@ export interface Finding {
   params: Record<string, string>;
   /** In English, for a code this version of the page does not know. */
   message: string;
+  /** The `accept-findings` entry that approves it as it is now. */
+  entry?: string;
+  /** It was approved, but the content has changed since. */
+  changed?: boolean;
 }
 
 export interface Pipeline {

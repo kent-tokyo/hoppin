@@ -563,6 +563,7 @@ const zhHant: Dict = {
   'dc.title': "設計檢查",
   'dc.warnings': "{n} 則警告",
   'dc.notes': "{n} 則提示",
+  'dc.changed': "先前已確認，但之後內容有所變更。請重新檢查。",
   'dc.hint': "未執行任何操作",
   'dc.warning': "警告",
   'dc.note': "提示",
