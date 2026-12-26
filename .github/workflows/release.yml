@@ -67,7 +67,7 @@ jobs:
     needs: check
     if: needs.check.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: true
       matrix:

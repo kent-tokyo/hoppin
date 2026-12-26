@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- A change being approved is recorded as approved only once the file is written. A stop of `hoppin serve` in between left it approved although nothing was written; it now waits again.
-- Applying a bundle that cannot be written whole (a full disk, a file where a folder is needed) no longer leaves the files before it changed.
-
 ## [0.8.18] - 2026-12-26
 
 If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff` shows which formulas lost brackets and what a new import would change.
