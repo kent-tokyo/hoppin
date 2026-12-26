@@ -99,6 +99,7 @@ fn dependencies(root: &Element, file: &Path) -> Vec<serde_json::Value> {
         for variable in [
             "${Internal.Job.Filename.Directory}",
             "${Internal.Transformation.Filename.Directory}",
+            "${Internal.Entry.Current.Directory}",
         ] {
             target = target.replace(variable, &folder.to_string_lossy());
         }
@@ -578,6 +579,9 @@ fn plan_import(
         }
     };
     let mut notes = notes;
+    notes.push(
+        "converted from Pentaho with the Hop importer; compare the output with Pentaho's before relying on it".into(),
+    );
     for name in cleared_secrets {
         notes.push(format!(
             "{name}: sensitive parameter default omitted; provide its value at runtime"

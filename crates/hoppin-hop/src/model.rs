@@ -182,11 +182,14 @@ impl HopFile {
         {
             return Err("only normal Pentaho transformations are supported".into());
         }
-        if root
-            .child("step_error_handling")
-            .is_some_and(|e| !e.children.is_empty())
-        {
-            return Err("Pentaho step error handling is not supported yet".into());
+        let mut names = BTreeSet::new();
+        for step in root.children_named("step") {
+            let name = step.text_of("name").ok_or("a step has no name")?;
+            if !names.insert(name) {
+                return Err(format!(
+                    "two Pentaho steps are both named `{name}`; rename one in Spoon"
+                ));
+            }
         }
         let mut outgoing: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         if let Some(order) = root.child("order") {
@@ -210,23 +213,7 @@ impl HopFile {
                 .text_of("type")
                 .ok_or("a step has no type")?
                 .to_string();
-            if !matches!(
-                ty.as_str(),
-                "DataGrid"
-                    | "Dummy"
-                    | "TextFileOutput"
-                    | "RowGenerator"
-                    | "Sequence"
-                    | "SortRows"
-                    | "Unique"
-                    | "RowsToResult"
-                    | "SelectValues"
-                    | "FilterRows"
-                    | "GroupBy"
-                    | "TableInput"
-                    | "TableOutput"
-                    | "CsvInput"
-            ) {
+            if !KETTLE_STEPS.contains(&ty.as_str()) {
                 return Err(format!("Pentaho step type {ty} is not supported yet"));
             }
             if ty == "TableInput" {
@@ -298,12 +285,12 @@ impl HopFile {
                 if child.text_of("enclosure") != Some("\"") {
                     return Err("Pentaho CsvInput requires a double-quote enclosure for now".into());
                 }
-                for flag in ["include_filename", "parallel"] {
-                    if yes(child, flag, false) {
-                        return Err(format!(
-                            "Pentaho CsvInput option {flag} is not supported yet"
-                        ));
-                    }
+                // `parallel` only splits a file between step copies, and more than
+                // one copy is rejected below.
+                if yes(child, "include_filename", false) {
+                    return Err(
+                        "Pentaho CsvInput option include_filename is not supported yet".into(),
+                    );
                 }
                 for field in ["filename_field", "rownum_field"] {
                     if child.text_of(field).is_some() {
@@ -329,27 +316,16 @@ impl HopFile {
                     });
                 }
             }
-            // This built-in denotes the transformation file's directory.
+            // These built-ins denote the transformation file's directory.
             // Rewrite only file paths, never user data or expressions.
-            let path_element = if ty == "CsvInput" {
-                child
-                    .children
-                    .iter_mut()
-                    .find(|item| item.name == "filename")
-            } else if ty == "TextFileOutput" {
-                child
-                    .children
-                    .iter_mut()
-                    .find(|item| item.name == "file")
-                    .and_then(|file| file.children.iter_mut().find(|item| item.name == "name"))
-            } else {
-                None
-            };
-            if let Some(path) = path_element {
-                path.text = path.text.replace(
-                    "${Internal.Transformation.Filename.Directory}",
-                    "${HOPPIN_DIR}",
-                );
+            if ty == "CsvInput" {
+                if let Some(path) = child.children.iter_mut().find(|c| c.name == "filename") {
+                    kettle_folder(path);
+                }
+            } else if let Some(file) = child.children.iter_mut().find(|c| c.name == "file") {
+                for path in file.children.iter_mut().filter(|c| c.name == "name") {
+                    kettle_folder(path);
+                }
             }
             if ty == "FilterRows" {
                 let condition = child
@@ -386,13 +362,6 @@ impl HopFile {
             if ty == "GroupBy" && yes(child, "ignore_aggregate", false) {
                 return Err("Pentaho GroupBy ignore aggregate is not supported yet".into());
             }
-            if ty == "SelectValues"
-                && child
-                    .child("fields")
-                    .is_some_and(|fields| fields.children_named("meta").next().is_some())
-            {
-                return Err("Pentaho SelectValues metadata conversion is not supported yet".into());
-            }
             if child.text_of("copies").is_some_and(|n| n != "1") {
                 return Err(format!(
                     "Pentaho {ty} with multiple copies is not supported yet"
@@ -406,6 +375,17 @@ impl HopFile {
                 return Err(format!("partitioned Pentaho {ty} is not supported yet"));
             }
             child.name = "transform".to_string();
+            if let Some(new) = kettle_type(&ty)
+                && let Some(t) = child.children.iter_mut().find(|e| e.name == "type")
+            {
+                t.text = new.to_string();
+            }
+            child.children.iter_mut().for_each(kettle_tags);
+        }
+        for child in &mut root.children {
+            if child.name == "step_error_handling" {
+                kettle_tags(child);
+            }
         }
         let mut file = pipeline(&root);
         file.source_comments = comments;
@@ -420,6 +400,137 @@ impl HopFile {
     pub fn enabled_hops(&self) -> impl Iterator<Item = &Hop> {
         self.hops.iter().filter(|h| h.enabled)
     }
+}
+
+/// Pentaho steps the Hop transform converters handle; the two tools share
+/// their XML for these.
+const KETTLE_STEPS: &[&str] = &[
+    "Abort",
+    "AnalyticQuery",
+    "Append",
+    "BlockingStep",
+    "BlockUntilStepsFinish",
+    "Calculator",
+    "CheckSum",
+    "CloneRow",
+    "ConcatFields",
+    "Constant",
+    "CsvInput",
+    "DataGrid",
+    "DBJoin",
+    "DBLookup",
+    "Delay",
+    "Delete",
+    "Denormaliser",
+    "DetectEmptyStream",
+    "Dummy",
+    "ExcelInput",
+    "ExecSQL",
+    "FieldsChangeSequence",
+    "FieldSplitter",
+    "FilterRows",
+    "GetVariable",
+    "getXMLData",
+    "GroupBy",
+    "IfNull",
+    "Injector",
+    "InsertUpdate",
+    "JoinRows",
+    "JsonInput",
+    "MemoryGroupBy",
+    "MergeJoin",
+    "MergeRows",
+    "Normaliser",
+    "NullIf",
+    "NumberRange",
+    "RandomValue",
+    "RegexEval",
+    "ReplaceString",
+    "RowGenerator",
+    "RowsFromResult",
+    "RowsToResult",
+    "SampleRows",
+    "ScriptValueMod",
+    "SelectValues",
+    "Sequence",
+    "SetValueConstant",
+    "SetVariable",
+    "SortedMerge",
+    "SortRows",
+    "SplitFieldToRows3",
+    "StreamLookup",
+    "StringOperations",
+    "SwitchCase",
+    "SystemInfo",
+    "TableInput",
+    "TableOutput",
+    "TextFileInput",
+    "TextFileOutput",
+    "Unique",
+    "UniqueRowsByHashSet",
+    "Update",
+    "ValueMapper",
+    "WriteToLog",
+    "XMLOutput",
+    "CombinationLookup",
+    "DimensionLookup",
+    "GetFileNames",
+    "MappingInput",
+    "MappingOutput",
+    "PropertyInput",
+    "ReservoirSampling",
+    "Validator",
+    "YamlInput",
+];
+
+/// Pentaho job entries whose XML the Hop action converters read.
+const KETTLE_ENTRIES: &[&str] = &[
+    "ABORT",
+    "COPY_FILES",
+    "CREATE_FILE",
+    "CREATE_FOLDER",
+    "DELAY",
+    "DELETE_FILE",
+    "DELETE_FILES",
+    "DELETE_FOLDERS",
+    "FILE_EXISTS",
+    "FILES_EXIST",
+    "FOLDER_IS_EMPTY",
+    "MOVE_FILES",
+    "SET_VARIABLES",
+    "SHELL",
+    "SIMPLE_EVAL",
+    "SQL",
+    "SUCCESS",
+    "WRITE_TO_FILE",
+    "WRITE_TO_LOG",
+];
+
+/// Step types Hop renamed.
+fn kettle_type(ty: &str) -> Option<&'static str> {
+    match ty {
+        "BlockingStep" => Some("BlockingTransform"),
+        "BlockUntilStepsFinish" => Some("BlockUntilTransformsFinish"),
+        _ => None,
+    }
+}
+
+/// Hop renamed every `step` tag (`step1`, `source_step`, `target_step`) to
+/// `transform`.
+fn kettle_tags(e: &mut Element) {
+    if e.name == "accept_stepname" {
+        e.name = "accept_transform_name".into();
+    } else if e.name.contains("step") {
+        e.name = e.name.replace("step", "transform");
+    }
+    e.children.iter_mut().for_each(kettle_tags);
+}
+
+fn kettle_folder(path: &mut Element) {
+    path.text = path.text.replace(
+        "${Internal.Transformation.Filename.Directory}",
+        "${HOPPIN_DIR}",
+    );
 }
 
 fn yes(e: &Element, name: &str, default: bool) -> bool {
@@ -550,19 +661,24 @@ fn kettle_job(mut root: Element) -> Result<HopFile, String> {
         let ty = entry.text_of("type").unwrap_or_default().to_string();
         match ty.as_str() {
             "SPECIAL" => {
-                if entry
+                let dummy = entry
+                    .text_of("dummy")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+                if dummy {
+                    if let Some(t) = entry.children.iter_mut().find(|e| e.name == "type") {
+                        t.text = "DUMMY".into();
+                    }
+                } else if entry
                     .text_of("start")
                     .is_some_and(|v| v.eq_ignore_ascii_case("N"))
-                    || entry
-                        .text_of("dummy")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
                     || entry
                         .text_of("parallel")
                         .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
                 {
                     return Err("only a sequential Pentaho start entry is supported".into());
+                } else {
+                    starts += 1;
                 }
-                starts += 1;
                 if entry
                     .text_of("repeat")
                     .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
@@ -629,10 +745,14 @@ fn kettle_job(mut root: Element) -> Result<HopFile, String> {
                     .iter_mut()
                     .find(|e| e.name == "filename")
                     .ok_or("Pentaho child has no filename")?;
-                filename.text = filename.text.replace(
+                for variable in [
                     "${Internal.Job.Filename.Directory}",
-                    "${Internal.Entry.Current.Folder}",
-                );
+                    "${Internal.Entry.Current.Directory}",
+                ] {
+                    filename.text = filename
+                        .text
+                        .replace(variable, "${Internal.Entry.Current.Folder}");
+                }
                 let path = filename.text.trim();
                 if path.is_empty()
                     || path
@@ -658,6 +778,7 @@ fn kettle_job(mut root: Element) -> Result<HopFile, String> {
                 }
                 .into();
             }
+            ty if KETTLE_ENTRIES.contains(&ty) => {}
             _ => return Err(format!("Pentaho job entry type {ty} is not supported yet")),
         }
         entry.name = "action".into();

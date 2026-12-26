@@ -26,6 +26,14 @@ impl PipelineDef {
         let links = self.links();
         let step = |n: &str| self.steps.iter().find(|s| s.name == n).expect("checked");
         let incoming = |n: &str| links.iter().filter(|h| h.to == n).count();
+        for (i, s) in self.steps.iter().enumerate() {
+            if self.steps[..i].iter().any(|x| x.name == s.name) {
+                return Err(format!(
+                    "step names must be unique, but two are called `{}`",
+                    s.name
+                ));
+            }
+        }
         let outgoing = |n: &str| {
             links
                 .iter()

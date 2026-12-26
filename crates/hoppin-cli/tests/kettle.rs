@@ -807,7 +807,7 @@ fn pentaho_csv_analyzes_imports_and_runs() {
         &unsupported,
         xml.replace(
             "<header>Y</header>",
-            "<header>Y</header><parallel>Y</parallel>",
+            "<header>Y</header><include_filename>Y</include_filename>",
         ),
     )
     .unwrap();
@@ -818,5 +818,135 @@ fn pentaho_csv_analyzes_imports_and_runs() {
         .unwrap();
     assert!(!failed.status.success());
     assert!(!dir.join("unsupported.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn imports_renamed_step_tags_and_runs() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-join-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let grid = |name: &str, field: &str, rows: &str| {
+        format!(
+            "<step><name>{name}</name><type>DataGrid</type><fields><field><name>id</name><type>String</type></field><field><name>{field}</name><type>String</type></field></fields><data>{rows}</data></step>"
+        )
+    };
+    let line = |a: &str, b: &str| format!("<line><item>{a}</item><item>{b}</item></line>");
+    let hop =
+        |a: &str, b: &str| format!("<hop><from>{a}</from><to>{b}</to><enabled>Y</enabled></hop>");
+    let sort = |name: &str| {
+        format!(
+            "<step><name>{name}</name><type>SortRows</type><fields><field><name>id</name><ascending>Y</ascending></field></fields></step>"
+        )
+    };
+    let xml = format!(
+        "<transformation><info><name>j</name></info><order>{}{}{}{}{}</order>{}{}{}{}\
+<step><name>join</name><type>MergeJoin</type><join_type>INNER</join_type><step1>sort a</step1><step2>sort b</step2><keys_1><key>id</key></keys_1><keys_2><key>id</key></keys_2></step>\
+<step><name>out</name><type>TextFileOutput</type><file><name>${{Internal.Transformation.Filename.Directory}}/out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>",
+        hop("a", "sort a"),
+        hop("b", "sort b"),
+        hop("sort a", "join"),
+        hop("sort b", "join"),
+        hop("join", "out"),
+        grid("a", "left", &(line("2", "x") + &line("1", "y"))),
+        grid("b", "right", &(line("1", "z"))),
+        sort("sort a"),
+        sort("sort b"),
+    );
+    let source = dir.join("join.ktr");
+    std::fs::write(&source, xml).unwrap();
+    let binary = env!("CARGO_BIN_EXE_hoppin");
+    let imported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let run = Command::new(binary)
+        .arg("run")
+        .arg(dir.join("join.hoppin.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let text = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+    assert!(
+        text.contains('y') && text.contains('z') && !text.contains('x'),
+        "{text}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn refuses_duplicate_step_names_without_crashing() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-dup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("dup.ktr");
+    std::fs::write(
+        &source,
+        "<transformation><step><name>a</name><type>Dummy</type></step><step><name>a</name><type>Dummy</type></step></transformation>",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(["kettle", "import"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("both named"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn imports_job_entries_and_dummy_start_entries() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-entries-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("job.kjb");
+    let entry = |name: &str, ty: &str, extra: &str| {
+        format!("<entry><name>{name}</name><type>{ty}</type>{extra}</entry>")
+    };
+    let hop = |a: &str, b: &str| {
+        format!(
+            "<hop><from>{a}</from><to>{b}</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>"
+        )
+    };
+    let xml = format!(
+        "<job><name>j</name><entries>{}{}{}{}</entries><hops>{}{}{}</hops></job>",
+        entry("Start", "SPECIAL", "<start>Y</start>"),
+        entry("hold", "SPECIAL", "<start>N</start><dummy>Y</dummy>"),
+        entry("note", "WRITE_TO_LOG", "<logmessage>done</logmessage>"),
+        entry("ok", "SUCCESS", ""),
+        hop("Start", "hold"),
+        hop("hold", "note"),
+        hop("note", "ok"),
+    );
+    std::fs::write(&source, xml).unwrap();
+    let binary = env!("CARGO_BIN_EXE_hoppin");
+    let imported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let run = Command::new(binary)
+        .arg("run")
+        .arg(dir.join("job.hoppin.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
