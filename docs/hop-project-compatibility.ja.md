@@ -1,5 +1,7 @@
 # Apache Hop 2.17.0 プロジェクトの移行確認
 
+[English](hop-project-compatibility.md) | 日本語
+
 比較元は Hoppin v0.8.7（9c9afc1）。前回のSnowflake移行対応と今回の変換修正はローカルブランチにある。社内の1,075定義は検証対象に含めず、提示された形式を使った合成テストで確認した。
 
 ## 解析と一括変換

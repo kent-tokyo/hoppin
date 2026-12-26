@@ -1,0 +1,120 @@
+{
+  "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "hoppin": "hoppin 0.8.17",
+  "hoppin_binary_sha256": "87f2f64bb3cec5a3221304f18951890faa60b0d1bef87ce774edf744a46b0570",
+  "startup": {
+    "median_seconds": 0.003545,
+    "samples": [
+      {
+        "seconds": 0.00409
+      },
+      {
+        "seconds": 0.00394
+      },
+      {
+        "seconds": 0.00377
+      },
+      {
+        "seconds": 0.00363
+      },
+      {
+        "seconds": 0.00358
+      },
+      {
+        "seconds": 0.00344
+      },
+      {
+        "seconds": 0.00374
+      },
+      {
+        "seconds": 0.00384
+      },
+      {
+        "seconds": 0.00369
+      },
+      {
+        "seconds": 0.00339
+      },
+      {
+        "seconds": 0.00345
+      },
+      {
+        "seconds": 0.0034
+      },
+      {
+        "seconds": 0.0035
+      },
+      {
+        "seconds": 0.00349
+      },
+      {
+        "seconds": 0.00342
+      },
+      {
+        "seconds": 0.00369
+      },
+      {
+        "seconds": 0.00352
+      },
+      {
+        "seconds": 0.00335
+      },
+      {
+        "seconds": 0.00339
+      },
+      {
+        "seconds": 0.00357
+      }
+    ]
+  },
+  "server": {
+    "median_seconds": 0.0109,
+    "idle_seconds": 5,
+    "median_idle_rss_bytes": 19623936,
+    "samples": [
+      {
+        "seconds": 0.0113,
+        "idle_rss_bytes": 19623936
+      },
+      {
+        "seconds": 0.011,
+        "idle_rss_bytes": 20594688
+      },
+      {
+        "seconds": 0.0109,
+        "idle_rss_bytes": 19537920
+      },
+      {
+        "seconds": 0.0077,
+        "idle_rss_bytes": 20529152
+      },
+      {
+        "seconds": 0.0105,
+        "idle_rss_bytes": 18345984
+      }
+    ]
+  },
+  "large_file": {
+    "rows": 152000000,
+    "input_bytes": 10078089630,
+    "output_bytes": 12206170103,
+    "output_sha256": "bfc2315121d08ee1d157306a5034e61224e9cc7b0877124084c2763056403207",
+    "median_seconds": 42.2775,
+    "max_peak_rss_bytes": 13467648,
+    "samples": [
+      {
+        "seconds": 39.7462,
+        "peak_rss_bytes": 13447168
+      },
+      {
+        "seconds": 42.2775,
+        "peak_rss_bytes": 13467648
+      },
+      {
+        "seconds": 51.3452,
+        "peak_rss_bytes": 13103104
+      }
+    ]
+  }
+}

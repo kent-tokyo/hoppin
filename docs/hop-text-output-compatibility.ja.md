@@ -1,5 +1,7 @@
 # Hop TextFileOutputの互換確認
 
+[English](hop-text-output-compatibility.md) | 日本語
+
 Hopの `TextFileOutput` は `hop-compat` を有効にしたCSV出力へ変換する。ヘッダー・フッター、UNIX・DOS・CR・Noneの改行形式、1バイトASCIIの囲み文字、末尾文字列、列別の左・右・両側トリムを引き継ぐ。トリムはファイル出力時だけ適用し、後続ステップへ渡す行を変更しない。
 
 引用はHopの設定と出力列の型に従う。強制引用は文字列型に適用し、空の値は囲まない。必要時だけ囲む設定では、Hopと同じく区切り文字または囲み文字を含む値を対象とし、`enclosure_fix_disabled` も反映する。列ごとに異なるNULL文字列も `null-tokens` として保持する。NULL文字列と実際の値が衝突すると、区別を失わないよう不良行にする。

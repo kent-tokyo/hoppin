@@ -4,7 +4,7 @@ English | [Japanese](hop-migration.ja.md)
 
 For a hands-on example, start with the [Apache Hop migration tutorial](hop-migration-tutorial.md).
 
-Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](hop-parity.md)). The first step is knowing what a Hop project needs. The [compatibility report](hop-compat-report.md) shows how much of Hop's own sample projects Hoppin covers today.
+Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](archive/hop-parity.md)). The first step is knowing what a Hop project needs. The [compatibility report](hop-compat-report.md) shows how much of Hop's own sample projects Hoppin covers today.
 
 Hop Workflow Pipeline and Workflow actions can run a child without waiting or stop a child after a timeout. Hoppin imports these settings; timeout cancellation is cooperative, and background side effects and partially produced results can differ. Analysis retains *Partial* status for these configurations until those boundaries are verified.
 
@@ -65,7 +65,7 @@ To try the conversion for an entire project, run
 `hoppin hop import --dry-run --json ./hop-project`. The report includes
 standalone files and child definitions reached by workflows. After reviewing
 errors and warnings, run `hoppin hop import ./hop-project` to save supported
-definitions next to their source files. See the [project migration checklist](hop-project-compatibility.ja.md) (Japanese).
+definitions next to their source files. See the [project migration checklist](hop-project-compatibility.md).
 
 Text File Input with multiple header or footer records maps to the CSV
 settings `skip-leading` and `skip-trailing`. With a header, the last
@@ -132,9 +132,9 @@ Hop Calculator `WEEK_OF_YEAR` uses the Java runtime's locale-dependent week rule
 
 ## Reviewed import policies
 
-Try the project with `hoppin hop import --dry-run --json ./hop-project`. Add `--csv-manifest FILE` to require named local CSV files and per-file row counts. The importer also accepts reviewed policies for selected fallback branches, date/year checks, and staged Snowflake replacement. Use `--fallback-policy`, `--year-guard-policy`, or `--staged-replace-policy` with the JSON configuration described in the [project import guide](hop-project-compatibility.ja.md) (Japanese).
+Try the project with `hoppin hop import --dry-run --json ./hop-project`. Add `--csv-manifest FILE` to require named local CSV files and per-file row counts. The importer also accepts reviewed policies for selected fallback branches, date/year checks, and staged Snowflake replacement. Use `--fallback-policy`, `--year-guard-policy`, or `--staged-replace-policy` with the JSON configuration described in the [project import guide](hop-project-compatibility.md).
 
-After importing, compare the resulting [CSV data](compare-csv.md) and [saved execution reports](compare-runs.md). Check Snowflake commits, rollback, and per-file results using the [migration safeguards guide](hop-snowflake-migration-safety.ja.md) (Japanese).
+After importing, compare the resulting [CSV data](compare-csv.md) and [saved execution reports](compare-runs.md). Check Snowflake commits, rollback, and per-file results using the [migration safeguards guide](hop-snowflake-migration-safety.md).
 
 ## `hoppin hop compare`
 

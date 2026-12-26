@@ -16,7 +16,7 @@ Apache Hop の `f7b464dbf123de6832f79dc0e53a0673066c9d51` の `integration-tests
 
 ## Snowflake と Talend
 
-[既存の実機テスト](../crates/hoppin-cli/tests/snowflake_live.rs) と [手動実行ワークフロー](../.github/workflows/snowflake.yml) は一時テーブルを作り、期間洗い替えと外部ステージ経由の COPY などを検査する。指定の専用環境とシークレットが必要。この作業環境では接続設定が見つからず、今回の実機結果は未測定。
+[既存の実機テスト](../../crates/hoppin-cli/tests/snowflake_live.rs) と [手動実行ワークフロー](../../.github/workflows/snowflake.yml) は一時テーブルを作り、期間洗い替えと外部ステージ経由の COPY などを検査する。指定の専用環境とシークレットが必要。この作業環境では接続設定が見つからず、今回の実機結果は未測定。
 
 現行の `snowflake-connector-rs` 1.2.0 のソースでは内部ステージへのファイル転送実装を確認できなかった。内部ステージを追加する前に、対応ドライバーの採用または転送実装の保守方法、認証、再試行、ファイル削除を検証する。現行の外部 S3 ステージは引き続き使用できる。
 

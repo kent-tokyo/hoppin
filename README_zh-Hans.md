@@ -17,7 +17,7 @@
 
 ## 为什么选择 Hoppin
 
-- **轻量、高速**：单一可执行文件，无需 JVM；在我们的[基准测试](benchmarks/README.md)中，六个未经修改直接导入的 Apache Hop 管道在 100 万行（Excel 为 10 万行）时快 3.6–22 倍，1000 万行时快 1.7–3.6 倍；10 GB 的 CSV 只需 42 秒、14 MiB 内存即可完成转换。
+- **轻量、高速**：单一可执行文件，无需 JVM；在我们的[基准测试](benchmarks/README.md)中，六个未经修改直接导入的 Apache Hop 管道在 100 万行（Excel 为 10 万行）时快 4.4–27 倍，1000 万行时快 1.6–6.6 倍；10 GB 的 CSV 只需 42 秒、13 MiB 内存即可完成转换。
 - **Apache Hop 的迁移目标**：`hoppin hop analyze` 报告迁移 Hop 项目所需的工作，`hoppin hop import` 把 `.hpl` / `.hwf` 转换为 Hoppin 的管道和工作流，`hoppin hop compare` 检查输出是否一致。
 - **从文件到数据库和数据仓库**：从 CSV、Excel（包括 Apache POI 无法打开的文件）、JSON、Parquet、REST API、S3 和 SFTP 加载到 Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle 和 SQLite，支持批量加载、upsert 和增量读取。
 - **安全的重新加载**：先检查新数据，再在一个事务中只替换指定的月份（或日期），并保留加载历史和 Webhook 通知。
@@ -180,13 +180,11 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输�
 
 结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每个管道和工作流在当前版本下的迁移状态（Ready / Ready with warnings / Partial / Planned / Unsupported）、每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为[管道定义](docs/pipelines.md)，把工作流转换为[工作流](docs/workflows.md)（连同其运行的所有管道和工作流；均为英文），之后可用 `hoppin run` 执行。`hoppin hop compare` 分别用 Hop 和 Hoppin 运行并比较输出。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。Hoppin 目前能接手多少 Hop 自带的示例项目，见 [兼容性报告](docs/hop-compat-report.md)（英文）。
 
-写入转换文件前，先用 `hoppin hop import --dry-run --json ./hop-project` 检查整个项目。参见[项目批量导入](docs/hop-project-compatibility.ja.md)和 [Snowflake 迁移指南](docs/hop-snowflake-migration-safety.ja.md)（日文）。
+写入转换文件前，先用 `hoppin hop import --dry-run --json ./hop-project` 检查整个项目。参见[项目批量导入](docs/hop-project-compatibility.md)和 [Snowflake 迁移指南](docs/hop-snowflake-migration-safety.md)（英文）。
 
-迁移生产作业时，请先检查[导入策略](docs/hop-project-compatibility.ja.md)（日文）。转换后可比较 [CSV 输出](docs/compare-csv.md)及[已保存的执行记录](docs/compare-runs.md)（英文）。批量替换和失败后的核对步骤见 [Snowflake 迁移指南](docs/hop-snowflake-migration-safety.ja.md)（日文）。
+迁移生产作业时，请先检查[导入策略](docs/hop-project-compatibility.md)（英文）。转换后可比较 [CSV 输出](docs/compare-csv.md)及[已保存的执行记录](docs/compare-runs.md)（英文）。批量替换和失败后的核对步骤见 [Snowflake 迁移指南](docs/hop-snowflake-migration-safety.md)（英文）。
 
 ## Web 界面（预览版）
-
-在「恢复」页面中，可以编辑已保存运行中的拒绝行，验证修正值并预览输出，再重新写入。参见[恢复指南](docs/recoverable-runs.md#replay-rejected-rows-in-the-web-ui)（英文）。
 
 ```sh
 hoppin serve --open        # http://localhost:4580/
@@ -194,55 +192,19 @@ hoppin serve --open        # http://localhost:4580/
 
 ![在 Web 界面中打开的 CSV 文件：识别为 GB18030，共 1,200 行 5 列，显示各列类型和前几行](docs/images/check-file.zh-Hans.png)
 
-拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。Excel 文件（`.xlsx`、`.xlsm`、`.xlsb`、`.xls`、`.ods`）会带行号和列标显示工作表本身：用标签切换工作表，点击行号选择标题行，拖动选择单元格则只读取该区域（`B3:F200`），旁边同时显示 Hoppin 的读取结果。
-
-“管道”页面是可视化编辑器：从列表添加步骤，拖动摆放并连接（每条连线可选择发送的行：所有行、符合条件的行、不符合条件的行、出错的行），再填写每个步骤的设置。可以打开 Hoppin 管道文件和 Apache Hop 的 `.hpl`（按 Hop 中的位置绘制），每次修改都用 Hoppin 自身的解析器检查，并可下载供 `hoppin run` 运行的 `.hoppin.toml`。步骤的“预览行”只运行该步骤及其之前的步骤，并按每条连线显示前几行（不写入任何内容）；“运行”会运行整个管道，并在运行过程中于画布上实时显示通过每个步骤的行数；过去的运行列在“历史”中，可打开、再次运行或导出为 CSV 或 JSON；历史保存在启动 `hoppin serve` 的文件夹中的 `.hoppin/history.sqlite`，保留 90 天，不保存密码（可用 `--history FILE`、`--keep-days N`、`--no-history` 更改）。失败的运行会说明是已回滚还是部分写入（哪些输出已有数据，以及如何通过再次运行恢复）。“停止”请求中断运行；已提交的输出和外部操作请查看运行历史。失败的工作流可从失败的动作继续，被拒绝的行可全部下载为 CSV。“定时运行”可在 `hoppin serve` 运行期间，按固定的分钟或小时间隔、每天、指定星期、每月（可指定多个日期或第几个星期几）或按 `0 9 * * 1-5` 这样的 cron 表达式运行当前打开的管道或工作流（每天等方式可指定多个时刻，或在开始与结束时间之间重复）（停止期间错过的运行可在恢复后补运行一次或跳过，按各定时设置选择，并显示错过的次数）；定时运行不保存密码，请通过 `hoppin serve` 的环境变量提供，或保存在凭据存储中。数据库连接可保存以供其他管道使用，密码可保存在本机的凭据存储中（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service；`--no-keychain` 可关闭）。通过“新建”→“工作流”，可在同一画布上编辑和运行工作流；“新建”中还可选择模板，“查找”可搜索并打开文件夹中的管道；“测试”列出并运行文件夹中的管道测试（`*.test.toml`），显示不同的行和列。选择列、删除列、重命名列和类型转换步骤会列出输入的列，可在表格中选择、重命名或指定类型；运行失败时会突出显示停止的步骤；修改可以撤销和重做（Ctrl+Z / Ctrl+Shift+Z），也可以自动排列步骤。数据库连接（PostgreSQL、MySQL、MariaDB、SQLite）也可在界面中设置并测试连接，密码只保留在页面中，不会写入文件。相对路径从启动 `hoppin serve` 的文件夹读取。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器默认监听 `127.0.0.1`，可通过 `--host` 更改。当监听地址可从本机之外访问时，需要访问令牌：启动时会打印带随机令牌的 URL；可用 `HOPPIN_SERVE_TOKEN` 设置固定令牌（16 个以上的字母、数字、`-` 或 `_`；设置后回环地址也需要令牌）；`--no-auth` 可关闭检查。程序请发送 `Authorization: Bearer <令牌>`。连接是未加密的 HTTP，在不受信任的网络中请在前面放置 TLS 代理。管道步骤可能按配置访问外部服务。
-
-若要在无人启动时也运行定时任务，`hoppin service install --folder DIR` 会让 `hoppin serve` 随计算机以你的账户启动：Linux 为 systemd 用户单元，macOS 为 launchd 代理，Windows 为开机时的任务计划程序任务（`--dry-run` 显示将要设置的内容，`hoppin service uninstall` 删除）。`hoppin serve --folder DIR` 在 DIR 而不是当前文件夹中工作。
-
-多人共用一个 `hoppin serve` 时，可用 `hoppin users add NAME --admin` 启用用户名和密码登录。然后通过角色按管道、工作流或文件夹分别设置查看、运行和编辑权限。请参阅[用户和角色](docs/users.md)（英文）。
-
-界面开发方法见 [web/README.md](web/README.md)（英文）。
-
-[列表](docs/library.md)（文档为英文）页面列出文件夹中的所有流程和工作流：可以搜索，按文件夹、标签或上次运行结果筛选，排序，添加标签以及移动文件。
-
-流程页面还提供 [AI 对话](docs/ai-chat.md)（文档为英文）：由 Claude 或 OpenAI 解释当前流程并提出修改，查看差异后再应用。API 密钥在 **设置** 页面登记。
+可以查看 CSV / TSV / Excel 文件的读取结果，在画布上创建和运行管道与工作流，预览行，查看运行历史，设置定时运行，修正并重新写入被拒绝的行，以及管理用户和角色。界面支持 ja / en / zh-Hans / zh-Hant / ko，服务器默认监听 `127.0.0.1`。详见 [Web 界面指南](docs/web-ui.md)（英文）。
 
 ## AI 客户端（MCP）
 
-`hoppin mcp` 是一个通过标准输入 / 输出运行的 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器，Claude 等 AI 客户端可以借助 Hoppin 检查文件、转换文件、规划导入、检查和运行管道与工作流，以及分析和导入 Apache Hop 项目。Claude Desktop 配置（`claude_desktop_config.json`）：
+`hoppin mcp` 是一个 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器，Claude 等 AI 客户端可以借助它检查文件、规划导入、检查和运行管道，以及导入 Apache Hop 项目。只有使用 `--allow-execute` 启动时，才提供会修改数据的工具。详见 [AI 客户端（MCP）](docs/mcp.md)（英文）。
 
-```json
-{
-  "mcpServers": {
-    "hoppin": { "command": "hoppin", "args": ["mcp", "--root", "/Users/me/data"] }
-  }
-}
+```sh
+claude mcp add hoppin -- hoppin mcp --root ~/data
 ```
 
-Claude Code：`claude mcp add hoppin -- hoppin mcp --root ~/data`
-
-| 工具 | 作用 |
-| --- | --- |
-| `doctor` | 版本、编码、连接器 |
-| `inspect` | CSV / TSV / Excel 文件的读取结果（JSON） |
-| `convert` | 写出新的 CSV / .xlsx 文件（绝不覆盖） |
-| `replace_plan` | Snowflake 按期间替换的试运行 |
-| `db_check` | 检查会丢失 CJK 文字的数据库设置 |
-| `db_load_plan` | 数据库导入的试运行 |
-| `pipeline_check` | 不运行而检查管道或工作流（`hoppin run --check`） |
-| `hop_analyze` | Apache Hop 项目或文件迁移到 Hoppin 的评估（JSON） |
-| `hop_import` | 把 Hop 管道、工作流或单元测试转换为 Hoppin 定义（只写新文件） |
-| `pipeline_steps`、`pipeline_validate` | 查看步骤设置并验证尚未保存的定义 |
-| `load_prepare`、`load_execute` | 准备导入计划并执行已在终端批准的计划 |
-| `load_run_status`、`load_run_history` | 查询已批准导入的进度和历史 |
-| `run_execute`、`test_execute` | 运行管道或工作流，或运行管道测试（仅在使用 `--allow-execute` 启动时提供） |
-
-使用 `--root DATA --review-dir REVIEWS --allow-execute` 启动经审核的导入模式。审核目录必须位于数据根目录之外，并且仅当前用户可访问。调用 `load_prepare` 准备计划，通过 `hoppin mcp review REVIEWS PLAN_ID` 在终端审核批准，然后使用 `load_execute` 执行。该模式下提供经审核的导入工具。
-
-默认偏向安全：除非以 `--allow-execute` 启动，否则不提供会修改数据的工具；每个选项都按工具的允许列表检查（客户端无法自行加上 `--execute`）；`convert` 和 `hop_import` 只写新文件；`--root DIR` 把所有路径限制在指定文件夹内，包括管道、工作流和测试中写到的文件以及它们运行的定义（含有只在运行时才确定的 `${NAME}` 的路径会被拒绝）；含 `shell` 动作的工作流不会运行。连接设置只来自客户端启动服务器时的环境变量（在 `env` 中设置 `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`），因此密码不会进入对话。
-
 ## 文档
+
+全部文档见[文档目录](docs/README.md)（英文）。从 Pentaho（Kettle）导入见 [Pentaho 导入](docs/pentaho.md)（英文）。
 
 安装方法、命令示例和 Rust API 入口见 [Hoppin CLI 指南（英语）](https://github.com/kent-tokyo/hoppin/blob/main/crates/hoppin-cli/README.md)。Hoppin 发布在 [crates.io](https://crates.io/crates/hoppin)。
 

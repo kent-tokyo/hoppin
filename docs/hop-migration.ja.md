@@ -4,7 +4,7 @@
 
 サンプルで移行の流れを試すには、[Apache Hop 移行チュートリアル](hop-migration-tutorial.ja.md)を参照してください。
 
-Hoppin の最初の目標は、いま Apache Hop で動いている業務を Hoppin で動かせるようにすること（[ロードマップ](../ROADMAP_ja.md)、[追従計画](hop-parity.ja.md)）。その第一歩として、Hop プロジェクトに何が必要かを調べる。Hop 自身のサンプルプロジェクトをいまどれだけ引き継げるかは [互換性レポート](hop-compat-report.ja.md) にまとめている。
+Hoppin の最初の目標は、いま Apache Hop で動いている業務を Hoppin で動かせるようにすること（[ロードマップ](../ROADMAP_ja.md)、[追従計画](archive/hop-parity.ja.md)）。その第一歩として、Hop プロジェクトに何が必要かを調べる。Hop 自身のサンプルプロジェクトをいまどれだけ引き継げるかは [互換性レポート](hop-compat-report.ja.md) にまとめている。
 
 Hop の Workflow から呼ぶ Pipeline・Workflow は、子の終了を待たずに進めたり、待機時間を制限したりできる。Hoppin はこれらの設定を取り込む。タイムアウト後の停止は協調的で、バックグラウンドの副作用や途中までの結果は異なる場合がある。この範囲を検証するまでは解析上 *Partial* とする。
 

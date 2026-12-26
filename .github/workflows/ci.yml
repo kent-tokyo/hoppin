@@ -54,6 +54,10 @@ jobs:
           fi
       - name: Benchmark script tests
         run: python3 -m unittest discover -s benchmarks/tests -v
+      - name: Documentation checks
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_check_docs.py' -v
+          python3 scripts/check_docs.py
       - name: Detect changes
         id: changes
         shell: bash
