@@ -16,8 +16,8 @@ const ko: Dict = {
   "hm.outputCases": "출력 테스트 사례",
 
   "nav.migration": "Hop 마이그레이션",
-  "hm.title": "Apache Hop 마이그레이션 보고서",
-  "hm.body": "Hop 분석 JSON을 열어 가져오기 비율과 경고를 확인합니다. 파일은 브라우저에서만 읽습니다.",
+  "hm.title": "마이그레이션 보고서",
+  "hm.body": "hoppin migrate(Apache Hop, Pentaho, Talend, KNIME) 또는 hoppin hop analyze 분석 JSON을 열어 변환 비율과 경고를 확인합니다. 파일은 브라우저에서만 읽습니다.",
   "hm.choose": "분석 JSON 선택",
   "hm.command": "보고서 생성:",
   "hm.invalid": "유효한 Hop 분석 보고서가 아닙니다.",

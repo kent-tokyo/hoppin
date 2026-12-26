@@ -14,8 +14,8 @@ const en = {
   "hm.outputCases": "Output-test cases",
 
   "nav.migration": "Hop migration",
-  "hm.title": "Apache Hop migration report",
-  "hm.body": "Open a Hop analysis JSON report to review import coverage and warnings. The file stays in your browser.",
+  "hm.title": "Migration report",
+  "hm.body": "Open an analysis JSON from hoppin migrate (Apache Hop, Pentaho, Talend, KNIME) or hoppin hop analyze to see how much converts and the warnings. The file is read in your browser.",
   "hm.choose": "Choose analysis JSON",
   "hm.command": "Generate a report with:",
   "hm.invalid": "This file is not a valid Hop analysis report.",

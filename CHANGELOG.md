@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filters, GroupBy, joins, sorting, concatenation, formulas and a few more.
   Workflows with other nodes, metanodes or flow variables are refused by name.
   Of 183 public example workflows, mostly analytics, 2 convert.
+- `hoppin migrate <folder>` checks the Apache Hop, Pentaho, Talend and KNIME
+  files of a folder in one report. With `--json` the report opens on the web
+  UI's migration screen.
 - `hoppin hop analyze` also counts the files that work only with databases and files (no graph or NoSQL database, queue, Beam / Spark, cloud application or AI model), so their migration rate can be read on its own.
 - `hoppin kettle import` converts many more Pentaho steps and job entries, including joins, lookups, calculations, scripts, value mapping, pivots, text / Excel / JSON / XML files, database lookups and updates, error routes and dummy start entries. Of the 406 sample files in Pentaho's source, 150 now convert (before: 32); their outputs have not been compared with Pentaho.
 - `file-list`: `hop-columns = true` gives every column of Apache Hop's Get File Names, and Hop's Get File Names is imported with it (also `exists`, `ishidden`, `isreadable`, `iswriteable`, `uri` and `rooturi`).

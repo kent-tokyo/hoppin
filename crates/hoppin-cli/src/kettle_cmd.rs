@@ -174,49 +174,17 @@ fn sqlite_default(connection: &Element) -> Option<String> {
     Some(format!("sqlite://{path}"))
 }
 
-pub fn run(args: &[String]) -> Result<u8, String> {
-    if args.is_empty()
-        || args == ["--help"]
-        || args == ["analyze", "--help"]
-        || args == ["import", "--help"]
-    {
-        println!(
-            "Usage: hoppin kettle analyze [--json] [--shared-objects FILE] <file.ktr | file.kjb | directory>\n       hoppin kettle import [--shared-objects FILE] [-o FILE] <file.ktr | file.kjb>"
-        );
-        return Ok(0);
-    }
-    if args[0] == "import" {
-        return import(&args[1..]);
-    }
-    if args[0] != "analyze" {
-        return Err("commands: hoppin kettle analyze or hoppin kettle import (see --help)".into());
-    }
-    let mut json = false;
-    let mut input = None;
-    let mut shared_path = None;
-    let mut args = args[1..].iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--json" => json = true,
-            "--shared-objects" => {
-                if shared_path
-                    .replace(PathBuf::from(
-                        args.next().ok_or("--shared-objects needs a file")?,
-                    ))
-                    .is_some()
-                {
-                    return Err("give one shared objects file".into());
-                }
-            }
-            arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
-            arg if input.is_none() => input = Some(PathBuf::from(arg)),
-            _ => return Err("give one file or directory".into()),
-        }
-    }
-    let shared = read_shared(shared_path.as_deref())?;
-    let input = input.ok_or("give a .ktr, .kjb or directory")?;
+type Assessment = (
+    Vec<serde_json::Value>,
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+);
+
+/// Trial converts every file below `input`: one record each, the step type
+/// counts and the status counts.
+pub fn assess(input: &Path, shared: Option<&Element>) -> Result<Assessment, String> {
     let mut paths = Vec::new();
-    files(&input, &mut paths)?;
+    files(input, &mut paths)?;
     paths.sort();
     if paths.is_empty() {
         return Err(format!("no .ktr or .kjb files in {}", input.display()));
@@ -238,7 +206,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         let label = if input.is_file() {
             path.file_name().unwrap_or_default().to_string_lossy()
         } else {
-            path.strip_prefix(&input).unwrap_or(&path).to_string_lossy()
+            path.strip_prefix(input).unwrap_or(&path).to_string_lossy()
         };
         match record {
             Ok((kind, steps, dependencies)) => {
@@ -251,7 +219,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                     &crate::hop_cmd::default_output(&path),
                     &mut Vec::new(),
                     &mut planned,
-                    shared.as_ref(),
+                    shared,
                 );
                 let (status, reason, notes) = match assessment {
                     Ok(()) => {
@@ -299,6 +267,51 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             }
         }
     }
+    Ok((records, types, statuses))
+}
+
+pub fn run(args: &[String]) -> Result<u8, String> {
+    if args.is_empty()
+        || args == ["--help"]
+        || args == ["analyze", "--help"]
+        || args == ["import", "--help"]
+    {
+        println!(
+            "Usage: hoppin kettle analyze [--json] [--shared-objects FILE] <file.ktr | file.kjb | directory>\n       hoppin kettle import [--shared-objects FILE] [-o FILE] <file.ktr | file.kjb>"
+        );
+        return Ok(0);
+    }
+    if args[0] == "import" {
+        return import(&args[1..]);
+    }
+    if args[0] != "analyze" {
+        return Err("commands: hoppin kettle analyze or hoppin kettle import (see --help)".into());
+    }
+    let mut json = false;
+    let mut input = None;
+    let mut shared_path = None;
+    let mut args = args[1..].iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--shared-objects" => {
+                if shared_path
+                    .replace(PathBuf::from(
+                        args.next().ok_or("--shared-objects needs a file")?,
+                    ))
+                    .is_some()
+                {
+                    return Err("give one shared objects file".into());
+                }
+            }
+            arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
+            arg if input.is_none() => input = Some(PathBuf::from(arg)),
+            _ => return Err("give one file or directory".into()),
+        }
+    }
+    let shared = read_shared(shared_path.as_deref())?;
+    let input = input.ok_or("give a .ktr, .kjb or directory")?;
+    let (records, types, statuses) = assess(&input, shared.as_ref())?;
     let report = serde_json::json!({"assessment": "trial_conversion", "files": records, "types": types, "summary": statuses});
     if json {
         println!(

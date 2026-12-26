@@ -50,29 +50,26 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     }
 }
 
-fn analyze(args: &[String]) -> Result<u8, String> {
-    let mut json = false;
-    let mut input = None;
-    for arg in args {
-        match arg.as_str() {
-            "--json" => json = true,
-            a if a.starts_with('-') => return Err(format!("unknown option {a}")),
-            a if input.is_none() => input = Some(PathBuf::from(a)),
-            _ => return Err("give one file or directory".into()),
-        }
-    }
-    let input = input.ok_or("give a .item file or a directory")?;
+type Assessment = (
+    Vec<serde_json::Value>,
+    BTreeMap<String, usize>,
+    BTreeMap<&'static str, usize>,
+);
+
+/// Trial converts every job below `input`: one record each, the component
+/// counts and the status counts.
+pub fn assess(input: &Path) -> Result<Assessment, String> {
     let mut paths = Vec::new();
-    files(&input, &mut paths)?;
+    files(input, &mut paths)?;
     paths.sort();
     let mut types = BTreeMap::<String, usize>::new();
-    let mut statuses = BTreeMap::<&str, usize>::new();
+    let mut statuses = BTreeMap::<&'static str, usize>::new();
     let mut records = Vec::new();
     for path in paths {
         let label = if input.is_file() {
             path.file_name().unwrap_or_default().to_string_lossy()
         } else {
-            path.strip_prefix(&input).unwrap_or(&path).to_string_lossy()
+            path.strip_prefix(input).unwrap_or(&path).to_string_lossy()
         };
         let record = std::fs::read(&path)
             .map_err(|e| e.to_string())
@@ -100,6 +97,22 @@ fn analyze(args: &[String]) -> Result<u8, String> {
             }
         }
     }
+    Ok((records, types, statuses))
+}
+
+fn analyze(args: &[String]) -> Result<u8, String> {
+    let mut json = false;
+    let mut input = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            a if a.starts_with('-') => return Err(format!("unknown option {a}")),
+            a if input.is_none() => input = Some(PathBuf::from(a)),
+            _ => return Err("give one file or directory".into()),
+        }
+    }
+    let input = input.ok_or("give a .item file or a directory")?;
+    let (records, types, statuses) = assess(&input)?;
     if records.is_empty() {
         return Err(format!("no Talend jobs (*.item) in {}", input.display()));
     }

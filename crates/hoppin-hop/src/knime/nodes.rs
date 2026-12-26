@@ -1007,7 +1007,7 @@ fn math(expression: &str) -> Result<String, String> {
     let mut out = String::new();
     let mut parts = expression.split('$');
     let mut outside = true;
-    while let Some(part) = parts.next() {
+    for part in parts.by_ref() {
         if outside {
             let mut rest = part.to_string();
             rest = rest.replace("abs(", "(");

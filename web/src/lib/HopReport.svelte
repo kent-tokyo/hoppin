@@ -90,7 +90,7 @@
   <div class="upload">
     <label for="hop-report">{t('hm.choose')}</label>
     <input id="hop-report" type="file" accept=".json,application/json" onchange={choose} />
-    <p>{t('hm.command')} <code>hoppin hop analyze --json ./hop-project &gt; hop-report.json</code></p>
+    <p>{t('hm.command')} <code>hoppin migrate --json ./project &gt; report.json</code></p>
     {#if fileName}<p class="filename">{fileName}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>

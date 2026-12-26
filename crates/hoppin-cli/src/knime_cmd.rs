@@ -127,29 +127,26 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     }
 }
 
-fn analyze(args: &[String]) -> Result<u8, String> {
-    let mut json = false;
-    let mut input = None;
-    for arg in args {
-        match arg.as_str() {
-            "--json" => json = true,
-            a if a.starts_with('-') => return Err(format!("unknown option {a}")),
-            a if input.is_none() => input = Some(PathBuf::from(a)),
-            _ => return Err("give one file or directory".into()),
-        }
-    }
-    let input = input.ok_or("give a workflow folder, a .knwf file or a directory")?;
+type Assessment = (
+    Vec<serde_json::Value>,
+    BTreeMap<String, usize>,
+    BTreeMap<&'static str, usize>,
+);
+
+/// Trial converts every workflow below `input`: one record each, the node
+/// counts and the status counts.
+pub fn assess(input: &Path) -> Result<Assessment, String> {
     let mut sources = Vec::new();
-    find(&input, &mut sources)?;
+    find(input, &mut sources)?;
     sources.sort_by(|a, b| a.0.cmp(&b.0));
     if sources.is_empty() {
         return Err(format!("no KNIME workflows in {}", input.display()));
     }
     let mut types = BTreeMap::<String, usize>::new();
-    let mut statuses = BTreeMap::<&str, usize>::new();
+    let mut statuses = BTreeMap::<&'static str, usize>::new();
     let mut records = Vec::new();
     for (path, source) in sources {
-        let label = match path.strip_prefix(&input) {
+        let label = match path.strip_prefix(input) {
             Ok(rest) if !rest.as_os_str().is_empty() => rest.to_string_lossy().into_owned(),
             _ => source.name(),
         };
@@ -171,6 +168,22 @@ fn analyze(args: &[String]) -> Result<u8, String> {
         *statuses.entry(status).or_default() += 1;
         records.push(serde_json::json!({"path": label, "nodes": nodes, "status": status, "reason": reason, "notes": notes}));
     }
+    Ok((records, types, statuses))
+}
+
+fn analyze(args: &[String]) -> Result<u8, String> {
+    let mut json = false;
+    let mut input = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            a if a.starts_with('-') => return Err(format!("unknown option {a}")),
+            a if input.is_none() => input = Some(PathBuf::from(a)),
+            _ => return Err("give one file or directory".into()),
+        }
+    }
+    let input = input.ok_or("give a workflow folder, a .knwf file or a directory")?;
+    let (records, types, statuses) = assess(&input)?;
     if json {
         let report = serde_json::json!({"assessment": "trial_conversion", "files": records, "types": types, "summary": statuses});
         println!(

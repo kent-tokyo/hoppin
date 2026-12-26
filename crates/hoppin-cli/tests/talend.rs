@@ -107,3 +107,23 @@ fn names_what_it_cannot_convert() {
     assert!(!dir.join("a.hoppin.toml").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn migrate_reports_every_tool() {
+    let dir = folder("migrate");
+    std::fs::write(dir.join("Big_0.1.item"), job("")).unwrap();
+    std::fs::write(
+        dir.join("t.ktr"),
+        r#"<transformation><info><name>t</name></info><order/><step><name>x</name><type>NoSuchStep</type></step></transformation>"#,
+    )
+    .unwrap();
+    let (ok, text) = hoppin(&dir, &["migrate", "."]);
+    assert!(ok, "{text}");
+    assert!(text.contains("Talend: 1 of 1 convert"), "{text}");
+    assert!(text.contains("Pentaho: 0 of 1 convert"), "{text}");
+    let (ok, text) = hoppin(&dir, &["migrate", "--json", "."]);
+    assert!(ok, "{text}");
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["files"].as_array().unwrap().len(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}

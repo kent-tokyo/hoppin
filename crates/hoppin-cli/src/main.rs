@@ -34,6 +34,7 @@ mod load_columns;
 mod mcp;
 mod mcp_load;
 mod mcp_refs;
+mod migrate_cmd;
 mod notify;
 mod rejects_cmd;
 mod replace_exec;
@@ -73,6 +74,7 @@ Usage:
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin mcp review DIR PLAN_ID             review and approve a saved load in a terminal
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
+  hoppin migrate [--json] <folder>           what converts from Hop, Pentaho, Talend and KNIME
   hoppin kettle analyze|import ...            Pentaho assets (see `hoppin kettle --help`)
   hoppin talend analyze|import ...            Talend jobs (see `hoppin talend --help`)
   hoppin knime analyze|import ...            KNIME workflows (see `hoppin knime --help`)
@@ -256,6 +258,13 @@ fn main() -> ExitCode {
             }
         },
         Some("talend") => match talend_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("migrate") => match migrate_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

@@ -16,8 +16,8 @@ const ja: Dict = {
   "hm.outputCases": "出力テストケース",
 
   "nav.migration": "Hop 移行",
-  "hm.title": "Apache Hop 移行レポート",
-  "hm.body": "Hop の解析 JSON を開き、取り込み率と警告を確認します。ファイルはブラウザー内で読み込みます。",
+  "hm.title": "移行レポート",
+  "hm.body": "hoppin migrate（Apache Hop・Pentaho・Talend・KNIME）または hoppin hop analyze の解析 JSON を開き、取り込み率と警告を確認します。ファイルはブラウザー内で読み込みます。",
   "hm.choose": "解析 JSON を選ぶ",
   "hm.command": "レポートの作成:",
   "hm.invalid": "Hop 解析レポートとして読み取れません。",
