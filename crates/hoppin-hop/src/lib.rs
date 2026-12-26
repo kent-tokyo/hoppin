@@ -29,6 +29,7 @@ mod set_value_constant_tests;
 mod set_value_field;
 #[cfg(test)]
 mod set_value_field_tests;
+pub mod talend;
 pub mod xml;
 
 pub use analyze::{Report, analyze};
