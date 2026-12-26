@@ -91,6 +91,8 @@ pub(crate) fn connect(url: &str) -> Result<OraConn, DbError> {
     for s in [
         "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'",
         "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF'",
+        // Also how text with an offset is read back into a zoned column.
+        "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FFTZH:TZM'",
         "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'",
     ] {
         c.run(s)?;
@@ -148,7 +150,12 @@ impl OraConn {
         sql: &str,
         mut f: impl FnMut(Vec<Option<String>>) -> Result<(), DbError>,
     ) -> Result<(), DbError> {
-        let cursor = self.conn.query(sql.trim(), &[])?;
+        let zoned = self.zoned_query(sql);
+        let (sql, zones) = match &zoned {
+            Some((q, z)) => (q.as_str(), z.as_slice()),
+            None => (sql.trim(), [].as_slice()),
+        };
+        let cursor = self.conn.query(sql, &[])?;
         let dates: Vec<bool> = cursor
             .columns()
             .iter()
@@ -170,11 +177,47 @@ impl OraConn {
         for row in cursor {
             let row = row?;
             let texts = (0..dates.len())
-                .map(|i| text(&row, i, dates[i]).map(|t| t.map(|t| pad_scale(t, scales[i]))))
+                .map(|i| {
+                    let zone = zones.get(i).copied().flatten();
+                    text(&row, i, dates[i]).map(|t| {
+                        t.map(|t| match zone {
+                            Some(zone) => zone.tidy(&t),
+                            None => pad_scale(t, scales[i]),
+                        })
+                    })
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             f(texts)?;
         }
         Ok(())
+    }
+
+    /// The names of the result columns of `sql` that carry a time zone.
+    pub(crate) fn zoned_columns(&mut self, sql: &str) -> Result<Vec<String>, DbError> {
+        Ok(self
+            .describe(sql)?
+            .into_iter()
+            .filter(|(_, ty)| Zone::of(ty).is_some())
+            .map(|(name, _)| name)
+            .collect())
+    }
+
+    /// `sql` rewritten to return its zoned timestamps as text with their
+    /// offset, when it has any (the driver converts them to UTC and drops
+    /// the offset); `None` to run `sql` as it is.
+    fn zoned_query(&mut self, sql: &str) -> Option<(String, Vec<Option<Zone>>)> {
+        // A query that cannot be described fails when it runs, with the
+        // database's own message.
+        let zones: Vec<Option<Zone>> = self
+            .describe(sql)
+            .ok()?
+            .iter()
+            .map(|(_, ty)| Zone::of(ty))
+            .collect();
+        if zones.iter().all(Option::is_none) {
+            return None;
+        }
+        Some((zoned_sql(sql, &zones), zones))
     }
 
     /// Name and type (`NUMBER(14,2)`, `VARCHAR2`, `DATE`) of each column
@@ -199,7 +242,22 @@ impl OraConn {
         columns: usize,
         rows: &[Vec<Value>],
     ) -> Result<(), DbError> {
-        let binds: Vec<String> = (1..=columns).map(|i| format!(":{i}")).collect();
+        // A `WITH LOCAL TIME ZONE` column reads text with the format for
+        // plain timestamps, which has no offset; say what the text is.
+        let local: Vec<bool> = self
+            .describe(&format!("SELECT {cols} FROM {table}"))?
+            .iter()
+            .map(|(_, ty)| Zone::of(ty) == Some(Zone::Local))
+            .collect();
+        let binds: Vec<String> = (1..=columns)
+            .map(|i| {
+                if local.get(i - 1) == Some(&true) {
+                    format!("TO_TIMESTAMP_TZ(:{i}, 'YYYY-MM-DD HH24:MI:SS.FFTZH:TZM')")
+                } else {
+                    format!(":{i}")
+                }
+            })
+            .collect();
         let sql = format!("INSERT INTO {table} ({cols}) VALUES ({})", binds.join(", "));
         for chunk in rows.chunks(ROWS_PER_INSERT) {
             let texts: Vec<Vec<Option<String>>> = chunk
@@ -252,6 +310,68 @@ fn timestamp(t: &OracleTimestamp, date: bool) -> String {
         s.push_str(format!(".{:09}", t.nanoseconds()).trim_end_matches('0'));
     }
     s
+}
+
+/// A column type that carries a time zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zone {
+    /// `TIMESTAMP WITH TIME ZONE`: every value has its own offset.
+    Stored,
+    /// `TIMESTAMP WITH LOCAL TIME ZONE`: stored without one; read as UTC.
+    Local,
+}
+
+impl Zone {
+    fn of(data_type: &str) -> Option<Zone> {
+        if data_type.ends_with("WITH LOCAL TIME ZONE") {
+            Some(Zone::Local)
+        } else if data_type.ends_with("WITH TIME ZONE") {
+            Some(Zone::Stored)
+        } else {
+            None
+        }
+    }
+
+    /// `2026-12-26 17:00:00.500000000+09:00` as `2026-12-26 17:00:00.5+09:00`.
+    fn tidy(self, t: &str) -> String {
+        let end = match self {
+            Zone::Stored => t.len().saturating_sub(6),
+            Zone::Local => t.len(),
+        };
+        let (time, offset) = t.split_at_checked(end).unwrap_or((t, ""));
+        let time = if time.contains('.') {
+            time.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            time
+        };
+        match self {
+            Zone::Stored => format!("{time}{offset}"),
+            Zone::Local => format!("{time}+00:00"),
+        }
+    }
+}
+
+/// `sql` with each zoned column turned into text; the columns get names of
+/// their own, so repeated or quoted names do not matter.
+fn zoned_sql(sql: &str, zones: &[Option<Zone>]) -> String {
+    let names: Vec<String> = (0..zones.len()).map(|i| format!("\"c{i}\"")).collect();
+    let columns: Vec<String> = names
+        .iter()
+        .zip(zones)
+        .map(|(c, zone)| match zone {
+            Some(Zone::Stored) => format!("TO_CHAR({c}, 'YYYY-MM-DD HH24:MI:SS.FF9TZH:TZM')"),
+            Some(Zone::Local) => {
+                format!("TO_CHAR(SYS_EXTRACT_UTC({c}), 'YYYY-MM-DD HH24:MI:SS.FF9')")
+            }
+            None => c.clone(),
+        })
+        .collect();
+    format!(
+        "WITH \"hoppin_zoned\" ({}) AS ({}\n) SELECT {} FROM \"hoppin_zoned\"",
+        names.join(", "),
+        sql.trim(),
+        columns.join(", ")
+    )
 }
 
 /// `1234.5` with scale 2 is `1234.50`; `.5` is `0.50`.
@@ -312,6 +432,34 @@ mod tests {
         assert_eq!(pad_scale("0.01".into(), 2), "0.01");
         assert_eq!(pad_scale("7".into(), 0), "7");
         assert_eq!(pad_scale("abc".into(), 2), "abc");
+    }
+
+    #[test]
+    fn zoned_values_keep_their_offset() {
+        let tidy = |z: Zone, t: &str| z.tidy(t);
+        assert_eq!(
+            tidy(Zone::Stored, "2026-12-26 17:00:00.500000000+09:00"),
+            "2026-12-26 17:00:00.5+09:00"
+        );
+        assert_eq!(
+            tidy(Zone::Stored, "2026-12-26 10:00:00.000000000-05:30"),
+            "2026-12-26 10:00:00-05:30"
+        );
+        assert_eq!(
+            tidy(Zone::Local, "2026-12-26 08:00:00.000000000"),
+            "2026-12-26 08:00:00+00:00"
+        );
+        assert_eq!(
+            Zone::of("TIMESTAMP(6) WITH LOCAL TIME ZONE"),
+            Some(Zone::Local)
+        );
+        assert_eq!(Zone::of("TIMESTAMP(9) WITH TIME ZONE"), Some(Zone::Stored));
+        assert_eq!(Zone::of("TIMESTAMP(6)"), None);
+        assert_eq!(
+            zoned_sql("SELECT a, b FROM t -- x", &[None, Some(Zone::Stored)]),
+            "WITH \"hoppin_zoned\" (\"c0\", \"c1\") AS (SELECT a, b FROM t -- x\n) \
+             SELECT \"c0\", TO_CHAR(\"c1\", 'YYYY-MM-DD HH24:MI:SS.FF9TZH:TZM') FROM \"hoppin_zoned\""
+        );
     }
 
     #[test]

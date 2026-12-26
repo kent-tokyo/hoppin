@@ -18,23 +18,12 @@ pub(super) enum E {
     Cond(Box<E>, Box<E>, Box<E>),
 }
 
-/// How tightly a JavaScript operator binds.
-fn precedence(op: &str) -> u8 {
-    match op {
-        "||" => 1,
-        "&&" => 2,
-        "==" | "!=" | "===" | "!==" => 3,
-        "<" | "<=" | ">" | ">=" => 4,
-        "+" | "-" => 5,
-        _ => 6,
-    }
-}
-
 pub(super) struct Parser {
     pub(super) t: Vec<(Tok, usize)>,
     pub(super) i: usize,
-    /// Variables assigned so far, with their expressions.
-    pub(super) vars: Vec<(String, String)>,
+    /// Variables assigned so far, with their expressions and whether each
+    /// still holds a field (an object, to JavaScript).
+    pub(super) vars: Vec<(String, String, bool)>,
     pub(super) notes: Vec<String>,
 }
 
@@ -164,6 +153,29 @@ impl Parser {
         }
     }
 
+    /// Whether `e` is a field's value itself, which JavaScript holds as an
+    /// object: always true when not empty, and never `===` a plain value.
+    pub(super) fn boxed(&self, e: &E) -> bool {
+        match e {
+            E::Word(w) => self
+                .vars
+                .iter()
+                .find(|(n, ..)| n == w)
+                .is_none_or(|(.., boxed)| *boxed),
+            _ => false,
+        }
+    }
+
+    /// The text of `e` as an operand: Hop reads an empty field as null.
+    fn operand(&mut self, e: &E) -> Result<String, String> {
+        let (text, _) = self.emit(e)?;
+        Ok(if self.boxed(e) {
+            format!("hop_empty_to_null({text})")
+        } else {
+            text
+        })
+    }
+
     pub(super) fn emit_condition(&mut self, e: &E) -> Result<String, String> {
         match e {
             E::Method(value, name, args) if name == "match" => {
@@ -183,11 +195,17 @@ impl Parser {
                 self.emit_condition(b)?
             )),
             E::Not(a) => Ok(format!("not ({})", self.emit_condition(a)?)),
-            _ => self.emit(e).map(|(text, _)| text),
+            E::Bin(op, ..) if is_comparison(op) => self.emit(e).map(|(text, _)| text),
+            E::Lit("true" | "false") => self.emit(e).map(|(text, _)| text),
+            _ => {
+                let boxed = u8::from(self.boxed(e));
+                Ok(format!("hop_js('truthy', {}, {boxed})", self.operand(e)?))
+            }
         }
     }
 
-    /// Hoppin text for `e`, and whether it is text (for `+`).
+    /// Hoppin text for `e`, and whether it is text (for `+`). The operators
+    /// become `hop_js` calls, which follow JavaScript's rules.
     pub(super) fn emit(&mut self, e: &E) -> Result<(String, bool), String> {
         Ok(match e {
             E::Num(n) => (n.clone(), false),
@@ -196,12 +214,15 @@ impl Parser {
                 return Err("a regex literal is supported only in a match condition".into());
             }
             E::Lit(l) => (l.to_string(), false),
-            E::Word(w) => match self.vars.iter().find(|(n, _)| n == w) {
-                Some((_, x)) => (format!("({x})"), false),
+            E::Word(w) => match self.vars.iter().find(|(n, ..)| n == w) {
+                Some((_, x, _)) => (x.clone(), false),
                 None => (column(w), false),
             },
-            E::Not(x) => (format!("not ({})", self.emit(x)?.0), false),
-            E::Neg(x) => (format!("-({})", self.emit(x)?.0), false),
+            E::Not(x) => (format!("not ({})", self.emit_condition(x)?), false),
+            E::Neg(x) => match &**x {
+                E::Num(n) => (format!("-{n}"), false),
+                _ => (format!("hop_js('neg', {})", self.operand(x)?), false),
+            },
             E::Cond(c, a, b) => {
                 let (a, at) = self.emit(a)?;
                 let (b, bt) = self.emit(b)?;
@@ -214,50 +235,51 @@ impl Parser {
                 )
             }
             E::Bin(o, a, b) => {
-                if matches!(o.as_str(), "==" | "!=")
+                if matches!(o.as_str(), "==" | "!=" | "===" | "!==")
                     && (matches!(**a, E::Lit("null")) || matches!(**b, E::Lit("null")))
                 {
                     let value = if matches!(**a, E::Lit("null")) { b } else { a };
                     return Ok((
                         format!(
                             "{} is {}null",
-                            self.emit(value)?.0,
-                            if o == "!=" { "not " } else { "" }
+                            self.operand(value)?,
+                            if o.starts_with('!') { "not " } else { "" }
                         ),
                         false,
                     ));
                 }
-                let (mut x, xt) = self.emit(a)?;
-                let (mut y, yt) = self.emit(b)?;
-                let op = match o.as_str() {
-                    "+" if xt || yt => "||",
-                    "+" => {
-                        if !matches!(**a, E::Num(_)) && !matches!(**b, E::Num(_)) {
-                            self.notes.push(
-                                "`+` adds numbers; if the values are text, join them with ||"
-                                    .into(),
-                            );
-                        }
-                        "+"
-                    }
-                    "==" | "===" => "=",
-                    "!=" | "!==" => "<>",
+                let flags = u8::from(self.boxed(a)) + 2 * u8::from(self.boxed(b));
+                let left_boxed = u8::from(self.boxed(a));
+                let (_, xt) = self.emit(a)?;
+                let (_, yt) = self.emit(b)?;
+                let (x, y) = (self.operand(a)?, self.operand(b)?);
+                let name = match o.as_str() {
+                    "+" => "add",
+                    "-" => "sub",
+                    "*" => "mul",
+                    "/" => "div",
+                    "%" => "mod",
+                    "==" => "eq",
+                    "===" => "seq",
+                    "!=" => "ne",
+                    "!==" => "sne",
+                    "<" => "lt",
+                    ">" => "gt",
+                    "<=" => "le",
+                    ">=" => "ge",
                     "&&" => "and",
                     "||" => "or",
-                    other => other,
+                    other => return Err(format!("the operator {other} is not translated")),
                 };
-                // The script's brackets, where the text would read
-                // otherwise without them.
-                for (text, child, right) in [(&mut x, a, false), (&mut y, b, true)] {
-                    if let E::Bin(c, ..) = &**child
-                        && (precedence(c) < precedence(o)
-                            || right && precedence(c) == precedence(o)
-                            || op != "||" && c == "+" && text.contains("||"))
-                    {
-                        *text = format!("({text})");
-                    }
-                }
-                (format!("{x} {op} {y}"), op == "||")
+                let extra = match name {
+                    "eq" | "seq" | "ne" | "sne" => format!(", {flags}"),
+                    "and" | "or" => format!(", {left_boxed}"),
+                    _ => String::new(),
+                };
+                (
+                    format!("hop_js('{name}', {x}, {y}{extra})"),
+                    name == "add" && (xt || yt),
+                )
             }
             E::Prop(x, p) if p == "length" => {
                 (format!("hop_js_length({})", self.emit(x)?.0), false)
@@ -279,7 +301,7 @@ impl Parser {
                     ("toUpperCase", []) => (format!("upper({s})"), true),
                     ("toLowerCase", []) => (format!("lower({s})"), true),
                     ("trim", []) => (format!("trim({s})"), true),
-                    ("toString", []) => (format!("to_text({s})"), true),
+                    ("toString", []) => (format!("hop_js('to_string', {s})"), true),
                     ("replace", [from, to]) if matches!(args[0], E::Str(_)) => {
                         (format!("hop_js_replace({s}, {from}, {to})"), true)
                     }
@@ -341,32 +363,45 @@ impl Parser {
                         )),
                     }
                 };
+                let boxed = args.first().is_some_and(|e| self.boxed(e));
+                let js = |op: &str| -> Result<String, String> {
+                    match a.as_slice() {
+                        [x] if boxed => Ok(format!("hop_js('{op}', hop_empty_to_null({x}))")),
+                        [x] => Ok(format!("hop_js('{op}', {x})")),
+                        _ => Err(format!(
+                            "{f}() with {} arguments is not translated",
+                            a.len()
+                        )),
+                    }
+                };
                 match f.as_str() {
                     "upper" => (one("upper")?, true),
                     "lower" => (one("lower")?, true),
                     "trim" => (one("trim")?, true),
                     "ltrim" | "rtrim" => (one(f)?, true),
-                    "String" => match a.as_slice() {
-                        [x] => (
-                            format!("case when {x} is null then 'null' else to_text({x}) end"),
-                            true,
-                        ),
-                        _ => return Err("String needs one argument".into()),
-                    },
+                    "String" => (js("str")?, true),
                     "num2str" => match a.as_slice() {
-                        [x] => (format!("to_text({x})"), true),
+                        [_] => (js("num2str")?, true),
                         _ => return Err(
                             "num2str with a format is not translated; use to_text or format_date"
                                 .into(),
                         ),
                     },
-                    "str2num" | "Number" | "parseFloat" | "parseInt" => (one("to_number")?, false),
+                    "str2num" => (js("str2num")?, false),
+                    "Number" => (js("number")?, false),
+                    "parseFloat" => (js("parse_float")?, false),
+                    "parseInt" => (js("parse_int")?, false),
                     "isNull" => match a.as_slice() {
+                        [x] if boxed => (format!("hop_empty_to_null({x}) is null"), false),
                         [x] => (format!("{x} is null"), false),
                         _ => return Err("isNull takes one value".into()),
                     },
+                    // Hop's replace() takes a regular expression.
                     "replace" if a.len() == 3 => {
-                        (format!("replace({}, {}, {})", a[0], a[1], a[2]), true)
+                        if !matches!(args[1], E::Str(_)) {
+                            return Err("replace() needs a fixed pattern".into());
+                        }
+                        (format!("regex_replace({}, {}, {})", a[0], a[1], a[2]), true)
                     }
                     "getVariable" => match args.as_slice() {
                         [E::Str(n)] => (quote(&format!("${{{n}}}"))?, true),
@@ -381,23 +416,18 @@ impl Parser {
     }
 
     pub(super) fn math(&mut self, m: &str, a: &[String]) -> Result<(String, bool), String> {
-        let f = match m {
-            "round" => {
-                self.notes.push(
-                    "Math.round rounds .5 up (toward +∞); Hoppin's round rounds away from zero, which differs for negative values".into(),
-                );
-                "round"
-            }
-            "floor" => "floor",
-            "ceil" => "ceil",
-            "abs" => "abs",
-            _ => return Err(format!("Math.{m}() is not translated; rewrite it")),
-        };
+        if !matches!(m, "round" | "floor" | "ceil" | "abs") {
+            return Err(format!("Math.{m}() is not translated; rewrite it"));
+        }
         match a {
-            [x] => Ok((format!("{f}({x})"), false)),
+            [x] => Ok((format!("hop_js('{m}', {x})"), false)),
             _ => Err(format!("Math.{m}() takes one value")),
         }
     }
+}
+
+fn is_comparison(op: &str) -> bool {
+    matches!(op, "==" | "!=" | "===" | "!==" | "<" | "<=" | ">" | ">=")
 }
 
 pub(super) fn quote(s: &str) -> Result<String, String> {

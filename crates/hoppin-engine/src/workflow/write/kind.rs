@@ -431,6 +431,14 @@ pub(super) fn write_kind(
                 }
             }
         }
+        ActionKind::CheckTable(c) => {
+            let _ = writeln!(o, "url = {}", q(&c.url));
+            for (key, value) in c.settings() {
+                if let Some(v) = value {
+                    let _ = writeln!(o, "{key} = {}", q(v));
+                }
+            }
+        }
         ActionKind::Shell {
             command,
             program,

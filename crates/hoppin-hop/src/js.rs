@@ -78,7 +78,7 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
                     .is_some_and(|(t, _)| *t == Tok::Op("=".into()))
         });
         if compound.is_some() {
-            if !p.vars.iter().any(|(n, _)| *n == name) {
+            if !p.vars.iter().any(|(n, ..)| *n == name) {
                 return Err(unsupported(line));
             }
             p.i += 1;
@@ -93,9 +93,10 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
         if !p.at_separator() && p.peek().is_some() {
             return Err(unsupported(line));
         }
+        let boxed = p.boxed(&e);
         let (text, _) = p.emit(&e).map_err(|m| format!("line {line}: {m}"))?;
-        p.vars.retain(|(n, _)| *n != name);
-        p.vars.push((name.clone(), text.clone()));
+        p.vars.retain(|(n, ..)| *n != name);
+        p.vars.push((name.clone(), text.clone(), boxed));
         out.retain(|a| a.name != name);
         out.push(Assignment { name, expr: text });
     }
@@ -254,32 +255,52 @@ ym = fmt.format(new java.util.Date());"#;
 
     #[test]
     fn brackets_and_compound_assignments_keep_their_meaning() {
-        assert_eq!(one("x = (a + b) * 2;"), "(a + b) * 2");
-        assert_eq!(one("x = a - (b - c);"), "a - (b - c)");
-        assert_eq!(one("x = a * b + c;"), "a * b + c");
+        let f = |n: &str| format!("hop_empty_to_null({n})");
+        let (a, b, c) = (f("a"), f("b"), f("c"));
+        assert_eq!(
+            one("x = (a + b) * 2;"),
+            format!("hop_js('mul', hop_js('add', {a}, {b}), 2)")
+        );
+        assert_eq!(
+            one("x = a - (b - c);"),
+            format!("hop_js('sub', {a}, hop_js('sub', {b}, {c}))")
+        );
+        assert_eq!(
+            one("x = a * b + c;"),
+            format!("hop_js('add', hop_js('mul', {a}, {b}), {c})")
+        );
         assert_eq!(
             one("var s = 'n' + a;\ns += ' rows';"),
-            "('n' || a) || ' rows'"
+            format!("hop_js('add', hop_js('add', 'n', {a}), ' rows')")
         );
-        assert_eq!(one("var t = a;\nt *= b + 1;"), "(a) * (b + 1)");
+        assert_eq!(
+            one("var t = a;\nt *= b + 1;"),
+            format!("hop_js('mul', {a}, hop_js('add', {b}, 1))")
+        );
         assert!(translate("t += 1;").is_err());
     }
 
     #[test]
     fn assignments() {
-        assert_eq!(one("var c = a+\" \"+b\n"), "a || ' ' || b");
-        assert_eq!(one("var doubled = id * 2;"), "id * 2");
+        let f = |n: &str| format!("hop_empty_to_null({n})");
         assert_eq!(
-            one("var x;\nx = \"//O[@n='\" + n \n+\"']/L\";"),
-            "\"//O[@n='\" || n || \"']/L\""
+            one("var c = a+\" \"+b\n"),
+            format!("hop_js('add', hop_js('add', {}, ' '), {})", f("a"), f("b"))
+        );
+        assert_eq!(
+            one("var doubled = id * 2;"),
+            format!("hop_js('mul', {}, 2)", f("id"))
         );
         assert_eq!(
             one("var a = 金額 * 1.1;\nvar b = Math.round(a);"),
-            "round((金額 * 1.1))"
+            format!("hop_js('round', hop_js('mul', {}, 1.1))", f("金額"))
         );
         assert_eq!(
             one("var k = x > 0 ? 'plus' : 'minus';"),
-            "case when x > 0 then 'plus' else 'minus' end"
+            format!(
+                "case when hop_js('gt', {}, 0) then 'plus' else 'minus' end",
+                f("x")
+            )
         );
         assert_eq!(
             one("var t = name.toUpperCase().trim();"),
@@ -290,9 +311,16 @@ ym = fmt.format(new java.util.Date());"#;
             one("var s = s.substring(0, 3);"),
             "hop_js_substring(s, 0, 3)"
         );
+        // A field is true when it is not empty, and two fields are never
+        // equal unless both are empty.
         assert_eq!(
-            one("// note\nvar f = a == 1 && !(b != 2);"),
-            "a = 1 and not (b <> 2)"
+            one("// note\nvar f = a == b && !c;"),
+            format!(
+                "hop_js('and', hop_js('eq', {}, {}, 3), not (hop_js('truthy', {}, 1)), 0)",
+                f("a"),
+                f("b"),
+                f("c")
+            )
         );
     }
 
@@ -338,7 +366,5 @@ ym = fmt.format(new java.util.Date());"#;
             let e = translate(s).unwrap_err();
             assert!(e.contains(&format!("line {line}")), "{s}: {e}");
         }
-        let (_, notes) = translate("var c = a + b;").unwrap();
-        assert!(notes[0].contains("||"), "{notes:?}");
     }
 }

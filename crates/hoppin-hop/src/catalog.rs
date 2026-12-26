@@ -65,7 +65,9 @@ pub fn transform(type_id: &str) -> Support {
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
         "TableOutput" => eq("hoppin db load / replace (append)"),
-        "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => eq("db-output (bulk)"),
+        "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" | "SnowflakeBulkLoader" => {
+            eq("db-output (bulk)")
+        }
         "JsonInput" => eq("json-input"),
         "YamlInput" => eq("json-input (format yaml)"),
         "SortedMerge" => eq("sort"),
@@ -161,20 +163,9 @@ pub fn transform(type_id: &str) -> Support {
         | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
-        "JsonOutput"
-        | "XMLInputStream"
-        | "AddXML"
-        | "SnowflakeBulkLoader"
-        | "OraBulkLoader"
-        | "RedshiftBulkLoader"
-        | "GoogleSheetsInput"
-        | "GoogleSheetsOutput"
-        | "SQLFileOutput"
-        | "TableExists"
-        | "ColumnExists"
-        | "GetTableNames"
-        | "TableCompare"
-        | "DynamicSqlRow" => phase(5),
+        "JsonOutput" | "XMLInputStream" | "AddXML" | "OraBulkLoader" | "RedshiftBulkLoader"
+        | "GoogleSheetsInput" | "GoogleSheetsOutput" | "SQLFileOutput" | "TableExists"
+        | "ColumnExists" | "GetTableNames" | "TableCompare" | "DynamicSqlRow" => phase(5),
 
         // Phase 6: pipeline unit tests.
         "ExecuteTests" => phase(6),

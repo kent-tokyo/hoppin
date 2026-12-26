@@ -25,7 +25,7 @@ mod staged;
 #[cfg(test)]
 use stage_writer::STAGE_CHUNK_BYTES;
 use stage_writer::{StageWriter, csv_line};
-pub use staged::load_rows_staged;
+pub use staged::{insert_sql, load_rows_staged};
 use staged::{load_stage, load_stage_copy};
 
 /// Error from the database or the driver.
@@ -374,7 +374,20 @@ pub async fn run_plan_staged<E: Executor, S: RowSource>(
     plan: &ReplacePlan,
     source: &mut S,
     options: RunOptions,
+    files: Option<&mut dyn StageFiles>,
+) -> Result<RunReport, RunError> {
+    run_plan_typed(exec, plan, source, options, files, None).await
+}
+
+/// [`run_plan_staged`] with the `DATA_TYPE` of each source column, so that
+/// JSON and binary columns are parsed on the way into the stage table.
+pub async fn run_plan_typed<E: Executor, S: RowSource>(
+    exec: &mut E,
+    plan: &ReplacePlan,
+    source: &mut S,
+    options: RunOptions,
     mut files: Option<&mut dyn StageFiles>,
+    types: Option<&[String]>,
 ) -> Result<RunReport, RunError> {
     let mut in_tx = false;
     let mut rows = 0u64;
@@ -446,10 +459,12 @@ pub async fn run_plan_staged<E: Executor, S: RowSource>(
             Step::LoadStage { stage_table } => {
                 let loaded = match files.as_deref_mut() {
                     Some(f) => {
-                        load_stage_copy(exec, stage_table, source, options, &mut totals, None, f)
+                        load_stage_copy(exec, stage_table, source, options, &mut totals, types, f)
                             .await
                     }
-                    None => load_stage(exec, stage_table, source, options, &mut totals).await,
+                    None => {
+                        load_stage(exec, stage_table, source, options, &mut totals, types).await
+                    }
                 };
                 match loaded {
                     Ok(n) => {
@@ -675,6 +690,49 @@ mod tests {
             .build()
             .unwrap()
             .block_on(f)
+    }
+
+    #[test]
+    fn json_and_binary_columns_are_parsed_on_the_way_into_the_stage_table() {
+        let types = vec!["VARIANT".to_string(), "BINARY".to_string()];
+        let mut m = Mock::default();
+        let mut rows = VecSource::new(
+            vec!["年月".into(), "金額".into()],
+            vec![vec![Some(r#"{"a":1}"#.into()), Some("10".into())]],
+        );
+        block_on(run_plan_typed(
+            &mut m,
+            &plan(),
+            &mut rows,
+            RunOptions::default(),
+            None,
+            Some(&types),
+        ))
+        .unwrap();
+        let insert = m.log.iter().find(|s| s.contains("FROM VALUES")).unwrap();
+        assert!(
+            insert.contains("SELECT PARSE_JSON(column1), TO_BINARY(column2, 'HEX') FROM VALUES")
+        );
+
+        let mut bad = VecSource::new(
+            vec!["年月".into(), "金額".into()],
+            vec![vec![Some("{".into()), None]],
+        );
+        let error = block_on(run_plan_typed(
+            &mut Mock::default(),
+            &plan(),
+            &mut bad,
+            RunOptions::default(),
+            None,
+            Some(&types),
+        ))
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("row 1, column 年月: invalid JSON"),
+            "{error}"
+        );
     }
 
     /// Lists fixed column names for `query_strings`.

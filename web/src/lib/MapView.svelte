@@ -21,6 +21,9 @@
   let column = $state('');
   let trace = $state<Trace | null>(null);
   let traceError = $state('');
+  /** The width of the drawing area, and whether the drawing is shrunk to it. */
+  let room = $state(0);
+  let fitted = $state(true);
 
   const shape = $derived(map ? graph(map, mode) : { nodes: [], edges: [] });
   const byId = $derived(new Map(shape.nodes.map((n) => [n.id, n])));
@@ -38,6 +41,9 @@
   const shown = $derived(new Set(visible.map((n) => n.id)));
   const edges = $derived(shape.edges.filter((e) => shown.has(e.from) && shown.has(e.to)));
   const placed = $derived(layout(visible.map((n) => n.id), edges));
+  // Names stay readable: past half size the drawing scrolls instead.
+  const scale = $derived(fitted && room ? Math.max(0.5, Math.min(1, (room - 16) / (placed.width + 16))) : 1);
+  const tooWide = $derived(room > 0 && placed.width + 16 > room - 16);
   const at = $derived(new Map(placed.nodes.map((p) => [p.id, p])));
   const unknown = $derived(map && current ? map.unknown.filter((u) => u.node === current.id) : []);
   const definitions = (ids: Set<string>) => shape.nodes.filter((n) => ids.has(n.id) && (n.kind === 'pipeline' || n.kind === 'workflow'));
@@ -111,6 +117,9 @@
       <input class="input" type="search" bind:value={query} placeholder={t('map.search')} aria-label={t('map.search')} />
     </label>
     <button class="btn sm" onclick={load} disabled={loading}><RefreshCw size={14} strokeWidth={1.5} />{t('map.reload')}</button>
+    {#if tooWide}
+      <button class="btn sm" aria-pressed={fitted} onclick={() => (fitted = !fitted)}>{t('pe.zoom.fit')}</button>
+    {/if}
     <span class="muted count" role="status">{loading ? t('map.loading') : map ? t('map.count', { n: i18n.number(visible.length) }) : ''}</span>
   </div>
 
@@ -118,11 +127,11 @@
   {#if map?.more}<p class="muted">{t('map.more')}</p>{/if}
 
   <div class="columns">
-    <div class="canvas">
+    <div class="canvas" bind:clientWidth={room}>
       {#if map && !visible.length}
         <p class="empty muted">{t(shape.nodes.length > MOST ? 'map.tooMany' : 'map.empty')}</p>
       {:else if map}
-        <svg width={placed.width + 16} height={placed.height + 16} viewBox="-8 -8 {placed.width + 16} {placed.height + 16}" role="group" aria-label={t('map.title')}>
+        <svg width={(placed.width + 16) * scale} height={(placed.height + 16) * scale} viewBox="-8 -8 {placed.width + 16} {placed.height + 16}" role="group" aria-label={t('map.title')}>
           <defs>
             <marker id="map-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
               <path d="M0 0L8 4L0 8z" />

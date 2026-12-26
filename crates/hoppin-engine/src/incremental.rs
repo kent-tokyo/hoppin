@@ -127,6 +127,7 @@ fn run_inner(
         work_table: None,
         stage: None,
         stage_url: None,
+        replace_by: _,
     } = &steps.last().expect("checked path").kind
     else {
         return Err(

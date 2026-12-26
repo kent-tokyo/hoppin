@@ -10,6 +10,8 @@ homepage.workspace = true
 authors.workspace = true
 documentation = "https://docs.rs/hoppin-hop"
 readme = "README.md"
+keywords = ["etl", "apache-hop", "migration", "data-pipeline"]
+categories = ["parser-implementations", "database"]
 
 [lints]
 workspace = true

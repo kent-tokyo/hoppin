@@ -368,8 +368,16 @@ fn rows_added_twice_are_found() {
 #[test]
 fn incremental_and_looked_up_rows_are_not_added_twice() {
     let out = "[[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = \"u\"\ntable = \"t\"\n";
+    // Incremental rows are added again only after a stop before the save.
+    let src = format!(
+        "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = \"u\"\ntable = \"s\"\n\
+         incremental = \"id\"\n{out}"
+    );
+    let f = Definition::parse(&src)
+        .unwrap()
+        .check(&opts(Path::new("/x")));
+    assert_eq!(codes(&f), [("incremental-adds-again", "out")]);
     for input in [
-        "type = \"db-input\"\nurl = \"u\"\ntable = \"s\"\nincremental = \"id\"",
         "type = \"db-input\"\nurl = \"u\"\nquery = \"SELECT * FROM s WHERE id NOT IN (SELECT id FROM T)\"",
         "type = \"data-grid\"\ncolumns = [\"a\"]\nrows = [[\"1\"]]",
     ] {

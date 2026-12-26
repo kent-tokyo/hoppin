@@ -843,8 +843,8 @@ fn select_values_type_changes() {
             ("type", "Boolean"),
             ("conversion_mask", "x"),
         ]),
-        &["Rename", "Cast"],
-        &["format masks of type changes"],
+        &["Rename", "hop_to_boolean"],
+        &[],
     );
     refused_fed(
         "SelectValues",

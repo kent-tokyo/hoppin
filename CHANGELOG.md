@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.20] - 2026-12-26
+
+### Added
+
+- Hop import: Filter Rows conditions `LIKE`, `REGEXP` and `XOR`.
+- Design check: a note when an incremental input is appended to a table, as a stop before the position is saved adds those rows again.
+- Lean 4 proofs of the access rules of `hoppin serve` and of the rounding functions of expressions, compared with the program in CI (`formal/access/`, `formal/rounding/`).
+- Snowflake sign-in with a programmatic access token, an MFA passcode or the private key's text, and a custom host (PrivateLink). Several connections: `snowflake://NAME`. [Snowflake](docs/snowflake.md)
+- `hoppin snowflake-check` checks the connection, a table and a stage without changing anything; `check-db` works with Snowflake. Sessions carry a query tag, and connecting is retried when Snowflake cannot be reached.
+- Snowflake `db-query` returns lookup rows and row counts.
+- `db-output` `replace-by` (Snowflake): replaces the rows that have the same values in the chosen columns as the incoming rows.
+- `hoppin snowflake-schema --from FILE` takes columns and types from a CSV or Excel file.
+- `hoppin replace` on Snowflake: `--decimal`, `--date-order` and `--locale`, and JSON and binary columns.
+- Hop import: Snowflake Bulk Loader becomes `db-output`.
+- Workflow action `check-table`: fails when a table has too few or too many rows, when its row count fell or grew too much since the last run, or when its newest date is old, optionally only for the rows a `where` condition picks, so a `failure` hop to `notify` can report it. [Watching a table](docs/workflows.md#watching-a-table)
+- Web UI: a filter's condition can be built from rows of column, comparison and value, and the totals of a group-by and the order of a sort from rows too. An expression the rows cannot show is left as typed.
+- Web UI: column names are read when a step is picked, if only local files are read for it, and are offered for the keys of a join or lookup.
+- Web UI: the library shows the next scheduled runs, and a file can be scheduled from its row.
+
+### Changed
+
+- Excel files are read and written with elixcee 1.4.0. Writing `.xlsx` reports a failure in a compression thread as an error instead of possibly hanging or leaving a damaged file.
+- `.xlsx` files whose path is not UTF-8, or with sheet names that differ only in case, are read with the faster reader too.
+- Hop JavaScript is now computed with JavaScript's rules instead of SQL-like ones: `+` joins text when either side is text, an empty field is `null` (0 in sums, `null` in text), Integer fields drop the fraction, `Math.round` rounds `.5` up, `==` between two fields is false unless both are empty, `replace()` takes a regular expression, and `num2str` / `str2num` / `parseInt` / `parseFloat` behave as in Hop. A result that is not a number is rejected with the reason. Convert your pipelines again to use this.
+- The crates.io and PyPI pages and the READMEs link to the website, [hoppin-data.com](https://hoppin-data.com/), and `hoppin-hop` and `hoppin-excel` have keywords and categories on crates.io.
+- Snowflake loads (`replace` and `db-output`) convert text to the target column's type first. A value Snowflake would have rounded or cut without an error, such as extra decimal places, now stops the load.
+- `hoppin replace --stage` stops before writing anything when `--stage-url` is not where the stage points.
+- Reading Oracle `TIMESTAMP WITH TIME ZONE` no longer converts the value to UTC and drops the offset: it reads `2026-12-26 17:00:00+09:00` as stored (before: `2026-12-26 08:00:00`). `WITH LOCAL TIME ZONE` reads as UTC with `+00:00`. Loading such a value into a `TIMESTAMP` or `DATETIME` column without a time zone now stops the load (SQL Server `datetime2` keeps the clock time instead), so convert in the query to the time zone you want. [Databases](docs/databases.md)
+- Web UI: a missing or unknown setting is said in the interface language, with the engine's message under "Details".
+- Web UI: the map is shrunk to the width of the page, down to half size.
+
+### Fixed
+
+- Hop import: a filter compares a String field as text with a number; Calculator subtracts two dates into milliseconds and copies a date or BigNumber into a String the way Hop writes it.
+- Hop import: a filter condition against empty text also matches empty values; Calculator text `ADD` is empty when either side is empty; Select Values reads Booleans as Hop does (`Y`, `TRUE`, `YES`, `1`, non-zero numbers) and keeps a BigNumber's value whatever its length and precision; If Null's `Date` replacement applies to dates with a time of day.
+- `round`, `round_up` and the other rounding functions with negative places: a very large number stopped Hoppin with a crash and is now an error; places below -18 rounded to -18 instead (`round(123456789012345678901, -19)`); and a number with very many decimals could be rounded twice.
+- Incremental loads on an Oracle column with a time zone compare by time; before, the database compared text in a different form from the saved value, so rows could be missed or read again. A saved value from an earlier version is read as UTC.
+- Oracle `TIMESTAMP WITH LOCAL TIME ZONE` columns take values with an offset.
+
 ## [0.8.19] - 2026-12-26
 
 0.8.18 is on crates.io and GitHub, but not on PyPI: building its Linux wheels failed.
@@ -1221,7 +1260,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.19...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.20...HEAD
+[0.8.20]: https://github.com/kent-tokyo/hoppin/compare/v0.8.19...v0.8.20
 [0.8.19]: https://github.com/kent-tokyo/hoppin/compare/v0.8.18...v0.8.19
 [0.8.18]: https://github.com/kent-tokyo/hoppin/compare/v0.8.17...v0.8.18
 [0.8.17]: https://github.com/kent-tokyo/hoppin/compare/v0.8.16...v0.8.17

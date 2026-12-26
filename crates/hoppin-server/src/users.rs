@@ -901,4 +901,73 @@ mod tests {
             Err(Refused::Wait(_))
         ));
     }
+
+    /// Writes what [`allowed`] answers for every case, for
+    /// `formal/access/Check.lean` to compare with its model.
+    #[test]
+    fn access_matrix() {
+        let Ok(file) = std::env::var("HOPPIN_ACCESS_CASES") else {
+            return;
+        };
+        let patterns = ["a/x", "a/*", "a/**", "ab/*", "*", "**"];
+        let paths = [
+            "a/x", "a/y", "a/b/x", "ab/x", "a/.h", "a/.h/x", "a/b/.h", "x", ".h",
+        ];
+        let mut roles = Vec::new();
+        for (p, pattern) in patterns.iter().enumerate() {
+            for bits in 0..8 {
+                for trusted in [false, true] {
+                    // A second grant, to add up within one role.
+                    let other = patterns[(p + 1 + bits) % patterns.len()];
+                    let second = if bits % 3 == 0 { "010" } else { "100" };
+                    let first = format!("{}{}{}", bits >> 2 & 1, bits >> 1 & 1, bits & 1);
+                    roles.push((trusted, [(*pattern, first), (other, second.to_string())]));
+                }
+            }
+        }
+        let built = |n: usize| {
+            let (trusted, grants) = &roles[n];
+            let grants: Vec<(&str, String)> = grants
+                .iter()
+                .map(|(w, bits)| {
+                    let can = "vre"
+                        .chars()
+                        .zip(bits.chars())
+                        .filter_map(|(c, b)| (b == '1').then_some(c))
+                        .collect();
+                    (*w, can)
+                })
+                .collect();
+            let grants: Vec<(&str, &str)> = grants.iter().map(|(w, c)| (*w, c.as_str())).collect();
+            let parameter = format!("p{n}");
+            let mut r = role("r", &grants, &[&parameter]);
+            r.trusted = *trusted;
+            r
+        };
+        let told = |n: usize| {
+            let (trusted, grants) = &roles[n];
+            let grants: Vec<String> = grants.iter().map(|(w, b)| format!("{w}={b}")).collect();
+            format!("{},p{n},{}", u8::from(*trusted), grants.join("+"))
+        };
+        let mut out = String::new();
+        for i in 0..roles.len() {
+            for j in (i % 7..roles.len()).step_by(7) {
+                let pair = [built(i), built(j)];
+                for path in paths {
+                    let a = allowed(&pair, path);
+                    out.push_str(&format!(
+                        "{path} {};{} {}{}{}{}:{}\n",
+                        told(i),
+                        told(j),
+                        u8::from(a.can.view),
+                        u8::from(a.can.run),
+                        u8::from(a.can.edit),
+                        u8::from(a.trusted),
+                        a.parameters.join(","),
+                    ));
+                }
+            }
+        }
+        std::fs::write(file, out).unwrap();
+    }
 }

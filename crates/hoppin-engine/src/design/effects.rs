@@ -122,6 +122,9 @@ pub(super) struct Append {
 pub(super) struct Effects {
     pub all: Vec<Effect>,
     pub appends: Vec<Append>,
+    /// Pipeline steps (step, table) that append rows of an incremental
+    /// input: once, unless a stop comes before the position is saved.
+    pub resumed: Vec<(String, String)>,
     pub calls: Vec<Call>,
     /// Names, as written, that are only known while running.
     pub unknown: Vec<(Option<PathBuf>, String)>,
@@ -449,6 +452,7 @@ pub(super) fn note_changing(def: &WorkflowDef, env: &mut Env) {
             } => names.push(v.clone()),
             ActionKind::CheckSite(c) => names.extend(c.result_variable.clone()),
             ActionKind::CheckSystem(c) => names.extend(c.result_variable.clone()),
+            ActionKind::CheckTable(c) => names.extend(c.result_variable.clone()),
             _ => {}
         }
     }
@@ -622,11 +626,12 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                 table,
                 truncate,
                 mode,
+                replace_by,
                 ..
             } => {
                 let act = if *truncate {
                     Act::Wipe
-                } else if mode.is_none() {
+                } else if mode.is_none() && replace_by.is_empty() {
                     Act::Append
                 } else {
                     Act::Change
@@ -694,10 +699,19 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             table,
             truncate: false,
             mode: None,
+            replace_by,
             ..
         } = &s.kind
+            && replace_by.is_empty()
             && let Some(target) = env.table(url, table)
-            && adds_again(def, &s.name)
+            && match adds_again(def, &s.name) {
+                Again::Always => true,
+                Again::AfterStop => {
+                    e.resumed.push((s.name.clone(), table.clone()));
+                    false
+                }
+                Again::Never => false,
+            }
         {
             let append = Append {
                 table: target,
@@ -737,10 +751,17 @@ fn input_file(k: &StepKind) -> Option<&str> {
     }
 }
 
-/// Whether running the pipeline again gives output `name` the same rows
-/// again: not when they come from an incremental input, from the pipeline
-/// before, or from the definition.
-fn adds_again(def: &PipelineDef, name: &str) -> bool {
+/// When running the pipeline again gives an output the same rows again.
+enum Again {
+    Always,
+    /// Its rows are incremental: only after a stop between writing them and
+    /// saving the position (formal/tla/Checkpoint.tla).
+    AfterStop,
+    /// They come from the pipeline before, or from the definition.
+    Never,
+}
+
+fn adds_again(def: &PipelineDef, name: &str) -> Again {
     let links = def.links();
     let mut seen: BTreeSet<&str> = BTreeSet::from([name]);
     let mut todo = vec![name];
@@ -757,17 +778,26 @@ fn adds_again(def: &PipelineDef, name: &str) -> bool {
         .filter(|s| seen.contains(s.name.as_str()) && s.kind.is_input())
         .map(|s| &s.kind)
         .collect();
-    let once = |k: &StepKind| {
+    let incremental = |k: &StepKind| {
         matches!(
             k,
             StepKind::DbInput {
                 incremental: Some(_),
                 ..
-            } | StepKind::FromResult { .. }
+            }
         )
     };
-    !inputs.iter().any(|k| once(k))
+    if inputs.iter().any(|k| incremental(k)) {
+        Again::AfterStop
+    } else if !inputs
+        .iter()
+        .any(|k| matches!(k, StepKind::FromResult { .. }))
         && inputs
             .iter()
             .any(|k| !matches!(k, StepKind::DataGrid { .. }))
+    {
+        Again::Always
+    } else {
+        Again::Never
+    }
 }

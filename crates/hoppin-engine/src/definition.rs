@@ -336,6 +336,9 @@ pub enum StepKind {
         keys: Vec<String>,
         /// Columns to overwrite on a match (empty: all but the keys).
         update: Vec<String>,
+        /// Snowflake: first delete the table's rows that have the same
+        /// values in these columns as any new row.
+        replace_by: Vec<String>,
         /// External Snowflake stage and matching S3 folder for bulk COPY.
         stage: Option<String>,
         stage_url: Option<String>,

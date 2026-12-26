@@ -290,6 +290,7 @@ impl Ctx<'_> {
             ActionKind::RunTests { files } => self.run_tests_action(files),
             ActionKind::CheckDb { urls } => self.check_db_action(urls),
             ActionKind::CheckSystem(check) => self.check_system_action(check),
+            ActionKind::CheckTable(check) => self.check_table_action(check),
             ActionKind::Shell {
                 command,
                 program,
@@ -535,10 +536,10 @@ impl Ctx<'_> {
         }
         std::thread::spawn(move || -> Result<(), String> {
             crate::db_step::runtime()?.block_on(async move {
-                if url == "snowflake://" {
+                if hoppin_snowflake::is_url(&url) {
                     use hoppin_snowflake::Executor;
-                    let config =
-                        hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+                    let config = hoppin_snowflake::SnowflakeConfig::from_url(&url)
+                        .map_err(|e| e.to_string())?;
                     let mut session = hoppin_snowflake::connect(&config)
                         .await
                         .map_err(|e| e.to_string())?;
@@ -1026,6 +1027,19 @@ impl Ctx<'_> {
         std::thread::spawn(move || -> Result<(), String> {
             crate::db_step::runtime()?.block_on(async move {
                 for u in &urls {
+                    if hoppin_snowflake::is_url(u) {
+                        use hoppin_snowflake::Executor;
+                        let config = hoppin_snowflake::SnowflakeConfig::from_url(u)
+                            .map_err(|e| e.to_string())?;
+                        let mut session = hoppin_snowflake::connect(&config)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        session
+                            .execute("SELECT 1")
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        continue;
+                    }
                     let mut db = crate::db_step::connect(u).await?;
                     let sql = if db.dialect() == hoppin_core::sql::Dialect::Oracle {
                         "SELECT 1 FROM DUAL"

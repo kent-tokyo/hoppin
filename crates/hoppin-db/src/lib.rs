@@ -362,6 +362,15 @@ impl Db {
         }
     }
 
+    /// The result columns of `sql` that are Oracle timestamps with a time
+    /// zone, which are read as text with their offset (none elsewhere).
+    pub fn zoned_columns(&mut self, sql: &str) -> Result<Vec<String>, DbError> {
+        match &mut self.conn {
+            Conn::Ora(c) => c.zoned_columns(sql),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Column names and types of a query's result, without running it.
     pub async fn describe(&mut self, sql: &str) -> Result<Schema, DbError> {
         if let Conn::Ms(c) = &mut self.conn {

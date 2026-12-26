@@ -10,6 +10,7 @@ assess and import Apache Hop pipelines (`.hpl`) and workflows (`.hwf`).
 See the [benchmarks](https://github.com/kent-tokyo/hoppin/blob/main/benchmarks/README.md)
 for runtime and peak memory on specific CSV workloads.
 
+[Website](https://hoppin-data.com/) ·
 [日本語の使い方](https://github.com/kent-tokyo/hoppin/blob/main/README_ja.md) ·
 [简体中文使用指南](https://github.com/kent-tokyo/hoppin/blob/main/README_zh-Hans.md)
 

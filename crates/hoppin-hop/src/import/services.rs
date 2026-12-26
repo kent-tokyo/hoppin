@@ -704,19 +704,41 @@ pub(super) fn script_values(
             None if out != var => Some(format!("`{var}`")),
             None => None,
         };
-        if let Some(t) = f
+        let mut expr = expr;
+        let typed = f
             .text_of("type")
             .map(str::trim)
-            .filter(|t| !t.is_empty() && *t != "String" && *t != "None")
-        {
-            let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
-                .ok_or_else(|| format!("field `{out}`: type {t} is not supported"))?;
-            casts.push((out.clone(), parse_type(&ty)?));
-            // Hop rounds a number it turns into an Integer.
-            if t == "Integer" {
-                let v = expr.clone().unwrap_or_else(|| column(&out));
-                columns.push((out, format!("round(to_number({v}), 0)")));
-                continue;
+            .filter(|t| !t.is_empty() && *t != "None");
+        match typed {
+            Some("String") => {
+                expr = expr.map(|v| format!("hop_js('to_string', {v})"));
+            }
+            None => {}
+            Some(t) => {
+                // A JavaScript date keeps its time of day.
+                let ty = if t == "Date" {
+                    "timestamp".to_string()
+                } else {
+                    hop_type(t, f.text_of("length"), f.text_of("precision"))
+                        .ok_or_else(|| format!("field `{out}`: type {t} is not supported"))?
+                };
+                casts.push((out.clone(), parse_type(&ty)?));
+                match t {
+                    // A script's number becomes an Integer by dropping its
+                    // fraction; a field the script leaves alone is rounded.
+                    "Integer" => {
+                        let v = match expr {
+                            Some(v) => format!("hop_js('to_integer', {v})"),
+                            None => format!("round(to_number({}), 0)", column(&out)),
+                        };
+                        columns.push((out, v));
+                        continue;
+                    }
+                    "Number" | "BigNumber" => {
+                        expr = expr.map(|v| format!("hop_js('to_number', {v})"));
+                    }
+                    _ => {}
+                }
             }
         }
         if let Some(expr) = expr {

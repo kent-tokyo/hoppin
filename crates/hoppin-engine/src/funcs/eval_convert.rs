@@ -110,6 +110,22 @@ impl Func {
                     Some(n) => n.value(),
                 }
             }
+            // Hop: `Y`, `TRUE`, `YES`, `1` and numbers other than zero are
+            // true; any other text is false.
+            F::HopToBoolean => match c.arg(0)? {
+                Value::Null => Value::Null,
+                Value::Bool(b) => Value::Bool(b),
+                Value::Int(i) => Value::Bool(i != 0),
+                Value::Float(f) => Value::Bool(f.trunc() != 0.0),
+                Value::Decimal(s) => Value::Bool(s.bytes().any(|b| matches!(b, b'1'..=b'9'))),
+                Value::Text(t) if t.is_empty() => Value::Null,
+                Value::Text(t) => Value::Bool(
+                    ["y", "true", "yes", "1"]
+                        .iter()
+                        .any(|w| t.eq_ignore_ascii_case(w)),
+                ),
+                v => return Err(format!("`{v}` is not a true or false value")),
+            },
             F::ToBoolean => crate::transform::cast(&c.arg(0)?, DataType::Boolean)?,
             F::ToFloat => crate::transform::cast(&c.arg(0)?, DataType::Float)?,
             F::HopDivide => {

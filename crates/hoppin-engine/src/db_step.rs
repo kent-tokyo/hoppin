@@ -19,10 +19,12 @@ mod snowflake;
 mod source;
 mod writer;
 use channel::{Msg, RecvSource, SendSink};
+#[cfg(test)]
+use hoppin_snowflake::exec::insert_sql as snowflake_insert_sql;
 use snowflake::load_snowflake;
 pub(crate) use snowflake::minimum_rows_error;
 #[cfg(test)]
-use snowflake::{snowflake_insert_sql, snowflake_merge_sql, snowflake_output_types};
+use snowflake::{snowflake_merge_sql, snowflake_output_types};
 pub use source::open_source;
 #[cfg(test)]
 use source::validate_snowflake_checkpoint;
@@ -672,6 +674,20 @@ mod snowflake_input_tests {
                 MergeMode::Upsert
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn replace_by_deletes_only_matching_values() {
+        let (nulls, delete) =
+            snowflake::replace_by_sql("\"T\"", "\"S\"", &["月".into(), "店".into()]);
+        assert_eq!(
+            nulls,
+            "SELECT COUNT(*) FROM \"S\" WHERE \"月\" IS NULL OR \"店\" IS NULL"
+        );
+        assert_eq!(
+            delete,
+            "DELETE FROM \"T\" t USING (SELECT DISTINCT \"月\", \"店\" FROM \"S\") s WHERE t.\"月\" = s.\"月\" AND t.\"店\" = s.\"店\""
         );
     }
 

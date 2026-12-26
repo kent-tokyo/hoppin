@@ -147,6 +147,7 @@ pub fn convert(
         incoming: Default::default(),
         integer_fields: Default::default(),
         typed_fields: Default::default(),
+        declared: Default::default(),
         mapping_paths: Vec::new(),
     };
     let starts: Vec<&str> = file
@@ -797,6 +798,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             }
         }
         ActionKind::CheckSystem(c) => c.texts_mut().for_each(g),
+        ActionKind::CheckTable(c) => c.texts_mut().for_each(g),
         ActionKind::CheckDb { .. } | ActionKind::RunTests { .. } => {}
         ActionKind::Wait { .. }
         | ActionKind::Success

@@ -65,6 +65,7 @@ In pipelines:
 |---|---|---|
 | `same-output` | warning | Two steps write the same file, or one replaces the table another one writes. |
 | `adds-again` | note | A `db-output` adds the same rows again when the pipeline runs again with the same input. |
+| `incremental-adds-again` | note | A `db-output` appends the rows of an `incremental` input. A stop before the position is saved adds them again; `--atomic-incremental` does not. |
 
 For schedules (web UI only):
 

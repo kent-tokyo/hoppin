@@ -110,6 +110,7 @@ fail-if-empty = true
 | `check` | `value`, `is`、`to`, `as` | `value`（ふつうは `"${COUNT}"`）を `to` と `is` の方法で比べ、成り立てば成功です: `equal`、`not-equal`、`less`、`less-or-equal`、`greater`、`greater-or-equal`、`contains`、`not-contains`、`starts-with`、`ends-with`、`empty`、`not-empty`、`in`、`not-in`（`to` はカンマ区切りの一覧）。`as = "number"` で数値として比べます（指定がなければ、両方が数値なら数値、それ以外は文字列として比べます）。 |
 | `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
 | `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
+| `check-table` | `url`。`table` か `query`。`where`。`min-rows`、`max-rows`、`max-decrease`、`max-increase`（%）。`column` と `max-age`、`time-zone`。`result-variable` | 行数、前回の実行からの増減、`column` のいちばん新しい日付が範囲内なら成功します。何も指定しないと、テーブルが空のとき失敗します。[テーブルを監視する](#テーブルを監視する)を参照してください。 |
 | `check-system` | `max-cpu`、`max-memory`、`max-disk`（%）。`folder`、`seconds`、`result-variable` | Hoppin を実行しているコンピューターの使用率が、指定したすべての上限を下回っていれば成功します。上限を 1 つも指定しなければ、3 つとも 90 で確認します。CPU 使用率は `seconds` 秒間（既定 10）の平均です。`max-disk` は `folder`（既定はワークフローのフォルダー）があるディスクを確認します。`result-variable` に名前を書くと、測った値をその名前で後の `notify` などに渡せます。[コンピューターの負荷を通知する](#コンピューターの負荷を通知する)を参照してください。 |
 | `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
 | `shell` | `command`、または `program` と `arguments`、`folder`、`timeout`（秒）、`encoding` | コマンド、プログラム、バッチファイルを実行します（[プログラムの実行](#プログラムの実行)）。`command` は `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
@@ -208,6 +209,49 @@ when = "failure"
 - `result-variable`: メッセージを入れる変数です。後のアクションで `${RESULT}` として使えます。失敗したときは問題のあるサイトだけが入ります（例: `https://example.com/: the certificate expires on 2027-01-10 (9 days left)`）。日付は UTC です。
 - 問題が続いている間は、実行のたびに通知します。
 - `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` に従います。証明書を確認できるプロキシは `http://` のものだけです。
+
+## テーブルを監視する
+
+`check-table` は、読み込みが終わっているはずのテーブルを調べます。行数、前回の実行からの増減、いちばん新しい日付の古さを確かめます。`failure` のホップで `notify` につなぐと、結果を通知できます。
+
+```toml
+name = "売上テーブルの監視"
+
+[parameters]
+DWH_URL = ""
+WEBHOOK_URL = ""
+
+[[actions]]
+name = "sales"
+type = "check-table"
+url = "${DWH_URL}"
+table = "sales"
+min-rows = 1000
+max-decrease = 30
+column = "updated_at"
+max-age = "24h"
+time-zone = "Asia/Tokyo"
+result-variable = "RESULT"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "${RESULT}"
+
+[[hops]]
+from = "sales"
+to = "tell"
+when = "failure"
+```
+
+通知の本文は、たとえば `sales: 612 rows (1,040 the run before, -41.2%); newest updated_at 2026-12-25 09:00:00, 1d 2h ago: fewer than min-rows 1,000, fell by more than max-decrease 30%, older than max-age 1d` のようになります。
+
+- 対応する DB は PostgreSQL、MySQL、MariaDB、SQLite、SQL Server、Oracle、Snowflake（`snowflake://`）です。`table` と `column` は DB に保存されている名前で書きます。Snowflake ではふつう大文字です。Snowflake はモックでのみ確認しています。
+- `where` を指定すると、条件に合う行だけを調べます（行数と最新の日付の両方）。例: `where = "region = 'east'"`。`${...}` を展開したあと、その DB の SQL としてそのまま問い合わせに入れるので、外部から受け取った値は入れないでください。前回との比較は、展開前の条件の文が同じ実行どうしで行います。
+- `query` を使うと、テーブルの代わりに `SELECT` の結果の行数を数えます。1 日分の行だけを数える場合などに使います。
+- `max-decrease` と `max-increase` は、同じ接続先、テーブル、クエリ（`${...}` を展開する前の文）を使った前回の実行の行数と比べます。初回は比べる相手がないため成功します。失敗した回の行数も次の基準になるので、急な増減の通知は 1 回だけです。行が足りない間は毎回知らせたいときは、`min-rows` を使います。行数は、ワークフローと同じ場所の `.hoppin/table-checks.json` に、パスワードを含まない形で保存します。同じ実行の中の再試行は、同じ前回と比べます。
+- `max-age` は `"90s"`、`"30m"`、`"24h"`、`"2d"`、`"1d12h"` の形で書きます。時間帯のない値は、`time-zone`（`Asia/Tokyo` などの名前、`UTC`、`+09:00`）で読みます。指定がなければ、Hoppin を実行しているコンピューターの時間帯です。SQLite の `CURRENT_TIMESTAMP` は UTC で書き込むので、`time-zone = "UTC"` を指定してください。日付だけの値は、その日の終わりから数えます。日付や時刻でない文字列、値がひとつもない列、1 日より先の日付は失敗になります。
 
 ## コンピューターの負荷を通知する
 

@@ -25,6 +25,7 @@ pub struct Write {
     pub mode: Option<MergeMode>,
     pub keys: Vec<String>,
     pub update: Vec<String>,
+    pub replace_by: Vec<String>,
     pub skip_unchanged: bool,
     pub stage: Option<String>,
     pub stage_url: Option<String>,
@@ -201,14 +202,17 @@ pub(super) async fn load(
     gate: Gate,
     marker: Option<(String, String)>,
 ) -> Result<u64, String> {
-    if url == "snowflake://" {
+    if hoppin_snowflake::is_url(&url) {
         if marker.is_some() {
             return Err("recoverable output is not supported for Snowflake".into());
         }
-        return load_snowflake(table, how, source_name, rx, gate).await;
+        return load_snowflake(url, table, how, source_name, rx, gate).await;
     }
     if how.work_table.is_some() {
         return Err("`work-table` is only supported for snowflake:// outputs".into());
+    }
+    if !how.replace_by.is_empty() {
+        return Err("`replace-by` is only supported for snowflake:// outputs".into());
     }
     if how.stage.is_some() || how.stage_url.is_some() {
         return Err("`stage` and `stage-url` are only supported for snowflake:// outputs".into());

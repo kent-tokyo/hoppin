@@ -416,6 +416,11 @@ impl Refs {
                         self.database(url, None, &scope, file);
                     }
                 }
+                ActionKind::CheckTable(c) => {
+                    let sql = [&c.query, &c.filter].into_iter().flatten().cloned();
+                    let sql = sql.collect::<Vec<_>>().join("\n");
+                    self.database(&c.url, Some(&sql), &scope, file);
+                }
                 ActionKind::CheckSystem(c) => {
                     if let Some(folder) = &c.folder {
                         self.path(folder, &base, &scope, file);

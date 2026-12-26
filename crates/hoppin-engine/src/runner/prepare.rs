@@ -102,6 +102,7 @@ pub(super) fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                         truncate: false,
                         min_rows: 0,
                         work_table: None,
+                        replace_by: Vec::new(),
                         mode: Some(mode),
                         stage: None,
                         stage_url: None,

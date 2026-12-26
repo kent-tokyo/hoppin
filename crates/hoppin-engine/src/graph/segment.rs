@@ -193,6 +193,7 @@ impl Segment {
             mode,
             keys,
             update,
+            replace_by,
             stage,
             stage_url,
         } = &step.kind
@@ -204,6 +205,7 @@ impl Segment {
                 mode: *mode,
                 keys: keys.clone(),
                 update: update.clone(),
+                replace_by: replace_by.clone(),
                 skip_unchanged: false,
                 stage: stage.clone(),
                 stage_url: stage_url.clone(),

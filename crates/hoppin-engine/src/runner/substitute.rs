@@ -347,6 +347,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             mode,
             keys,
             update,
+            replace_by,
             stage,
             stage_url,
         } => StepKind::DbOutput {
@@ -358,6 +359,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             mode: *mode,
             keys: keys.iter().map(|c| f(c)).collect(),
             update: update.iter().map(|c| f(c)).collect(),
+            replace_by: replace_by.iter().map(|c| f(c)).collect(),
             stage: stage.as_ref().map(|s| f(s)),
             stage_url: stage_url.as_ref().map(|s| f(s)),
         },
