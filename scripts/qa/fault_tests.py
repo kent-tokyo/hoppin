@@ -62,7 +62,7 @@ def disk_full(hoppin, work, results):
             code, err, _ = run(hoppin, path, 120)
             check(results, f'disk full, {kind}', code == 1 and name in err and target.read_text() == 'old', err)
             target.unlink()
-        path = pipeline(work, source, step('s', 'sort', columns='["name"]', memory=1),
+        path = pipeline(work, source, step('s', 'sort', columns='["name"]', memory='"1MB"'),
                         step('out', 'csv-output', file='"sorted.csv"'))
         code, err, _ = run(hoppin, path, 120, {'TMPDIR': str(small)})
         left = list(small.iterdir())

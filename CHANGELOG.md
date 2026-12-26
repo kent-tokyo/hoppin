@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A written [compatibility and upgrade policy](docs/compatibility.md), with tests that definitions documented by earlier releases and a 0.6.1 run history are still read.
-- Manual tests of a full disk and a lost network (`scripts/qa/fault_tests.py`).
+- Manual tests of a full disk and a lost network (`scripts/qa/fault_tests.py`), and of continuous running (`scripts/qa/soak.py`).
 - Change approval: with users, changes made in the Web UI to chosen folders wait until another administrator approves them. [Change approval](docs/approvals.md)
 - Move between environments: the Web UI puts chosen definitions and the files they run into a bundle, and on another server shows the differences, the missing values and the design check before writing, keeping that server's parameter values. [Moving between environments](docs/promote.md)
 - Schedules: time limits per schedule, "finish by" a time of day or "within" a number of minutes. A run that has not finished in time is shown in the list and sent to the failure webhook, also while it is still running. [Notifications](docs/notifications.md)
@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sorting or grouping far more rows than `memory` holds failed with "Too many open files": temporary files are now merged as they pile up.
 - A PostgreSQL, MySQL or SQL Server that does not answer a new connection is given up after 30 seconds instead of waiting for good.
 - Writing JSON or Parquet to a full disk names the file.
 - A run that cannot be saved in the run history, and a schedule that cannot be read, are reported on the server's error output.
