@@ -185,12 +185,12 @@ pub(crate) fn build_cached(
         }
         plan.schemas[i] = match &mut t {
             Some(t) => t.output_schema(&input).map_err(|e| {
-                format!(
-                    "step `{}` ({}): {}",
-                    step.name,
-                    step.kind.type_name(),
-                    e.message
-                )
+                let at = format!("step `{}` ({}): ", step.name, step.kind.type_name());
+                // Steps that connect to a server name themselves already.
+                match e.message.strip_prefix(&at) {
+                    Some(_) => e.message,
+                    None => at + &e.message,
+                }
             })?,
             None => input,
         };

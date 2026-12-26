@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use hoppin_core::data::{DataError, Location, Row, Schema, Value};
 use mongodb::bson::{Bson, Document, doc, spec::BinarySubtype};
+use mongodb::error::{ErrorKind, WriteFailure};
 use mongodb::options::{ClientOptions, Credential};
 use mongodb::{Client, Collection};
 use serde_json::Value as J;
@@ -29,6 +30,7 @@ fn connect(t: &MongoTarget) -> Result<Connection, String> {
     if t.database.is_empty() || t.collection.is_empty() {
         return Err("`database` and `collection` must not be empty".into());
     }
+    crate::tls::install_default_provider();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -52,13 +54,49 @@ fn connect(t: &MongoTarget) -> Result<Connection, String> {
             });
             o.credential = Some(c);
         }
-        let client = Client::with_options(o).map_err(|e| e.to_string())?;
+        let client = Client::with_options(o).map_err(|e| explain(&e))?;
         Ok::<_, String>(client.database(&t.database).collection(&t.collection))
     })?;
     Ok(Connection {
         runtime,
         collection,
     })
+}
+
+/// A driver error as a sentence; the driver's own text is a dump of its
+/// internal state.
+fn explain(e: &mongodb::error::Error) -> String {
+    match e.kind.as_ref() {
+        ErrorKind::Authentication { message, .. } => {
+            format!("cannot log in ({message}); check `user`, `password` and `auth-database`")
+        }
+        ErrorKind::ServerSelection { message, .. } => {
+            // The last error seen from a server, out of the topology dump.
+            let cause = message
+                .split_once("Error: Kind: ")
+                .and_then(|(_, rest)| rest.split_once(", labels"))
+                .map_or("no answer", |(cause, _)| cause);
+            format!(
+                "no MongoDB server answered within {} s ({cause}); check the url",
+                TIMEOUT.as_secs()
+            )
+        }
+        ErrorKind::InsertMany(m) => m
+            .write_errors
+            .as_ref()
+            .and_then(|w| w.first())
+            .map_or_else(|| e.to_string(), |w| w.message.clone()),
+        ErrorKind::Write(WriteFailure::WriteError(w)) => w.message.clone(),
+        ErrorKind::Command(c) => c.message.clone(),
+        ErrorKind::Io(io) => io.to_string(),
+        _ => {
+            let text = e.to_string();
+            let text = text.strip_prefix("Kind: ").unwrap_or(&text);
+            text.split_once(", labels: ")
+                .map_or(text, |(message, _)| message)
+                .to_string()
+        }
+    }
 }
 
 /// The shell's looser JSON that MongoDB also takes, as JSON: keys without
@@ -345,7 +383,7 @@ pub fn read(o: &MongoInputOptions) -> Result<Vec<Vec<String>>, String> {
     let projection = document(&o.projection, "projection")?;
     let c = connect(&o.target)?;
     c.runtime.block_on(async {
-        let fail = |e: mongodb::error::Error| format!("query failed: {e}");
+        let fail = |e: mongodb::error::Error| format!("query failed: {}", explain(&e));
         let mut cursor = if o.pipeline {
             c.collection
                 .aggregate(stages)
@@ -398,7 +436,8 @@ pub struct MongoOutput {
     /// Column and path of each field.
     fields: Vec<(usize, Vec<Part>)>,
     batch: Vec<Document>,
-    last_row: u64,
+    /// The row of each document in `batch`, to name the one refused.
+    batch_rows: Vec<u64>,
 }
 
 impl MongoOutput {
@@ -409,7 +448,7 @@ impl MongoOutput {
             connection: None,
             fields: Vec::new(),
             batch: Vec::new(),
-            last_row: 0,
+            batch_rows: Vec::new(),
         }
     }
 
@@ -479,7 +518,7 @@ impl MongoOutput {
         let Some(filter) = self.filter(row)? else {
             return Ok(());
         };
-        let fail = |e: mongodb::error::Error| format!("write failed: {e}");
+        let fail = |e: mongodb::error::Error| format!("write failed: {}", explain(&e));
         if self.o.fields.iter().all(|f| f.operator.is_empty()) {
             let Some(new) = self.build(row)? else {
                 return Ok(());
@@ -549,15 +588,34 @@ impl MongoOutput {
         Ok(())
     }
 
-    fn flush(&mut self) -> Result<(), String> {
+    /// Writes the collected documents. An error names the row the server
+    /// refused; the documents before it are written.
+    fn flush(&mut self) -> Result<(), DataError> {
         if self.batch.is_empty() {
             return Ok(());
         }
-        let c = self.connection.as_ref().ok_or("not connected")?;
         let documents = std::mem::take(&mut self.batch);
+        let rows = std::mem::take(&mut self.batch_rows);
+        let c = self
+            .connection
+            .as_ref()
+            .ok_or_else(|| self.err(None, "not connected".into()))?;
         c.runtime
             .block_on(async { c.collection.insert_many(documents).await })
-            .map_err(|e| format!("write failed: {e}"))?;
+            .map_err(|e| {
+                let refused = match e.kind.as_ref() {
+                    ErrorKind::InsertMany(m) => m
+                        .write_errors
+                        .as_ref()
+                        .and_then(|w| w.first())
+                        .and_then(|w| rows.get(w.index).copied()),
+                    _ => None,
+                };
+                self.err(
+                    refused.or_else(|| rows.last().copied()),
+                    format!("write failed: {}", explain(&e)),
+                )
+            })?;
         Ok(())
     }
 }
@@ -583,30 +641,34 @@ impl Transform for MongoOutput {
         if self.o.truncate {
             c.runtime
                 .block_on(async { c.collection.delete_many(doc! {}).await })
-                .map_err(|e| self.err(None, format!("cannot empty the collection: {e}")))?;
+                .map_err(|e| {
+                    self.err(
+                        None,
+                        format!("cannot empty the collection: {}", explain(&e)),
+                    )
+                })?;
         }
         self.connection = Some(c);
         Ok(input.clone())
     }
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
-        self.last_row = row.row;
         if self.o.update {
             self.update(&row).map_err(|e| self.err(Some(row.row), e))?;
         } else {
             if let Some(d) = self.build(&row).map_err(|e| self.err(Some(row.row), e))? {
                 self.batch.push(d);
+                self.batch_rows.push(row.row);
             }
             if self.batch.len() >= self.o.batch_size.max(1) {
-                self.flush().map_err(|e| self.err(Some(row.row), e))?;
+                self.flush()?;
             }
         }
         Ok(Outcome::Keep(row))
     }
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
-        let row = self.last_row;
-        self.flush().map_err(|e| self.err(Some(row), e))?;
+        self.flush()?;
         Ok(Box::new(std::iter::empty()))
     }
 }
@@ -710,7 +772,7 @@ impl Transform for MongoDelete {
         if let (Some(filter), Some(c)) = (filter, self.connection.as_ref()) {
             c.runtime
                 .block_on(async { c.collection.delete_many(filter).await })
-                .map_err(|e| self.err(Some(row.row), format!("delete failed: {e}")))?;
+                .map_err(|e| self.err(Some(row.row), format!("delete failed: {}", explain(&e))))?;
         }
         Ok(Outcome::Keep(row))
     }

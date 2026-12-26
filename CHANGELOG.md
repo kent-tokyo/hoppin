@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An `ldaps://` connection (`ldap-input`, `ldap-output`) stopped the program with a panic instead of connecting.
+- An LDAP server that stopped answering was waited for without limit; each answer now has 60 seconds.
+- MongoDB errors are a sentence instead of the driver's internal dump, and a refused document names its row.
+- The step name was written twice in the message of a `mongodb-*`, `ldap-output` or `neo4j-cypher` step that could not start.
+
 ## [0.8.20] - 2026-12-26
 
 ### Added
