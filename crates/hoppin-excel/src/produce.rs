@@ -358,9 +358,9 @@ fn xlsx_with(
     engine: Engine,
 ) -> Result<(), ExcelError> {
     let scan = |sheet: &str| layout::xlsx_layout(BufReader::new(File::open(path).ok()?), sheet);
-    if let (Engine::Rows, Some(p)) = (engine, path.to_str()) {
-        let names = || rows::sheet_names(p);
-        let open = |sheet: &str| RowReader::open(p, Some(sheet), row_reader_options());
+    if engine == Engine::Rows {
+        let names = || rows::sheet_names(path);
+        let open = |sheet: &str| RowReader::open(path, Some(sheet), row_reader_options());
         if let Some(result) = xlsx_rows(names, open, options, tx, &scan) {
             return result;
         }
@@ -409,9 +409,8 @@ fn row_reader_options() -> RowReaderOptions {
 }
 
 /// Reads an `.xlsx` sheet with elixcee's row reader, which is faster than
-/// Calamine's cell reader. `None` when it can't open the workbook (or the
-/// sheet name is ambiguous for it): the caller then reads with Calamine,
-/// which reports any error.
+/// Calamine's cell reader. `None` when it can't open the workbook: the
+/// caller then reads with Calamine, which reports any error.
 fn xlsx_rows(
     names: impl FnOnce() -> Result<Vec<String>, String>,
     open: impl FnOnce(&str) -> Result<RowReader, String>,
@@ -424,13 +423,6 @@ fn xlsx_rows(
         Ok(sheet) => sheet,
         Err(e) => return Some(Err(e)),
     };
-    // elixcee picks a sheet by name ignoring case.
-    if names
-        .iter()
-        .any(|n| *n != sheet && n.eq_ignore_ascii_case(&sheet))
-    {
-        return None;
-    }
     let mut reader = open(&sheet).ok()?;
     Some(xlsx_rows_from(
         &mut reader,
@@ -815,6 +807,8 @@ fn text_file(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelEr
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// Everything the producer sends for one sheet, errors as text.
@@ -891,6 +885,85 @@ mod tests {
             }
         }
         assert!(checked >= 40, "{checked}");
+    }
+
+    /// What elixcee's row reader sends for one sheet of the file at `path`,
+    /// failing the test if it leaves the sheet to Calamine.
+    fn rows_only(path: &Path, sheet: &str) -> String {
+        let options = ExcelOptions {
+            sheet: Some(SheetRef::Name(sheet.into())),
+            ..ExcelOptions::default()
+        };
+        produce(|tx| {
+            xlsx_rows(
+                || rows::sheet_names(path),
+                |name| RowReader::open(path, Some(name), row_reader_options()),
+                &options,
+                tx,
+                &|_| None,
+            )
+            .expect("read without Calamine")
+        })
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/excel")
+            .join(name)
+    }
+
+    /// Sheets whose names differ only in case are told apart.
+    #[test]
+    fn row_reader_reads_sheet_names_that_differ_in_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("case.xlsx");
+        let source = File::open(fixture("monthly_sheets.xlsx")).unwrap();
+        let mut from = zip::ZipArchive::new(source).unwrap();
+        let mut to = zip::ZipWriter::new(File::create(&path).unwrap());
+        for i in 0..from.len() {
+            let mut part = from.by_index(i).unwrap();
+            let name = part.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            part.read_to_end(&mut bytes).unwrap();
+            if name == "xl/workbook.xml" {
+                bytes = String::from_utf8(bytes)
+                    .unwrap()
+                    .replace("name=\"2026-10\"", "name=\"Data\"")
+                    .replace("name=\"2026-11\"", "name=\"data\"")
+                    .into_bytes();
+            }
+            to.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut to, &bytes).unwrap();
+        }
+        to.finish().unwrap();
+
+        let (upper, lower) = (rows_only(&path, "Data"), rows_only(&path, "data"));
+        assert_ne!(upper, lower);
+        for (sheet, rows) in [("Data", upper), ("data", lower)] {
+            let options = ExcelOptions {
+                sheet: Some(SheetRef::Name(sheet.into())),
+                ..ExcelOptions::default()
+            };
+            let calamine = produce(|tx| xlsx_with(&path, &options, tx, Engine::Calamine));
+            assert_eq!(rows, calamine, "{sheet}");
+        }
+    }
+
+    /// A Japanese file name unpacked from a Windows zip as CP932 bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn row_reader_opens_a_path_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"\x94\x84\x8f\xe3.xlsx");
+        let path = dir.path().join(name);
+        fs::copy(fixture("ja_basic.xlsx"), &path).unwrap();
+        let sheet = &rows::sheet_names(&path).unwrap()[0];
+        assert_eq!(
+            rows_only(&path, sheet),
+            rows_only(&fixture("ja_basic.xlsx"), sheet)
+        );
     }
 
     #[test]

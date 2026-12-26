@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Excel files are read and written with elixcee 1.4.0. Writing `.xlsx` reports a failure in a compression thread as an error instead of possibly hanging or leaving a damaged file.
+- `.xlsx` files whose path is not UTF-8, or with sheet names that differ only in case, are read with the faster reader too.
+
 ## [0.8.19] - 2026-12-26
 
 0.8.18 is on crates.io and GitHub, but not on PyPI: building its Linux wheels failed.
