@@ -9,9 +9,7 @@ use arrow_array::RecordBatch;
 use arrow_ipc::CompressionType;
 use arrow_ipc::reader::{FileReader, StreamReader};
 use arrow_ipc::writer::{FileWriter, IpcWriteOptions};
-use hoppin_core::data::{
-    DataError, Field, Item, Location, RecordSource, Row, Schema, Value,
-};
+use hoppin_core::data::{DataError, Field, Item, Location, RecordSource, Row, Schema, Value};
 use hoppin_core::output::OutputFile;
 
 use crate::parquet::{BATCH, arrow_schema, find_scales, hoppin_type, record_batch, scale_unknown};

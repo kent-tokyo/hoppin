@@ -16,8 +16,9 @@ use suppaftp::rustls::pki_types::CertificateDer;
 use suppaftp::rustls::pki_types::pem::PemObject;
 use suppaftp::rustls::{ClientConfig, RootCertStore};
 use suppaftp::types::FileType;
-use suppaftp::{FtpError, FtpResult, FtpStream, ImplFtpStream, RustlsConnector, RustlsFtpStream,
-    TlsStream};
+use suppaftp::{
+    FtpError, FtpResult, FtpStream, ImplFtpStream, RustlsConnector, RustlsFtpStream, TlsStream,
+};
 
 use crate::sftp::{decode, redact};
 
@@ -58,10 +59,7 @@ impl FtpFile {
                 None => (None, auth_host),
             };
             let (user, password) = match auth.map(|a| a.split_once(':').unwrap_or((a, "\0"))) {
-                Some((u, p)) => (
-                    Some(decode(u)),
-                    (p != "\0").then(|| decode(p)),
-                ),
+                Some((u, p)) => (Some(decode(u)), (p != "\0").then(|| decode(p))),
                 None => (None, None),
             };
             let (host, port) = match hostport.rsplit_once(':') {
@@ -153,9 +151,7 @@ impl FtpFile {
         if let Some(file) = std::env::var_os("HOPPIN_FTP_CA") {
             let bad = |e: &dyn std::fmt::Display| format!("HOPPIN_FTP_CA: {e}");
             for cert in CertificateDer::pem_file_iter(&file).map_err(|e| bad(&e))? {
-                roots
-                    .add(cert.map_err(|e| bad(&e))?)
-                    .map_err(|e| bad(&e))?;
+                roots.add(cert.map_err(|e| bad(&e))?).map_err(|e| bad(&e))?;
             }
         }
         let provider = Arc::new(suppaftp::rustls::crypto::aws_lc_rs::default_provider());
@@ -208,8 +204,8 @@ impl FtpFile {
         run: impl FnOnce(&mut ImplFtpStream<T>) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut stream = stream.passive_stream_builder(|address: SocketAddr| -> FtpResult<_> {
-            let s = TcpStream::connect_timeout(&address, CONNECT)
-                .map_err(FtpError::ConnectionError)?;
+            let s =
+                TcpStream::connect_timeout(&address, CONNECT).map_err(FtpError::ConnectionError)?;
             s.set_read_timeout(Some(IDLE))
                 .and_then(|()| s.set_write_timeout(Some(IDLE)))
                 .map_err(FtpError::ConnectionError)?;
@@ -218,11 +214,13 @@ impl FtpFile {
         // Data goes to the server's own address, whatever it answers.
         stream.set_passive_nat_workaround(true);
         let (user, password) = self.credentials();
-        stream.login(user.as_str(), password.as_str()).map_err(|e| {
-            self.err(format!(
-                "cannot sign in as `{user}`: {e}; set HOPPIN_FTP_PASSWORD"
-            ))
-        })?;
+        stream
+            .login(user.as_str(), password.as_str())
+            .map_err(|e| {
+                self.err(format!(
+                    "cannot sign in as `{user}`: {e}; set HOPPIN_FTP_PASSWORD"
+                ))
+            })?;
         stream
             .transfer_type(FileType::Binary)
             .map_err(|e| self.err(e))?;
@@ -283,9 +281,9 @@ impl Transfer for Download<'_> {
             })
             .map_err(|e| file.file_err(e))?;
         match size {
-            Some(size) if size != copied => Err(file.err(format!(
-                "only {copied} of {size} bytes arrived; try again"
-            ))),
+            Some(size) if size != copied => {
+                Err(file.err(format!("only {copied} of {size} bytes arrived; try again")))
+            }
             _ => Ok(()),
         }
     }
@@ -321,9 +319,9 @@ impl Transfer for Upload<'_> {
             .put_file(&temp, &mut source)
             .map_err(|e| file.file_err(e))
             .and_then(|_| match stream.size(&temp) {
-                Ok(s) if s as u64 != size => Err(file.err(format!(
-                    "the server holds {s} of {size} bytes; try again"
-                ))),
+                Ok(s) if s as u64 != size => {
+                    Err(file.err(format!("the server holds {s} of {size} bytes; try again")))
+                }
                 _ => Ok(()),
             });
         if let Err(e) = sent {

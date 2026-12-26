@@ -38,7 +38,11 @@ fn date(unix_days: i32) -> Result<Date, String> {
         .and_then(|t| {
             use chrono::Datelike;
             let d = t.date_naive();
-            Date::new(u16::try_from(d.year()).ok()?, d.month() as u8, d.day() as u8)
+            Date::new(
+                u16::try_from(d.year()).ok()?,
+                d.month() as u8,
+                d.day() as u8,
+            )
         })
         .ok_or_else(|| "a date out of range".to_string())
 }
@@ -69,7 +73,12 @@ fn time(seconds: i64, micros: u32) -> String {
     } else {
         format!(".{micros:06}")
     };
-    format!("{sign}{:02}:{:02}:{:02}{fraction}", s / 3600, s / 60 % 60, s % 60)
+    format!(
+        "{sign}{:02}:{:02}:{:02}{fraction}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }
 
 /// Seconds and microseconds of a number with a fraction, which the reader

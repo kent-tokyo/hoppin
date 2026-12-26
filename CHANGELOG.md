@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Input steps read `.zip`, `.gz` and `.zst` files; `archive.zip!name` picks a file in a zip.
+- Arrow / Feather files (`arrow-input`, `arrow-output`), SAS data sets (`sas-input`) and text split by a regular expression (`regex-input`).
+- Files on FTP and FTPS servers (`ftp://`, `ftps://`).
+- Elasticsearch and OpenSearch (`elasticsearch-input`, `elasticsearch-output`) and Trino (`trino-input`).
+
 ## [0.8.21] - 2026-12-26
 
 ### Added

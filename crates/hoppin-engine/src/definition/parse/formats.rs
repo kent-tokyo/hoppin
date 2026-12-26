@@ -1,7 +1,9 @@
 //! Reading fixed-width, DBF, Avro and Access steps.
 
 use super::*;
-use crate::formats::{FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas};
+use crate::formats::{
+    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas,
+};
 
 const FIELD_KEYS: &[&str] = &["name", "width", "align", "pad", "trim"];
 

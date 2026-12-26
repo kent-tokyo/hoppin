@@ -107,7 +107,9 @@ impl Remote {
                 (Box::new(azure(container).map_err(|e| self.err(e))?), key)
             }
             Remote::Gcs { bucket, key } => (Box::new(gcs(bucket).map_err(|e| self.err(e))?), key),
-            Remote::Sftp(_) | Remote::Ftp(_) | Remote::Web(_) => return Err(self.err("not an object store")),
+            Remote::Sftp(_) | Remote::Ftp(_) | Remote::Web(_) => {
+                return Err(self.err("not an object store"));
+            }
         };
         Ok((store, self.object_path(key)?))
     }

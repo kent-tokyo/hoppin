@@ -226,9 +226,8 @@ fn decode(k: Kind, v: Json) -> Result<Value, String> {
             Value::Date(hoppin_core::date::parse_date(&text).ok_or_else(|| bad("a date"))?)
         }
         Kind::Timestamp => Value::Timestamp(
-            hoppin_core::date::parse_timestamp(&text).ok_or_else(|| {
-                bad("a date and time with at most 9 digits after the second")
-            })?,
+            hoppin_core::date::parse_timestamp(&text)
+                .ok_or_else(|| bad("a date and time with at most 9 digits after the second"))?,
         ),
         Kind::Bytes => Value::Text(
             base64::engine::general_purpose::STANDARD

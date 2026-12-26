@@ -1,7 +1,7 @@
 //! Writing fixed-width, DBF, Avro and Access steps.
 
-use crate::formats::regex::Unmatched;
 use super::*;
+use crate::formats::regex::Unmatched;
 use crate::formats::{FormatInput, FormatOutput, InputFormat, OutputFormat, fixed};
 
 fn layout(o: &mut String, fields: &[fixed::FixedField]) {

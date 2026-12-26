@@ -411,10 +411,9 @@ pub(super) fn prepare(
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
                 Endpoint::Url(format!("elasticsearch:{}", e.index))
             }
-            StepKind::TrinoInput(t) => Endpoint::Url(format!(
-                "trino:{}",
-                t.table.as_deref().unwrap_or("query")
-            )),
+            StepKind::TrinoInput(t) => {
+                Endpoint::Url(format!("trino:{}", t.table.as_deref().unwrap_or("query")))
+            }
             StepKind::PropertiesInput { file, .. } => {
                 if crate::remote::Remote::parse(file).is_some() {
                     return Err(format!(

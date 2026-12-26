@@ -307,8 +307,8 @@ impl Source {
         };
         let mut search = json!({"size": PAGE, "sort": ["_doc"]});
         if let Some(q) = &o.query {
-            search["query"] = serde_json::from_str(q)
-                .map_err(|e| format!("`query` is not JSON: {e}"))?;
+            search["query"] =
+                serde_json::from_str(q).map_err(|e| format!("`query` is not JSON: {e}"))?;
         }
         // Fields are picked here: the server writes a filtered _source anew,
         // which can change the digits of a number.
@@ -343,11 +343,9 @@ impl Source {
     }
 
     fn page(&mut self, path: &str, body: Vec<u8>) -> Result<(), String> {
-        let mut answer = self.server.json(
-            path,
-            Method::Post(body, "application/json"),
-            &self.index,
-        )?;
+        let mut answer =
+            self.server
+                .json(path, Method::Post(body, "application/json"), &self.index)?;
         if answer["timed_out"].as_bool() != Some(false) {
             return Err("the search timed out, so its result is not complete".into());
         }
@@ -497,11 +495,7 @@ impl Output {
         let server = server(&self.options.url)?;
         let index = &self.options.index;
         // A mistyped name must not make a new index.
-        server.json(
-            &format!("/{}/_mapping", segment(index)),
-            Method::Get,
-            index,
-        )?;
+        server.json(&format!("/{}/_mapping", segment(index)), Method::Get, index)?;
         self.fields = input.fields.iter().map(|f| f.name.clone()).collect();
         let wanted = self.options.id_column.as_deref();
         self.id = self
