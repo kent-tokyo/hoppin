@@ -3121,7 +3121,7 @@
   .pop.items .btn { justify-content: flex-start; border-color: transparent; box-shadow: none; }
   .runtime-environments .pop { width: min(360px, 80vw); }
   /* On narrower screens these buttons keep only their icon. */
-  @media (max-width: 1699px) {
+  @media (max-width: 1919px) {
     .actions .btn .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .actions > .btn:has(.lbl), .actions .more-menu > .btn { width: 36px; padding: 0; justify-content: center; }
     .editor.with-ai .actions { flex-wrap: wrap; }
