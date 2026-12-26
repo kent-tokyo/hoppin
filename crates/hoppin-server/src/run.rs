@@ -42,7 +42,7 @@ pub use listing::{
 pub use preview::{
     Column, PREVIEW_ROWS, PreviewAnswer, PreviewRequest, RouteRows, preview, preview_local,
 };
-use preview::{cut, first_rows, links, sink_file, writes_while_running};
+use preview::{cut, links, sink_file, writes_while_running};
 
 mod debug_cache;
 mod debug_session;
