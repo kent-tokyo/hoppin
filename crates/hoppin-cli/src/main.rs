@@ -28,6 +28,7 @@ mod hop_fallback;
 mod hop_staged_policy;
 mod hop_year_policy;
 mod kettle_cmd;
+mod knime_cmd;
 mod lineage_cmd;
 mod load_columns;
 mod mcp;
@@ -74,6 +75,7 @@ Usage:
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
   hoppin kettle analyze|import ...            Pentaho assets (see `hoppin kettle --help`)
   hoppin talend analyze|import ...            Talend jobs (see `hoppin talend --help`)
+  hoppin knime analyze|import ...            KNIME workflows (see `hoppin knime --help`)
   hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)
   hoppin run [--param K=V] <file.toml>       run a pipeline or workflow definition (see `hoppin run --help`)
   hoppin vars [--param K=V] <file.toml>      values a definition would run with (see `hoppin vars --help`)
@@ -254,6 +256,13 @@ fn main() -> ExitCode {
             }
         },
         Some("talend") => match talend_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("knime") => match knime_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

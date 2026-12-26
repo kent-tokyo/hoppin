@@ -18,6 +18,7 @@ pub mod import_test;
 pub mod import_wf;
 mod import_xml;
 pub mod js;
+pub mod knime;
 pub mod model;
 mod number_range;
 #[cfg(test)]
