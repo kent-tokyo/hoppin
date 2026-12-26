@@ -322,7 +322,21 @@ impl SnowflakeSession {
         sql: &str,
         sink: &mut dyn hoppin_core::data::RecordSink,
     ) -> Result<(u64, String), QueryReportError> {
-        self.copy_query_impl(sql, sink, &[]).await
+        self.copy_query_impl(sql, sink, &[], Vec::new()).await
+    }
+
+    /// Run `sql` with `?` placeholders bound to text values (`None` = NULL)
+    /// and stream what it returns: a query's rows, or a change's counts.
+    pub async fn query_bound(
+        &mut self,
+        sql: &str,
+        binds: Vec<Option<String>>,
+        sink: &mut dyn hoppin_core::data::RecordSink,
+    ) -> Result<u64, ExecError> {
+        self.copy_query_impl(sql, sink, &[], binds)
+            .await
+            .map(|(count, _)| count)
+            .map_err(|report| report.error)
     }
 
     /// Fetch rows while preserving types needed for checkpoint comparison.
@@ -332,7 +346,7 @@ impl SnowflakeSession {
         sink: &mut dyn hoppin_core::data::RecordSink,
         checkpoint_columns: &[String],
     ) -> Result<u64, ExecError> {
-        self.copy_query_impl(sql, sink, checkpoint_columns)
+        self.copy_query_impl(sql, sink, checkpoint_columns, Vec::new())
             .await
             .map(|(count, _)| count)
             .map_err(|report| report.error)
@@ -343,18 +357,24 @@ impl SnowflakeSession {
         sql: &str,
         sink: &mut dyn hoppin_core::data::RecordSink,
         checkpoint_columns: &[String],
+        binds: Vec<Option<String>>,
     ) -> Result<(u64, String), QueryReportError> {
         use hoppin_core::data::{DataType, Field, Row, Schema};
         use snowflake_connector_rs::ColumnType;
 
-        let mut cursor =
-            self.session
-                .query(sql.to_string())
-                .await
-                .map_err(|error| QueryReportError {
-                    query_id: error.query_id().map(str::to_owned),
-                    error: driver_error(error),
-                })?;
+        let submitted = if binds.is_empty() {
+            self.session.query(sql.to_string()).await
+        } else {
+            let mut statement = Statement::new_positional(sql.to_string());
+            for bind in binds {
+                statement = statement.bind(bind);
+            }
+            self.session.query(statement).await
+        };
+        let mut cursor = submitted.map_err(|error| QueryReportError {
+            query_id: error.query_id().map(str::to_owned),
+            error: driver_error(error),
+        })?;
         let query_id = cursor.query_id().to_string();
         let result = async {
         let metadata = cursor.schema().columns();
