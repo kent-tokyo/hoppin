@@ -621,6 +621,9 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             | StepKind::ParquetOutput { file, .. } => {
                 e.push(Act::Write, env.files(file), file, step);
             }
+            StepKind::FormatOutput(o) => {
+                e.push(Act::Write, env.files(&o.file), &o.file, step);
+            }
             StepKind::DbOutput {
                 url,
                 table,
@@ -747,6 +750,7 @@ fn input_file(k: &StepKind) -> Option<&str> {
         | StepKind::XmlInput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::PropertiesInput { file, .. } => Some(file),
+        StepKind::FormatInput(i) => Some(&i.file),
         _ => None,
     }
 }

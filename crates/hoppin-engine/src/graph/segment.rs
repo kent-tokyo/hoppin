@@ -395,6 +395,14 @@ impl Segment {
                 let path = path.clone();
                 start(Box::new(move || Box::new(ParquetOut(writer, path))))?
             }
+            StepKind::FormatOutput(o) => {
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                let writer = o.format.writer(file).map_err(real)?;
+                let path = path.clone();
+                start(Box::new(move || {
+                    Box::new(super::outputs::FormatOut(writer, path))
+                }))?
+            }
             _ => unreachable!("only outputs"),
         };
         sink.begin(&spec.schema)?;

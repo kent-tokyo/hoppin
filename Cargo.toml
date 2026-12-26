@@ -25,6 +25,8 @@ hoppin-server = { path = "crates/hoppin-server", version = "0.8.20" }
 calamine = "0.40"
 office-crypto = "0.4"
 cfb = "0.17"
+apache-avro = { version = "0.23", default-features = false, features = ["snappy", "zstandard"] }
+jetdb = { version = "0.4", default-features = false }
 elixcee = { version = "1.4.0", default-features = false }
 md-5 = "0.10"
 crc32fast = "1"

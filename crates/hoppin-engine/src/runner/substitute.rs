@@ -271,6 +271,41 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             columns: columns.iter().map(|c| f(c)).collect(),
             headers: map_pairs(headers, f),
         },
+        StepKind::FormatInput(i) => {
+            let mut i = i.clone();
+            i.file = f(&i.file);
+            i.headers = map_pairs(&i.headers, f);
+            match &mut i.format {
+                crate::formats::InputFormat::FixedWidth(r) => {
+                    r.encoding = o(&r.encoding, f);
+                    r.starts_with = o(&r.starts_with, f);
+                }
+                crate::formats::InputFormat::Dbf(r) => {
+                    r.encoding = o(&r.encoding, f);
+                    r.columns = r.columns.iter().map(|c| f(c)).collect();
+                }
+                crate::formats::InputFormat::Avro { columns } => {
+                    *columns = columns.iter().map(|c| f(c)).collect();
+                }
+                crate::formats::InputFormat::Access(r) => {
+                    r.table = f(&r.table);
+                    r.columns = r.columns.iter().map(|c| f(c)).collect();
+                    r.password = o(&r.password, f);
+                }
+            }
+            StepKind::FormatInput(i)
+        }
+        StepKind::FormatOutput(out) => {
+            let mut out = out.clone();
+            out.file = f(&out.file);
+            match &mut out.format {
+                crate::formats::OutputFormat::FixedWidth(w) => w.encoding = o(&w.encoding, f),
+                crate::formats::OutputFormat::Avro { compression } => {
+                    *compression = o(compression, f)
+                }
+            }
+            StepKind::FormatOutput(out)
+        }
         StepKind::ParquetOutput { file, compression } => StepKind::ParquetOutput {
             file: f(file),
             compression: o(compression, f),

@@ -1,0 +1,87 @@
+//! Writing fixed-width, DBF, Avro and Access steps.
+
+use super::*;
+use crate::formats::{FormatInput, FormatOutput, InputFormat, OutputFormat, fixed};
+
+fn layout(o: &mut String, fields: &[fixed::FixedField]) {
+    o.push_str("fields = [\n");
+    for f in fields {
+        let mut items = Vec::new();
+        if let Some(name) = &f.name {
+            items.push(format!("name = {}", q(name)));
+        }
+        items.push(format!("width = {}", f.width));
+        if f.align == fixed::Align::Right {
+            items.push("align = \"right\"".into());
+        }
+        if f.pad != b' ' {
+            items.push(format!("pad = {}", q(&(f.pad as char).to_string())));
+        }
+        if !f.trim {
+            items.push("trim = false".into());
+        }
+        let _ = writeln!(o, "  {{ {} }},", items.join(", "));
+    }
+    o.push_str("]\n");
+}
+
+pub(super) fn input(o: &mut String, i: &FormatInput) {
+    let _ = writeln!(o, "file = {}", q(&i.file));
+    match &i.format {
+        InputFormat::FixedWidth(r) => {
+            opt(o, "encoding", &r.encoding);
+            if !r.lines {
+                o.push_str("records = \"fixed\"\n");
+            }
+            opt(o, "starts-with", &r.starts_with);
+            if r.skip_header > 0 {
+                let _ = writeln!(o, "skip-header = {}", r.skip_header);
+            }
+            if r.skip_footer > 0 {
+                let _ = writeln!(o, "skip-footer = {}", r.skip_footer);
+            }
+            if r.allow_short {
+                o.push_str("allow-short = true\n");
+            }
+            layout(o, &r.fields);
+        }
+        InputFormat::Dbf(r) => {
+            opt(o, "encoding", &r.encoding);
+            if !r.columns.is_empty() {
+                arr(o, &r.columns);
+            }
+            if r.include_deleted {
+                o.push_str("include-deleted = true\n");
+            }
+        }
+        InputFormat::Avro { columns } => {
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+        }
+        InputFormat::Access(r) => {
+            let _ = writeln!(o, "table = {}", q(&r.table));
+            if !r.columns.is_empty() {
+                arr(o, &r.columns);
+            }
+            opt(o, "password", &r.password);
+        }
+    }
+    hdrs(o, &i.headers);
+}
+
+pub(super) fn output(o: &mut String, out: &FormatOutput) {
+    let _ = writeln!(o, "file = {}", q(&out.file));
+    match &out.format {
+        OutputFormat::FixedWidth(w) => {
+            opt(o, "encoding", &w.encoding);
+            match w.line_ending.as_str() {
+                "\n" => o.push_str("line-ending = \"lf\"\n"),
+                "" => o.push_str("line-ending = \"none\"\n"),
+                _ => {}
+            }
+            layout(o, &w.fields);
+        }
+        OutputFormat::Avro { compression } => opt(o, "compression", compression),
+    }
+}

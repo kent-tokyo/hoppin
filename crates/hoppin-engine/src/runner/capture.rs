@@ -18,6 +18,31 @@ impl LocalPreview<'_> {
         run_cached_inner(def, opts, &[], None, None, Some(self))
     }
 
+    /// Keeps a preview to a regular local file inside the allowed folders.
+    fn local_input(&self, name: &str, file: &mut String, base_dir: &Path) -> Result<(), String> {
+        if crate::remote::Remote::parse(file).is_some() {
+            return Err(format!("step `{name}`: previews require local input files"));
+        }
+        let path = resolve_path(file, base_dir);
+        let real = hoppin_core::paths::canonicalize(&path)
+            .map_err(|e| format!("step `{name}`: {}: {e}", path.display()))?;
+        if !self.roots.is_empty() && !self.roots.iter().any(|root| real.starts_with(root)) {
+            return Err(format!(
+                "step `{name}`: input is outside the allowed folders (--root)"
+            ));
+        }
+        if !real.is_file() {
+            return Err(format!(
+                "step `{name}`: preview input must be a regular file"
+            ));
+        }
+        *file = real
+            .into_os_string()
+            .into_string()
+            .map_err(|_| format!("step `{name}`: preview input path is not UTF-8"))?;
+        Ok(())
+    }
+
     pub(super) fn check(&self, step: &mut StepDef, base_dir: &Path) -> Result<(), String> {
         let name = &step.name;
         match &mut step.kind {
@@ -26,28 +51,8 @@ impl LocalPreview<'_> {
             | StepKind::JsonInput { file, .. }
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetInput { file, .. }
-            | StepKind::PropertiesInput { file, .. } => {
-                if crate::remote::Remote::parse(file).is_some() {
-                    return Err(format!("step `{name}`: previews require local input files"));
-                }
-                let path = resolve_path(file, base_dir);
-                let real = hoppin_core::paths::canonicalize(&path)
-                    .map_err(|e| format!("step `{name}`: {}: {e}", path.display()))?;
-                if !self.roots.is_empty() && !self.roots.iter().any(|root| real.starts_with(root)) {
-                    return Err(format!(
-                        "step `{name}`: input is outside the allowed folders (--root)"
-                    ));
-                }
-                if !real.is_file() {
-                    return Err(format!(
-                        "step `{name}`: preview input must be a regular file"
-                    ));
-                }
-                *file = real
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|_| format!("step `{name}`: preview input path is not UTF-8"))?;
-            }
+            | StepKind::PropertiesInput { file, .. } => self.local_input(name, file, base_dir)?,
+            StepKind::FormatInput(i) => self.local_input(name, &mut i.file, base_dir)?,
             // The preview builder uses CSV sinks in a private temporary
             // directory to collect each route's rows and counts.
             StepKind::CsvOutput { file, .. } if Path::new(file).parent() == Some(self.scratch) => {}

@@ -313,92 +313,85 @@ pub(super) fn prepare(
     let mut staged = 0;
     let mut end = |k: &StepKind| -> Result<Endpoint, String> {
         Ok(match k {
-            StepKind::CsvInput { file, .. }
-            | StepKind::ExcelInput { file, .. }
-            | StepKind::CsvOutput { file, .. }
-            | StepKind::ExcelOutput { file }
-            | StepKind::JsonInput { file, .. }
-            | StepKind::JsonOutput { file, .. }
-            | StepKind::JsonGroupFile { file, .. }
-            | StepKind::XmlOutput { file, .. }
-            | StepKind::ParquetInput { file, .. }
-            | StepKind::XmlInput { file, .. }
-            | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
-                None if !k.file_headers().is_empty() => {
-                    return Err(format!(
-                        "`headers` are sent only when `file` is a web address (https://...), not {file}"
-                    ));
-                }
-                None => Endpoint::File(resolve_path(file, &opts.base_dir)),
-                Some(remote) => {
-                    if matches!(
-                        k,
-                        StepKind::CsvInput {
-                            missing_columns: Some(_),
-                            ..
-                        }
-                    ) {
-                        return Err("optional CSV input supports local paths only".into());
+            k if k.data_file().is_some() => {
+                let file = k.data_file().unwrap_or_default();
+                match crate::remote::Remote::parse(file) {
+                    None if !k.file_headers().is_empty() => {
+                        return Err(format!(
+                            "`headers` are sent only when `file` is a web address (https://...), not {file}"
+                        ));
                     }
-                    if matches!(
-                        k,
-                        StepKind::CsvInput {
-                            expected_files: Some(_),
-                            ..
+                    None => Endpoint::File(resolve_path(file, &opts.base_dir)),
+                    Some(remote) => {
+                        if matches!(
+                            k,
+                            StepKind::CsvInput {
+                                missing_columns: Some(_),
+                                ..
+                            }
+                        ) {
+                            return Err("optional CSV input supports local paths only".into());
                         }
-                    ) {
-                        return Err("CSV expected-files supports local paths only".into());
-                    }
-                    if matches!(
-                        k,
-                        StepKind::CsvInput {
-                            min_modified_unix: Some(_),
-                            ..
+                        if matches!(
+                            k,
+                            StepKind::CsvInput {
+                                expected_files: Some(_),
+                                ..
+                            }
+                        ) {
+                            return Err("CSV expected-files supports local paths only".into());
                         }
-                    ) {
-                        return Err("CSV min-modified-unix supports local paths only".into());
-                    }
-                    if matches!(
-                        k,
-                        StepKind::CsvInput {
-                            expected_sha256: Some(_),
-                            ..
-                        } | StepKind::CsvInput {
-                            expected_bytes: Some(_),
-                            ..
+                        if matches!(
+                            k,
+                            StepKind::CsvInput {
+                                min_modified_unix: Some(_),
+                                ..
+                            }
+                        ) {
+                            return Err("CSV min-modified-unix supports local paths only".into());
                         }
-                    ) {
-                        return Err("verified CSV input supports local paths only".into());
-                    }
-                    let mut remote = remote?;
-                    match &mut remote {
-                        crate::remote::Remote::Web(w) => {
-                            if k.is_output() {
+                        if matches!(
+                            k,
+                            StepKind::CsvInput {
+                                expected_sha256: Some(_),
+                                ..
+                            } | StepKind::CsvInput {
+                                expected_bytes: Some(_),
+                                ..
+                            }
+                        ) {
+                            return Err("verified CSV input supports local paths only".into());
+                        }
+                        let mut remote = remote?;
+                        match &mut remote {
+                            crate::remote::Remote::Web(w) => {
+                                if k.is_output() {
+                                    return Err(format!(
+                                        "{w}: writing to a web address is not supported; write to a local file, s3:// or sftp://, or send rows with an `http` step"
+                                    ));
+                                }
+                                w.headers = k.file_headers().to_vec();
+                            }
+                            _ if !k.file_headers().is_empty() => {
                                 return Err(format!(
-                                    "{w}: writing to a web address is not supported; write to a local file, s3:// or sftp://, or send rows with an `http` step"
+                                    "`headers` are sent only when `file` is a web address (https://...), not {remote}"
                                 ));
                             }
-                            w.headers = k.file_headers().to_vec();
+                            _ => {}
                         }
-                        _ if !k.file_headers().is_empty() => {
-                            return Err(format!(
-                                "`headers` are sent only when `file` is a web address (https://...), not {remote}"
-                            ));
+                        let s = match &staging {
+                            Some(s) => s.clone(),
+                            None => staging.insert(crate::remote::Staging::new()?).clone(),
+                        };
+                        staged += 1;
+                        Endpoint::Remote {
+                            local: s.path(staged, &remote),
+                            remote: Box::new(remote),
+                            staging: s,
                         }
-                        _ => {}
-                    }
-                    let s = match &staging {
-                        Some(s) => s.clone(),
-                        None => staging.insert(crate::remote::Staging::new()?).clone(),
-                    };
-                    staged += 1;
-                    Endpoint::Remote {
-                        local: s.path(staged, &remote),
-                        remote: Box::new(remote),
-                        staging: s,
                     }
                 }
-            },
+            }
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
             StepKind::KafkaInput(k) => Endpoint::Url(format!("kafka://{}/{}", k.servers, k.topic)),
             StepKind::DataGrid { .. } => Endpoint::Inline,
