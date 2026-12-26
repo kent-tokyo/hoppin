@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Lean 4 proofs of the access rules of `hoppin serve` and of the rounding functions of expressions, compared with the program in CI (`formal/access/`, `formal/rounding/`).
+
+### Fixed
+
+- `round`, `round_up` and the other rounding functions with negative places: a very large number stopped Hoppin with a crash and is now an error; places below -18 rounded to -18 instead (`round(123456789012345678901, -19)`); and a number with very many decimals could be rounded twice.
+
 ### Fixed
 
 - A change being approved is recorded as approved only once the file is written. A stop of `hoppin serve` in between left it approved although nothing was written; it now waits again.

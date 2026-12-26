@@ -851,18 +851,52 @@ fn usage(f: F) -> Option<&'static str> {
 }
 
 fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, String> {
+    // To tens, hundreds and so on: from the exact remainder, as dividing
+    // first could round twice (formal/rounding/Rounding.lean).
+    let to_multiple = |d: Decimal, p: u32| -> Option<Decimal> {
+        let f = Decimal::try_from_i128_with_scale(10i128.checked_pow(p)?, 0).ok()?;
+        let rest = d.checked_rem(f)?;
+        let toward_zero = d.checked_sub(rest)?;
+        let (over, half) = (rest.abs(), f.checked_div(Decimal::TWO)?);
+        let away = match strategy {
+            RoundingStrategy::ToZero => false,
+            RoundingStrategy::AwayFromZero => !rest.is_zero(),
+            RoundingStrategy::MidpointAwayFromZero => over >= half,
+            RoundingStrategy::MidpointTowardZero => over > half,
+            RoundingStrategy::MidpointNearestEven => {
+                over > half
+                    || (over == half
+                        && !toward_zero
+                            .checked_div(f)?
+                            .checked_rem(Decimal::TWO)?
+                            .is_zero())
+            }
+            _ => return None,
+        };
+        match away {
+            false => Some(toward_zero),
+            true if d.is_sign_negative() => toward_zero.checked_sub(f),
+            true => toward_zero.checked_add(f),
+        }
+    };
     let shift = |d: Decimal, p: i64| -> Option<Decimal> {
         if p >= 0 {
             return Some(d.round_dp_with_strategy(p.min(28) as u32, strategy));
         }
-        let f = Decimal::from(10i64.checked_pow((-p).min(18) as u32)?);
-        Some((d / f).round_dp_with_strategy(0, strategy) * f)
+        let mut r = to_multiple(d, u32::try_from(p.unsigned_abs()).ok()?)?;
+        r.rescale(0);
+        Some(r)
     };
     Ok(match n {
         Num::Int(i) if places >= 0 => Value::Int(i),
         Num::Int(i) => {
             let d = shift(Decimal::from(i), places).ok_or("round(): too many places")?;
-            Value::Int(d.to_string().parse().map_err(|_| "round(): out of range")?)
+            Value::Int(
+                d.normalize()
+                    .to_string()
+                    .parse()
+                    .map_err(|_| "round(): out of range")?,
+            )
         }
         Num::Float(f) if f.is_nan() => Value::Float(f),
         Num::Float(f) => {
