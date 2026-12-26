@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Import of Pentaho transformations, checked against the output of Pentaho itself:
+  - Get data from XML read the whole loop node into every field.
+  - A Windows path after `${Internal.Transformation.Filename.Directory}` was not found on Linux and macOS, so an optional input gave no rows.
+  - A backslash in a regular expression replacement is taken as Java takes it.
+  - Data Grid and Generate Rows read whole numbers with leading zeros and numbers with their own decimal symbol.
+  - Notes now name shared sequence counters, the checksum compatibility mode and YAML lists; `getVariable` of a Java system property is not translated.
+
 ## [0.8.21] - 2026-12-26
 
 ### Added

@@ -215,7 +215,15 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "ConcatFields" => concat_fields(s, notes, None),
         "Coalesce" => coalesce(s),
         "CheckSum" => checksum(s, notes),
-        "Sequence" | "FieldsChangeSequence" => sequence(s),
+        "Sequence" | "FieldsChangeSequence" => {
+            if txt(&s.element, "counter_name").is_some() && flag(&s.element, "use_counter") {
+                notes.push(format!(
+                    "{}: steps with the same counter name share one counter; here each step counts by itself",
+                    s.name
+                ));
+            }
+            sequence(s)
+        }
         "FieldSplitter" => field_splitter(s, notes),
         "Flattener" => crate::hop_flatten::import(s),
         "SplitFieldToRows3" => split_to_rows(s),

@@ -27,6 +27,12 @@ pub(super) fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>
         return Err("no fields listed (Hop then uses every field); list them".into());
     }
     // Hop sums a Number as Java writes it (`7.0`).
+    if flag(e, "compatibilityMode") {
+        notes.push(format!(
+            "{}: the checksum's compatibility mode is not reproduced, so sums over dates or Booleans differ",
+            s.name
+        ));
+    }
     let values: Vec<String> = names
         .iter()
         .map(|n| format!("hop_to_string({n}, 'java')"))

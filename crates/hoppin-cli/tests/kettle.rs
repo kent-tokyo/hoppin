@@ -950,3 +950,56 @@ fn imports_job_entries_and_dummy_start_entries() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Cases where the output differed from Pentaho's before they were fixed.
+#[test]
+fn matches_pentaho_on_xml_paths_replacements_and_written_numbers() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-parity-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("files")).unwrap();
+    std::fs::write(
+        dir.join("files/in.xml"),
+        "<l><p><id>A</id></p><p><id>B</id></p></l>",
+    )
+    .unwrap();
+    let ktr = dir.join("parity.ktr");
+    std::fs::write(
+        &ktr,
+        r#"<transformation><order>
+<hop><from>xml</from><to>replace</to><enabled>Y</enabled></hop>
+<hop><from>replace</from><to>out</to><enabled>Y</enabled></hop>
+<hop><from>grid</from><to>out2</to><enabled>Y</enabled></hop>
+</order>
+<step><name>xml</name><type>getXMLData</type><loopxpath>l/p</loopxpath>
+<file><name>${Internal.Transformation.Filename.Directory}\files\in.xml</name></file>
+<fields><field><name>code</name><xpath>id</xpath><element_type>node</element_type><type>String</type></field></fields></step>
+<step><name>replace</name><type>ReplaceString</type><fields><field><in_stream_name>code</in_stream_name><use_regex>yes</use_regex>
+<replace_string>(A|B)</replace_string><replace_by_string>\u$1\$</replace_by_string></field></fields></step>
+<step><name>out</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format>
+<file><name>${Internal.Transformation.Filename.Directory}/xml-out</name><extention>csv</extention></file></step>
+<step><name>grid</name><type>DataGrid</type><fields>
+<field><name>month</name><type>Integer</type></field>
+<field><name>amount</name><type>Number</type><format>0.00</format><decimal>,</decimal><group>.</group></field>
+</fields><data><line><item>02</item><item>1.234,50</item></line></data></step>
+<step><name>out2</name><type>TextFileOutput</type><separator>;</separator><header>Y</header><format>Unix</format>
+<file><name>${Internal.Transformation.Filename.Directory}/grid-out</name><extention>csv</extention></file></step>
+</transformation>"#,
+    )
+    .unwrap();
+    let toml = dir.join("parity.hoppin.toml");
+    for (args, file) in [(vec!["kettle", "import"], &ktr), (vec!["run"], &toml)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(&args)
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    assert_eq!(read("xml-out.csv"), "code\nuA$\nuB$\n");
+    assert_eq!(read("grid-out.csv"), "month;amount\n2;1234.50\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}

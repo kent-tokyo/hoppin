@@ -374,6 +374,16 @@ impl HopFile {
             {
                 return Err(format!("partitioned Pentaho {ty} is not supported yet"));
             }
+            // Get data from XML: Hop writes `xPath` where Pentaho writes `xpath`.
+            if ty == "getXMLData"
+                && let Some(fields) = child.children.iter_mut().find(|c| c.name == "fields")
+            {
+                for field in &mut fields.children {
+                    for tag in field.children.iter_mut().filter(|c| c.name == "xpath") {
+                        tag.name = "xPath".into();
+                    }
+                }
+            }
             child.name = "transform".to_string();
             if let Some(new) = kettle_type(&ty)
                 && let Some(t) = child.children.iter_mut().find(|e| e.name == "type")
@@ -527,10 +537,15 @@ fn kettle_tags(e: &mut Element) {
 }
 
 fn kettle_folder(path: &mut Element) {
-    path.text = path.text.replace(
-        "${Internal.Transformation.Filename.Directory}",
-        "${HOPPIN_DIR}",
-    );
+    const FOLDER: &str = "${Internal.Transformation.Filename.Directory}";
+    // Pentaho files written on Windows use `\`, which is part of a name on
+    // Linux and macOS: the file would then not be found.
+    if path.text.contains(FOLDER) {
+        path.text = path
+            .text
+            .replace(FOLDER, "${HOPPIN_DIR}")
+            .replace('\\', "/");
+    }
 }
 
 fn yes(e: &Element, name: &str, default: bool) -> bool {
