@@ -2326,6 +2326,8 @@ dependencies = [
  "toml",
  "ureq",
  "webpki-roots",
+ "zip",
+ "zstd",
 ]
 
 [[package]]

@@ -323,6 +323,11 @@ pub(super) fn prepare(
                     }
                     None => Endpoint::File(resolve_path(file, &opts.base_dir)),
                     Some(remote) => {
+                        if crate::archive::split(file).1.is_some() {
+                            return Err(format!(
+                                "{file}: a file inside a zip can be chosen for local files only; a remote zip must hold one file"
+                            ));
+                        }
                         if matches!(
                             k,
                             StepKind::CsvInput {

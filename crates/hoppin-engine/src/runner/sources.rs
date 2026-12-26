@@ -386,6 +386,35 @@ pub(crate) fn open_source(
 
 /// A file input step reading `path`.
 pub(super) fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
+    let csv = matches!(step.kind, StepKind::CsvInput { .. });
+    if !crate::archive::needs_unpacking(path, csv) {
+        return open_plain(step, path);
+    }
+    let shown = |m: String| format!("step `{}`: {}: {m}", step.name, path.display());
+    if let StepKind::CsvInput {
+        expected_sha256: Some(_),
+        ..
+    } = &step.kind
+    {
+        return Err(shown(
+            "expected-sha256 checks the file as read; give the unpacked file".into(),
+        ));
+    }
+    let file = crate::archive::unpack(path).map_err(shown)?;
+    // Messages name the file the user gave, not the temporary one.
+    let inner = open_plain(step, &file.path).map_err(|e| {
+        e.replace(
+            &file.path.display().to_string(),
+            &path.display().to_string(),
+        )
+    })?;
+    Ok(Box::new(crate::archive::UnpackedSource {
+        inner,
+        _file: file,
+    }))
+}
+
+fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
     let err = |e: String| format!("step `{}`: {}: {e}", step.name, path.display());
     if !path.is_file() {
         return Err(err("the file does not exist".into()));

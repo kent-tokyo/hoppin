@@ -6,6 +6,7 @@
 //! and kept in the [`RunReport`] (and passed to an optional reject handler),
 //! never silently dropped.
 
+mod archive;
 pub mod blocking;
 pub mod checkpoint;
 pub mod clickhouse;
