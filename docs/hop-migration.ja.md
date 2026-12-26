@@ -117,6 +117,27 @@ hoppin hop import --diff --env ./environments/prod.json sales.hpl
 
 0.8.16 以前は JavaScript の計算式の括弧が落ち、`(a + b) * 2` が `a + b * 2` として変換された。`--diff` はこの行を指摘する。`.hpl` が横にある定義を `hoppin run` で実行するときも（ワークフロー経由を含む）、警告を出す。`--strict` を付けると実行しない（終了コード 3）。`.hpl` がない場合や、`${...}` だけで指定されたファイルは判定できない。
 
+### 旧版の変換を探して取り込み直す
+
+```sh
+hoppin hop audit ./pipelines              # 取り込み直すと内容が変わる定義と、その理由
+hoppin hop reimport ./pipelines --dry-run --backup
+hoppin hop reimport ./pipelines --backup  # 取り込み直し、元のファイルは *.bak に残す
+```
+
+`audit` は何も書かず、確認が必要なものがあれば終了コード 2 を返します。`hoppin hop import` は定義の先頭行に、変換したバージョンと書き出した内容の指紋を記録します。これで次のように区別します。
+
+| 状態 | 意味 | `reimport` |
+|---|---|---|
+| `current` | 取り込み直しても同じ。 | 何もしない。 |
+| `outdated` | 内容が変わる。手では編集されていない。 | 書き換える。 |
+| `unverified` | 内容が変わり、指紋がない（以前の版、Web UI、Python で変換したか、Web エディタで保存し直した）。手編集の有無は分からない。 | `--backup` を付けたときだけ。 |
+| `edited` | 取り込み後に手で編集されている。または `--guard-csv` で変換されたように見える。 | `--force` を付けたときだけ。元のファイルは残す。 |
+| `needs_options` | ポリシーファイルを使って変換した。または `--env` で変換し、今回指定がない。 | 何もしない。 |
+| `no_source`、`cannot_import` | Hop ファイルが横にない、または変換できない。 | 何もしない。 |
+
+説明、タグ、`accept-findings`、ステップの配置は引き継ぎます。それ以外の編集は自動で統合しないので、`.bak` から写してください。Hop ファイルと別のフォルダに保存した定義は見つけられません。
+
 ## `hoppin hop compare`
 
 ```sh

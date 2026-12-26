@@ -7,7 +7,7 @@ mod brackets;
 
 /// The definition as text, without what does not affect a run: the
 /// comments, where steps are drawn, notes and tags.
-fn canonical(text: &str) -> Result<String, String> {
+pub(crate) fn canonical(text: &str) -> Result<String, String> {
     use hoppin_engine::{definition, workflow};
     if workflow::is_workflow(text) {
         let mut d = workflow::parse(text)?;

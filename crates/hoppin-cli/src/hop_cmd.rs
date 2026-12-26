@@ -10,6 +10,9 @@ Usage:
   hoppin hop script-fingerprint --step NAME [--json] <file.hpl>
   hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--diff] [--generator-value] [--guard-csv] [--fallback-policy FILE] [--year-guard-policy FILE] [--csv-manifest FILE] [--staged-replace-policy FILE]
                      <project folder | file.hpl | file.hwf | unit-test.json>
+  hoppin hop audit    [--env FILE]... [--json] <folder | definition.toml>
+  hoppin hop reimport [--env FILE]... [--json] [--dry-run] [--backup] [--force]
+                     <folder | definition.toml>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
 
@@ -38,6 +41,18 @@ import    converts a pipeline to a Hoppin pipeline definition (run it with
           would change in each definition converted before (steps and
           settings; not comments or canvas positions), for example after
           upgrading Hoppin. Exit status: 0 same, 2 different, 1 error.
+
+audit     finds the definitions converted from Hop files (the .hpl or .hwf
+          beside them) that a new import would write differently, and says
+          why. Nothing is written. Exit status: 0 all current, 2 something
+          to look at, 1 error.
+
+reimport  converts those again. A definition that was not changed by hand
+          since its import is rewritten. One converted by 0.8.21 or earlier
+          cannot be told apart from an edited one: --backup rewrites it and
+          keeps the old file as *.bak. One that was changed by hand needs
+          --force (also kept as *.bak). Description, tags, accept-findings
+          and step positions are carried over; other edits are not merged.
 
 compare   runs a pipeline with Apache Hop and with Hoppin and compares the
           two outputs row by row. --hop names the Hop folder (or set
@@ -77,14 +92,25 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         Some("script-fingerprint") => script_fingerprint(&args[1..]),
         Some("import") => import(&args[1..]),
         Some("compare") => compare(&args[1..]),
+        Some("audit") => crate::hop_audit::audit(&args[1..]),
+        Some("reimport") => crate::hop_audit::reimport(&args[1..]),
         Some(other) => Err(format!(
             "unknown command `hoppin hop {other}` ({})",
             hoppin_engine::suggest::closest(
                 other,
-                ["analyze", "script-fingerprint", "import", "compare"]
+                [
+                    "analyze",
+                    "script-fingerprint",
+                    "import",
+                    "audit",
+                    "reimport",
+                    "compare"
+                ]
             )
             .map(|c| format!("did you mean `{c}`?"))
-            .unwrap_or_else(|| "commands: analyze, script-fingerprint, import, compare".into())
+            .unwrap_or_else(|| {
+                "commands: analyze, script-fingerprint, import, audit, reimport, compare".into()
+            })
         )),
     }
 }
@@ -405,6 +431,16 @@ fn import(args: &[String]) -> Result<u8, String> {
         manifest: manifest_policy.as_ref(),
         staged: staged_policy.as_ref(),
     };
+    let stamp = crate::hop_stamp::Stamp {
+        guard_csv,
+        generator_value,
+        env: !env.is_empty(),
+        policy: policies.fallback.is_some()
+            || policies.year.is_some()
+            || policies.manifest.is_some()
+            || policies.staged.is_some(),
+        ..Default::default()
+    };
     let mut destinations = std::collections::BTreeMap::new();
     for (dst, src) in &queue {
         if let Some(previous) = destinations.insert(destination_key(dst), src.clone()) {
@@ -474,7 +510,7 @@ fn import(args: &[String]) -> Result<u8, String> {
                 if guard_csv {
                     pending_writes.push((src.clone(), dst.clone(), text, notes.clone(), count));
                 } else {
-                    write_imported(&src, &dst, text, &notes, &count, !json)?;
+                    write_imported(&src, &dst, text, &notes, &count, &stamp, !json)?;
                 }
             } else if !json {
                 println!("{} -> {} (dry run, {count})", src.display(), dst.display());
@@ -565,7 +601,7 @@ fn import(args: &[String]) -> Result<u8, String> {
             }
         } else {
             for (src, dst, text, notes, count) in pending_writes {
-                write_imported(&src, &dst, text, &notes, &count, !json)?;
+                write_imported(&src, &dst, text, &notes, &count, &stamp, !json)?;
             }
         }
     }
@@ -595,6 +631,22 @@ fn import(args: &[String]) -> Result<u8, String> {
         (false, true) => 2,
         (false, false) => 0,
     })
+}
+
+/// What an import without policy files writes for `src`, and its notes.
+pub(crate) fn import_plain(
+    src: &std::path::Path,
+    env: &[PathBuf],
+    generator_value: bool,
+    guard_csv: bool,
+) -> Result<(String, Vec<String>), String> {
+    let none = ImportPolicies {
+        fallback: None,
+        year: None,
+        manifest: None,
+        staged: None,
+    };
+    import_definition(src, env, generator_value, guard_csv, &none).map(|r| (r.0, r.1))
 }
 
 /// Stops an import before it reads any definition: as a JSON report with
@@ -896,12 +948,13 @@ pub(crate) fn default_output(path: &std::path::Path) -> PathBuf {
 }
 
 /// Writes an imported definition with its notes as a comment on top.
-fn write_imported(
+pub(crate) fn write_imported(
     path: &std::path::Path,
     out: &std::path::Path,
     mut text: String,
     notes: &[String],
     count: &str,
+    options: &crate::hop_stamp::Stamp,
     verbose: bool,
 ) -> Result<(), String> {
     let same_folder =
@@ -921,6 +974,9 @@ fn write_imported(
             head.push('\n');
         }
         text = head + &text;
+    }
+    if !out.to_string_lossy().ends_with(".test.toml") {
+        text = crate::hop_stamp::add(text, path, options);
     }
     std::fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
     if !verbose {

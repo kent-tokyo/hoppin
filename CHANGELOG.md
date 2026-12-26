@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin hop audit` lists the definitions converted from Hop files that a new import would write differently, with the steps concerned, and `hoppin hop reimport` converts them again (`--dry-run`, `--backup`, `--force`). Imports now record the Hoppin version and a mark of what they wrote, so that edits by hand are not overwritten. Definitions converted earlier have no mark and are only rewritten with a backup. [Guide](docs/hop-migration.md)
+
 ## [0.8.21] - 2026-12-26
 
 ### Added
