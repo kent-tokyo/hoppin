@@ -57,6 +57,13 @@ fn starts_with_ci(chars: &[char], prefix: &str) -> bool {
         .all(|p| it.next().is_some_and(|c| c.eq_ignore_ascii_case(&p)))
 }
 
+/// The number of digits of a format that only pads with zeros (`000000`),
+/// which is how Excel keeps the leading zeros of a code stored as a number.
+pub fn zero_width(code: &str) -> Option<usize> {
+    let first = code.split(';').next().unwrap_or_default().trim();
+    (first.len() >= 2 && first.bytes().all(|b| b == b'0')).then_some(first.len())
+}
+
 /// Classifies a format code. Only the first section (before `;`) is used,
 /// which is the one Excel applies to positive numbers and dates.
 pub fn classify(code: &str) -> FormatKind {
@@ -228,5 +235,19 @@ mod tests {
         assert_eq!(builtin_kind(4), Some(Number));
         assert_eq!(builtin_kind(49), Some(Text));
         assert_eq!(builtin_kind(200), None);
+    }
+}
+
+#[cfg(test)]
+mod zero_width_tests {
+    use super::zero_width;
+
+    #[test]
+    fn only_all_zero_formats_pad() {
+        assert_eq!(zero_width("000000"), Some(6));
+        assert_eq!(zero_width("0000;-0000"), Some(4));
+        for code in ["0", "0.00", "#,##0", "000-0000", "General", "yyyy"] {
+            assert_eq!(zero_width(code), None, "{code}");
+        }
     }
 }

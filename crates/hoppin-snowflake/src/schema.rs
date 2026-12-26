@@ -195,6 +195,15 @@ pub async fn inspect<E: Executor>(
 ) -> Result<SchemaPlan, String> {
     // Validate declarations before issuing any SQL.
     plan(table, desired, None)?;
+    let actual = actual_columns(session, table).await?;
+    plan(table, desired, actual.as_deref())
+}
+
+/// The columns of the live table, `None` when it does not exist.
+pub async fn actual_columns<E: Executor>(
+    session: &mut E,
+    table: &str,
+) -> Result<Option<Vec<Column>>, String> {
     let kinds = session
         .query_strings(&table_kind_query(table)?)
         .await
@@ -207,7 +216,7 @@ pub async fn inspect<E: Executor>(
         _ => return Err(format!("{table}: ambiguous table metadata")),
     };
     if !exists {
-        return plan(table, desired, None);
+        return Ok(None);
     }
     let sql = format!(
         "DESCRIBE TABLE {} ->> SELECT TO_JSON(ARRAY_CONSTRUCT(\"name\", \"type\")) FROM $1",
@@ -229,7 +238,7 @@ pub async fn inspect<E: Executor>(
             Ok(Column { name, ty })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    plan(table, desired, Some(&actual))
+    Ok(Some(actual))
 }
 
 /// Execute only a mismatch-free plan. Snowflake DDL commits individually, so

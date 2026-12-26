@@ -15,6 +15,7 @@ The cases are numbered as in [docs/excel-compat.md](../../docs/excel-compat.md).
 | `tool_quirks_*.xlsx` | #12: no cell references, absolute part paths, part name case | `generate.py` (rewrites) |
 | `merged_layout.xlsx` / `.xls` | Two-row header with merged headings, merged region names, a hidden row and column, formulas saved with values | `merged_layout()` in `generate.py` (xlsxwriter); `.xls` by `soffice --headless --convert-to xls` |
 | `monthly_sheets.xlsx` | One sheet per month with the same columns, an empty sheet, a sheet with other columns | `generate.py` |
+| `zero_padded.xlsx` | Whole numbers with the format `000000` (codes with leading zeros), one longer than the format | `generate.py` |
 | `high_ratio.xlsx` | #7: compression ratio above POI's zip-bomb limit | `generate.py` |
 | `fake_html.xls`, `fake_spreadsheetml.xls`, `fake_csv_sjis.xls` | #13-15: `.xls` files that are HTML, SpreadsheetML 2003 and Shift_JIS CSV | `generate.py` |
 | `encrypted_agile.xlsx` | #8: password `hoppin` (agile encryption) | `msoffcrypto-tool -e -p hoppin ja_basic.xlsx encrypted_agile.xlsx` |

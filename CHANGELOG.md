@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin snowflake-schema --offline` prints `CREATE TABLE` without connecting to Snowflake, and `--check` lists the values of the `--from` file that do not fit the column types. It also names the columns that need double quotes in SQL. [Snowflake](docs/snowflake.md#inspecting-and-extending-a-table-schema)
+
+### Changed
+
+- Loads (`replace`, `db load`) and `snowflake-schema --from` keep the leading zeros of Excel codes stored as numbers with a format such as `000000`: a text column now gets `000012` where it got `12`.
+
 ## [0.8.21] - 2026-12-26
 
 ### Added
