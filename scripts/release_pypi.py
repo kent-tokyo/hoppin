@@ -16,11 +16,13 @@ import sys
 import urllib.error
 import urllib.request
 
-# Platform tag in the wheel's name -> the runner that tests it.
+# Platform tag in the wheel's name -> the runner that installs it from PyPI.
+# Apple silicon has none: GitHub often has no runner for it. That wheel is
+# tested before the tag, and release-python.yml compares what PyPI serves.
 PLATFORMS = {
     'manylinux_2_28_x86_64': 'ubuntu-latest',
     'manylinux_2_28_aarch64': 'ubuntu-24.04-arm',
-    'macosx_11_0_arm64': 'macos-latest',
+    'macosx_11_0_arm64': None,
     'macosx_10_12_x86_64': 'macos-15-intel',
     'win_amd64': 'windows-latest',
 }
@@ -47,7 +49,7 @@ def plan(built, published):
     upload = sorted(name for name in built
                     if name not in published and (name.endswith('.whl') or complete))
     new = {platform(name) for name in upload} - {None}
-    return upload, [runner for tag, runner in PLATFORMS.items() if tag in new]
+    return upload, [runner for tag, runner in PLATFORMS.items() if runner and tag in new]
 
 
 def pypi_files(version):

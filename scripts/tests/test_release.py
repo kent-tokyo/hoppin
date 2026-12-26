@@ -38,7 +38,7 @@ class Gate(unittest.TestCase):
         self.assertFalse(release_gate.decide(jobs, 9, partial_from=0)[0])
 
     def test_the_rust_tests_are_never_left_out(self):
-        jobs = [job('test (macos-latest)', 'cancelled', None)]
+        jobs = [job('test (macos-15-intel)', 'cancelled', None)]
         self.assertFalse(release_gate.decide(jobs, 4)[0])
 
 
@@ -46,7 +46,7 @@ class Upload(unittest.TestCase):
     def test_all_wheels_take_the_source_distribution_along(self):
         upload, runners = release_pypi.plan([*WHEELS, SDIST], set())
         self.assertEqual(upload, sorted([*WHEELS, SDIST]))
-        self.assertEqual(len(runners), 5)
+        self.assertEqual(runners, ['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'windows-latest'])
 
     def test_no_source_distribution_while_a_wheel_is_missing(self):
         built = [WHEELS[0], WHEELS[1], WHEELS[4], SDIST]
@@ -58,7 +58,7 @@ class Upload(unittest.TestCase):
         first = {WHEELS[0], WHEELS[1], WHEELS[4]}
         upload, runners = release_pypi.plan([*WHEELS, SDIST], first)
         self.assertEqual(upload, sorted([WHEELS[2], WHEELS[3], SDIST]))
-        self.assertEqual(runners, ['macos-latest', 'macos-15-intel'])
+        self.assertEqual(runners, ['macos-15-intel'])
         self.assertEqual(release_pypi.plan([*WHEELS, SDIST], {*WHEELS, SDIST}), ([], []))
 
     def test_platform_names(self):

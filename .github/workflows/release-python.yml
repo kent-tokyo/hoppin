@@ -104,6 +104,36 @@ jobs:
           packages-dir: dist
           skip-existing: true
 
+  # The Apple silicon wheel ran its tests before the tag. Here, without a
+  # macOS runner: pip on such a Mac finds it, and it is the tested file.
+  apple-silicon:
+    name: Apple silicon wheel on PyPI
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: upload
+          path: upload
+      - name: Compare with the tested wheel
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          tested=$(find upload -name '*macosx*arm64.whl')
+          if [ -z "$tested" ]; then
+            echo "This run did not publish the Apple silicon wheel."
+            exit 0
+          fi
+          # PyPI can take a few minutes to serve a new version.
+          for attempt in $(seq 30); do
+            python3 -m pip download --quiet --no-cache-dir --no-deps --only-binary :all: \
+              --platform macosx_14_0_arm64 --python-version 3.13 --dest pypi "hoppin==$VERSION" && break
+            echo "Waiting for version $VERSION on PyPI (attempt $attempt of 30)"
+            sleep 20
+          done
+          cmp "$tested" "pypi/$(basename "$tested")"
+
   # The published package, installed from PyPI as users get it.
   installed:
     name: pip install from PyPI (${{ matrix.os }})
@@ -121,7 +151,7 @@ jobs:
           ref: ${{ needs.check.outputs.ref }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: ${{ matrix.os == 'macos-latest' && '3.13' || '3.12' }}
+          python-version: "3.12"
       - name: Install and run
         shell: bash
         env:
@@ -134,9 +164,6 @@ jobs:
             sleep 20
           done
           python -m pip install --quiet polars
-          if [ "${{ matrix.os }}" = "macos-latest" ]; then
-            python -m pip install --quiet "pyarrow==24.0.0"
-          fi
           smoke=crates/hoppin-python/tests/wheel_smoke.py
           python -X faulthandler "$smoke" etl --version "$VERSION"
           python -X faulthandler "$smoke" arrow --version "$VERSION"

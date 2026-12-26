@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MySQL and SQLite binary columns are always read as `0x...` text (before: as text when the bytes were valid text), and written back as bytes. To read text kept in such a column, cast it in the query. PostgreSQL `bytea` accepts the same form.
 - MySQL `BIT` columns are read as numbers.
 - A cron schedule whose hour is `*` runs in both hours when summer time ends.
-- Releases build and test every Python wheel, profile-guided as published, before the version is tagged. When GitHub has no macOS runner, the Linux and Windows wheels reach PyPI first; the macOS wheels and then the source distribution follow under the same version.
+- Releases build and test every Python wheel, profile-guided as published, before the version is tagged. When GitHub has no macOS runner, the Linux and Windows wheels reach PyPI first; the macOS wheels and then the source distribution follow under the same version. A release needs one Apple silicon runner instead of six.
 
 ### Fixed
 
