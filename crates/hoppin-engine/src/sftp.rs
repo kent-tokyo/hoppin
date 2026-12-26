@@ -281,7 +281,7 @@ impl std::fmt::Display for SftpFile {
 }
 
 /// `sftp://user:secret@host/x` → `sftp://user@host/x`, for messages.
-fn redact(s: &str) -> String {
+pub(crate) fn redact(s: &str) -> String {
     match (s.find("://"), s.rfind('@')) {
         (Some(i), Some(at)) if at > i => {
             let auth = &s[i + 3..at];
@@ -292,7 +292,7 @@ fn redact(s: &str) -> String {
     }
 }
 
-fn decode(s: &str) -> String {
+pub(crate) fn decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
