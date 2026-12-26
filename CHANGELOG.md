@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Hop import: Neo4j Output's `relationship` names a field that holds the relationship type. Earlier imports wrote the field name itself as the type; import those pipelines again.
+- Hop import: results that differed from Apache Hop. Calculator: a Number added to, taken from or multiplied with an Integer is rounded first, and `ROUND` with an Integer result writes a whole number. Formula: `LEN`, `YEAR`, `MONTH` and `DAY` of a blank field give 0, 1900, 1 and 0. A sequence counting down no longer stays at its start value. A file output after a Select values that drops a date field no longer fails.
 - Hop import: a table output that writes one field to several columns produced a definition that could not be read.
 - Hop import: a parameter passed to a child workflow or pipeline that never names it no longer stops the run.
 
