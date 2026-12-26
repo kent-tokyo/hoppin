@@ -1,0 +1,39 @@
+# Hoppin pipeline (run it with `hoppin run <this file>`)
+format = 1
+name = "スクリプト"
+
+[[steps]]
+name = "注文"
+type = "data-grid"
+columns = ["姓", "名", "数量", "単価"]
+rows = [
+  ["山田", "太郎", "3", "500"],
+  ["李", "小龍", "1", "800"],
+]
+
+[[steps]]
+name = "注文 (types)"
+type = "cast"
+columns = { "数量" = "integer", "単価" = "integer" }
+
+[[steps]]
+name = "計算"
+type = "calc"
+columns = { "氏名" = "姓 || (' ' || 名)", "金額" = "round(to_number((数量 + 0) * 単価), 0)", "区分" = "case when ((数量 + 0) * 単価) >= (1000 - 1) * 2 then '大口' else '通常' end", r = "round((数量 - 1) / 2)", t = "-(数量 + 単価)", n = "round(to_number(hop_js_length(姓) * (数量 % (単価 + 1))), 0)", m = "(数量 > 1 or 単価 > 2) and 数量 < 9", u = "hop_js_substring(upper(case when 数量 + 単価 * 2 is null then 'null' else to_text(数量 + 単価 * 2) end), 0, 1 + 1)" }
+
+[[steps]]
+name = "計算 (types)"
+type = "cast"
+columns = { "金額" = "integer", r = "float", t = "float", n = "integer", m = "boolean" }
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out/スクリプト.csv"
+encoding = "UTF-8"
+delimiter = ","
+line-ending = "native"
+enclosure = '"'
+hop-compat = true
+hop-enclosure-fix-disabled = true
+
