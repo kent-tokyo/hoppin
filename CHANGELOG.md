@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Schedules: past runs say when the next one should end; a likely overrun is shown and reported at the start.
+- Running a past run again first says when it did not finish and which tables would get the same rows again. Nothing is run again by itself.
 - Change approval: with users, changes made in the Web UI to chosen folders wait until another administrator approves them. [Change approval](docs/approvals.md)
 - Move between environments: the Web UI puts chosen definitions and the files they run into a bundle, and on another server shows the differences, the missing values and the design check before writing, keeping that server's parameter values. [Moving between environments](docs/promote.md)
 - Schedules: time limits per schedule, "finish by" a time of day or "within" a number of minutes. A run that has not finished in time is shown in the list and sent to the failure webhook, also while it is still running. [Notifications](docs/notifications.md)

@@ -324,6 +324,12 @@ export interface RunList {
 
 export const runHistory = () => call<RunList>('/api/pipeline/runs', {});
 export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/${id}`, {});
+/** What running a past run again would add twice. */
+export interface Repeats {
+  repeats: { table: string; step: string | null }[];
+  unsure: boolean;
+}
+export const repeatsOfRun = (id: number) => call<Repeats>(`/api/pipeline/runs/${id}/repeats`, {});
 export const runAgain = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
 /** A pipeline or workflow file in the folder hoppin serve was started in. */
@@ -418,6 +424,8 @@ export interface Schedule {
   max_minutes?: number;
   /** The last run that did not finish in time. */
   overdue: { run: number; due_at: number } | null;
+  /** How the next or current run is expected to meet its limit, from past runs. */
+  forecast: { takes: number; ends_at: number; late: boolean; slower: boolean } | null;
   /** Its last run was cut off by a stop of hoppin serve. */
   stopped: boolean;
   /** Problems with its timing. */

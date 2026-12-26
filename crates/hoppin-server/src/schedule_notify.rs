@@ -93,6 +93,18 @@ pub(crate) fn overdue(name: String, id: u64, millis: u64, url: String) {
     send(url, overdue_payload(&name, id, millis), id);
 }
 
+/// Tells at its start of a run that usually takes longer than its limit
+/// allows.
+pub(crate) fn expected_late(name: String, id: u64, takes: u64, url: String) {
+    let mut report = JobReport::new(name, JobStatus::Failure);
+    report.load_id = Some(id.to_string());
+    report.duration_ms = Some(takes);
+    report.error = Some(
+        "started, but runs usually take longer than the time limit of the schedule allows".into(),
+    );
+    send(url, report.to_payload().to_string(), id);
+}
+
 fn send(url: String, body: String, id: u64) {
     tokio::spawn(async move {
         let delivered = tokio::task::spawn_blocking(move || deliver(&url, &body)).await;

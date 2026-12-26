@@ -199,6 +199,22 @@ pub(super) async fn tick_with_webhook(
         let (id, completion) =
             run::start_scheduled(p, base_dir.to_path_buf(), sch.name.clone(), noted).await;
         if let Some(url) = webhook.clone() {
+            // Told at the start, while there is still time to act.
+            let past = crate::design::past_times(s).await;
+            if let Some(times) = past.get(&sch.name)
+                && let Some(f) = super::sla::forecast(
+                    &Schedule {
+                        next_at: Some(turn.at),
+                        ..sch.clone()
+                    },
+                    times,
+                    None,
+                    now,
+                )
+                && f.late
+            {
+                crate::schedule_notify::expected_late(sch.name.clone(), id, f.takes, url.clone());
+            }
             crate::schedule_notify::watch(sch.name.clone(), id, url, completion);
         }
         started.push(id);

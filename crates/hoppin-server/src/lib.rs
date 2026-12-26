@@ -62,6 +62,8 @@
 //!   from the history file `hoppin serve` keeps (`store`: its path and
 //!   retention) or, without one, since it started;
 //!   `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
+//!   `GET /api/pipeline/runs/{id}/repeats`: what running it again would
+//!   add twice;
 //!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again;
 //!   `POST /api/pipeline/runs/{id}/resume` (`{secrets}`): run a workflow
 //!   again from the action that failed;
@@ -123,7 +125,8 @@ use files_api::{
 use replace_api::{replace_files, replace_plan};
 use run_api::{
     pipeline_of_run, pipeline_run, pipeline_run_again, pipeline_run_cancel, pipeline_run_rejected,
-    pipeline_run_resume, pipeline_run_status, pipeline_runs, pipeline_runs_export,
+    pipeline_run_repeats, pipeline_run_resume, pipeline_run_status, pipeline_runs,
+    pipeline_runs_export,
 };
 use schedule_api::{
     schedule_delete, schedule_pipeline, schedules_list, schedules_preview, schedules_save,
@@ -325,6 +328,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/map", get(map::map))
         .route("/api/map/column", post(map::column))
         .route("/api/browse", get(browse_folder))
+        .route("/api/pipeline/runs/{id}/repeats", get(pipeline_run_repeats))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
         .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))
         .route(

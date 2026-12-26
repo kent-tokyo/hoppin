@@ -385,6 +385,12 @@
                     {t('sch.overdue', { id: x.overdue.run, at: when(x.overdue.due_at) })}
                   </span>
                 {/if}
+                {#if x.forecast?.late}
+                  <span class="caution small forecast">{t('sch.forecast.late', { at: when(x.forecast.ends_at) })}</span>
+                {/if}
+                {#if x.forecast?.slower}
+                  <span class="caution small">{t('sch.forecast.slower')}</span>
+                {/if}
                 {#if x.missed}
                   <span class="caution small missed">
                     {t('sch.missed', { n: i18n.number(x.missed.count), from: when(x.missed.first_at), to: when(x.missed.last_at) })}

@@ -43,9 +43,8 @@ pub fn check(p: &Pipeline, base_dir: &Path) -> Vec<Finding> {
 /// How many past runs of schedules are looked at.
 const RUNS: i64 = 500;
 
-/// How long each schedule's runs usually take (the median of the good
-/// ones), in milliseconds, by the schedule's name.
-pub async fn run_times(s: &Store) -> HashMap<String, u64> {
+/// How long the finished runs of each schedule took, newest first.
+pub(crate) async fn past_times(s: &Store) -> HashMap<String, Vec<u64>> {
     let rows = sqlx::query(
         "SELECT trigger, answer FROM runs WHERE trigger IS NOT NULL AND answer IS NOT NULL \
          ORDER BY id DESC LIMIT ?",
@@ -62,12 +61,20 @@ pub async fn run_times(s: &Store) -> HashMap<String, u64> {
             all.entry(r.get("trigger")).or_default().push(a.millis);
         }
     }
-    all.into_iter()
-        .map(|(name, mut t)| {
-            t.sort_unstable();
-            let median = t[t.len() / 2];
-            (name, median)
-        })
+    all
+}
+
+/// The middle of `times`; 0 when there are none.
+pub(crate) fn median(times: &[u64]) -> u64 {
+    let mut t = times.to_vec();
+    t.sort_unstable();
+    t.get(t.len() / 2).copied().unwrap_or(0)
+}
+
+/// The usual time a run of each schedule takes.
+pub(crate) fn usual_times(past: &HashMap<String, Vec<u64>>) -> HashMap<String, u64> {
+    past.iter()
+        .map(|(name, t)| (name.clone(), median(t)))
         .collect()
 }
 
@@ -169,6 +176,7 @@ mod tests {
             stopped: false,
             limit: Default::default(),
             overdue: None,
+            forecast: None,
             pipeline: p.name.clone(),
             kind: "pipeline".into(),
             needs_env: Vec::new(),
@@ -246,6 +254,9 @@ mod tests {
             };
             st.finish(id, &answer).await.unwrap();
         }
-        assert_eq!(run_times(&st).await, HashMap::from([("s1".into(), 20)]));
+        assert_eq!(
+            usual_times(&past_times(&st).await),
+            HashMap::from([("s1".into(), 20)])
+        );
     }
 }

@@ -732,6 +732,9 @@ pub struct Usage {
     /// The child definition (`None`: this one) and a name only known while
     /// running.
     pub unknown: Vec<(Option<std::path::PathBuf>, String)>,
+    /// The tables that running it all again would add the same rows to,
+    /// with the step when it is one of this definition's.
+    pub repeats: Vec<(String, Option<String>)>,
 }
 
 /// A pipeline or a workflow.
@@ -760,7 +763,16 @@ impl Definition {
     /// found without running anything.
     pub fn usage(&self, opts: &RunOptions) -> Usage {
         let Footprint(e) = self.footprint(opts);
+        let mut repeats: Vec<(String, Option<String>)> = e
+            .appends
+            .iter()
+            .filter(|a| !e.clears(a))
+            .map(|a| (a.shown.clone(), a.step.clone()))
+            .collect();
+        repeats.sort();
+        repeats.dedup();
         Usage {
+            repeats,
             effects: e.all,
             calls: e.calls,
             unknown: e.unknown,

@@ -118,6 +118,7 @@
     pipelineOfRun,
     runAgain,
     resumeRun,
+    repeatsOfRun,
     runHistory,
     cancelRun,
     matchesAll,
@@ -1437,6 +1438,17 @@
     await follow(() => startRun($state.snapshot(p), runtimeSecrets(), profileSteps));
   }
 
+  /** What to ask before a run is done again. Nothing is ever run again by
+   *  itself, so what it would add twice is said here. */
+  async function againMessage(e: RunEntry) {
+    const said = [t('pe.runConfirm')];
+    if (e.done && !e.ok) said.push(t('rerun.unfinished', { id: e.id }));
+    const r = await repeatsOfRun(e.id);
+    if (r.repeats.length) said.push(t('rerun.repeats', { tables: [...new Set(r.repeats.map((x) => x.table))].join(', ') }));
+    else if (r.unsure) said.push(t('rerun.unsure'));
+    return said.join(' ');
+  }
+
   /** Runs a past run's pipeline again, after opening it in the editor. */
   async function again(e: RunEntry) {
     try {
@@ -1449,7 +1461,7 @@
         sel = null;
         preview = null;
       }
-      if (!(await confirmRun(t('pe.runConfirm')))) return;
+      if (!(await confirmRun(await againMessage(e)))) return;
       await follow(() => runAgain(e.id, secretList()));
     } catch (err) {
       loadError = failure(err);
