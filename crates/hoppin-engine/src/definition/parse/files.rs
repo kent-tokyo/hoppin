@@ -287,7 +287,11 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             }
         }
         "data-grid" => {
-            let columns = columns_list()?;
+            // No columns: rows that only trigger the next step.
+            let columns = match get("columns") {
+                Some(toml::Value::Array(v)) if v.is_empty() => Vec::new(),
+                _ => columns_list()?,
+            };
             let rows = match get("rows") {
                 None => Vec::new(),
                 Some(Value::Array(rows)) => rows

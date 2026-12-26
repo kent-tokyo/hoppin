@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Rows>
+<Row><n>1,234.50</n> <d>2026/01/02</d> <b>Y</b></Row>
+<Row><n>-0.25</n> <d>2026/12/31</d> <b>N</b></Row>
+<Row><n/> <d/> <b/></Row>
+</Rows>

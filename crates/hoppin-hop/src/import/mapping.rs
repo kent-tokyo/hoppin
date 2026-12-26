@@ -6,6 +6,7 @@ pub(super) fn select_values(
     s: &Step,
     notes: &mut Vec<String>,
     carried: Option<&super::formats::Formats>,
+    types: &std::collections::HashMap<String, String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut out = Vec::new();
@@ -55,9 +56,28 @@ pub(super) fn select_values(
             {
                 rename.push((from.to_string(), to.to_string()));
             }
-            if let Some(t) = m.text_of("type") {
+            // "None" keeps the type the field already has.
+            if let Some(t) = m.text_of("type").filter(|t| *t != "None") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
+                // Hop writes a Boolean as Y / N and counts it as 1 / 0.
+                let source = m.text_of("name").unwrap_or(name);
+                if types.get(source).is_some_and(|x| x == "Boolean")
+                    && matches!(t, "String" | "Integer")
+                    && m.text_of("conversion_mask").is_none_or(str::is_empty)
+                {
+                    let v = column(name);
+                    let (yes, no) = if t == "String" {
+                        ("'Y'", "'N'")
+                    } else {
+                        ("1", "0")
+                    };
+                    dates.push((
+                        name.to_string(),
+                        format!("if({v} is null, null, if({v}, {yes}, {no}))"),
+                    ));
+                    continue;
+                }
                 // A vector: written the way Hop does ([1.0,2.0]).
                 if t == "Vector" {
                     dates.push((name.to_string(), format!("vector_text({})", column(name))));
@@ -582,6 +602,7 @@ pub(super) fn simple_mapping(
         incoming: Default::default(),
         formats: Default::default(),
         integer_fields: db.integer_fields.clone(),
+        typed_fields: db.typed_fields.clone(),
         mapping_paths: {
             let mut paths = db.mapping_paths.clone();
             paths.push(canonical);
@@ -661,7 +682,11 @@ pub(super) fn simple_mapping(
 
 /// Pipeline executor and Workflow executor (one row per run) as
 /// `run-each`.
-pub(super) fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+pub(super) fn executor(
+    s: &Step,
+    project: &Project,
+    note: &mut dyn FnMut(String),
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let text = |k: &str| e.text_of(k).map(str::trim).filter(|t| !t.is_empty());
     let file_column = if text("filenameInField").is_some_and(|t| t.eq_ignore_ascii_case("y")) {
@@ -766,7 +791,7 @@ pub(super) fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<Ste
             "each group's input rows go on (with the outcome columns), not one row per run".into(),
         );
     }
-    if text("run_configuration").is_some_and(|r| r != "local") {
+    if text("run_configuration").is_some_and(|r| !project.runs_locally(r)) {
         note("the run configuration is not carried over; the child runs locally".into());
     }
     let child = if file_column.is_some() {

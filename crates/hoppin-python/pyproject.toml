@@ -28,6 +28,6 @@ Documentation = "https://github.com/kent-tokyo/hoppin/blob/main/docs/python.md"
 [tool.maturin]
 python-source = "python"
 module-name = "hoppin._hoppin"
-features = ["python", "pyo3/extension-module"]
+features = ["python", "pyo3/extension-module", "ldap", "mongodb"]
 # Training run for `maturin build --pgo`.
 pgo-command = "python ../../scripts/pgo_build.py train-python"

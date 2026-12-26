@@ -19,6 +19,7 @@ describe('Hop note styles', () => {
     });
   });
   it('ignores malformed, partial and out-of-range settings without losing the source', () => {
+    expect(hopNoteStyle({ text: 'x', hop_source: '{"children":[{"name":"drawshadow","text":"Y"}]}' }).shadow).toContain('rgb');
     expect(hopNoteStyle({ text: 'x', hop_source: '{invalid' })).toEqual({});
     expect(hopNoteStyle({ text: 'x', hop_source: '{"children":null}' })).toEqual({});
     const source = note({ backgroundcolorred: '999', backgroundcolorgreen: '1', backgroundcolorblue: '2', fontname: 'bad\nfont', fontsize: '999', fontbold: 'maybe' });

@@ -243,6 +243,12 @@ impl Refs {
             | StepKind::Http(_)
             | StepKind::KafkaInput(_)
             | StepKind::KafkaOutput(_)
+            | StepKind::Cypher(_)
+            | StepKind::LdapInput(_)
+            | StepKind::LdapOutput(_)
+            | StepKind::MongoInput(_)
+            | StepKind::MongoOutput(_)
+            | StepKind::MongoDelete(_)
             | StepKind::Select { .. }
             | StepKind::Remove { .. }
             | StepKind::CopyField { .. }

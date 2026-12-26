@@ -780,6 +780,46 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 ..(**k).clone()
             }))
         }
+        StepKind::LdapInput(l) => StepKind::LdapInput(Box::new(crate::ldap::LdapInputOptions {
+            url: f(&l.url),
+            user: f(&l.user),
+            password: f(&l.password),
+            base: f(&l.base),
+            filter: f(&l.filter),
+            ..(**l).clone()
+        })),
+        StepKind::LdapOutput(l) => StepKind::LdapOutput(Box::new(crate::ldap::LdapOutputOptions {
+            url: f(&l.url),
+            user: f(&l.user),
+            password: f(&l.password),
+            ..(**l).clone()
+        })),
+        StepKind::MongoInput(m) => {
+            StepKind::MongoInput(Box::new(crate::mongo::MongoInputOptions {
+                target: mongo_target(&m.target, f),
+                query: f(&m.query),
+                projection: f(&m.projection),
+                ..(**m).clone()
+            }))
+        }
+        StepKind::MongoOutput(m) => {
+            StepKind::MongoOutput(Box::new(crate::mongo::MongoOutputOptions {
+                target: mongo_target(&m.target, f),
+                ..(**m).clone()
+            }))
+        }
+        StepKind::MongoDelete(m) => {
+            StepKind::MongoDelete(Box::new(crate::mongo::MongoDeleteOptions {
+                target: mongo_target(&m.target, f),
+                query: f(&m.query),
+                ..(**m).clone()
+            }))
+        }
+        StepKind::Cypher(c) => StepKind::Cypher(Box::new(crate::neo4j::CypherOptions {
+            url: f(&c.url),
+            query: f(&c.query),
+            ..(**c).clone()
+        })),
         StepKind::DbQuery(d) => StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
             url: f(&d.url),
             copy_expected_rows: o(&d.copy_expected_rows, f),
@@ -942,5 +982,19 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             limit: *limit,
             message: o(message, f),
         },
+    }
+}
+
+fn mongo_target(
+    t: &crate::mongo::MongoTarget,
+    f: &mut impl FnMut(&str) -> String,
+) -> crate::mongo::MongoTarget {
+    crate::mongo::MongoTarget {
+        url: f(&t.url),
+        user: f(&t.user),
+        password: f(&t.password),
+        auth_database: f(&t.auth_database),
+        database: f(&t.database),
+        collection: f(&t.collection),
     }
 }

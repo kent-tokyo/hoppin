@@ -273,12 +273,24 @@ pub(super) fn step(
             let t = |k: &str| l.text_of(k).map(str::trim).filter(|x| !x.is_empty());
             let drop_missing = yes(l, "eat_row_on_failure") == Some(true);
             let mut keys = Vec::new();
+            // Conditions on the table alone filter it as it is read.
+            let mut filters = Vec::new();
             for k in l.children_named("key") {
                 let kt = |n: &str| k.text_of(n).map(str::trim).filter(|x| !x.is_empty());
                 let cond = kt("condition").unwrap_or("=");
+                if matches!(cond, "IS NULL" | "IS NOT NULL") {
+                    let field = kt("field").ok_or("a key without a table column")?;
+                    if !field.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                        return Err(format!(
+                            "lookup condition `{cond}` on column `{field}` is not supported yet"
+                        ));
+                    }
+                    filters.push(format!("{field} {cond}"));
+                    continue;
+                }
                 if cond != "=" {
                     return Err(format!(
-                        "lookup condition `{cond}` is not supported yet (only =)"
+                        "lookup condition `{cond}` is not supported yet (only =, IS NULL and IS NOT NULL)"
                     ));
                 }
                 let main = kt("name").ok_or("a key without a field")?;
@@ -308,7 +320,18 @@ pub(super) fn step(
                 note("“fail on multiple results” is not carried over: the first row of a key is used".into());
             }
             note("the table is read once at the start, not queried per row (cache settings are not needed)".into());
-            let query = t("orderby").map(|o| format!("SELECT * FROM {table} ORDER BY {o}"));
+            let filtered = if filters.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", filters.join(" AND "))
+            };
+            let order = t("orderby").map(|o| format!(" ORDER BY {o}"));
+            let query = (!filters.is_empty() || order.is_some()).then(|| {
+                format!(
+                    "SELECT * FROM {table}{filtered}{}",
+                    order.unwrap_or_default()
+                )
+            });
             let url = db.url(conn, notes)?;
             // “Do not pass the row if the lookup fails”: the key column is
             // looked up too and rows without it are dropped.
@@ -352,6 +375,86 @@ pub(super) fn step(
                     kind: StepKind::Remove {
                         columns: vec![found],
                     },
+                    note: None,
+                });
+            }
+            Ok(out)
+        }
+        "CombinationLookup" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            let f = e.child("fields").ok_or("no fields")?;
+            let ft = |el: &crate::xml::Element, n: &str| {
+                el.text_of(n)
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string)
+            };
+            let mut keys = Vec::new();
+            for k in f.children_named("key") {
+                let stream = ft(k, "name").ok_or("a key without a stream field")?;
+                let column = ft(k, "lookup").unwrap_or_else(|| stream.clone());
+                keys.push((stream, column));
+            }
+            if keys.is_empty() {
+                return Err("no key fields".into());
+            }
+            if yes(e, "crc") == Some(true) {
+                return Err("a hash code column is not supported yet".into());
+            }
+            if t("last_update_field").is_some() {
+                return Err("a last-update column is not supported yet".into());
+            }
+            let r = f.child("return").ok_or("no technical key")?;
+            let key = ft(r, "name").ok_or("no technical key field")?;
+            let method = ft(r, "creation_method").unwrap_or_else(|| "tablemax".into());
+            let new_key = match method.to_ascii_lowercase().as_str() {
+                _ if yes(r, "use_autoinc") == Some(true) => None,
+                "tablemax" => Some(hoppin_engine::dimension::NewKey::TableMax),
+                "uuid" => Some(hoppin_engine::dimension::NewKey::Uuid),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!(
+                    "technical key creation `{method}` is not supported yet (only table maximum + 1 or uuid)"
+                )
+            })?;
+            let table = t("table").ok_or("no table")?;
+            let table = match t("schema") {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            let replaced: Vec<String> = keys.iter().map(|(s, _)| s.clone()).collect();
+            let url = db.url(conn, notes)?;
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::Dimension(Box::new(hoppin_engine::dimension::DimensionSpec {
+                    url,
+                    table,
+                    keys,
+                    fields: Vec::new(),
+                    update: Vec::new(),
+                    update_all: Vec::new(),
+                    key,
+                    new_key,
+                    output: None,
+                    version: None,
+                    valid_from: String::new(),
+                    valid_to: String::new(),
+                    date: None,
+                    start: hoppin_engine::dimension::START.into(),
+                    end: hoppin_engine::dimension::END.into(),
+                })),
+                note: None,
+            }];
+            // "Remove lookup fields".
+            if yes(e, "replace") == Some(true) {
+                out.push(StepDef {
+                    name: named(&s.name, "fields removed"),
+                    kind: StepKind::Remove { columns: replaced },
                     note: None,
                 });
             }

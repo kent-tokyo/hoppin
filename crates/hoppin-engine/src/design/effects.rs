@@ -494,7 +494,9 @@ pub(super) fn of_action(kind: &ActionKind, env: &Env) -> Effects {
                     .and_then(|p| std::fs::read_to_string(p).ok()),
                 None => Some(sql.clone()),
             };
-            if let (Some(url), Some(text)) = (env.text(url), text.and_then(|t| env.text(&t))) {
+            if let (Some(url), Some(text)) = (env.text(url), text.and_then(|t| env.text(&t)))
+                && !crate::neo4j::is_url(&url)
+            {
                 e.sql(&url, &text, None, false);
             }
         }

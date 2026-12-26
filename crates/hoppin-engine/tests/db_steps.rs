@@ -882,3 +882,61 @@ file = "out.csv"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Without validity columns a `dimension` step is Hop's combination lookup:
+/// known keys (an empty one too) keep their technical key, new ones are added.
+#[test]
+fn dimension_without_history() {
+    let dir = std::env::temp_dir().join(format!("hoppin-combination-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display());
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute("DROP TABLE IF EXISTS junk").await.unwrap();
+        db.execute("CREATE TABLE junk (tk INTEGER, a TEXT, b TEXT)")
+            .await
+            .unwrap();
+        db.execute("INSERT INTO junk VALUES (5, 'x', NULL)")
+            .await
+            .unwrap();
+    });
+    let def = parse(
+        r#"
+[parameters]
+DB = ""
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "combination"
+type = "dimension"
+url = "${DB}"
+table = "junk"
+keys = { a = "a", b = "b" }
+key = "tk"
+valid-from = ""
+valid-to = ""
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap().steps, def.steps);
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        params: vec![("DB".into(), url)],
+        use_env: false,
+        ..RunOptions::default()
+    };
+    std::fs::write(dir.join("in.csv"), "a,b\nx,\ny,1\ny,1\n").unwrap();
+    for _ in 0..2 {
+        run(&def, &opts).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+            "a,b,tk\nx,,5\ny,1,6\ny,1,6\n"
+        );
+    }
+}

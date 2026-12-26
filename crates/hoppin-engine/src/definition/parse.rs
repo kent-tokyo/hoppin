@@ -605,9 +605,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "json-output" | "json-group-output" | "xml-output" | "xml-input" | "parquet-input"
         | "parquet-output" | "data-grid" | "properties-input" | "file-list" => files::step(&f)?,
         "rest-input" | "db-input" | "db-output" | "db-sync" | "dimension" | "diff"
-        | "kafka-input" | "kafka-output" | "db-query" | "http" | "run-each" | "sftp-upload" => {
-            external::step(&f)?
-        }
+        | "kafka-input" | "kafka-output" | "db-query" | "neo4j-cypher" | "ldap-input"
+        | "ldap-output" | "mongodb-input" | "mongodb-output" | "mongodb-delete" | "http"
+        | "run-each" | "sftp-upload" => external::step(&f)?,
         "select" | "remove" | "copy-field" | "set-constant" | "rename" | "constant" | "cast"
         | "calc" | "map" | "if-null" | "flatten" | "split" | "split-rows" | "file-exists"
         | "json-explode" | "yaml-fields" | "hop-field-split" | "csv-fields" | "json-group"

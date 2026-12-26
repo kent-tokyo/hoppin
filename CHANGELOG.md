@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- MongoDB: `mongodb-input`, `mongodb-output` and `mongodb-delete` steps, and import of Hop's MongoDB Input, Output and Delete. Built with the `mongodb` cargo feature.
+- Released binaries, the Docker image and the Python wheels include the `ldap` and `mongodb` features; `cargo install hoppin` needs `--features ldap,mongodb` for them. `hop analyze` counts a file that needs a missing feature as partial.
+- LDAP: `ldap-input` and `ldap-output` steps (search; insert, upsert, update, add, delete, remove attribute, rename), and import of Hop's LDAP Input and LDAP Output. Built with the `ldap` cargo feature.
+- Neo4j: a `neo4j-cypher` step runs a Cypher statement per row (or per batch with `unwind`) over HTTP, and `sql` / `check-db` workflow actions accept a `neo4j+http://` address.
+- Hop import: the Neo4j Cypher, Cypher Builder, Neo4j Output (static labels and relationship type) and Neo4j Graph Output (fields mapped onto a graph model) transforms and the Cypher script, index, constraint and check connections actions.
+- Hop import: Combination Lookup/Update becomes a `dimension` step without history (`valid-from = ""`, `valid-to = ""`).
+- Expressions: `if_error(a, b)`; Hop's `IFERROR` formula is imported.
+- Hop import: database lookups with `IS NULL` / `IS NOT NULL` conditions, Select Values type changes set to `None`, a Formula transform without formulas, and JSON paths with `.*.` over arrays.
+- Hop import: a run configuration that is plainly Hop's local engine is no longer reported.
+- Hop import: canvas notes keep their drop shadow, and a note is reported only when it has a setting the web editor does not show.
+- Hop import: a Data Grid or Generate Rows without fields sends rows with no columns, as in Hop, instead of an added `row` column.
+
+### Fixed
+
+- `file-list` given a file instead of a folder lists that file, as Hop's Get File Names does.
+- Hop import: found by comparing with Apache Hop 2.20 and fixed: XML Output ignored the fields' format masks and wrote booleans as `true` / `false`; Calculator's string length of an empty value is 0 and `CEIL` / `FLOOR` with an Integer result are whole numbers; a Boolean changed to String or Integer by Select Values is `Y` / `N` or 1 / 0.
+
 ## [0.8.17] - 2026-12-26
 
 Import Hop pipelines again if they have a JavaScript step with brackets in its arithmetic: earlier versions dropped the brackets, which can change results without an error.

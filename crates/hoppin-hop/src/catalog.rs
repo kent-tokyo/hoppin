@@ -107,7 +107,7 @@ pub fn transform(type_id: &str) -> Support {
         "Denormaliser" => eq("pivot"),
         "AnalyticQuery" => eq("window"),
         "MergeRows" => eq("diff"),
-        "DimensionLookup" => eq("dimension"),
+        "DimensionLookup" | "CombinationLookup" => eq("dimension"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         id if crate::set_value_field::supports(id) => eq("copy-field"),
@@ -143,10 +143,18 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" | "XMLOutput" => eq("xml-output"),
+        "Neo4jCypherOutput" | "Neo4jCypherBuilder" | "Neo4JOutput" | "Neo4jGraphOutput" => {
+            eq("neo4j-cypher")
+        }
+        "LDAPInput" => eq("ldap-input"),
+        "LDAPOutput" => eq("ldap-output"),
+        "MongoDbInput" => eq("mongodb-input"),
+        "MongoDbOutput" => eq("mongodb-output"),
+        "MongoDbDelete" => eq("mongodb-delete"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
-        "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"
-        | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
+        "MultiwayMergeJoin" | "SetValueField" | "NumberRange" | "Flattener" | "SampleRows"
+        | "ReservoirSampling" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "FilesFromResult" | "FilesToResult" | "ProcessFiles" | "GetSubFolders"
@@ -224,6 +232,8 @@ pub fn action(type_id: &str) -> Support {
         | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" => phase(4),
         "SFTP" => eq("sftp-get"),
         "SFTPPUT" => eq("sftp-put"),
+        "NEO4J_CYPHER_SCRIPT" | "NEO4J_INDEX" | "NEO4J_CONSTRAINT" => eq("sql"),
+        "NEO4J_CHECK_CONNECTIONS" => eq("check-db"),
         "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD" | "MYSQL_BULK_FILE"
         | "MSSQL_BULK_LOAD" => phase(5),
         "RunPipelineTests" => eq("run-tests"),
@@ -255,7 +265,7 @@ mod tests {
     #[test]
     fn lookups() {
         assert_eq!(transform("CSVInput").ready_after(), Some(1));
-        assert_eq!(transform("CombinationLookup"), Planned { phase: 3 });
+        assert_eq!(transform("MultiwayMergeJoin"), Planned { phase: 3 });
         assert_eq!(transform("ScriptValueMod").ready_after(), None);
         assert_eq!(transform("SomethingNew"), NotPlanned);
         assert_eq!(action("PIPELINE"), Equivalent { hoppin: "pipeline" });

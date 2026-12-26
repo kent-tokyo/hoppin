@@ -146,6 +146,7 @@ pub fn convert(
         once_triggers: Default::default(),
         incoming: Default::default(),
         integer_fields: Default::default(),
+        typed_fields: Default::default(),
         mapping_paths: Vec::new(),
     };
     let starts: Vec<&str> = file
@@ -1204,6 +1205,15 @@ mod import_tests {
     }
 
     #[test]
+    fn a_note_setting_that_is_not_shown_is_reported() {
+        let source = HWF.replace("</workflow>", "<notepads><notepad><note>x</note><fontstrikeout>Y</fontstrikeout></notepad></notepads></workflow>");
+        let file = HopFile::parse(source.as_bytes()).unwrap();
+        let path = std::path::Path::new("/tmp/hoppin-notes-test/workflow.hwf");
+        let imported = convert(&file, &Project::find(path), path.parent().unwrap(), &[]).unwrap();
+        assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
+    }
+
+    #[test]
     fn workflow_import_retains_canvas_notes() {
         let source = HWF.replace("</workflow>", "<notepads><notepad><note>工程\n確認</note><xloc>7</xloc><heigth>33</heigth><fontitalic>Y</fontitalic></notepad></notepads></workflow>");
         let file = HopFile::parse(source.as_bytes()).unwrap();
@@ -1211,7 +1221,7 @@ mod import_tests {
         let imported = convert(&file, &Project::find(path), path.parent().unwrap(), &[]).unwrap();
         assert_eq!(imported.definition.canvas_notes[0].text, "工程\n確認");
         assert_eq!(imported.definition.canvas_notes[0].height, Some(49));
-        assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
+        assert!(!imported.notes.iter().any(|n| n.contains("canvas note")));
         let saved = imported.definition.to_toml();
         let reopened = hoppin_engine::workflow::parse(&saved).unwrap();
         assert_eq!(reopened.canvas_notes, imported.definition.canvas_notes);

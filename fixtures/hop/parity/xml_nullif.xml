@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Rows>
+<Row><id>1</id> <s>a&lt;b&amp;c</s></Row>
+<Row><id>2</id> <s/></Row>
+<Row><id>3</id> <s>日本語 "q" 'r'</s></Row>
+<Row><id>4</id> <s> sp </s></Row>
+</Rows>

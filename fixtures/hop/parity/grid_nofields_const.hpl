@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?><pipeline><info><name>grid_nofields_const</name></info><order><hop><from>in</from><to>c</to><enabled>Y</enabled></hop><hop><from>c</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>in</name><type>DataGrid</type><data><line/><line/><line/></data><fields/></transform>
+<transform><name>c</name><type>Constant</type><fields><field><name>k</name><type>String</type><nullif>v</nullif><length>-1</length><precision>-1</precision></field></fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><format>UNIX</format><encoding>UTF-8</encoding><create_parent_folder>Y</create_parent_folder><file><name>${Internal.Entry.Current.Folder}/out/grid_nofields_const</name><extention>csv</extention></file><fields></fields></transform>
+</pipeline>
