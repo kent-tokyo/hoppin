@@ -20,10 +20,12 @@ hoppin run ./MyWorkflow/workflow.hoppin.toml
 | CSV Writer、Excel Writer | `csv-output`、`excel-output` |
 | Column Filter、Row Filter、Column Renamer、Constant Value Column | `select` / `remove`、`filter`、`rename`、`calc` |
 | GroupBy、Joiner、Sorter、Concatenate、Duplicate Row Filter | `group-by`、`join`、`sort`、`append`、`unique` |
-| Math Formula（四則演算）、String Manipulation（`upperCase`、`lowerCase`、`strip`、`join`） | `calc` |
+| Math Formula（四則演算、比較、`if`、`abs`、`mod`、`pow`、`round`、`floor`、`ceil`）、String Manipulation（`upperCase`、`lowerCase`、`strip`、`join`、`replace`、`substr`） | `calc` |
+| Rule Engine、Rule-based Row Filter、Column Resorter、Number To String、String To Number | `calc`、`filter`、`select`、`cast` |
+| メタノードとコンポーネント内のノード | 上記と同じ |
 | Table View、どこにもつながらない結果 | `log` |
 
-メタノード、コンポーネント、フロー変数、データベース、Python、R、Java、分析系（学習、予測、グラフ）のノードは未対応です。名前を示して、何も書き出しません。KNIME の分析機能は Hoppin の対象外です。
+フロー変数、ループ、データベース、Python、R、Java、分析系（学習、予測、グラフ）のノードは未対応です。名前を示して、何も書き出しません。KNIME の分析機能は Hoppin の対象外です。
 
 ## 結果の確認
 
