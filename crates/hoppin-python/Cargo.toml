@@ -22,8 +22,11 @@ pyo3 = { workspace = true, optional = true }
 arrow-array = { version = "60", features = ["ffi"], optional = true }
 arrow-schema = { version = "60", optional = true }
 
+# `local_dynamic_tls`: Python loads the module at run time, and by default
+# mimalloc asks for static TLS, which may have no room left ("cannot allocate
+# memory in static TLS block").
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-mimalloc = { version = "0.1", default-features = false, features = ["no_thp"], optional = true }
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp", "local_dynamic_tls"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp", "v2"], optional = true }
