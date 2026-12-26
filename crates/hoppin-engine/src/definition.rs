@@ -932,6 +932,15 @@ impl StepKind {
             | StepKind::ClickHouseOutput(_)
             | StepKind::ElasticOutput(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
+            StepKind::ClickHouseInput(c) => c
+                .query
+                .as_deref()
+                .is_some_and(|q| !crate::clickhouse::reads_only(q)),
+            // `$out` and `$merge` stages write; `\u` could spell them.
+            StepKind::MongoInput(m) => {
+                let q = m.query.to_ascii_lowercase();
+                m.pipeline && ["$out", "$merge", "\\u"].iter().any(|w| q.contains(w))
+            }
             StepKind::Http(h) => {
                 h.method_column.is_some()
                     || h.method.as_deref().is_some_and(|m| {

@@ -43,6 +43,17 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::not a run id"; exit 1; }
+          # Only a run of this repository's release.yml for main or a version
+          # tag: a run of the same name can come from elsewhere.
+          from=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '[.head_repository.full_name, .path, .event, .head_branch] | @tsv')
+          IFS=$'\t' read -r repo workflow event branch <<<"$from"
+          if [ "$repo" != "$GITHUB_REPOSITORY" ] || [ "${workflow%%@*}" != .github/workflows/release.yml ] \
+            || { [ "$event" != push ] && [ "$event" != workflow_dispatch ]; } \
+            || { [ "$branch" != main ] && [[ ! "$branch" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; }; then
+            echo "::error::run $RUN_ID is not a release run of this repository"
+            exit 1
+          fi
           names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" \
             --jq '.artifacts[] | select(.expired | not) | .name')
           # The release gate writes release-ref only when the run may publish.
@@ -52,6 +63,8 @@ jobs:
           fi
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-ref --dir release-ref
           read -r version sha < release-ref/release.txt
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::unexpected release.txt"; exit 1; }
           tagged=$(git ls-remote --tags origin "refs/tags/v$version" "refs/tags/v$version^{}" \
             | awk '/\^\{\}$/ { commit = $1; next } { tag = $1 } END { print (commit != "" ? commit : tag) }')
           if [ "$tagged" != "$sha" ]; then

@@ -81,6 +81,7 @@ struct Parser<'a, 'r> {
     tokens: Vec<Token>,
     at: usize,
     refs: &'a Refs<'r>,
+    depth: usize,
 }
 
 fn quote_text(text: &str) -> Result<String, String> {
@@ -243,6 +244,17 @@ impl Parser<'_, '_> {
     }
 
     fn unary(&mut self) -> Result<Value, String> {
+        // Every nesting (parentheses, signs, arguments) passes through here.
+        self.depth += 1;
+        if self.depth > 100 {
+            return Err("the expression is nested too deeply".into());
+        }
+        let value = self.methods();
+        self.depth -= 1;
+        value
+    }
+
+    fn methods(&mut self) -> Result<Value, String> {
         let mut value = self.atom()?;
         // Methods of Java strings.
         while self.eat('.') {
@@ -383,6 +395,7 @@ pub(super) fn convert(src: &str, refs: &Refs) -> Result<String, String> {
         tokens: tokens(src)?,
         at: 0,
         refs,
+        depth: 0,
     };
     let value = parser.ternary()?;
     if parser.at < parser.tokens.len() {
