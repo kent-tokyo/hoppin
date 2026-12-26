@@ -21,11 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `join()` of String Manipulation and conditions of Math Formula took missing values as values; comparisons gave `true` / `false` instead of 1 / 0.
   - GroupBy column names lacked KNIME's `*`, and `Mean_V4.6`, `Concatenate_V2.4` and standard deviation were refused.
   - The current Sorter format was read as sorting by row ID.
+- Talend import:
+  - A tMap with several outputs gave each the columns of the last one.
+  - An inner join in tMap could write a definition with a duplicate key.
 
 ### Added
 
 - KNIME import: `replace()` and `substr()` in String Manipulation; `if`, `mod`, `pow`, `round`, `floor`, `ceil` and comparisons in Math Formula.
 - KNIME import: the nodes inside metanodes and components, Rule Engine, Rule-based Row Filter, Column Resorter, Number To String, String To Number, and Concatenate of tables with different columns.
+- Talend import: tDenormalize, tNormalize, tExtractDelimitedFields, tFileInputFullRow, tHashOutput and tHashInput; tMap variables, reject outputs, computed lookup keys and `true`, `false`, `startsWith` and `TalendDate.getPartOfDate` (year and day of month); reject connections of text files.
+- Talend import: the table actions "create if not exists" and "drop and create" are converted with a note that the table must exist.
+- `hoppin migrate --out <new folder> <folder>` converts every file it can into a copy of the folder and lists what is left to do by hand.
 
 ## [0.8.21] - 2026-12-26
 

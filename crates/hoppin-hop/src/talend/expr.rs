@@ -264,6 +264,20 @@ impl Parser<'_, '_> {
                 });
                 continue;
             }
+            if method == "startsWith" {
+                let other = self.ternary()?;
+                if !self.eat(')') {
+                    return Err("`)` is missing".into());
+                }
+                if !value.text || !other.text {
+                    return Err(format!("`{method}` needs a text value"));
+                }
+                value = truth(format!(
+                    "left({0}, length({1})) = {1}",
+                    value.code, other.code
+                ));
+                continue;
+            }
             let function = match method.as_str() {
                 "toUpperCase" => "upper",
                 "toLowerCase" => "lower",
@@ -315,6 +329,7 @@ impl Parser<'_, '_> {
                     text: false,
                 })
             }
+            Token::Name(first) if first == "true" || first == "false" => Ok(truth(first)),
             Token::Name(first) if first == "null" => Ok(Value {
                 code: "null".into(),
                 text: false,
@@ -355,6 +370,28 @@ impl Parser<'_, '_> {
     /// The Talend routines with an exact equivalent, after their `(`.
     fn routine(&mut self, class: &str, name: &str) -> Result<Value, String> {
         let refused = || format!("`{class}.{name}(...)` is not supported");
+        // Only the parts Java counts as Hoppin does: months start at 0 there.
+        if (class, name) == ("TalendDate", "getPartOfDate") {
+            let Some(Token::Text(part)) = self.take() else {
+                return Err(refused());
+            };
+            let function = match part.as_str() {
+                "YEAR" => "year",
+                "DAY_OF_MONTH" => "day",
+                _ => return Err(refused()),
+            };
+            if !self.eat(',') {
+                return Err(refused());
+            }
+            let argument = self.ternary()?;
+            if !self.eat(')') {
+                return Err(refused());
+            }
+            return Ok(Value {
+                code: format!("{function}({})", argument.code),
+                text: false,
+            });
+        }
         let function = match (class, name) {
             ("StringHandling", "UPCASE") => "upper",
             ("StringHandling", "DOWNCASE") => "lower",

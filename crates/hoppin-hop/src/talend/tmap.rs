@@ -110,9 +110,6 @@ pub(super) fn tmap(
     build: &mut Build,
 ) -> Result<Outputs, String> {
     let data = node.data.as_ref().ok_or("it has no mapping data")?;
-    if tables(data, "varTables").flat_map(entries).next().is_some() {
-        return Err("tMap variables are not supported".into());
-    }
     let input_tables: Vec<&Element> = tables(data, "inputTables").collect();
     let main_table = input_tables.first().ok_or("it has no input table")?;
     let main = inputs
@@ -127,6 +124,10 @@ pub(super) fn tmap(
     // Lookups join on the main flow, in table order.
     let mut last = main.step.clone();
     let mut first_hop = Some(main.when);
+    // Inner joins drop rows after all lookups, where a reject output can
+    // take them.
+    let mut matched: Vec<String> = Vec::new();
+    let mut dropped_by_join = false;
     if let Some(filter) = expression_filter(main_table) {
         let marker = format!("__{main_row}_keep");
         let step = format!("{} ({main_row} filter)", node.name);
@@ -149,20 +150,27 @@ pub(super) fn tmap(
                 continue;
             };
             let code = columns.convert(expression.trim())?;
-            let Some(column) = code.strip_prefix('`').and_then(|c| c.strip_suffix('`')) else {
-                return Err(format!(
-                    "the lookup key `{expression}` is not a plain column"
-                ));
+            let plain = code
+                .strip_prefix('`')
+                .and_then(|c| c.strip_suffix('`'))
+                .filter(|c| !c.contains('`'));
+            let column = match plain {
+                Some(column) => column.to_string(),
+                // A computed key is added to the rows before the lookup.
+                None => {
+                    let column = format!("__{row}_key{}", keys.len() + 1);
+                    let step = format!("{} ({row} key {})", node.name, keys.len() + 1);
+                    flow.step(
+                        &step,
+                        "calc",
+                        &[format!("columns = {}", table(&[(column.clone(), code)]))],
+                    );
+                    flow.hop(&last, &step, first_hop.take().unwrap_or(""));
+                    last = step;
+                    column
+                }
             };
-            if column.contains('`') {
-                return Err(format!(
-                    "the lookup key `{expression}` is not a plain column"
-                ));
-            }
-            keys.push((
-                column.to_string(),
-                e.attr("name").unwrap_or_default().to_string(),
-            ));
+            keys.push((column, e.attr("name").unwrap_or_default().to_string()));
         }
         if keys.is_empty() {
             return Err(format!("the lookup `{row}` has no key"));
@@ -196,29 +204,14 @@ pub(super) fn tmap(
                 if mode == "FIRST_MATCH" {
                     settings.push("first = true".to_string());
                 }
-                let mut values_with_marker = values.clone();
-                let marker = format!("{row}__matched");
                 if inner {
-                    values_with_marker.push((keys[0].1.clone(), marker.clone()));
-                    settings[2] = format!("values = {}", table(&values_with_marker));
+                    // A matched row has the key it was found by.
+                    matched.push(format!("`{prefix}{}` is not null", keys[0].1));
                 }
                 flow.step(&name, "lookup", &settings);
                 flow.hop(&last, &name, first_hop.take().unwrap_or(""));
                 flow.hop(&source.0, &name, source.1);
-                last = name.clone();
-                if inner {
-                    let filter = format!("{} ({row} inner)", node.name);
-                    flow.step(
-                        &filter,
-                        "filter",
-                        &[format!(
-                            "condition = {}",
-                            quote(&format!("`{marker}` is not null"))
-                        )],
-                    );
-                    flow.hop(&last, &filter, "");
-                    last = filter;
-                }
+                last = name;
             }
             "ALL_MATCHES" => {
                 let rename = format!("{} ({row} names)", node.name);
@@ -243,6 +236,7 @@ pub(super) fn tmap(
                     ),
                     format!("how = \"{}\"", if inner { "inner" } else { "left" }),
                 ];
+                dropped_by_join |= inner;
                 flow.step(&name, "join", &settings);
                 flow.hop(&last, &name, "");
                 flow.hop(&rename, &name, "");
@@ -257,12 +251,74 @@ pub(super) fn tmap(
     if outputs.is_empty() {
         return Err("it has no output table".into());
     }
+    let takes = |t: &Element| yes(t, "rejectInnerJoin");
+    if outputs.iter().any(|t| takes(t)) && dropped_by_join {
+        return Err("rows rejected by a join with all matches are not converted".into());
+    }
+
+    // Variables are computed one after another: each may use those before.
+    for (i, e) in tables(data, "varTables").flat_map(entries).enumerate() {
+        let name = e.attr("name").unwrap_or_default();
+        let expression = e.attr("expression").map(str::trim).unwrap_or_default();
+        if expression.is_empty() {
+            return Err(format!("the variable `{name}` has no expression"));
+        }
+        let code = columns
+            .convert(expression)
+            .map_err(|why| format!("variable `{name}` = `{expression}`: {why}"))?;
+        let hoppin = format!("Var__{name}");
+        backtick(&hoppin)?;
+        let step = format!("{} (variable {})", node.name, i + 1);
+        flow.step(
+            &step,
+            "calc",
+            &[format!("columns = {}", table(&[(hoppin.clone(), code)]))],
+        );
+        flow.hop(&last, &step, first_hop.take().unwrap_or(""));
+        last = step;
+        let text = matches!(e.attr("type"), Some("id_String" | "id_Character") | None);
+        columns
+            .0
+            .insert(("Var".into(), name.to_string()), (hoppin, text));
+    }
+
+    let joined = (last.clone(), first_hop.unwrap_or(""));
+    let mut unmatched = None;
+    if !matched.is_empty() {
+        let found = matched.join(" and ");
+        let filter = format!("{} (inner)", node.name);
+        let marker = "__found".to_string();
+        last = keep(flow, (&joined.0, joined.1), &filter, &found, &marker);
+        first_hop = None;
+        if outputs.iter().any(|t| takes(t)) {
+            let step = format!("{} (not joined)", node.name);
+            flow.step(
+                &step,
+                "filter",
+                &[format!(
+                    "condition = {}",
+                    quote(&format!("`{marker}` = 'n'"))
+                )],
+            );
+            flow.hop(&format!("{filter} test"), &step, "");
+            unmatched = Some(step);
+        }
+    }
+
+    // A reject output takes the rows that no other output's filter lets
+    // through.
+    let mut others = Vec::new();
+    for t in &outputs {
+        if !yes(t, "reject") && !takes(t) {
+            others.push(match expression_filter(t) {
+                Some(f) => Some(columns.convert(f)?),
+                None => None,
+            });
+        }
+    }
     let mut result = Outputs::new();
     for t in outputs {
         unsupported_table(t)?;
-        if yes(t, "reject") || yes(t, "rejectInnerJoin") {
-            return Err("reject outputs are not supported".into());
-        }
         let out = t.attr("name").unwrap_or_default();
         let mut computed = Vec::new();
         let mut temporaries = Vec::new();
@@ -285,16 +341,72 @@ pub(super) fn tmap(
         if computed.is_empty() {
             return Err(format!("the output `{out}` has no columns"));
         }
-        let mut from = (last.clone(), first_hop.unwrap_or(""));
-        if let Some(filter) = expression_filter(t) {
-            let marker = format!("__{out}_keep");
-            let step = format!("{} ({out} filter)", node.name);
-            let condition = columns.convert(filter)?;
-            from = (
-                keep(flow, (&from.0, from.1), &step, &condition, &marker),
-                "",
-            );
+        let mut sources = Vec::new();
+        if yes(t, "reject") {
+            // Rows that every other output filtered out.
+            if !others.is_empty() && others.iter().all(Option::is_some) {
+                let rejected = others
+                    .iter()
+                    .flatten()
+                    .map(|c| format!("case when {c} then false else true end"))
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                let step = format!("{} ({out} rejected)", node.name);
+                let marker = format!("__{out}_rejected");
+                sources.push((
+                    keep(
+                        flow,
+                        (&last, first_hop.unwrap_or("")),
+                        &step,
+                        &rejected,
+                        &marker,
+                    ),
+                    "",
+                ));
+            }
         }
+        if takes(t) {
+            match &unmatched {
+                Some(step) => sources.push((step.clone(), "")),
+                // Without an inner join, Talend sends this output nothing.
+                None => {
+                    let step = format!("{} ({out} no rejects)", node.name);
+                    flow.step(
+                        &step,
+                        "filter",
+                        &[format!("condition = {}", quote("1 = 0"))],
+                    );
+                    flow.hop(&last, &step, first_hop.unwrap_or(""));
+                    sources.push((step, ""));
+                }
+            }
+        }
+        if !yes(t, "reject") && !takes(t) {
+            sources.push((last.clone(), first_hop.unwrap_or("")));
+        }
+        if let Some(filter) = expression_filter(t) {
+            let condition = columns.convert(filter)?;
+            for (i, source) in sources.iter_mut().enumerate() {
+                let marker = format!("__{out}_keep");
+                let step = format!("{} ({out} filter {})", node.name, i + 1);
+                *source = (
+                    keep(flow, (&source.0, source.1), &step, &condition, &marker),
+                    "",
+                );
+            }
+        }
+        let from = match sources.as_slice() {
+            [] => return Err(format!("the output `{out}` can receive no rows")),
+            [one] => one.clone(),
+            many => {
+                let step = format!("{} ({out} rows)", node.name);
+                flow.step(&step, "pass", &[]);
+                for (source, when) in many {
+                    flow.hop(source, &step, when);
+                }
+                (step, "")
+            }
+        };
         let calc = format!("{} ({out} values)", node.name);
         flow.step(&calc, "calc", &[format!("columns = {}", table(&computed))]);
         flow.hop(&from.0, &calc, from.1);
