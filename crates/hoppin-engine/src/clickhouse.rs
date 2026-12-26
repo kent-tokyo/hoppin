@@ -57,6 +57,31 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether the statement's first word is one that only reads. (The HTTP
+/// interface takes one statement per request.)
+pub(crate) fn reads_only(sql: &str) -> bool {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        if let Some(r) = rest.strip_prefix("--") {
+            rest = r.split_once('\n').map_or("", |x| x.1);
+        } else if let Some(r) = rest.strip_prefix("/*") {
+            rest = r.split_once("*/").map_or("", |x| x.1);
+        } else {
+            break;
+        }
+    }
+    let word: String = rest
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    [
+        "select", "with", "show", "describe", "desc", "explain", "exists",
+    ]
+    .contains(&word.as_str())
+}
+
 /// Checks the form of the URL, without ever repeating it (it holds the
 /// password).
 fn server(url: &str) -> Result<Server, String> {
@@ -723,6 +748,25 @@ impl Commit for Append {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reading_statements_are_seen_as_reading() {
+        for q in [
+            "SELECT 1",
+            " -- a\n/* b */ (select 1)",
+            "WITH t AS (SELECT 1) SELECT * FROM t",
+        ] {
+            assert!(reads_only(q), "{q}");
+        }
+        for q in [
+            "INSERT INTO t VALUES (1)",
+            "drop table t",
+            "/* SELECT */ DELETE FROM t",
+            "",
+        ] {
+            assert!(!reads_only(q), "{q}");
+        }
+    }
 
     #[test]
     fn url_parts_and_password() {

@@ -111,7 +111,7 @@ fn timestamp(t: Option<chrono::DateTime<chrono::Utc>>) -> Result<Value, String> 
 
 /// `-12345` at scale 2 is `-123.45`.
 fn decimal_text(big_endian: &[u8], scale: usize) -> Result<String, String> {
-    if big_endian.len() > 16 {
+    if big_endian.len() > 16 || scale > 38 {
         return Err("a decimal with more than 38 digits".into());
     }
     let negative = big_endian.first().is_some_and(|b| b & 0x80 != 0);

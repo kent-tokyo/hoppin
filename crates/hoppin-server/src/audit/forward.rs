@@ -82,9 +82,12 @@ pub fn start() {
 fn append(path: &Path, event: &Event) -> Result<(), String> {
     let mut line = serde_json::to_string(event).map_err(|e| e.to_string())?;
     line.push('\n');
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // A new file is for its owner only; an existing one keeps its mode.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
         .open(path)
         .and_then(|mut f| f.write_all(line.as_bytes()))
         .map_err(|e| format!("{}: {e}", path.display()))
