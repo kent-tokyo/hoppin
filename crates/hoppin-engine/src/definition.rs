@@ -936,6 +936,11 @@ impl StepKind {
                 .query
                 .as_deref()
                 .is_some_and(|q| !crate::clickhouse::reads_only(q)),
+            // Trino takes any statement as the query.
+            StepKind::TrinoInput(t) => t
+                .query
+                .as_deref()
+                .is_some_and(|q| !crate::clickhouse::reads_only(q)),
             // `$out` and `$merge` stages write; `\u` could spell them.
             StepKind::MongoInput(m) => {
                 let q = m.query.to_ascii_lowercase();

@@ -22,8 +22,16 @@ impl ServiceUrl {
     /// repeating the url (it may hold a password).
     pub fn parse(url: &str) -> Option<ServiceUrl> {
         let (scheme, rest) = url.split_once("://")?;
-        let (auth, rest) = match rest.rsplit_once('@') {
-            Some((a, r)) => (Some(a), r),
+        let scheme = scheme.to_ascii_lowercase();
+        // In a web address a `/` in the password is written `%2F`; other
+        // schemes may hold it as it is.
+        let end = if scheme.starts_with("http") {
+            rest.find('/').unwrap_or(rest.len())
+        } else {
+            rest.len()
+        };
+        let (auth, rest) = match rest[..end].rfind('@') {
+            Some(at) => (Some(&rest[..at]), &rest[at + 1..]),
             None => (None, rest),
         };
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -38,7 +46,7 @@ impl ServiceUrl {
             None => (None, None),
         };
         Some(ServiceUrl {
-            scheme: scheme.to_ascii_lowercase(),
+            scheme,
             host: host.to_string(),
             user,
             password,
@@ -71,4 +79,23 @@ pub(crate) fn text_of(reader: &mut impl Read) -> String {
     // Best effort: the status is the error either way.
     let _ = reader.take(2048).read_to_end(&mut text);
     String::from_utf8_lossy(&text).trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_web_address_ends_its_sign_in_before_the_path() {
+        let u = ServiceUrl::parse("http://host:9200/a@b").unwrap();
+        assert_eq!(
+            (u.user, u.host.as_str(), u.path.as_str()),
+            (None, "host:9200", "a@b")
+        );
+        let u = ServiceUrl::parse("trino://me:p/w@host/hive").unwrap();
+        assert_eq!(
+            (u.password.as_deref(), u.host.as_str(), u.path.as_str()),
+            (Some("p/w"), "host", "hive")
+        );
+    }
 }

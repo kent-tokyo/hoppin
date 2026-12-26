@@ -573,6 +573,8 @@ pub(crate) fn slash_in_password(head: &str) -> bool {
     [
         "clickhouse://",
         "clickhouses://",
+        "trino://",
+        "trinos://",
         "neo4j+http://",
         "neo4j+https://",
     ]
