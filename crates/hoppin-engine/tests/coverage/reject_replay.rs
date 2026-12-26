@@ -18,7 +18,10 @@ fn correct_a_rejected_row() {
     let dir = std::env::temp_dir().join(format!("hoppin-rejrep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.join("data.db").display().to_string().replace('\\', "/")
+    );
     block(async {
         Db::connect(&url)
             .await

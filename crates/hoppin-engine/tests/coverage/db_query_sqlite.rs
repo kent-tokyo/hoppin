@@ -11,7 +11,10 @@ fn setup(tag: &str) -> (PathBuf, String) {
     let d = std::env::temp_dir().join(format!("hoppin-dbq-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", d.join("data.db").display());
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        d.join("data.db").display().to_string().replace('\\', "/")
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

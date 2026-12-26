@@ -44,7 +44,10 @@ fn fails(d: &Path, ty: &str, body: &str, want: &str) {
 #[test]
 fn database_actions() {
     let d = folder();
-    let url = format!("url = \"sqlite://{}?mode=rwc\"", d.join("w.db").display());
+    let url = format!(
+        "url = \"sqlite://{}?mode=rwc\"",
+        d.join("w.db").display().to_string().replace('\\', "/")
+    );
     ok(
         &d,
         "sql",

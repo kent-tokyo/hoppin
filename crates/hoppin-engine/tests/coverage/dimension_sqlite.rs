@@ -18,7 +18,10 @@ fn setup(tag: &str, csv: &str) -> (PathBuf, String) {
     let d = std::env::temp_dir().join(format!("hoppin-dim-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", d.join("data.db").display());
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        d.join("data.db").display().to_string().replace('\\', "/")
+    );
     block(async {
         Db::connect(&url)
             .await
