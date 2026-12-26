@@ -280,6 +280,12 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
                         out.remove(name);
                     }
                 }
+                // What the script's result is written as follows its type.
+                if let Some(name) = txt(f, "rename").or_else(|| txt(f, "name"))
+                    && let Some(c) = txt(f, "type").and_then(|ty| declared(f, ty, "format"))
+                {
+                    out.insert(name.to_string(), c);
+                }
             }
         }
         "Formula" => {

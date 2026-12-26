@@ -9,6 +9,7 @@ mod eval_encoding;
 mod eval_numbers;
 mod eval_patterns;
 mod eval_strings;
+mod hop_js_ops;
 mod hop_js_string;
 
 mod hop_number_range;
@@ -38,6 +39,7 @@ use crate::expr::{Expr, Num, conform_into, dec_value, float_dec, num, numeric, t
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum F {
+    HopJs,
     HopJsLength,
     HopJsCharAt,
     HopJsSubstring,
@@ -58,6 +60,7 @@ enum F {
     HopToString,
     HopCompare,
     Coalesce,
+    HopToBoolean,
     HopEmptyToNull,
     HopTextInputString,
     NullIf,
@@ -178,6 +181,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         2,
         64,
     ),
+    ("hop_to_boolean", &[], F::HopToBoolean, 1, 1),
     ("hop_empty_to_null", &[], F::HopEmptyToNull, 1, 1),
     ("hop_text_input_string", &[], F::HopTextInputString, 4, 4),
     ("null_if", &["nullif"], F::NullIf, 2, 2),
@@ -190,6 +194,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("lower", &["lcase"], F::Lower, 1, 1),
     ("initcap", &["init_cap", "proper"], F::InitCap, 1, 1),
     ("length", &["len", "char_length"], F::Length, 1, 1),
+    ("hop_js", &[], F::HopJs, 2, 4),
     ("hop_js_length", &[], F::HopJsLength, 1, 1),
     ("hop_js_char_at", &[], F::HopJsCharAt, 1, 2),
     ("hop_js_substring", &[], F::HopJsSubstring, 1, 3),
@@ -496,6 +501,7 @@ impl Func {
     pub fn data_type(&self, args: &[Expr]) -> DataType {
         let a = || args[0].data_type();
         match self.f {
+            F::HopJs => Func::js_type(args),
             F::Coalesce => unify(&args.iter().collect::<Vec<_>>()),
             F::If => unify(&[&args[1], &args[2]]),
             F::IfError => unify(&[&args[0], &args[1]]),
@@ -555,6 +561,7 @@ impl Func {
             | F::JsEndsWith
             | F::ToBoolean
             | F::HopCompare => DataType::Boolean,
+            F::HopToBoolean => DataType::Boolean,
             F::ToFloat => DataType::Float,
             F::HopJsLength
             | F::HopJsIndexOf
@@ -680,6 +687,11 @@ impl Func {
     /// Calls the function on a row. The result has [`Func::data_type`].
     pub fn call(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
         let v = self.raw(args, row)?;
+        // JavaScript's values keep their own type: `+` may give text or a
+        // number from one row to the next.
+        if self.f == F::HopJs {
+            return Ok(v);
+        }
         Ok(conform_into(v, self.result_type(args)))
     }
 
@@ -718,6 +730,7 @@ impl Func {
             | F::HopStringCut
             | F::HopEscapeXml10
             | F::HopXmlCdata => self.eval_strings(&c),
+            F::HopJs => self.eval_js(&c),
             F::Coalesce
             | F::HopEmptyToNull
             | F::HopTextInputString
@@ -729,6 +742,7 @@ impl Func {
             | F::ToNumber
             | F::ToBoolean
             | F::ToFloat
+            | F::HopToBoolean
             | F::ToInteger
             | F::HopDivide
             | F::HopToInteger => self.eval_convert(&c),

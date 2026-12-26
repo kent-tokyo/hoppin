@@ -37,6 +37,14 @@ impl Transform for IfNullType {
                 .iter()
                 .rev()
                 .find(|(name, _)| name == kind(field.ty))
+                // Hop's Date keeps a time of day, which Hoppin calls a
+                // timestamp.
+                .or_else(|| {
+                    self.values
+                        .iter()
+                        .rev()
+                        .find(|(name, _)| field.ty == DataType::Timestamp && name == "Date")
+                })
             {
                 self.targets
                     .push((i, value.clone(), field.ty, field.name.clone()));
@@ -52,7 +60,15 @@ impl Transform for IfNullType {
             if !null {
                 continue;
             }
-            match cast(&Value::Text(value.clone()), *ty) {
+            let text = Value::Text(value.clone());
+            let replacement = cast(&text, *ty).or_else(|reason| match ty {
+                // A date alone is that day's midnight.
+                DataType::Timestamp => cast(&text, DataType::Date)
+                    .and_then(|d| cast(&d, DataType::Timestamp))
+                    .map_err(|_| reason),
+                _ => Err(reason),
+            });
+            match replacement {
                 Ok(v) => row.values[*i] = v,
                 Err(reason) => {
                     return Ok(Outcome::Reject {

@@ -9,7 +9,8 @@ mod rows;
 mod strings;
 #[cfg(test)]
 use calc::calculation;
-use calc::{calculator, formula};
+pub(crate) use calc::calculator;
+use calc::formula;
 pub(crate) use fields::concat_fields;
 use fields::{
     checksum, coalesce, field_splitter, if_null, random_value, repeat_fields, sequence,
@@ -106,7 +107,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         Ok(vec![step(StepKind::Calc { columns })])
     };
     Some(match s.type_id.as_str() {
-        "Calculator" => calculator(s, notes),
+        "Calculator" => calculator(s, notes, &Default::default()),
         "RegexEval" => regex_eval(s, notes),
         "StringOperations" => {
             let fields = fields(e);
@@ -535,7 +536,12 @@ mod tests {
 
     #[test]
     fn calculations() {
-        let c = |x: &str| calculation(&el(&format!("<calculation>{x}</calculation>")));
+        let c = |x: &str| {
+            calculation(
+                &el(&format!("<calculation>{x}</calculation>")),
+                &Default::default(),
+            )
+        };
         let e = |x: &str| c(x).unwrap().unwrap().1;
         assert_eq!(
             e(

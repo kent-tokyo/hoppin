@@ -1079,6 +1079,7 @@ mod tests {
             incoming: Default::default(),
             integer_fields: Default::default(),
             typed_fields: Default::default(),
+            declared: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };
@@ -1102,6 +1103,7 @@ mod tests {
             incoming: Default::default(),
             integer_fields: Default::default(),
             typed_fields: Default::default(),
+            declared: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };
@@ -1193,6 +1195,7 @@ mod tests {
             incoming: Default::default(),
             integer_fields: Default::default(),
             typed_fields: Default::default(),
+            declared: Default::default(),
             formats: Default::default(),
             mapping_paths: Vec::new(),
         };

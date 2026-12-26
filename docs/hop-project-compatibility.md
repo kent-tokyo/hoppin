@@ -146,6 +146,10 @@ Strings in `ScriptValueMod` support `length`, `substring`, `charAt`, `indexOf`, 
 
 String escapes (`\xNN`, `\uNNNN`, surrogate pairs) are read and values with mixed quotes kept. Unclosed strings or comments, invalid escapes and lone surrogates stop the conversion.
 
+## JavaScript values
+
+Operators and conversions follow Hop's JavaScript, not SQL. An empty field is `null`: 0 in sums and `null` in text. `+` joins text when either side is text. A field is true whenever it is not empty, `==` between two fields is true only when both are empty, and `===` between a field and a constant is never true. A result going into an Integer field drops its fraction, `Math.round` rounds `.5` toward positive infinity, `replace(value, pattern, text)` takes a regular expression, and `num2str`, `str2num`, `parseInt` and `parseFloat` read and write numbers as Hop does. Sums, differences and products of whole and decimal numbers stay exact, where Hop uses binary floating point. A result that is not a number (`NaN`, infinity) is rejected for numeric fields, and a date used in text or arithmetic is rejected because Hop's result depends on Java and the time zone.
+
 ## JavaScript NULL checks and row control
 
 `if` / `else if` / `else` that compare `row[index]` (column found by `rowMeta.indexOfValue`) with `null` or a constant string run in order. `==`, `!=`, `===`, `!==`, swapped operands, negation, AND and OR are supported. Each branch sets one of `CONTINUE_PIPELINE`, `SKIP_PIPELINE` or `ERROR_PIPELINE`; for example error on a NULL required column, skip the footer, pass the rest. Skipped rows are counted as excluded and errors stop the run.

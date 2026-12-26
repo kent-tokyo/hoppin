@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Field name → Hop type name.
+pub(crate) type HopTypes = std::collections::HashMap<String, String>;
+
 pub(crate) struct DbCtx<'a> {
     pub(crate) project: &'a Project,
     /// The folder the definition is written to.
@@ -19,6 +22,8 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) integer_fields: std::collections::BTreeSet<String>,
     /// Fields some transform declares as JSON or UUID, by name.
     pub(crate) typed_fields: std::collections::HashMap<String, String>,
+    /// The declared Hop type of the fields, by name.
+    pub(crate) declared: HopTypes,
     /// Formats of the fields that reach each Text File Output.
     pub(crate) formats: std::collections::HashMap<String, super::formats::Formats>,
     /// Canonical paths of mappings currently being expanded.

@@ -147,6 +147,7 @@ pub fn convert(
         incoming: Default::default(),
         integer_fields: Default::default(),
         typed_fields: Default::default(),
+        declared: Default::default(),
         mapping_paths: Vec::new(),
     };
     let starts: Vec<&str> = file
