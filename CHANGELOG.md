@@ -9,12 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A written [compatibility and upgrade policy](docs/compatibility.md), with tests that definitions documented by earlier releases and a 0.6.1 run history are still read.
+- Manual tests of a full disk and a lost network (`scripts/qa/fault_tests.py`).
 - Change approval: with users, changes made in the Web UI to chosen folders wait until another administrator approves them. [Change approval](docs/approvals.md)
 - Move between environments: the Web UI puts chosen definitions and the files they run into a bundle, and on another server shows the differences, the missing values and the design check before writing, keeping that server's parameter values. [Moving between environments](docs/promote.md)
 - Schedules: time limits per schedule, "finish by" a time of day or "within" a number of minutes. A run that has not finished in time is shown in the list and sent to the failure webhook, also while it is still running. [Notifications](docs/notifications.md)
 - Versions of definitions: the Web UI keeps each saved version with who saved it, shows what changed by step and line, and restores one. Passwords are not stored. [Versions](docs/versions.md)
 - Audit log: who signed in, ran, saved, moved, restored or changed what in the Web UI, searchable and downloadable as CSV. [Audit log](docs/audit.md)
 - Map page in the Web UI and `hoppin lineage`: the tables and files each pipeline and workflow reads and writes, what runs what, and the schedules, with what a change would affect and a column followed back across files. Nothing is run to find this. [Lineage and dependencies](docs/lineage.md)
+
+### Fixed
+
+- A PostgreSQL, MySQL or SQL Server that does not answer a new connection is given up after 30 seconds instead of waiting for good.
+- Writing JSON or Parquet to a full disk names the file.
+- A run that cannot be saved in the run history, and a schedule that cannot be read, are reported on the server's error output.
+- A definition from a newer format says it needs a newer Hoppin, also when it has settings this release does not know.
+- Web UI: the message for a file someone else saved says that your changes are still there and how to keep them.
 
 ## [0.8.17] - 2026-12-26
 

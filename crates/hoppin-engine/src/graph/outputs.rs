@@ -100,9 +100,7 @@ pub(super) struct JsonOut(pub(super) crate::json::JsonWriter, pub(super) PathBuf
 
 impl FileOut for JsonOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
-        self.0
-            .begin(schema)
-            .map_err(|e| named(&self.1, e))
+        self.0.begin(schema).map_err(|e| named(&self.1, e))
     }
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
         self.0
@@ -111,9 +109,7 @@ impl FileOut for JsonOut {
             .map_err(|e| named(&self.1, e))
     }
     fn finish(&mut self) -> Result<(), DataError> {
-        self.0
-            .finish()
-            .map_err(|e| named(&self.1, e))
+        self.0.finish().map_err(|e| named(&self.1, e))
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.into_file().map(Pending::File)
@@ -274,9 +270,7 @@ pub(super) struct ParquetOut(pub(super) crate::parquet::ParquetWriter, pub(super
 
 impl FileOut for ParquetOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
-        self.0
-            .begin(schema)
-            .map_err(|e| named(&self.1, e))
+        self.0.begin(schema).map_err(|e| named(&self.1, e))
     }
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
         self.0
@@ -285,9 +279,7 @@ impl FileOut for ParquetOut {
             .map_err(|e| named(&self.1, e))
     }
     fn finish(&mut self) -> Result<(), DataError> {
-        self.0
-            .finish()
-            .map_err(|e| named(&self.1, e))
+        self.0.finish().map_err(|e| named(&self.1, e))
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.into_file().map(Pending::File)

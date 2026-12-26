@@ -1,0 +1,15 @@
+[parameters]
+WAREHOUSE = "MY_STANDARD_WH"
+
+[[actions]]
+name = "status"
+type = "snowflake-warehouse"
+warehouse = "${WAREHOUSE}"
+operation = "status"
+
+[[actions]]
+name = "resize"
+type = "snowflake-warehouse"
+warehouse = "${WAREHOUSE}"
+operation = "resize"
+size = "X-Small"

@@ -1,0 +1,7 @@
+[[steps]]
+name = "lines"
+type = "json-explode"
+column = "lines_json"
+path = "items"                                   # optional: where the array is inside the JSON
+fields = { sku = "sku", "品名" = "product.name" }  # columns taken from each element
+number = "line_no"

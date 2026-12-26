@@ -1,0 +1,14 @@
+[[steps]]
+name = "注文"
+type = "db-input"
+url = "${SHOP_URL}"
+table = "orders"
+incremental = "更新日時"   # read only rows with a later value than the last run
+
+[[steps]]
+name = "注文コピー"
+type = "db-output"
+url = "${DWH_URL}"
+table = "orders"
+mode = "upsert"
+keys = ["注文番号"]

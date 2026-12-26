@@ -1,0 +1,12 @@
+[[actions]]
+name = "send files"
+type = "sftp-put"
+host = "${SFTP_HOST}"
+port = "22"
+user = "${SFTP_USER}"
+remote = "/upload"
+local = "export"
+pattern = '.*\.csv'
+create-target = true
+preserve-time = true
+fail-if-empty = true

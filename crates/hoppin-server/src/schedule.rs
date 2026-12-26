@@ -180,7 +180,21 @@ async fn all(s: &Store) -> Result<Vec<(Schedule, Pipeline)>, String> {
         .fetch_all(&s.pool)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(rows.iter().filter_map(row_to_schedule).collect())
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let read = row_to_schedule(r);
+            // A schedule this release cannot read would otherwise just
+            // stop running without a word.
+            if read.is_none() {
+                eprintln!(
+                    "warning: schedule `{}` cannot be read and does not run",
+                    r.get::<String, _>("name")
+                );
+            }
+            read
+        })
+        .collect())
 }
 
 /// Every schedule.
