@@ -167,6 +167,8 @@ mod tests {
             missed: None,
             skipped: None,
             stopped: false,
+            limit: Default::default(),
+            overdue: None,
             pipeline: p.name.clone(),
             kind: "pipeline".into(),
             needs_env: Vec::new(),

@@ -153,6 +153,8 @@ See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) an
 
 To review Git changes to definition candidates, use `hoppin git status` ([details](docs/git-status.md)).
 
+`hoppin lineage` and the Map page of the Web UI show which tables and files each job reads and writes, and what depends on what ([details](docs/lineage.md)).
+
 ## Python
 
 ```python

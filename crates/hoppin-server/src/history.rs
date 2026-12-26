@@ -145,6 +145,18 @@ impl Store {
             .await
             .map_err(what)?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        sqlx::raw_sql(crate::audit::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
+        sqlx::raw_sql(crate::approval::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
+        sqlx::raw_sql(crate::versions::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
         // Added after the first version of the file: fails when already there.
         for col in ["trigger TEXT", "started_by TEXT", "file TEXT"] {
             let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -161,6 +173,11 @@ impl Store {
             "caught_up_run INTEGER",
             "skipped INTEGER",
             "skipped_last INTEGER",
+            "finish_by TEXT",
+            "max_minutes INTEGER",
+            "due_at INTEGER",
+            "overdue_run INTEGER",
+            "overdue_due INTEGER",
         ] {
             let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE schedules ADD COLUMN {col}"
