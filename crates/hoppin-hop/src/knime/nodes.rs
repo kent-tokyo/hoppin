@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+mod rules;
+
 use super::{Config, KnimeWorkflow, Node, Workflow};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1501,30 +1503,63 @@ fn concatenate(
     inputs: Vec<Input>,
     out: &mut Pipeline,
 ) -> Result<Output, String> {
-    if model.flag("intersection_of_columns") {
-        return Err("keeping only shared columns is not converted".into());
-    }
     let [first, second]: [Input; 2] = inputs
         .try_into()
         .map_err(|_| "only two inputs are converted".to_string())?;
-    let names = |s: &Schema| {
-        s.as_ref()
-            .map(|s| s.iter().map(|c| c.0.clone()).collect::<Vec<_>>())
+    let (Some(a), Some(b)) = (first.schema.clone(), second.schema.clone()) else {
+        return Err("inputs with unknown columns are not converted".into());
     };
-    if names(&first.schema).is_none() || names(&first.schema) != names(&second.schema) {
-        return Err("inputs with different or unknown columns are not converted".into());
-    }
+    let has = |s: &[(String, Type)], n: &str| s.iter().any(|c| c.0 == n);
+    // The shared columns, or all of them: the first input's, then the rest.
+    let columns: Vec<(String, Type)> = if model.flag("intersection_of_columns") {
+        a.iter().filter(|c| has(&b, &c.0)).cloned().collect()
+    } else {
+        a.iter()
+            .cloned()
+            .chain(b.iter().filter(|c| !has(&a, &c.0)).cloned())
+            .collect()
+    };
+    let names: Vec<String> = columns.iter().map(|c| c.0.clone()).collect();
+    let mut align = |input: &Input, has_now: &[(String, Type)], side: &str| -> String {
+        if has_now.iter().map(|c| &c.0).eq(names.iter()) {
+            return input.step.clone();
+        }
+        let mut from = input.step.clone();
+        let missing: Vec<(String, String)> = names
+            .iter()
+            .filter(|n| !has(has_now, n))
+            .map(|n| (n.clone(), "null".to_string()))
+            .collect();
+        if !missing.is_empty() {
+            let added = format!("{} ({side} missing)", node.name);
+            from = out.after(
+                &from,
+                &added,
+                "calc",
+                &[format!("columns = {}", table(&missing))],
+            );
+        }
+        let ordered = format!("{} ({side})", node.name);
+        out.after(
+            &from,
+            &ordered,
+            "select",
+            &[format!("columns = {}", list(&names))],
+        )
+    };
+    let head = align(&first, &a, "first");
+    let tail = align(&second, &b, "second");
     out.step(
         &node.name,
         "append",
         &[
-            format!("head = {}", quote(&first.step)),
-            format!("tail = {}", quote(&second.step)),
+            format!("head = {}", quote(&head)),
+            format!("tail = {}", quote(&tail)),
         ],
     );
-    out.hop(&first.step, &node.name);
-    out.hop(&second.step, &node.name);
-    Ok((Some(node.name.clone()), first.schema))
+    out.hop(&head, &node.name);
+    out.hop(&tail, &node.name);
+    Ok((Some(node.name.clone()), Some(columns)))
 }
 
 fn node_output(node: &Node, mut inputs: Vec<Input>, out: &mut Pipeline) -> Result<Output, String> {
@@ -1560,6 +1595,11 @@ fn node_output(node: &Node, mut inputs: Vec<Input>, out: &mut Pipeline) -> Resul
         "ConstantValueColumnNodeFactory" | "ConstantValueColumnNodeFactory2" => {
             constant(node, model, input, out)
         }
+        "RuleEngineNodeFactory" => rules::rule_engine(node, model, input, out),
+        "RuleEngineFilterNodeFactory" => rules::rule_filter(node, model, input, out),
+        "ColumnResorterNodeFactory" => rules::resorter(node, model, input, out),
+        "NumberToString2NodeFactory" => rules::number_to_string(node, model, input, out),
+        "StringToNumber2NodeFactory" => rules::string_to_number(node, model, input, out),
         "JEPNodeFactory" => formula(node, model, input, out, false),
         "StringManipulationNodeFactory" => formula(node, model, input, out, true),
         "TableViewNodeFactory" | "TableNodeFactory" => {
@@ -1693,6 +1733,11 @@ fn node_is_unknown(node: &Node) -> bool {
             | "ConstantValueColumnNodeFactory"
             | "ConstantValueColumnNodeFactory2"
             | "JEPNodeFactory"
+            | "RuleEngineNodeFactory"
+            | "RuleEngineFilterNodeFactory"
+            | "ColumnResorterNodeFactory"
+            | "NumberToString2NodeFactory"
+            | "StringToNumber2NodeFactory"
             | "StringManipulationNodeFactory"
             | "TableViewNodeFactory"
             | "TableNodeFactory"

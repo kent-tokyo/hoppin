@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - KNIME import: `replace()` and `substr()` in String Manipulation; `if`, `mod`, `pow`, `round`, `floor`, `ceil` and comparisons in Math Formula.
+- KNIME import: the nodes inside metanodes and components, Rule Engine, Rule-based Row Filter, Column Resorter, Number To String, String To Number, and Concatenate of tables with different columns.
 
 ## [0.8.21] - 2026-12-26
 
