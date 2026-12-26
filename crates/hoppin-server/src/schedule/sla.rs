@@ -22,6 +22,56 @@ pub struct Limit {
     pub max_minutes: Option<u32>,
 }
 
+/// Fewer past runs than this say nothing about the next one.
+const ENOUGH: usize = 3;
+/// How many of the newest runs show what it takes lately.
+const LATELY: usize = 5;
+
+/// How a run is expected to end, from how long the past ones took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Forecast {
+    /// What a run usually takes, in milliseconds: the middle of the past
+    /// ones, or of the newest when those take longer.
+    pub takes: u64,
+    /// Milliseconds since 1970 when the current or the next run should end.
+    pub ends_at: u64,
+    /// It ends after its limit.
+    pub late: bool,
+    /// The newest runs take half as long again as those before them.
+    pub slower: bool,
+}
+
+/// `times` are those of the past runs, newest first. `started` is when the
+/// run that is going started.
+pub(super) fn forecast(
+    s: &super::Schedule,
+    times: &[u64],
+    started: Option<u64>,
+    now: u64,
+) -> Option<Forecast> {
+    if times.len() < ENOUGH || s.limit == Limit::default() {
+        return None;
+    }
+    let lately = &times[..times.len().min(LATELY)];
+    let earlier = &times[lately.len()..];
+    let slower = earlier.len() >= ENOUGH
+        && crate::design::median(lately) > crate::design::median(earlier) * 3 / 2;
+    let takes = crate::design::median(times).max(crate::design::median(lately));
+    let (at, start) = match started {
+        Some(t) => (t, t),
+        None if s.enabled => (s.next_at?, s.next_at?),
+        None => return None,
+    };
+    let due = s.limit.due(at, start)?;
+    let ends_at = start.saturating_add(takes).max(now);
+    Some(Forecast {
+        takes,
+        ends_at,
+        late: ends_at > due,
+        slower,
+    })
+}
+
 /// The last run that did not finish in time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Overdue {
@@ -192,6 +242,56 @@ mod tests {
                 max_minutes: bad.1,
             };
             assert!(limit.checked().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_past_runs_say_whether_the_next_one_will_be_late() {
+        let schedule = |minutes| super::super::Schedule {
+            limit: Limit {
+                finish_by: None,
+                max_minutes: minutes,
+            },
+            enabled: true,
+            next_at: Some(1_000_000),
+            ..blank()
+        };
+        let times = [50_000, 61_000, 62_000];
+        let f = forecast(&schedule(Some(1)), &times, None, 0).unwrap();
+        assert_eq!((f.takes, f.ends_at, f.late), (61_000, 1_061_000, true));
+        assert!(!forecast(&schedule(Some(2)), &times, None, 0).unwrap().late);
+        // A run going longer than usual ends no earlier than now.
+        let f = forecast(&schedule(Some(2)), &times, Some(0), 500_000).unwrap();
+        assert_eq!((f.ends_at, f.late), (500_000, true));
+        assert!(forecast(&schedule(None), &times, None, 0).is_none());
+        assert!(forecast(&schedule(Some(1)), &times[..2], None, 0).is_none());
+        let slowing = [90, 90, 90, 90, 90, 40, 40, 40].map(|s| s * 1000);
+        assert!(
+            forecast(&schedule(Some(5)), &slowing, None, 0)
+                .unwrap()
+                .slower
+        );
+    }
+
+    fn blank() -> super::super::Schedule {
+        super::super::Schedule {
+            id: 1,
+            name: "s".into(),
+            enabled: false,
+            when: super::super::When::Minutes { minutes: 60 },
+            next_at: None,
+            last_run: None,
+            catch_up: super::super::CatchUp::Once,
+            missed: None,
+            skipped: None,
+            stopped: false,
+            limit: Limit::default(),
+            overdue: None,
+            forecast: None,
+            pipeline: String::new(),
+            kind: "pipeline".into(),
+            needs_env: Vec::new(),
+            findings: Vec::new(),
         }
     }
 }
