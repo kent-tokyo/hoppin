@@ -771,6 +771,8 @@ pub enum StepKind {
         fail_if_none: bool,
         /// Add a `content` column with each file's text (UTF-8).
         content: bool,
+        /// Every column Apache Hop's Get File Names has, in its order.
+        hop_columns: bool,
     },
     /// One row per entry of a Java `.properties` file: `key`, `value`.
     PropertiesInput {

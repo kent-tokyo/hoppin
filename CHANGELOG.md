@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin hop analyze` also counts the files that work only with databases and files (no graph or NoSQL database, queue, Beam / Spark, cloud application or AI model), so their migration rate can be read on its own.
+- `file-list`: `hop-columns = true` gives every column of Apache Hop's Get File Names, and Hop's Get File Names is imported with it (also `exists`, `ishidden`, `isreadable`, `iswriteable`, `uri` and `rooturi`).
+
+### Fixed
+
+- Hop import: a child pipeline or workflow run without "pass all parameters" got the parent's value for parameters that were not listed. It now gets its own default, as in Hop. Import such workflows again.
+
 ## [0.8.19] - 2026-12-26
 
 0.8.18 is on crates.io and GitHub, but not on PyPI: building its Linux wheels failed.

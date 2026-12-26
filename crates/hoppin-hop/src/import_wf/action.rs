@@ -224,6 +224,43 @@ pub(super) fn sftp_action(
     })
 }
 
+/// Without "pass all parameters", Hop gives a child its own default for
+/// every parameter that is not listed, never the parent's value. The same
+/// is said here by passing those defaults. Says so when the child cannot
+/// be read.
+fn pass_listed_only(
+    name: &str,
+    file: &str,
+    listed: &[&str],
+    params: &mut Vec<(String, String)>,
+    notes: &mut Vec<String>,
+    db: &DbCtx,
+) {
+    let child = db
+        .project
+        .resolve_path(file, db.folder)
+        .and_then(|path| HopFile::read(&path).ok());
+    let defaults: Option<Vec<(String, String)>> = child.and_then(|child| {
+        child
+            .parameters
+            .into_iter()
+            .filter(|p| !listed.contains(&p.name.as_str()))
+            .map(|p| {
+                let value = p.default.unwrap_or_default();
+                // A default with variables would be filled in from the
+                // parent's.
+                (!value.contains("${")).then_some((p.name, value))
+            })
+            .collect()
+    });
+    match defaults {
+        Some(defaults) => params.extend(defaults),
+        None => notes.push(format!(
+            "{name}: Hop passes only the listed parameters; Hoppin also passes the parameters the child declares"
+        )),
+    }
+}
+
 pub(super) fn action(
     s: &Step,
     notes: &mut Vec<String>,
@@ -259,11 +296,6 @@ pub(super) fn action(
             }
             let mut params = Vec::new();
             if let Some(p) = e.child("parameters") {
-                if p.text_of("pass_all_parameters") == Some("N") {
-                    notes.push(format!(
-                        "{name}: Hop passes only the listed parameters; Hoppin also passes the parameters the child declares"
-                    ));
-                }
                 for x in p.children_named("parameter") {
                     let Some(n) = x.text_of("name") else { continue };
                     if let Some(field) = x.text_of("stream_name").filter(|f| !f.is_empty()) {
@@ -276,6 +308,13 @@ pub(super) fn action(
                         ));
                     }
                     params.push((n.to_string(), text(x, "value")));
+                }
+                if p.text_of("pass_all_parameters") == Some("N") {
+                    let listed: Vec<&str> = p
+                        .children_named("parameter")
+                        .filter_map(|x| x.text_of("name"))
+                        .collect();
+                    pass_listed_only(name, &file, &listed, &mut params, notes, db);
                 }
             }
             let wait = if kettle_child || yes(e, "wait_until_finished") {
@@ -679,17 +718,17 @@ pub(super) fn action(
             if yes(e, "logfile_enabled") {
                 notes.push(format!("{name}: the log file is not written"));
             }
-            if e.text_of("pass_all_parameters") == Some("N") {
-                notes.push(format!(
-                    "{name}: Hop passes only the listed parameters; Hoppin also passes the parameters the child declares"
-                ));
-            }
             let mut params = Vec::new();
             if let Some(p) = e.child("parameters") {
                 for x in p.children_named("parameter") {
                     let Some(n) = x.text_of("name") else { continue };
                     params.push((n.to_string(), text(x, "value")));
                 }
+            }
+            if e.text_of("pass_all_parameters") == Some("N") {
+                let listed: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+                let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+                pass_listed_only(name, &file, &listed, &mut params, notes, db);
             }
             let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
             let wait = match t("delay") {

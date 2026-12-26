@@ -59,6 +59,8 @@ The project is the nearest folder at or above the given path that has `project-c
 
 The parser and the catalogue of transform and action types were checked against every `.hpl` and `.hwf` in the Apache Hop 2.20 source release (1,945 pipelines and 1,037 workflows, 249 transform types, 81 action types; mostly the integration tests). Analysing the integration tests (68 projects, 2,521 files) takes about 0.5 s. Only one file could not be read, a deliberately broken one used by Hop's linter tests.
 
+The report also counts **database / file work** on its own: the files that, with everything they run, use only relational databases and files. Files that need a graph or NoSQL database, a queue, Beam / Spark, a cloud application or an AI model are left out of that line (`other_systems` in `--json` names what each one uses).
+
 ## `hoppin hop import`
 
 To try the conversion for an entire project, run
