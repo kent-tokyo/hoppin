@@ -15,6 +15,7 @@ use tower::ServiceExt as _;
 
 const FIRST: &str = "first password";
 
+#[derive(Clone)]
 struct Browser {
     app: Router,
     cookie: String,
@@ -348,6 +349,27 @@ async fn roles_decide_what_a_user_may_do() {
         (status, &e["code"]),
         (StatusCode::CONFLICT, &json!("changed"))
     );
+    // Two saves made from the same version at once: one wins, the other is
+    // told the file changed, and nothing is silently overwritten.
+    for round in 0..5 {
+        let (_, now) = t.get("/api/allowed/file?path=edit.toml").await;
+        let version = now["version"].clone();
+        let with = |n: u32| {
+            let condition = format!("\"amount > {n}\"");
+            save(&version, &set(1, "condition", &condition))
+        };
+        let (mut a, mut b) = (t.clone(), t.clone());
+        let (a, b) = tokio::join!(
+            a.post("/api/allowed/file", with(100 + round)),
+            b.post("/api/allowed/file", with(200 + round)),
+        );
+        let mut statuses = [a.0, b.0];
+        statuses.sort();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+        let kept = std::fs::read_to_string("edit.toml").unwrap();
+        let winner = if a.0 == StatusCode::OK { 100 } else { 200 } + round;
+        assert!(kept.contains(&format!("amount > {winner}")), "{kept}");
+    }
     let mut other = save(&version, &p);
     other["path"] = "view.toml".into();
     let (status, _) = t.post("/api/allowed/file", other).await;

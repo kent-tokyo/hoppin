@@ -172,6 +172,7 @@ const zhHant: Dict = {
   'msg.type_errors': '「{column}」中有 {count} 個值不是{type}（第一個在第 {line} 列）',
   'error.title': '無法讀取檔案',
   'error.server': 'Hoppin 沒有回應。請確認 `hoppin serve` 仍在執行。',
+  'error.changed': '開啟之後，其他人儲存了此檔案。您的變更仍在頁面上：請先用「下載」保存一份副本，再重新開啟檔案。',
   'lang': '介面語言',
   'theme': '主題',
   'theme.auto': '主題: 自動',
