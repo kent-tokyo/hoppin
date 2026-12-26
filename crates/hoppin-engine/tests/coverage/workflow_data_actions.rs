@@ -233,6 +233,33 @@ fn check_table() {
     let state = std::fs::read_to_string(d.join(".hoppin/table-checks.json")).unwrap();
     assert!(state.contains("\"rows\""), "{state}");
 
+    // A condition picks the rows that are counted and looked at.
+    ok(
+        &d,
+        "check-table",
+        &table("where = \"id = 8 OR id = 9\"\nmin-rows = 1"),
+    );
+    fails(
+        &d,
+        "check-table",
+        &table("where = \"id > 100\""),
+        "fewer than min-rows 1",
+    );
+    fails(
+        &d,
+        "check-table",
+        &table(
+            "where = \"id > 1 AND id < 11\"\ncolumn = \"at\"\nmax-age = \"2d\"\ntime-zone = \"UTC\"",
+        ),
+        "older than max-age",
+    );
+    ok(
+        &d,
+        "check-table",
+        &format!(
+            "{url}\nquery = \"SELECT id AS n FROM sales\"\nwhere = \"n = 8;\"\nmin-rows = 4\nmax-rows = 4"
+        ),
+    );
     ok(
         &d,
         "check-table",

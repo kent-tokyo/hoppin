@@ -304,6 +304,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'check-table.column': ['Date column', '日付の列', '日期列', '日期欄', '날짜 열'],
   'check-table.url': ['Database connection', 'データベース接続', '数据库连接', '資料庫連線', '데이터베이스 연결'],
   'time-zone': ['Time zone of the dates', '日付の時間帯', '日期的时区', '日期的時區', '날짜의 시간대'],
+  'where': ['Condition (WHERE)', '条件（WHERE）', '条件 (WHERE)', '條件 (WHERE)', '조건(WHERE)'],
   'command': ['Command', 'コマンド', '命令', '命令', '명령'],
   'program': ['Program', 'プログラム', '程序', '程式', '프로그램'],
   'arguments': ['Arguments', '引数', '参数', '引數', '인수'],

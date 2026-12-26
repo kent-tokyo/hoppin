@@ -15,6 +15,8 @@ pub struct TableCheck {
     pub url: String,
     pub table: Option<String>,
     pub query: Option<String>,
+    /// A condition: only the rows it is true for are looked at.
+    pub filter: Option<String>,
     pub min_rows: Option<String>,
     pub max_rows: Option<String>,
     /// Percent the row count may fall since the last run.
@@ -32,10 +34,11 @@ pub struct TableCheck {
 
 impl TableCheck {
     /// The optional settings, by the name written in the file.
-    pub(super) fn settings(&self) -> [(&'static str, &Option<String>); 10] {
+    pub(super) fn settings(&self) -> [(&'static str, &Option<String>); 11] {
         [
             ("table", &self.table),
             ("query", &self.query),
+            ("where", &self.filter),
             ("min-rows", &self.min_rows),
             ("max-rows", &self.max_rows),
             ("max-decrease", &self.max_decrease),
@@ -53,6 +56,7 @@ impl TableCheck {
             [
                 &mut self.table,
                 &mut self.query,
+                &mut self.filter,
                 &mut self.min_rows,
                 &mut self.max_rows,
                 &mut self.max_decrease,
@@ -218,11 +222,17 @@ fn moment_of(text: &str, zone: Zone) -> Option<DateTime<Utc>> {
 }
 
 /// The `SELECT` that answers both questions at once.
-fn count_sql(target: &str, column: Option<&str>) -> String {
-    match column {
+fn count_sql(target: &str, column: Option<&str>, filter: Option<&str>) -> String {
+    let mut sql = match column {
         Some(c) => format!("SELECT COUNT(*), MAX({c}) FROM {target}"),
         None => format!("SELECT COUNT(*) FROM {target}"),
+    };
+    if let Some(filter) = filter.map(str::trim).filter(|f| !f.is_empty()) {
+        let filter = filter.trim_end_matches(';').trim_end();
+        // On its own line, so a `--` comment does not hide the bracket.
+        sql.push_str(&format!(" WHERE ({filter}\n)"));
     }
+    sql
 }
 
 fn subquery(query: &str) -> String {
@@ -269,6 +279,7 @@ fn measure(
     table: Option<&str>,
     query: Option<&str>,
     column: Option<&str>,
+    filter: Option<&str>,
 ) -> Result<Measured, String> {
     if crate::neo4j::is_url(url) {
         return Err("check-table reads SQL databases, not Neo4j".into());
@@ -280,7 +291,7 @@ fn measure(
                 (Some(t), _) => quote_name(t),
                 (None, q) => subquery(q.unwrap_or_default()),
             };
-            let sql = count_sql(&target, column.map(quote_ident).as_deref());
+            let sql = count_sql(&target, column.map(quote_ident).as_deref(), filter);
             let config =
                 hoppin_snowflake::SnowflakeConfig::from_url(url).map_err(|e| e.to_string())?;
             let mut session = hoppin_snowflake::connect(&config)
@@ -304,7 +315,7 @@ fn measure(
                 (None, q) => subquery(q.unwrap_or_default()),
             };
             let quoted = column.map(|c| d.quote_ident(c));
-            let mut sql = count_sql(&target, quoted.as_deref());
+            let mut sql = count_sql(&target, quoted.as_deref(), filter);
             if let (hoppin_core::sql::Dialect::Oracle, Some(c)) = (d, &quoted) {
                 sql = sql.replacen(" FROM ", &format!(", DUMP(MAX({c})) FROM "), 1);
             }
@@ -410,6 +421,7 @@ impl Ctx<'_> {
         let url = self.sub(&check.url)?;
         let (table, query) = (fill(&check.table)?, fill(&check.query)?);
         let column = fill(&check.column)?;
+        let filter = fill(&check.filter)?;
         let mut limits = Limits {
             min: fill(&check.min_rows)?
                 .map(|v| parse_rows("min-rows", &v))
@@ -436,10 +448,12 @@ impl Ctx<'_> {
         }
 
         let (u, t, q, c) = (url.clone(), table.clone(), query.clone(), column.clone());
-        let measured =
-            std::thread::spawn(move || measure(&u, t.as_deref(), q.as_deref(), c.as_deref()))
-                .join()
-                .map_err(|_| "the database side crashed".to_string())??;
+        let w = filter.clone();
+        let measured = std::thread::spawn(move || {
+            measure(&u, t.as_deref(), q.as_deref(), c.as_deref(), w.as_deref())
+        })
+        .join()
+        .map_err(|_| "the database side crashed".to_string())??;
         let Measured { rows, newest, utc } = measured;
         let zone = if utc {
             Zone::Named(chrono_tz::UTC)
@@ -450,15 +464,15 @@ impl Ctx<'_> {
         let previous = if compares {
             // A query is told apart as written, so that one with today's
             // date in it still has a run before.
-            let key = crate::recovery::connection_digest(
-                &serde_json::json!([
-                    self.def.name,
-                    hoppin_db::redact_url(&url),
-                    table,
-                    check.query,
-                ])
-                .to_string(),
-            );
+            let mut counted = vec![
+                serde_json::json!(self.def.name),
+                serde_json::json!(hoppin_db::redact_url(&url)),
+                serde_json::json!(table),
+                serde_json::json!(check.query),
+            ];
+            counted.extend(check.filter.as_ref().map(|f| serde_json::json!(f)));
+            let key =
+                crate::recovery::connection_digest(&serde_json::Value::Array(counted).to_string());
             remember(self.base, &key, rows, self.run_id)?
         } else {
             None
@@ -619,12 +633,16 @@ mod tests {
     #[test]
     fn the_query_is_wrapped_safely() {
         assert_eq!(
-            count_sql(&subquery("SELECT 1 -- one ;"), None),
+            count_sql(&subquery("SELECT 1 -- one ;"), None, None),
             "SELECT COUNT(*) FROM (SELECT 1 -- one\n) hoppin_check"
         );
         assert_eq!(
-            count_sql("\"t\"", Some("\"at\"")),
+            count_sql("\"t\"", Some("\"at\""), None),
             "SELECT COUNT(*), MAX(\"at\") FROM \"t\""
+        );
+        assert_eq!(
+            count_sql("t", None, Some("a = 1 OR b = 2 -- both;")),
+            "SELECT COUNT(*) FROM t WHERE (a = 1 OR b = 2 -- both\n)"
         );
     }
 }

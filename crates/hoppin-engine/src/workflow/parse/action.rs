@@ -606,6 +606,7 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
                 url: req("url")?,
                 table: opt("table")?,
                 query: opt("query")?,
+                filter: opt("where")?,
                 min_rows: opt("min-rows")?,
                 max_rows: opt("max-rows")?,
                 max_decrease: opt("max-decrease")?,

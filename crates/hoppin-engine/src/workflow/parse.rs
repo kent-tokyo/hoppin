@@ -253,6 +253,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
             "url",
             "table",
             "query",
+            "where",
             "min-rows",
             "max-rows",
             "max-decrease",
