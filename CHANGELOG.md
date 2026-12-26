@@ -17,21 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Versions of definitions: the Web UI keeps each saved version with who saved it, shows what changed by step and line, and restores one. Passwords are not stored. [Versions](docs/versions.md)
 - Audit log: who signed in, ran, saved, moved, restored or changed what in the Web UI, searchable and downloadable as CSV. [Audit log](docs/audit.md)
 - Map page in the Web UI and `hoppin lineage`: the tables and files each pipeline and workflow reads and writes, what runs what, and the schedules, with what a change would affect and a column followed back across files. Nothing is run to find this. [Lineage and dependencies](docs/lineage.md)
-
-### Fixed
-
-- Sorting or grouping far more rows than `memory` holds failed with "Too many open files": temporary files are now merged as they pile up.
-- A PostgreSQL, MySQL or SQL Server that does not answer a new connection is given up after 30 seconds instead of waiting for good.
-- Writing JSON or Parquet to a full disk names the file.
-- A run that cannot be saved in the run history, and a schedule that cannot be read, are reported on the server's error output.
-- A definition from a newer format says it needs a newer Hoppin, also when it has settings this release does not know.
-- Web UI: the message for a file someone else saved says that your changes are still there and how to keep them.
-
-## [0.8.17] - 2026-12-26
-
-Import Hop pipelines again if they have a JavaScript step with brackets in its arithmetic: earlier versions dropped the brackets, which can change results without an error.
-
-### Added
 - MongoDB: `mongodb-input`, `mongodb-output` and `mongodb-delete` steps, and import of Hop's MongoDB Input, Output and Delete. Built with the `mongodb` cargo feature.
 - Released binaries, the Docker image and the Python wheels include the `ldap` and `mongodb` features; `cargo install hoppin` needs `--features ldap,mongodb` for them. `hop analyze` counts a file that needs a missing feature as partial.
 - LDAP: `ldap-input` and `ldap-output` steps (search; insert, upsert, update, add, delete, remove attribute, rename), and import of Hop's LDAP Input and LDAP Output. Built with the `ldap` cargo feature.
@@ -46,6 +31,12 @@ Import Hop pipelines again if they have a JavaScript step with brackets in its a
 
 ### Fixed
 
+- Sorting or grouping far more rows than `memory` holds failed with "Too many open files": temporary files are now merged as they pile up.
+- A PostgreSQL, MySQL or SQL Server that does not answer a new connection is given up after 30 seconds instead of waiting for good.
+- Writing JSON or Parquet to a full disk names the file.
+- A run that cannot be saved in the run history, and a schedule that cannot be read, are reported on the server's error output.
+- A definition from a newer format says it needs a newer Hoppin, also when it has settings this release does not know.
+- Web UI: the message for a file someone else saved says that your changes are still there and how to keep them.
 - `file-list` given a file instead of a folder lists that file, as Hop's Get File Names does.
 - Hop import: found by comparing with Apache Hop 2.20 and fixed: XML Output ignored the fields' format masks and wrote booleans as `true` / `false`; Calculator's string length of an empty value is 0 and `CEIL` / `FLOOR` with an Integer result are whole numbers; a Boolean changed to String or Integer by Select Values is `Y` / `N` or 1 / 0.
 
