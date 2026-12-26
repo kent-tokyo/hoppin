@@ -15,6 +15,8 @@ SQL Server（2016 以降、Azure SQL）: `mssql://` でもよい。URL のオプ
 
 Oracle（19c 以降。CI は 23ai Free）: URL の最後はサービス名（`FREEPDB1`、`ORCLPDB1`）で、SID ではない。サーバーと直接通信する（Oracle Client のインストール不要）。`sales` や `sales_注文` のように引用符なしの小文字の名前は、Oracle が引用符なしの名前から作った表（`SALES`、`SALES_注文`）を指す。大文字小文字が混ざった名前（`Sales`）はそのまま使う。`--create` はテキスト列を `VARCHAR2(n CHAR)`（文字数単位なので日本語 20 文字が `VARCHAR2(20 CHAR)` に入る）、長いテキストを `CLOB`、数値を `NUMBER(p,s)` で作る。`hoppin db check` は `AL32UTF8` 以外のデータベース文字セットと、バイト単位の `VARCHAR2` 列を報告する。Oracle は空文字列を `NULL` として保存する。読み込んだ数値は宣言された小数桁を保つ（`NUMBER(14,2)` は `1234.50`）。行は 1 万行ずつ 1 回の配列 `INSERT` で送る（ローカルのサーバーで 100 万行約 21 秒）。
 
+Oracle のタイムゾーン付き日時は、時差を付けた文字列として読む。`TIMESTAMP WITH TIME ZONE` は値ごとに保存された時差を保ち（`2026-12-26 17:00:00+09:00`。`Asia/Tokyo` などの地域名は時差になる）、`TIMESTAMP WITH LOCAL TIME ZONE` は UTC で読む（`2026-12-26 08:00:00+00:00`）。差分取り込みは、これらの値を指している時刻で比べる。取り込めるのはタイムゾーンを持つ列か文字列の列。タイムゾーンのない `TIMESTAMP` や `DATETIME` の列では取り込みが止まる（SQL Server の `datetime2` は時計の時刻を残して時差を捨てる）ので、クエリで変換する。例: `CAST(updated_at AT TIME ZONE 'Asia/Tokyo' AS TIMESTAMP) AS updated_at`。
+
 SQLite: `sqlite://売上.db`（新規作成は `sqlite://売上.db?mode=rwc`）。毎 PR でテストする。`DECIMAL` を浮動小数点で保持するため、合計は小数 6 桁で照合し、倍精度浮動小数点で値が変わる金額（`99999999999999.99` は `…98` になる）はエラーにする。`VARCHAR` の長さは強制しない。
 
 パスワードをシェル履歴に残さないよう、URL は `HOPPIN_DB_URL` に入れられる。

@@ -24,6 +24,12 @@ The Snowflake changes are tested against mocks only, not against a real account.
 
 - Snowflake loads (`replace` and `db-output`) convert text to the target column's type first. A value Snowflake would have rounded or cut without an error, such as extra decimal places, now stops the load.
 - `hoppin replace --stage` stops before writing anything when `--stage-url` is not where the stage points.
+- Reading Oracle `TIMESTAMP WITH TIME ZONE` no longer converts the value to UTC and drops the offset: it reads `2026-12-26 17:00:00+09:00` as stored (before: `2026-12-26 08:00:00`). `WITH LOCAL TIME ZONE` reads as UTC with `+00:00`. Loading such a value into a `TIMESTAMP` or `DATETIME` column without a time zone now stops the load (SQL Server `datetime2` keeps the clock time instead), so convert in the query to the time zone you want. [Databases](docs/databases.md)
+
+### Fixed
+
+- Incremental loads on an Oracle column with a time zone compare by time; before, the database compared text in a different form from the saved value, so rows could be missed or read again. A saved value from an earlier version is read as UTC.
+- Oracle `TIMESTAMP WITH LOCAL TIME ZONE` columns take values with an offset.
 
 ## [0.8.18] - 2026-12-26
 

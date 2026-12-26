@@ -263,14 +263,6 @@ struct Measured {
     rows: u64,
     /// The newest value of the column (`None`: there is none).
     newest: Option<String>,
-    /// `newest` is UTC although the text does not say so.
-    utc: bool,
-}
-
-/// Oracle's zoned types (`TIMESTAMP WITH TIME ZONE`, `... LOCAL TIME ZONE`)
-/// arrive as UTC without saying so; `DUMP` of the value names the type.
-fn oracle_zoned(dump: &str) -> bool {
-    matches!(dump.split_whitespace().next(), Some("Typ=181" | "Typ=231"))
 }
 
 /// The row count, and the newest value of `column`.
@@ -315,10 +307,7 @@ fn measure(
                 (None, q) => subquery(q.unwrap_or_default()),
             };
             let quoted = column.map(|c| d.quote_ident(c));
-            let mut sql = count_sql(&target, quoted.as_deref(), filter);
-            if let (hoppin_core::sql::Dialect::Oracle, Some(c)) = (d, &quoted) {
-                sql = sql.replacen(" FROM ", &format!(", DUMP(MAX({c})) FROM "), 1);
-            }
+            let sql = count_sql(&target, quoted.as_deref(), filter);
             let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
             Ok(rows.into_iter().next())
         }
@@ -330,8 +319,7 @@ fn measure(
         .and_then(|v| v.trim().parse().ok())
         .ok_or("the row count query returned no number")?;
     let newest = row.next().flatten();
-    let utc = row.next().flatten().is_some_and(|d| oracle_zoned(&d));
-    Ok(Measured { rows, newest, utc })
+    Ok(Measured { rows, newest })
 }
 
 /// Row counts of earlier runs, in `.hoppin` next to the workflow.
@@ -454,12 +442,7 @@ impl Ctx<'_> {
         })
         .join()
         .map_err(|_| "the database side crashed".to_string())??;
-        let Measured { rows, newest, utc } = measured;
-        let zone = if utc {
-            Zone::Named(chrono_tz::UTC)
-        } else {
-            zone
-        };
+        let Measured { rows, newest } = measured;
 
         let previous = if compares {
             // A query is told apart as written, so that one with today's
@@ -555,19 +538,6 @@ mod tests {
             "2026-12-26 09:00 JST",
         ] {
             assert_eq!(utc(bad), "-", "{bad}");
-        }
-    }
-
-    #[test]
-    fn oracle_zoned_types() {
-        for (typ, zoned) in [
-            (181, true),
-            (231, true),
-            (180, false),
-            (12, false),
-            (1, false),
-        ] {
-            assert_eq!(oracle_zoned(&format!("Typ={typ} Len=13: 120")), zoned);
         }
     }
 

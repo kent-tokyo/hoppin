@@ -82,7 +82,10 @@ impl ColumnType {
             "REAL" | "FLOAT" | "DOUBLE" | "FLOAT4" | "FLOAT8" => return ColumnType::Float,
             "DATE" => return ColumnType::Date,
             "DATETIME" | "TIMESTAMP" => {
-                return if n.contains("WITH TIME ZONE") || n.contains("TZ") {
+                return if n.contains("WITH TIME ZONE")
+                    || n.contains("WITH LOCAL TIME ZONE")
+                    || n.contains("TZ")
+                {
                     ColumnType::Other
                 } else {
                     ColumnType::Timestamp
@@ -173,8 +176,29 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
                     })
                 })
             })
-            .ok_or_else(|| format!("{raw:?} is not a date and time (the column is {ty})")),
+            .ok_or_else(|| {
+                if has_offset(raw) {
+                    format!(
+                        "{raw:?} has a time zone offset, but the column is {ty}, which has none; \
+                         convert it in the query to the time zone you want, without the offset"
+                    )
+                } else {
+                    format!("{raw:?} is not a date and time (the column is {ty})")
+                }
+            }),
     }
+}
+
+/// Whether `raw` is a date and time followed by `+09:00`, `+00` or `Z`.
+fn has_offset(raw: &str) -> bool {
+    let raw = raw.trim();
+    let time = raw.strip_suffix(['Z', 'z']).or_else(|| {
+        let i = raw.rfind(['+', '-'])?;
+        let digits = raw[i + 1..].replace(':', "");
+        (matches!(digits.len(), 2 | 4) && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| &raw[..i])
+    });
+    time.is_some_and(|t| parse_timestamp(t).is_some())
 }
 
 /// A plain decimal (`-0012.300`) without its insignificant zeros
@@ -304,6 +328,16 @@ mod tests {
         assert_eq!(ColumnType::from_declared("double"), ColumnType::Float);
         assert_eq!(ColumnType::from_declared("DATE"), ColumnType::Date);
         assert_eq!(ColumnType::from_declared("datetime"), ColumnType::Timestamp);
+        for zoned in [
+            "TIMESTAMP(6) WITH TIME ZONE",
+            "TIMESTAMP(6) WITH LOCAL TIME ZONE",
+        ] {
+            assert_eq!(ColumnType::from_declared(zoned), ColumnType::Other);
+        }
+        let why = coerce(ColumnType::Timestamp, "2026-12-26 17:00:00.5+09:00").unwrap_err();
+        assert!(why.contains("time zone offset"), "{why}");
+        let why = coerce(ColumnType::Timestamp, "2026-12-26").map(|_| ());
+        assert_eq!(why, Ok(()));
         assert_eq!(
             ColumnType::from_declared("timestamp with time zone"),
             ColumnType::Other
