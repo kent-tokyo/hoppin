@@ -159,7 +159,7 @@ def main():
     bad = []
     for run_id, answer in kept.items():
         answer = json.loads(answer) if answer else None
-        if not answer or not answer.get('ok'):
+        if not answer or answer.get('state') != 'ok' or answer.get('problem'):
             bad.append({'id': run_id, 'problem': (answer or {}).get('problem')})
     # Runs the kill or the final stop cut off are expected to be marked so.
     unexpected = [b for b in bad if 'stopped while' not in json.dumps(b)]
