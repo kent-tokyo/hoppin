@@ -175,7 +175,17 @@ pub struct JsonSource {
     /// JSON Lines rows after the sample can be read straight into the
     /// columns (nothing to explode, and no column name twice).
     pub(super) direct: bool,
+    /// Rows of the lines read ahead and parsed together.
+    ready: std::collections::VecDeque<Item>,
+    /// Why the reading ahead stopped, reported after the rows before it.
+    failed: Option<DataError>,
 }
+
+/// Lines read ahead to be parsed on several threads, and their size.
+const BLOCK_LINES: usize = 4096;
+const BLOCK_BYTES: usize = 1 << 20;
+/// Fewer lines than this are not worth a thread.
+const PER_THREAD: usize = 512;
 
 impl JsonSource {
     pub fn open(
@@ -306,6 +316,8 @@ impl JsonSource {
                 .enumerate()
                 .all(|(i, f)| schema.fields[..i].iter().all(|g| g.name != f.name));
         Ok(JsonSource {
+            ready: std::collections::VecDeque::new(),
+            failed: None,
             direct,
             name,
             schema,
@@ -610,6 +622,78 @@ fn row_of(schema: &Schema, name: &str, n: u64, slots: impl IntoIterator<Item = O
 }
 
 impl JsonSource {
+    /// Reads the next lines and makes their rows, on several threads.
+    fn read_block(&mut self) {
+        let Records::Lines { reader, line, buf } = &mut self.records.records else {
+            return;
+        };
+        let mut text = String::new();
+        let mut lines: Vec<(u64, std::ops::Range<usize>)> = Vec::new();
+        while lines.len() < BLOCK_LINES && text.len() < BLOCK_BYTES {
+            match next_line(reader, line, buf) {
+                Ok(Some(t)) => {
+                    let start = text.len();
+                    text.push_str(t);
+                    lines.push((*line, start..text.len()));
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    self.failed = Some(DataError::new(Location::file(&self.name), e));
+                    break;
+                }
+            }
+        }
+        let (schema, name, text) = (&self.schema, self.name.as_str(), text.as_str());
+        // `None`: the line has to be read the general way.
+        let parse = |part: &[(u64, std::ops::Range<usize>)]| -> Vec<Option<Item>> {
+            part.iter()
+                .map(|(n, at)| {
+                    columns_of(&text[at.clone()], &schema.fields)
+                        .map(|slots| row_of(schema, name, *n, slots))
+                })
+                .collect()
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(4)
+            .min(lines.len() / PER_THREAD)
+            .max(1);
+        let parsed: Vec<Vec<Option<Item>>> = if threads == 1 {
+            vec![parse(&lines)]
+        } else {
+            std::thread::scope(|scope| {
+                let mut parts = lines.chunks(lines.len().div_ceil(threads));
+                let own = parts.next().unwrap_or_default();
+                let others: Vec<_> = parts.map(|p| scope.spawn(move || parse(p))).collect();
+                let mut all = vec![parse(own)];
+                for other in others {
+                    all.push(
+                        other
+                            .join()
+                            .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                    );
+                }
+                all
+            })
+        };
+        for ((n, at), item) in lines.iter().zip(parsed.into_iter().flatten()) {
+            let item = item.unwrap_or_else(|| {
+                let rec = match serde_json::from_str::<J>(&text[at.clone()]) {
+                    Ok(v) => {
+                        // Nested records would each be parsed twice.
+                        if matches!(&v, J::Object(m) if m.values().any(J::is_object)) {
+                            self.direct = false;
+                        }
+                        flat_record(v)
+                    }
+                    Err(e) => Err(format!("not valid JSON: {e}")),
+                };
+                self.item(*n, rec)
+            });
+            self.ready.push_back(item);
+        }
+    }
+
     fn item(&self, n: u64, rec: Result<Map<String, J>, String>) -> Item {
         let mut m = match rec {
             Ok(m) => m,
@@ -642,32 +726,23 @@ impl RecordSource for JsonSource {
     }
 
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
-        if self.direct
-            && self.buffered.is_empty()
-            && self.records.pending.is_empty()
-            && let Records::Lines { reader, line, buf } = &mut self.records.records
-        {
-            let text = next_line(reader, line, buf)
-                .map_err(|e| DataError::new(Location::file(&self.name), e))?;
-            let Some(text) = text else {
-                return Ok(None);
-            };
-            if let Some(slots) = columns_of(text, &self.schema.fields) {
-                return Ok(Some(row_of(&self.schema, &self.name, *line, slots)));
+        loop {
+            if let Some(item) = self.ready.pop_front() {
+                return Ok(Some(item));
             }
-            // Read the general way: nested, or the reason it is rejected.
-            let n = *line;
-            let rec = match serde_json::from_str::<J>(text) {
-                Ok(v) => {
-                    // Nested records would each be parsed twice.
-                    if matches!(&v, J::Object(m) if m.values().any(J::is_object)) {
-                        self.direct = false;
-                    }
-                    flat_record(v)
-                }
-                Err(e) => Err(format!("not valid JSON: {e}")),
+            if let Some(e) = self.failed.take() {
+                return Err(e);
+            }
+            if !(self.direct && self.buffered.is_empty() && self.records.pending.is_empty()) {
+                break;
+            }
+            let Records::Lines { .. } = self.records.records else {
+                break;
             };
-            return Ok(Some(self.item(n, rec)));
+            self.read_block();
+            if self.ready.is_empty() && self.failed.is_none() {
+                return Ok(None);
+            }
         }
         let next = match self.buffered.pop_front() {
             Some(r) => Some(r),

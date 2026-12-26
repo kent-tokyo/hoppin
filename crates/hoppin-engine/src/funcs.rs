@@ -354,6 +354,18 @@ pub struct Func {
     ty: Option<DataType>,
 }
 
+const LEADING_ZEROS: &str = "^([+-]?)0+([0-9])";
+
+/// Whether [`LEADING_ZEROS`] matches `text`.
+fn leading_zeros(text: &str) -> bool {
+    let t = text.as_bytes();
+    let t = match t {
+        [b'+' | b'-', rest @ ..] => rest,
+        _ => t,
+    };
+    matches!(t, [b'0', d, ..] if d.is_ascii_digit())
+}
+
 impl Expr {
     /// [`Func::keeps`] for an expression: the column itself, or calls that
     /// leave its text as it is.
@@ -654,7 +666,12 @@ impl Func {
                 word(pattern)
                     && word(to)
                     && inner.keeps(col, text)
-                    && self.re.as_ref().is_some_and(|re| !re.is_match(text))
+                    && match pattern {
+                        // Leading zeros, as the Hop importer writes the
+                        // pattern: looked for without the regex engine.
+                        Expr::Lit(Value::Text(p)) if p == LEADING_ZEROS => !leading_zeros(text),
+                        _ => self.re.as_ref().is_some_and(|re| !re.is_match(text)),
+                    }
             }
             _ => false,
         }

@@ -39,6 +39,9 @@ If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff
 
 ### Changed
 
+- Faster loads into SQLite (about 1.3x for 200k rows): whole numbers for columns with a declared type are passed as numbers.
+- Faster JSON Lines input (about 1.4x for 200k rows): lines are parsed on several threads, at the cost of about 20 MB more memory.
+- Faster CSV input and Apache Hop number conversion (group, filter and lookup over 1M rows about 1.1-1.25x).
 - Faster type conversion in pipelines imported from Apache Hop: a number column that needs no cleaning is left as read (group-by over 1M rows about 2.8x faster than in 0.8.17).
 - Design check: `--check` prints an `accept-findings` entry with a mark of the content (`code@name#3f9a1c07b2de`). When what the action or the pipeline does changes, the finding shows again, fails `--strict` and says that it was accepted before. Entries without a mark still work as in 0.8.17, and `--check` lists them with the marked form. Hoppin 0.8.17 does not match entries with a mark and shows those findings.
 - Documentation: an index of all guides (`docs/README.md`), the short Hop notes merged into `docs/hop-transforms.md`, old plans moved to `docs/archive/`, shorter READMEs with new Web UI, MCP and Pentaho guides, and new benchmark records for 0.8.17. CI checks documentation links and the index.
