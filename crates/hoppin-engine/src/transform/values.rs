@@ -120,6 +120,17 @@ pub fn parse_scientific(s: &str) -> Option<String> {
     Some(d.normalize().to_string())
 }
 
+/// Up to 18 ASCII digits with no leading zero, the form most numbers take:
+/// read in one pass, with the same result as the general reading.
+fn plain_integer(t: &[u8]) -> Option<i64> {
+    if t.is_empty() || t.len() > 18 || (t[0] == b'0' && t.len() > 1) {
+        return None;
+    }
+    t.iter().try_fold(0i64, |n, &b| {
+        b.is_ascii_digit().then(|| n * 10 + i64::from(b - b'0'))
+    })
+}
+
 /// Converts one value. NULL stays NULL.
 pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
     if v.is_null() {
@@ -143,6 +154,9 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
         DataType::Integer => match v {
             Value::Int(i) => Value::Int(*i),
             _ => {
+                if let Some(n) = plain_integer(text.as_bytes()) {
+                    return Ok(Value::Int(n));
+                }
                 let n = parse_number_cow(t)
                     .or_else(|| parse_scientific(t).map(Cow::Owned))
                     .ok_or_else(fail)?;
@@ -250,6 +264,14 @@ impl Transform for Calc {
         let appended = self.exprs.iter().filter(|e| e.0.is_none()).count();
         row.values.reserve_exact(appended);
         for (at, e, ty, name) in &self.exprs {
+            // A column cleaned in place mostly has nothing to clean.
+            if let Some(i) = *at
+                && *ty == DataType::String
+                && let Value::Text(text) = &row.values[i]
+                && e.keeps(i, text)
+            {
+                continue;
+            }
             let v = match e.value(&row.values) {
                 Ok(v) => crate::expr::conform_into(v.into_owned(), *ty),
                 Err(reason) => {

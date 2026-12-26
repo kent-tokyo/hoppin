@@ -149,6 +149,55 @@ impl PipeNull for Value {
 mod tests {
     use super::*;
 
+    /// A column cleaned in place is skipped when there is nothing to clean:
+    /// the same as writing the cleaned text into a second column.
+    #[test]
+    fn cleaning_a_column_in_place_matches_cleaning_a_copy() {
+        let clean = |c: &str| {
+            format!(
+                r#"regex_replace(replace(hop_empty_to_null({c}), ",", ''), "^([+-]?)0+([0-9])", "$1$2")"#
+            )
+        };
+        let run = |target: &str, v: Value| {
+            let schema = Schema::new(vec![Field::new("n", DataType::String)]);
+            let mut step = Calc::new(vec![(target.to_string(), clean("n"))]).unwrap();
+            let out = step.output_schema(&schema).unwrap();
+            let Ok(Outcome::Keep(row)) = step.apply(Row {
+                row: 1,
+                values: vec![v],
+            }) else {
+                panic!("not kept");
+            };
+            (
+                row.values.last().unwrap().clone(),
+                out.fields.last().unwrap().ty,
+            )
+        };
+        for text in [
+            "0",
+            "7",
+            "10",
+            "-5",
+            "+5",
+            "00",
+            "007",
+            "-007",
+            "+0",
+            "0.5",
+            "1,234",
+            "0,001",
+            ",",
+            "",
+            " 012",
+            "a00",
+            "１２３",
+        ] {
+            let v = Value::Text(text.into());
+            assert_eq!(run("n", v.clone()), run("copy", v), "{text:?}");
+        }
+        assert_eq!(run("n", Value::Null), run("copy", Value::Null));
+    }
+
     #[test]
     fn file_exists_rejects_nonlocal_and_unresolved_paths() {
         let schema = Schema::new(vec![Field::new("path", DataType::String)]);

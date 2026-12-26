@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Folder, FolderInput, FolderOpen, Play, Search, Tag, X } from '@lucide/svelte';
+  import { Folder, FolderInput, History, FolderOpen, Play, Search, Tag, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { failure } from './editor/failure';
   import { library as lib } from './library.svelte';
@@ -8,6 +8,7 @@
   import { ariaSort } from './table';
   import SortButton from './SortButton.svelte';
   import LibraryRun from './LibraryRun.svelte';
+  import VersionsPanel from './VersionsPanel.svelte';
 
   let { onopen }: { onopen: (path: string) => void } = $props();
 
@@ -20,6 +21,8 @@
   let warning = $state<Moved | null>(null);
   let problem = $state('');
   let busy = $state(false);
+  /** The file whose versions are open. */
+  let versions = $state<string | null>(null);
   /** Files with their run panel open. */
   let running = $state<Record<string, boolean>>({});
 
@@ -148,7 +151,7 @@
           <tbody>
             {#each lib.shown as f (f.path)}
               {@const open = editing?.path === f.path ? editing : null}
-              <tr class:open={!!open || running[f.path]}>
+              <tr class:open={!!open || running[f.path] || versions === f.path}>
                 <td class="what">
                   <button class="name" onclick={() => onopen(f.path)}>{f.name}</button>
                   <span class="badge secondary">{t(f.kind === 'workflow' ? 'pe.workflow' : 'pe.pipeline')}{f.format === 'hop' ? ` · ${t('pe.find.hop')}` : ''}</span>
@@ -179,6 +182,9 @@
                     disabled={f.format === 'hop'}
                     onclick={() => edit(f, 'tags')}><Tag size={16} strokeWidth={1.5} /></button
                   >
+                  {#if f.format !== 'hop'}
+                    <button class="btn ghost sm" title={t('ver.title')} aria-label="{t('ver.title')}: {f.name}" aria-expanded={versions === f.path} onclick={() => (versions = versions === f.path ? null : f.path)}><History size={16} strokeWidth={1.5} /></button>
+                  {/if}
                   <button class="btn ghost sm" title={t('lib.move')} aria-label="{t('lib.move')}: {f.name}" aria-expanded={open?.what === 'move'} onclick={() => edit(f, 'move')}><FolderInput size={16} strokeWidth={1.5} /></button>
                 </td>
               </tr>
@@ -186,6 +192,13 @@
                 <tr class="edit">
                   <td colspan="4">
                     <LibraryRun path={f.path} name={f.name} onopen={() => onopen(f.path)} onclose={() => (running[f.path] = false)} ondone={() => void lib.load()} />
+                  </td>
+                </tr>
+              {/if}
+              {#if versions === f.path}
+                <tr class="edit">
+                  <td colspan="4">
+                    <VersionsPanel path={f.path} onclose={() => (versions = null)} onrestored={() => void lib.load()} />
                   </td>
                 </tr>
               {/if}

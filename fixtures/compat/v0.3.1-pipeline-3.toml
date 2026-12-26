@@ -1,0 +1,6 @@
+[[steps]]
+name = "支店別"
+type = "group-by"
+group = ["支店", "年月"]
+aggregates = { "売上" = "sum(金額)", "件数" = "count()", "顧客数" = "count_distinct(顧客)", "品目" = "concat(品名, '、')" }
+memory = "512MB"

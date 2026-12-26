@@ -91,6 +91,8 @@ impl GroupBy {
     pub(super) fn spill(&mut self) -> Result<(), DataError> {
         let rows = self.take_sorted();
         self.runs.push(Run::write(&self.dir, "group", rows)?);
+        let order = self.key_order();
+        compact(&self.dir, "group", &mut self.runs, &order)?;
         Ok(())
     }
 

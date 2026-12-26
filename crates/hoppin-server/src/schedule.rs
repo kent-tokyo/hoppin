@@ -27,8 +27,10 @@ use crate::history::{self, Store, now_millis};
 use crate::pipeline::Pipeline;
 use crate::run;
 
+mod sla;
 mod tick;
 mod timing;
+pub use sla::{Forecast, Limit, Overdue};
 pub use tick::{CatchUp, Missed, spawn, tick, tick_in};
 
 #[cfg(test)]
@@ -56,6 +58,13 @@ pub struct Schedule {
     pub skipped: Option<Skipped>,
     /// Its last run was cut off by a stop of `hoppin serve`.
     pub stopped: bool,
+    /// When its runs must have finished.
+    #[serde(flatten)]
+    pub limit: Limit,
+    /// The last run that did not finish in time.
+    pub overdue: Option<Overdue>,
+    /// How the next or the current run is expected to meet its limit.
+    pub forecast: Option<Forecast>,
     /// Name and kind of what it runs.
     pub pipeline: String,
     pub kind: String,
@@ -83,6 +92,8 @@ pub struct ScheduleRequest {
     pub when: When,
     #[serde(default)]
     pub catch_up: CatchUp,
+    #[serde(flatten)]
+    pub limit: Limit,
     /// What to run; left out when changing only the timing.
     pub pipeline: Option<Pipeline>,
 }
@@ -115,6 +126,15 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
             when,
             next_at: r.get::<Option<i64>, _>("next_at").map(|x| x as u64),
             last_run: r.get::<Option<i64>, _>("last_run").map(|x| x as u64),
+            limit: Limit {
+                finish_by: r.get("finish_by"),
+                max_minutes: r.get::<Option<i64>, _>("max_minutes").map(|x| x as u32),
+            },
+            forecast: None,
+            overdue: r.get::<Option<i64>, _>("overdue_run").map(|run| Overdue {
+                run: run as u64,
+                due_at: r.get::<Option<i64>, _>("overdue_due").unwrap_or(0) as u64,
+            }),
             catch_up: match r.get::<Option<String>, _>("catch_up").as_deref() {
                 Some("skip") => CatchUp::Skip,
                 _ => CatchUp::Once,
@@ -150,12 +170,34 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
     ))
 }
 
+/// The schedules with what each runs; none when there is no history file.
+pub(crate) async fn saved() -> Vec<(Schedule, Pipeline)> {
+    match history::store() {
+        Some(s) => all(s).await.unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
 async fn all(s: &Store) -> Result<Vec<(Schedule, Pipeline)>, String> {
     let rows = sqlx::query("SELECT * FROM schedules ORDER BY id")
         .fetch_all(&s.pool)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(rows.iter().filter_map(row_to_schedule).collect())
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let read = row_to_schedule(r);
+            // A schedule this release cannot read would otherwise just
+            // stop running without a word.
+            if read.is_none() {
+                eprintln!(
+                    "warning: schedule `{}` cannot be read and does not run",
+                    r.get::<String, _>("name")
+                );
+            }
+            read
+        })
+        .collect())
 }
 
 /// Every schedule.
@@ -171,7 +213,19 @@ pub async fn list() -> Result<Vec<Schedule>, String> {
                 .is_some_and(|p| p.message == history::STOPPED);
         }
     }
-    let took = crate::design::run_times(store).await;
+    let past = crate::design::past_times(store).await;
+    let took = crate::design::usual_times(&past);
+    let now = now_millis();
+    for (s, _) in &mut all {
+        let running = s.last_run.filter(|&id| run::is_running(id));
+        let started = match running {
+            Some(id) => store.started_at(id).await?,
+            None => None,
+        };
+        s.forecast = past
+            .get(&s.name)
+            .and_then(|times| sla::forecast(s, times, started, now));
+    }
     let base_dir = crate::base_dir();
     tokio::task::spawn_blocking(move || {
         let mut found = crate::design::schedules(&all, &took, &base_dir, now_millis());
@@ -200,6 +254,7 @@ pub async fn pipeline(id: u64) -> Result<Option<Pipeline>, String> {
 pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
     let s = store()?;
     req.when.check()?;
+    let limit = req.limit.clone().checked()?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err("give the schedule a name".into());
@@ -215,7 +270,7 @@ pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
         None => {
             let p = kept.ok_or("a new schedule needs the pipeline it runs")?;
             sqlx::query(
-                "INSERT INTO schedules (name, enabled, spec, pipeline, next_at, created_at, catch_up) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO schedules (name, enabled, spec, pipeline, next_at, created_at, catch_up, finish_by, max_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&name)
             .bind(i64::from(req.enabled))
@@ -224,6 +279,8 @@ pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
             .bind(next.map(|x| x as i64))
             .bind(now_millis() as i64)
             .bind(req.catch_up.as_str())
+            .bind(&limit.finish_by)
+            .bind(limit.max_minutes.map(i64::from))
             .execute(&s.pool)
             .await
             .map_err(|e| e.to_string())?
@@ -231,13 +288,18 @@ pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
         }
         Some(id) => {
             let done = sqlx::query(
-                "UPDATE schedules SET name = ?, enabled = ?, spec = ?, next_at = ?, catch_up = ?, skipped = NULL WHERE id = ?",
+                "UPDATE schedules SET name = ?, enabled = ?, spec = ?, next_at = ?, catch_up = ?, skipped = NULL, \
+                 finish_by = ?, max_minutes = ?, overdue_run = NULL, overdue_due = NULL, \
+                 due_at = CASE WHEN ? THEN due_at END WHERE id = ?",
             )
             .bind(&name)
             .bind(i64::from(req.enabled))
             .bind(&spec)
             .bind(next.map(|x| x as i64))
             .bind(req.catch_up.as_str())
+            .bind(&limit.finish_by)
+            .bind(limit.max_minutes.map(i64::from))
+            .bind(limit != Limit::default())
             .bind(id as i64)
             .execute(&s.pool)
             .await
@@ -886,5 +948,62 @@ mod tests {
             ..Pipeline::default()
         };
         assert_eq!(needs_env(&p), ["DB_PASSWORD"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_past_its_limit_is_told_of_once_and_cleared_by_one_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("h.sqlite"), 30).await.unwrap();
+        sqlx::query(
+            "INSERT INTO schedules (name, enabled, spec, pipeline, created_at) VALUES ('s', 0, ?, '{}', 0)",
+        )
+        .bind(serde_json::to_string(&When::Minutes { minutes: 60 }).unwrap())
+        .execute(&st.pool)
+        .await
+        .unwrap();
+        // Run 1 is still going; its limit was at 2000.
+        let watch = async |run: i64, answer: Option<&str>, due: i64| {
+            sqlx::query(
+                "INSERT INTO runs (id, name, kind, started_at, steps, version, pipeline, answer) \
+                 VALUES (?, 'p', 'pipeline', 1000, 1, 'v', '{}', ?)",
+            )
+            .bind(run)
+            .bind(answer)
+            .execute(&st.pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE schedules SET last_run = ?, due_at = ?")
+                .bind(run)
+                .bind(due)
+                .execute(&st.pool)
+                .await
+                .unwrap();
+        };
+        let row = async || {
+            sqlx::query("SELECT due_at, overdue_run FROM schedules")
+                .fetch_one(&st.pool)
+                .await
+                .map(|r| {
+                    (
+                        r.get::<Option<i64>, _>("due_at"),
+                        r.get::<Option<i64>, _>("overdue_run"),
+                    )
+                })
+                .unwrap()
+        };
+        watch(1, None, 2000).await;
+        assert!(sla::check(&st, 1999).await.unwrap().is_empty());
+        let late = sla::check(&st, 5000).await.unwrap();
+        assert_eq!((late.len(), late[0].run, late[0].millis), (1, 1, 4000));
+        assert_eq!(row().await, (None, Some(1)));
+        assert!(sla::check(&st, 9000).await.unwrap().is_empty(), "once");
+        let done = serde_json::to_string(&crate::run::RunAnswer {
+            millis: 500,
+            ..Default::default()
+        })
+        .unwrap();
+        watch(2, Some(&done), 2000).await;
+        assert!(sla::check(&st, 5000).await.unwrap().is_empty());
+        assert_eq!(row().await, (None, None));
     }
 }

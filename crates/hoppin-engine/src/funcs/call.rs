@@ -9,7 +9,7 @@ pub(super) struct Call<'a> {
     pub(super) row: &'a [Value],
 }
 
-impl Call<'_> {
+impl<'a> Call<'a> {
     pub(super) fn arg(&self, i: usize) -> Result<Value, String> {
         self.args[i].value(self.row).map(|v| v.into_owned())
     }
@@ -21,6 +21,17 @@ impl Call<'_> {
             // Already a String of its own: not copied again.
             Cow::Owned(Value::Text(t)) => Some(t),
             v => Some(v.to_string()),
+        })
+    }
+
+    /// [`Call::text`] without a copy where the value is already text, as a
+    /// pattern or a replacement written in the expression is.
+    pub(super) fn text_ref(&self, i: usize) -> Result<Option<Cow<'a, str>>, String> {
+        Ok(match self.args[i].value(self.row)? {
+            v if v.is_null() => None,
+            Cow::Borrowed(Value::Text(t)) => Some(Cow::Borrowed(t)),
+            Cow::Owned(Value::Text(t)) => Some(Cow::Owned(t)),
+            v => Some(Cow::Owned(v.to_string())),
         })
     }
 

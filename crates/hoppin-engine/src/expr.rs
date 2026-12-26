@@ -1333,6 +1333,14 @@ mod tests {
     }
 
     #[test]
+    fn if_error_takes_the_second_value_when_the_first_fails() {
+        let row = [t("▲1,234"), t("A"), Value::Null, t("Y"), t("2026-11-30")];
+        assert_eq!(check("if_error(1 / 0, -1) = -1", &row), Ok(true));
+        assert_eq!(check("if_error(金額, 0) < 0", &row), Ok(true));
+        assert_eq!(check("if_error(備考, 'x') is null", &row), Ok(true));
+    }
+
+    #[test]
     fn row_errors() {
         let row = [t("abc"), t("A"), Value::Null, t("maybe"), t("")];
         let e = check("金額 > 0", &row).unwrap_err();

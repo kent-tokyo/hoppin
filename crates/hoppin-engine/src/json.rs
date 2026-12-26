@@ -258,7 +258,10 @@ mod tests {
         ];
         let sample = "{\"a\": 0, \"b\": \"s\"}\n".repeat(1000);
         let p = std::env::temp_dir().join(format!("hoppin-json-d-{}.jsonl", std::process::id()));
-        std::fs::write(&p, sample + &lines.join("\n")).unwrap();
+        // Enough rows that they are parsed in blocks on several threads, with
+        // the odd ones spread over a later block.
+        let many = "{\"a\": 1, \"b\": \"t\"}\n{\"a\": \"x\"}\n\n".repeat(3000);
+        std::fs::write(&p, sample + &many + &lines.join("\n")).unwrap();
         let all = |direct: bool| {
             let mut s = JsonSource::open(&p, None, None, &[], &Explode::default()).unwrap();
             assert!(s.direct);
@@ -268,8 +271,22 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let (fast, general) = (all(true), all(false));
-        assert_eq!(fast.len(), 1010);
+        assert_eq!(fast.len(), 7010);
         assert_eq!(fast, general);
+    }
+
+    #[test]
+    fn a_bad_line_is_reported_after_the_rows_before_it() {
+        let p = std::env::temp_dir().join(format!("hoppin-json-u-{}.jsonl", std::process::id()));
+        let mut bytes = "{\"a\": 1}\n".repeat(6000).into_bytes();
+        bytes.extend(b"{\"a\": \"\xff\"}\n{\"a\": 2}\n");
+        std::fs::write(&p, bytes).unwrap();
+        let mut s = JsonSource::open(&p, None, None, &[], &Explode::default()).unwrap();
+        for i in 0..6000 {
+            assert!(s.next_item().unwrap().is_some(), "row {i}");
+        }
+        let e = s.next_item().unwrap_err().to_string();
+        assert!(e.contains("line 6001") && e.contains("UTF-8"), "{e}");
     }
 
     fn explode_read(text: &str, explode: Explode) -> Result<(Schema, Vec<Row>), String> {

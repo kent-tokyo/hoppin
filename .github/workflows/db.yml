@@ -31,6 +31,8 @@ on:
       - "crates/hoppin-python/**"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
+      - "crates/hoppin-engine/src/kafka.rs"
+      - "crates/hoppin-cli/tests/kafka.rs"
   pull_request:
     paths:
       - "crates/hoppin-db/**"
@@ -55,6 +57,8 @@ on:
       - "crates/hoppin-python/**"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
+      - "crates/hoppin-engine/src/kafka.rs"
+      - "crates/hoppin-cli/tests/kafka.rs"
   workflow_dispatch:
 
 concurrency:
@@ -73,7 +77,10 @@ jobs:
   db:
     name: Databases (PostgreSQL / MySQL / MariaDB / SQL Server / Oracle)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write # Codecov upload via OIDC (no token secret)
+    timeout-minutes: 30
     # Official images through the Google mirror. ECR Public returned
     # "Data limit exceeded" on GitHub runners (2026-12-21).
     services:
@@ -124,6 +131,9 @@ jobs:
         options: >-
           --health-cmd healthcheck.sh --health-interval 10s
           --health-timeout 5s --health-retries 60
+      kafka:
+        image: mirror.gcr.io/apache/kafka:3.9.1
+        ports: ["9092:9092"]
     env:
       HOPPIN_TEST_POSTGRES_URL: postgres://postgres:hoppin@127.0.0.1:5432/hoppin
       HOPPIN_TEST_MYSQL_URL: mysql://root:hoppin@127.0.0.1:3306/hoppin
@@ -132,20 +142,30 @@ jobs:
       HOPPIN_TEST_ORACLE_URL: oracle://hoppin:hoppin@127.0.0.1:1521/FREEPDB1
       HOPPIN_TEST_S3_ENDPOINT: http://127.0.0.1:5055
       HOPPIN_TEST_SFTP_URL: sftp://hoppinsftp:Sftp_pw1@127.0.0.1:2222
+      HOPPIN_TEST_KAFKA_SERVERS: localhost:9092
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: db
+      # The tests below run with coverage instrumentation and are uploaded to
+      # Codecov under the `db` flag (codecov.yml).
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-llvm-cov
+      - run: cargo llvm-cov clean --workspace
       - name: Create the SQL Server database
         run: >-
           docker exec ${{ job.services.sqlserver.id }} /opt/mssql-tools18/bin/sqlcmd
           -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
-      - run: cargo test -p hoppin-db --locked
-      - run: cargo test -p hoppin-engine --test db_steps --locked
-      - run: cargo test -p hoppin-engine --lib reconcile_snapshot::tests --locked
-      - run: cargo test -p hoppin --test incremental --features fault-injection --locked
+      - run: cargo llvm-cov --no-report -p hoppin-db --locked
+      - run: cargo llvm-cov --no-report -p hoppin-engine --test db_steps --locked
+      - run: cargo llvm-cov --no-report -p hoppin-engine --lib --locked -- reconcile_snapshot::tests
+      - run: cargo llvm-cov --no-report -p hoppin --test incremental --features fault-injection --locked
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -160,7 +180,7 @@ jobs:
           pipx install 'moto[server]'
           nohup moto_server -p 5055 > moto.log 2>&1 &
           for i in $(seq 30); do curl -sf http://127.0.0.1:5055/ >/dev/null && break; sleep 1; done
-      - run: cargo test -p hoppin --test s3 --locked
+      - run: cargo llvm-cov --no-report -p hoppin --test s3 --locked
       - name: Start an SSH server for SFTP
         run: |
           sudo apt-get install -y -q openssh-server > /dev/null
@@ -177,4 +197,13 @@ jobs:
           for i in $(seq 20); do ssh-keyscan -p 2222 127.0.0.1 > known_hosts 2>/dev/null && [ -s known_hosts ] && break; sleep 1; done
           echo "HOPPIN_TEST_SFTP_KNOWN_HOSTS=$PWD/known_hosts" >> "$GITHUB_ENV"
           echo "HOPPIN_TEST_SFTP_KEY=$PWD/client_key" >> "$GITHUB_ENV"
-      - run: cargo test -p hoppin --test sftp --locked
+      - run: cargo llvm-cov --no-report -p hoppin --test sftp --locked
+      - run: cargo llvm-cov --no-report -p hoppin --test kafka --locked
+      - run: cargo llvm-cov report --lcov --output-path lcov.info
+      - if: ${{ !github.event.pull_request.head.repo.fork }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          files: lcov.info
+          flags: db
+          use_oidc: true
+          fail_ci_if_error: false

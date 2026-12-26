@@ -1,0 +1,7 @@
+[[actions]]
+name = "nightly"
+type = "shell"
+program = 'C:\jobs\nightly.bat'
+arguments = ["202612"]
+folder = 'C:\jobs'
+timeout = 1800

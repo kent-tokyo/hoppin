@@ -1,0 +1,21 @@
+name = "watch this computer"
+
+[[actions]]
+name = "load"
+type = "check-system"
+max-cpu = 90
+max-memory = 90
+max-disk = 85
+seconds = 30
+result-variable = "STATUS"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "High load: ${STATUS}"
+
+[[hops]]
+from = "load"
+to = "tell"
+when = "failure"

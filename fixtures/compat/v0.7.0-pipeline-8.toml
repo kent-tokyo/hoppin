@@ -1,0 +1,7 @@
+[[steps]]
+name = "orders"
+type = "json-input"
+file = "orders.json"
+path = "data.orders"         # the array of records
+explode = "lines"            # the array inside each record
+explode-index = "line_no"    # optional: 1, 2, ... within each record

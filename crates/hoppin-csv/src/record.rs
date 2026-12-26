@@ -82,11 +82,12 @@ impl RecordSource for CsvSource {
         Ok(Some(match row {
             Row::Good(rec) => {
                 let options = self.reader.options();
+                let nulls = !options.null_values.is_empty();
                 let values = rec
                     .fields
                     .into_iter()
                     .map(|f| {
-                        if options.is_null(&f) {
+                        if nulls && options.is_null(&f) {
                             Value::Null
                         } else {
                             Value::Text(f)

@@ -1,6 +1,9 @@
 //! Requests about runs.
 
 use super::*;
+use crate::pipeline::{self, Pipeline};
+use hoppin_engine::design::Definition;
+use hoppin_engine::runner::RunOptions;
 
 #[derive(Serialize)]
 pub(super) struct Started {
@@ -60,6 +63,67 @@ pub(super) async fn pipeline_of_run(axum::extract::Path(id): axum::extract::Path
             Json(ApiError::new(format!("no run {id}"))),
         )
             .into_response(),
+    }
+}
+
+/// What running a past run again would add twice, told before it is done.
+#[derive(Serialize)]
+struct Repeats {
+    /// Tables that get the same rows again.
+    repeats: Vec<Repeat>,
+    /// Some names are only known while running, or the definition could not
+    /// be read: there may be more.
+    unsure: bool,
+}
+
+#[derive(Serialize)]
+struct Repeat {
+    table: String,
+    step: Option<String>,
+}
+
+fn repeats_of(p: &Pipeline, base: std::path::PathBuf) -> Repeats {
+    let unsure = Repeats {
+        repeats: Vec::new(),
+        unsure: true,
+    };
+    let answer = pipeline::compose(p);
+    if answer.problem.is_some() {
+        return unsure;
+    }
+    let Ok(d) = Definition::parse(&answer.toml) else {
+        return unsure;
+    };
+    let options = RunOptions {
+        base_dir: base,
+        use_env: false,
+        ..RunOptions::default()
+    };
+    let usage = d.usage(&options);
+    Repeats {
+        repeats: usage
+            .repeats
+            .into_iter()
+            .map(|(table, step)| Repeat { table, step })
+            .collect(),
+        unsure: !usage.unknown.is_empty(),
+    }
+}
+
+/// `GET /api/pipeline/runs/{id}/repeats`
+pub(super) async fn pipeline_run_repeats(
+    axum::extract::Path(id): axum::extract::Path<u64>,
+) -> Response {
+    let Some(p) = run::pipeline_of(id).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response();
+    };
+    match tokio::task::spawn_blocking(move || repeats_of(&p, base_dir())).await {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => server_error(e.to_string()),
     }
 }
 
@@ -141,5 +205,29 @@ pub(super) async fn pipeline_run_status(
             Json(ApiError::new(format!("no run {id}"))),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_that_appends_says_what_would_be_added_twice() {
+        let of = |mode: &str| {
+            let p = pipeline::parse_text(&format!(
+                "name = \"load\"\n[[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"a.csv\"\n\
+                 [[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = \"sqlite:x.db\"\n\
+                 table = \"SALES\"\n{mode}\n[[hops]]\nfrom = \"in\"\nto = \"out\"\n"
+            ))
+            .pipeline
+            .unwrap();
+            repeats_of(&p, std::path::PathBuf::from("."))
+        };
+        let append = of("");
+        assert_eq!(append.repeats.len(), 1);
+        assert_eq!(append.repeats[0].table, "SALES");
+        assert!(!append.unsure);
+        assert!(of("mode = \"replace\"").repeats.is_empty());
     }
 }

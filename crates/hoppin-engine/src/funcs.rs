@@ -62,6 +62,7 @@ enum F {
     HopTextInputString,
     NullIf,
     If,
+    IfError,
     Trim,
     Ltrim,
     Rtrim,
@@ -181,6 +182,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("hop_text_input_string", &[], F::HopTextInputString, 4, 4),
     ("null_if", &["nullif"], F::NullIf, 2, 2),
     ("if", &["iif"], F::If, 3, 3),
+    ("if_error", &["iferror"], F::IfError, 2, 2),
     ("trim", &[], F::Trim, 1, 1),
     ("ltrim", &["trim_left"], F::Ltrim, 1, 1),
     ("rtrim", &["trim_right"], F::Rtrim, 1, 1),
@@ -352,6 +354,30 @@ pub struct Func {
     ty: Option<DataType>,
 }
 
+const LEADING_ZEROS: &str = "^([+-]?)0+([0-9])";
+
+/// Whether [`LEADING_ZEROS`] matches `text`.
+fn leading_zeros(text: &str) -> bool {
+    let t = text.as_bytes();
+    let t = match t {
+        [b'+' | b'-', rest @ ..] => rest,
+        _ => t,
+    };
+    matches!(t, [b'0', d, ..] if d.is_ascii_digit())
+}
+
+impl Expr {
+    /// [`Func::keeps`] for an expression: the column itself, or calls that
+    /// leave its text as it is.
+    pub(crate) fn keeps(&self, col: usize, text: &str) -> bool {
+        match self {
+            Expr::Idx(i, ..) => *i == col,
+            Expr::Call(f, args) => f.keeps(args, col, text),
+            _ => false,
+        }
+    }
+}
+
 impl Func {
     /// Looks up `name` and checks the number of arguments.
     pub fn new(name: &str, args: &[Expr]) -> Result<Func, String> {
@@ -472,6 +498,7 @@ impl Func {
         match self.f {
             F::Coalesce => unify(&args.iter().collect::<Vec<_>>()),
             F::If => unify(&[&args[1], &args[2]]),
+            F::IfError => unify(&[&args[0], &args[1]]),
             F::NullIf | F::HopEmptyToNull => a(),
             F::HopJsCharAt
             | F::HopJsSubstring
@@ -622,6 +649,34 @@ impl Func {
         }
     }
 
+    /// Whether the call certainly gives back `text`, the value of column
+    /// `col`, when `args` hand it through: nothing to replace, no match.
+    /// Such a value need not be copied or built again. `false` means only
+    /// that the call has to be run to know.
+    fn keeps(&self, args: &[Expr], col: usize, text: &str) -> bool {
+        let word = |e: &Expr| matches!(e, Expr::Lit(Value::Text(_)));
+        match (self.f, args) {
+            (F::HopEmptyToNull, [inner]) => !text.is_empty() && inner.keeps(col, text),
+            (F::Replace, [inner, Expr::Lit(Value::Text(from)), to]) => {
+                word(to)
+                    && (from.is_empty() || !text.contains(from.as_str()))
+                    && inner.keeps(col, text)
+            }
+            (F::RegexReplace, [inner, pattern, to]) => {
+                word(pattern)
+                    && word(to)
+                    && inner.keeps(col, text)
+                    && match pattern {
+                        // Leading zeros, as the Hop importer writes the
+                        // pattern: looked for without the regex engine.
+                        Expr::Lit(Value::Text(p)) if p == LEADING_ZEROS => !leading_zeros(text),
+                        _ => self.re.as_ref().is_some_and(|re| !re.is_match(text)),
+                    }
+            }
+            _ => false,
+        }
+    }
+
     /// Calls the function on a row. The result has [`Func::data_type`].
     pub fn call(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
         let v = self.raw(args, row)?;
@@ -668,6 +723,7 @@ impl Func {
             | F::HopTextInputString
             | F::NullIf
             | F::If
+            | F::IfError
             | F::HopNumberFormat
             | F::ToText
             | F::ToNumber
@@ -767,6 +823,7 @@ fn usage(f: F) -> Option<&'static str> {
         F::Coalesce => "coalesce(備考, '')",
         F::NullIf => "null_if(区分, '-')",
         F::If => "if(金額 < 0, '返品', '売上')",
+        F::IfError => "if_error(売上 / 数量, 0)",
         F::Left => "left(コード, 3)",
         F::Right => "right(コード, 3)",
         F::Substr => "substr(コード, 2, 3)",
@@ -813,7 +870,9 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
             let r = shift(d, places).ok_or("round(): too many places")?;
             Value::Float(r.to_string().parse().unwrap_or(f))
         }
-        Num::Dec(d) => dec_value(shift(d, places).ok_or("round(): too many places")?),
+        Num::Dec(d) => dec_value(eval_numbers::unsigned_zero(
+            shift(d, places).ok_or("round(): too many places")?,
+        )),
     })
 }
 

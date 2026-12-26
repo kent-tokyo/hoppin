@@ -7,12 +7,16 @@
   import ReplaceReview from './lib/ReplaceReview.svelte';
   import ExcelResult from './lib/ExcelResult.svelte';
   import LibraryView from './lib/LibraryView.svelte';
+  import MapView from './lib/MapView.svelte';
   import PipelineEditor from './lib/PipelineEditor.svelte';
   import HopReport from './lib/HopReport.svelte';
   import Recovery from './lib/Recovery.svelte';
   import OutputCompare from './lib/OutputCompare.svelte';
   import VerifyMigration from './lib/VerifyMigration.svelte';
   import AiSettings from './lib/AiSettings.svelte';
+  import AuditView from './lib/AuditView.svelte';
+  import PromoteView from './lib/PromoteView.svelte';
+  import ApprovalsView from './lib/ApprovalsView.svelte';
   import SignIn from './lib/SignIn.svelte';
   import { appearance, THEMES, type Theme } from './lib/theme.svelte';
   import UserSettings from './lib/UserSettings.svelte';
@@ -26,8 +30,8 @@
 
   let version = $state('');
   // The hash lets each tool be opened directly or restored on reload.
-  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#/library' ? 'library' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : location.hash === '#/workflows' ? 'workflows' : 'inspect';
-  let view = $state<'inspect' | 'library' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings' | 'workflows'>(viewFromHash());
+  const viewFromHash = () => location.hash === '#/recovery' ? 'recovery' : location.hash === '#/output-compare' ? 'output-compare' : location.hash === '#/library' ? 'library' : location.hash === '#/map' ? 'map' : location.hash === '#/audit' ? 'audit' : location.hash === '#/promote' ? 'promote' : location.hash === '#/approvals' ? 'approvals' : location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : location.hash === '#/hop-report' ? 'hop-report' : location.hash === '#/settings' ? 'settings' : location.hash === '#/workflows' ? 'workflows' : 'inspect';
+  let view = $state<'inspect' | 'library' | 'map' | 'audit' | 'promote' | 'approvals' | 'pipeline' | 'replace' | 'hop-report' | 'output-compare' | 'recovery' | 'settings' | 'workflows'>(viewFromHash());
   const me = $derived(access.me);
   const signedOut = $derived(!!me?.users && (!me.name || access.expired));
   /** Users who are not administrators have one page. */
@@ -177,19 +181,23 @@
       <span class="tabs">
       {#if me.users}<a href="#/workflows" aria-current={view === 'workflows' ? 'page' : undefined}>{t('wf.title')}</a>{/if}
       <a href="#/library" aria-current={view === 'library' ? 'page' : undefined}>{t('nav.library')}</a>
+      <a href="#/map" aria-current={view === 'map' ? 'page' : undefined}>{t('nav.map')}</a>
       <a href="#pipeline" aria-current={view === 'pipeline' ? 'page' : undefined}>{t('nav.pipeline')}</a>
       <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
       <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
       </span>
       <details class="more" bind:this={more}>
-        {#if view === 'recovery' || view === 'output-compare' || view === 'hop-report'}
-          <summary aria-current="page">{t(view === 'recovery' ? 'recovery.nav' : view === 'output-compare' ? 'outputDiff.nav' : 'nav.migration')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
+        {#if view === 'recovery' || view === 'output-compare' || view === 'hop-report' || view === 'audit' || view === 'promote' || view === 'approvals'}
+          <summary aria-current="page">{t(view === 'recovery' ? 'recovery.nav' : view === 'output-compare' ? 'outputDiff.nav' : view === 'audit' ? 'audit.title' : view === 'promote' ? 'promote.title' : view === 'approvals' ? 'approval.title' : 'nav.migration')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
         {:else}
           <summary>{t('nav.more')}<ChevronDown size={14} strokeWidth={1.5} /></summary>
         {/if}
         <div>
           <a href="#/recovery" aria-current={view === 'recovery' ? 'page' : undefined}>{t('recovery.nav')}</a>
           <a href="#/output-compare" aria-current={view === 'output-compare' ? 'page' : undefined}>{t('outputDiff.nav')}</a>
+          <a href="#/audit" aria-current={view === 'audit' ? 'page' : undefined}>{t('audit.title')}</a>
+          <a href="#/promote" aria-current={view === 'promote' ? 'page' : undefined}>{t('promote.title')}</a>
+          <a href="#/approvals" aria-current={view === 'approvals' ? 'page' : undefined}>{t('approval.title')}</a>
           <a href="#/hop-report" aria-current={view === 'hop-report' ? 'page' : undefined}>{t('nav.migration')}</a>
         </div>
       </details>
@@ -240,13 +248,21 @@
   {/if}
   {#if me && (!me.users || (me.name && !me.must_change))}
   <!-- Kept while signing in again or changing the password: work in it is not lost. -->
-  <main class:wide={page === 'pipeline' || page === 'workflows'} hidden={signedOut || changing}>
+  <main class:wide={page === 'pipeline' || page === 'workflows' || page === 'map'} hidden={signedOut || changing}>
     {#if page === 'workflows'}
       <Workflows />
     {:else if page === 'pipeline'}
       <PipelineEditor openPath={toOpen} onopened={() => (toOpen = null)} />
+    {:else if page === 'map'}
+      <MapView onopen={openInEditor} />
     {:else if page === 'library'}
       <LibraryView onopen={openInEditor} />
+    {:else if page === 'audit'}
+      <AuditView />
+    {:else if page === 'promote'}
+      <PromoteView />
+    {:else if page === 'approvals'}
+      <ApprovalsView me={me?.name ?? null} />
     {:else if page === 'recovery'}
       <Recovery />
     {:else if page === 'output-compare'}

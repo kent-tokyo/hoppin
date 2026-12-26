@@ -136,15 +136,16 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "setting_notes",
         "source_comments",
     ];
-    for k in root.keys() {
-        if !TOP.contains(&k.as_str()) {
-            return Err(unknown_key(k, TOP, "the file"));
-        }
-    }
+    // Before the keys: a newer file may well have keys this release lacks.
     if let Some(f) = root.get("format")
         && f.as_integer() != Some(1)
     {
         return Err("this file needs a newer Hoppin (`format` is not 1)".into());
+    }
+    for k in root.keys() {
+        if !TOP.contains(&k.as_str()) {
+            return Err(unknown_key(k, TOP, "the file"));
+        }
     }
     let name = root
         .get("name")
@@ -605,9 +606,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "json-output" | "json-group-output" | "xml-output" | "xml-input" | "parquet-input"
         | "parquet-output" | "data-grid" | "properties-input" | "file-list" => files::step(&f)?,
         "rest-input" | "db-input" | "db-output" | "db-sync" | "dimension" | "diff"
-        | "kafka-input" | "kafka-output" | "db-query" | "http" | "run-each" | "sftp-upload" => {
-            external::step(&f)?
-        }
+        | "kafka-input" | "kafka-output" | "db-query" | "neo4j-cypher" | "ldap-input"
+        | "ldap-output" | "mongodb-input" | "mongodb-output" | "mongodb-delete" | "http"
+        | "run-each" | "sftp-upload" => external::step(&f)?,
         "select" | "remove" | "copy-field" | "set-constant" | "rename" | "constant" | "cast"
         | "calc" | "map" | "if-null" | "flatten" | "split" | "split-rows" | "file-exists"
         | "json-explode" | "yaml-fields" | "hop-field-split" | "csv-fields" | "json-group"

@@ -1,0 +1,10 @@
+[[steps]]
+name = "入力チェック"
+type = "validate"
+rules = [
+  { column = "伝票番号", required = true, pattern = "S-\\d{4}" },
+  { column = "金額", type = "decimal", min = "0", max = "10,000,000" },
+  { column = "区分", allowed = ["通常", "返品"] },
+  { column = "売上日", type = "date", min = "2026-01-01" },
+  { column = "備考", max-length = 100 },
+]

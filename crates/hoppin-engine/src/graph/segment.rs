@@ -352,7 +352,8 @@ impl Segment {
                     .unwrap_or(crate::json::JsonFormat::Lines);
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
                 let writer = crate::json::JsonWriter::new(file, format);
-                start(Box::new(move || Box::new(JsonOut(writer))))?
+                let path = path.clone();
+                start(Box::new(move || Box::new(JsonOut(writer, path))))?
             }
             StepKind::JsonGroupFile {
                 config,
@@ -389,7 +390,8 @@ impl Segment {
                     .map_err(real)?;
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
                 let writer = crate::parquet::ParquetWriter::new(file, compression);
-                start(Box::new(move || Box::new(ParquetOut(writer))))?
+                let path = path.clone();
+                start(Box::new(move || Box::new(ParquetOut(writer, path))))?
             }
             _ => unreachable!("only outputs"),
         };

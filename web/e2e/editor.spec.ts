@@ -363,6 +363,8 @@ test('a pipeline can be scheduled, paused and removed', async ({ page }) => {
   await panel.getByLabel('Repeat').selectOption('week');
   await panel.getByLabel('Fri').uncheck();
   await panel.getByLabel('Time', { exact: true }).fill('06:30');
+  await panel.getByLabel('Must finish by').fill('08:00');
+  await panel.getByLabel('Must finish within (minutes)').fill('30');
   await panel.getByRole('button', { name: 'Save schedule' }).click();
   await expect(panel.locator('tbody tr')).toHaveCount(1);
   const row = panel.locator('tbody tr').first();
@@ -370,8 +372,11 @@ test('a pipeline can be scheduled, paused and removed', async ({ page }) => {
   await expect(row).toContainText('東京の売上');
   await expect(row).toContainText('Mon Tue Wed Thu 06:30');
   await expect(row.locator('td.mono')).not.toHaveText('Off');
+  await expect(row).toContainText('Finish by 08:00');
   await row.getByRole('checkbox').uncheck();
   await expect(row.locator('td.mono')).toHaveText('Off');
+  // Turning it off keeps the time limits.
+  await expect(row).toContainText('Finish within 30 min');
   await row.getByRole('button', { name: 'Delete' }).click();
   await expect(panel).toContainText('No schedules yet');
 });

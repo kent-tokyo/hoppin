@@ -300,6 +300,15 @@
             <option value="skip">{t('sch.catchUp.skip')}</option>
           </select>
         </label>
+        <label class="field">
+          <span>{t('sch.finishBy')}</span>
+          <input class="input mono" type="time" bind:value={f.finish_by} />
+        </label>
+        <label class="field">
+          <span>{t('sch.maxMinutes')}</span>
+          <input class="input mono" type="number" min="1" max="10080" bind:value={f.max_minutes} />
+        </label>
+        <p class="muted small wide">{t('sch.limitHint')}</p>
         {#if f.id !== null}
           <label class="check">
             <input type="checkbox" bind:checked={f.replace} disabled={!answer || !!problem} />{t('sch.replace')}
@@ -364,6 +373,23 @@
                   <span class="caution small">
                     {t('sch.skipped', { n: i18n.number(x.skipped.count), at: when(x.skipped.last_at) })}
                   </span>
+                {/if}
+                {#if x.finish_by}
+                  <span class="muted small">{t('sch.limit.by', { time: x.finish_by })}</span>
+                {/if}
+                {#if x.max_minutes}
+                  <span class="muted small">{t('sch.limit.within', { n: i18n.number(x.max_minutes) })}</span>
+                {/if}
+                {#if x.overdue}
+                  <span class="caution small overdue">
+                    {t('sch.overdue', { id: x.overdue.run, at: when(x.overdue.due_at) })}
+                  </span>
+                {/if}
+                {#if x.forecast?.late}
+                  <span class="caution small forecast">{t('sch.forecast.late', { at: when(x.forecast.ends_at) })}</span>
+                {/if}
+                {#if x.forecast?.slower}
+                  <span class="caution small">{t('sch.forecast.slower')}</span>
                 {/if}
                 {#if x.missed}
                   <span class="caution small missed">

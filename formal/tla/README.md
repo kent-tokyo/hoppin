@@ -16,6 +16,8 @@ names to check only those: `formal/tla/run.sh Scheduler Graph`.
 | `Recovery` | `recovery.rs` | Each output is written exactly once, also when resumed twice at once |
 | `Scheduler` | `schedule/tick.rs` | One scheduled turn never starts twice, and none is passed over without a record |
 | `Graph` | `graph.rs` | A join fed twice from one input does not deadlock; nothing is written unless every step succeeded |
+| `Approval` | `approval.rs` | A change is approved only once it is written; a stop leaves it open again; it is not written over another change |
+| `Promote` | `promote.rs` | A bundle that cannot be written whole changes nothing (a stop in the middle is not covered) |
 | `SnowflakeReplace` | `snowflake_staged_replace.rs` | The replaced scope is wholly old or wholly new; a lost COMMIT is not called aborted |
 
 `cases.txt` lists, besides the design as built, broken designs (`BUG=...`)

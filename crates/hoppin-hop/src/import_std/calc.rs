@@ -49,6 +49,10 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
         "ADD" => format!("{} + {}", a()?, b()?),
         "SUBTRACT" => format!("{} - {}", a()?, b()?),
         "MULTIPLY" => format!("{} * {}", a()?, b()?),
+        // A Number result stays a Number when both inputs are whole.
+        "DIVIDE" if txt(c, "value_type") == Some("Number") => {
+            format!("to_float(hop_divide({}, {}))", a()?, b()?)
+        }
         "DIVIDE" => format!("hop_divide({}, {})", a()?, b()?),
         "SQUARE" => format!("{} * {}", a()?, a()?),
         "SQUARE_ROOT" => format!("power({}, 0.5)", a()?),
@@ -61,8 +65,14 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
         "ROUND_2" => f2("hop_round")?,
         "ROUND_STD_1" => f1("round")?,
         "ROUND_STD_2" => f2("round")?,
-        "CEIL" => f1("ceil")?,
-        "FLOOR" => f1("floor")?,
+        "CEIL" | "FLOOR" => {
+            let rounded = f1(if ty == "CEIL" { "ceil" } else { "floor" })?;
+            if txt(c, "value_type") == Some("Integer") {
+                format!("to_integer({rounded})")
+            } else {
+                rounded
+            }
+        }
         "ABS" => f1("abs")?,
         "REMAINDER" => f2("mod")?,
         "NVL" => f2("coalesce")?,
@@ -124,7 +134,10 @@ pub(super) fn calculation(c: &Element) -> Result<Option<(String, String)>, Strin
         "INIT_CAP" => f1("hop_init_cap")?,
         "UPPER_CASE" => f1("upper")?,
         "LOWER_CASE" => f1("lower")?,
-        "STRING_LEN" => f1("length")?,
+        "STRING_LEN" => {
+            // Hop gives 0 for an empty value.
+            format!("coalesce(length({}), 0)", a()?)
+        }
         "GET_ONLY_DIGITS" => format!("regex_replace({}, '\\P{{Nd}}', '')", a()?),
         "REMOVE_DIGITS" => format!("regex_replace({}, '\\p{{Nd}}', '')", a()?),
         "REMOVE_CR" => strip(r"\r")?,
@@ -270,7 +283,12 @@ pub(super) fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
         columns.push((target.to_string(), expr));
     }
     if columns.is_empty() {
-        return Err("no formulas".into());
+        // Hop passes the rows through.
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
     }
     let one = columns.len() == 1;
     Ok(columns

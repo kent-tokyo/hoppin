@@ -54,6 +54,10 @@ jobs:
           fi
       - name: Benchmark script tests
         run: python3 -m unittest discover -s benchmarks/tests -v
+      - name: Documentation checks
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_check_docs.py' -v
+          python3 scripts/check_docs.py
       - name: Detect changes
         id: changes
         shell: bash
@@ -137,6 +141,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           files: lcov.info
+          flags: ci
           use_oidc: true
           fail_ci_if_error: false
       # Browser tests of the web editor against `hoppin serve`.
@@ -155,7 +160,7 @@ jobs:
     name: test (${{ matrix.os }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:

@@ -118,6 +118,7 @@
     pipelineOfRun,
     runAgain,
     resumeRun,
+    repeatsOfRun,
     runHistory,
     cancelRun,
     matchesAll,
@@ -274,6 +275,11 @@
       return true;
     } catch (e) {
       loadError = failure(e);
+      // Sent for approval: it is not unsaved work to ask about again.
+      if (e instanceof ApiError && e.code === 'proposed') {
+        to.saved = JSON.stringify(snapshot);
+        return true;
+      }
       return false;
     } finally {
       saving = false;
@@ -1170,6 +1176,7 @@
       savedNote = true;
     } catch (e) {
       loadError = failure(e);
+      if (e instanceof ApiError && e.code === 'proposed') savedText = JSON.stringify(snapshot);
     } finally {
       saving = false;
     }
@@ -1431,6 +1438,17 @@
     await follow(() => startRun($state.snapshot(p), runtimeSecrets(), profileSteps));
   }
 
+  /** What to ask before a run is done again. Nothing is ever run again by
+   *  itself, so what it would add twice is said here. */
+  async function againMessage(e: RunEntry) {
+    const said = [t('pe.runConfirm')];
+    if (e.done && !e.ok) said.push(t('rerun.unfinished', { id: e.id }));
+    const r = await repeatsOfRun(e.id);
+    if (r.repeats.length) said.push(t('rerun.repeats', { tables: [...new Set(r.repeats.map((x) => x.table))].join(', ') }));
+    else if (r.unsure) said.push(t('rerun.unsure'));
+    return said.join(' ');
+  }
+
   /** Runs a past run's pipeline again, after opening it in the editor. */
   async function again(e: RunEntry) {
     try {
@@ -1443,7 +1461,7 @@
         sel = null;
         preview = null;
       }
-      if (!(await confirmRun(t('pe.runConfirm')))) return;
+      if (!(await confirmRun(await againMessage(e)))) return;
       await follow(() => runAgain(e.id, secretList()));
     } catch (err) {
       loadError = failure(err);
@@ -2200,7 +2218,7 @@
           {/each}
           {#each p.canvas_notes ?? [] as note, i (i)}
             {@const noteStyle = hopNoteStyle(note)}
-            <div class="canvas-note" data-note-index={i} style:left="{Math.max(0, note.x ?? 40)}px" style:top="{Math.max(0, note.y ?? 40)}px" style:width="{Math.max(120, note.width ?? 220)}px" style:height="{Math.max(80, note.height ?? 120)}px" style:background-color={noteStyle.background} style:border-color={noteStyle.border}>
+            <div class="canvas-note" data-note-index={i} style:left="{Math.max(0, note.x ?? 40)}px" style:top="{Math.max(0, note.y ?? 40)}px" style:width="{Math.max(120, note.width ?? 220)}px" style:height="{Math.max(80, note.height ?? 120)}px" style:background-color={noteStyle.background} style:border-color={noteStyle.border} style:box-shadow={noteStyle.shadow}>
               <div class="canvas-note-head">
                 <button type="button" class="note-move" aria-label={t('pe.moveNote')} title={t('pe.moveNote')} onpointerdown={(e) => noteDown(e, i, false)} onkeydown={(e) => noteKey(e, i, false)}>⋮⋮</button>
                 <span>{t('pe.canvasNote')}</span>
@@ -3115,7 +3133,7 @@
   .pop.items .btn { justify-content: flex-start; border-color: transparent; box-shadow: none; }
   .runtime-environments .pop { width: min(360px, 80vw); }
   /* On narrower screens these buttons keep only their icon. */
-  @media (max-width: 1699px) {
+  @media (max-width: 1919px) {
     .actions .btn .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .actions > .btn:has(.lbl), .actions .more-menu > .btn { width: 36px; padding: 0; justify-content: center; }
     .editor.with-ai .actions { flex-wrap: wrap; }

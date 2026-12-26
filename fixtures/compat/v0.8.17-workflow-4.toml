@@ -1,0 +1,24 @@
+name = "watch sites"
+
+[parameters]
+WEBHOOK_URL = ""
+
+[[actions]]
+name = "check"
+type = "check-site"
+urls = ["https://example.com/", "https://shop.example.com/health"]
+cert-days = 30
+result-variable = "RESULT"
+retries = 2
+retry-wait = 10
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "${RESULT}"
+
+[[hops]]
+from = "check"
+to = "tell"
+when = "failure"

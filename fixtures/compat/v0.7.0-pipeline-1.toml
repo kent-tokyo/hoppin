@@ -1,0 +1,13 @@
+[[steps]]
+name = "orders xml"
+type = "xml-output"
+file = "orders.xml"
+template = '''
+<orders>
+  <customer hoppin:each="customer" name="{customer}">
+    <order hoppin:each="row" id="{id}">
+      <total>{total}</total>
+    </order>
+  </customer>
+</orders>
+'''

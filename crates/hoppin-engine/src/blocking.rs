@@ -31,7 +31,7 @@ use rust_decimal::Decimal;
 
 use crate::expr::{DIV_SCALE, Expr, Num, dec_value, divide, exact_add, num, numeric};
 use crate::spill::{
-    DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, row_size, sort_rows, value_size,
+    DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, compact, row_size, sort_rows, value_size,
 };
 use crate::transform::{Outcome, Rows, Transform};
 

@@ -1,0 +1,8 @@
+[[steps]]
+name = "売上"
+type = "db-output"
+url = "${DWH_URL}"
+table = "sales"
+mode = "upsert"          # update the rows whose key exists, insert the others
+keys = ["伝票番号"]
+update = ["金額"]        # optional: columns to overwrite (default: all but the keys)

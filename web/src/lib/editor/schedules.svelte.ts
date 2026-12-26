@@ -24,6 +24,9 @@ export interface ScheduleForm extends Rule {
   name: string;
   enabled: boolean;
   catch_up: CatchUp;
+  /** Time limits; empty: none. */
+  finish_by: string;
+  max_minutes: number | null;
   replace: boolean;
   /** Switched to cron from times one expression cannot say. */
   notAsCron: boolean;
@@ -71,6 +74,8 @@ export class Schedules {
       enabled: true,
       ...ruleOf(),
       catch_up: 'once',
+      finish_by: '',
+      max_minutes: null,
       replace: true,
       notAsCron: false,
     };
@@ -84,6 +89,8 @@ export class Schedules {
       enabled: x.enabled,
       ...ruleOf($state.snapshot(x.when)),
       catch_up: x.catch_up,
+      finish_by: x.finish_by ?? '',
+      max_minutes: x.max_minutes ?? null,
       replace: false,
       notAsCron: false,
     };
@@ -137,6 +144,8 @@ export class Schedules {
         enabled: f.enabled,
         when: timetableOf(f),
         catch_up: f.catch_up,
+        finish_by: f.finish_by || undefined,
+        max_minutes: f.max_minutes ?? undefined,
         pipeline: f.id === null || f.replace ? $state.snapshot(this.#pipeline()) : undefined,
       });
       this.form = null;
@@ -148,7 +157,15 @@ export class Schedules {
 
   toggle = async (x: Schedule, enabled: boolean) => {
     try {
-      await saveSchedule({ id: x.id, name: x.name, enabled, when: $state.snapshot(x.when), catch_up: x.catch_up });
+      await saveSchedule({
+        id: x.id,
+        name: x.name,
+        enabled,
+        when: $state.snapshot(x.when),
+        catch_up: x.catch_up,
+        finish_by: x.finish_by,
+        max_minutes: x.max_minutes,
+      });
       await this.load();
     } catch (e) {
       this.error = failure(e);

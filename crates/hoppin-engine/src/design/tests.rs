@@ -539,3 +539,69 @@ fn accepted_findings_are_marked() {
     );
     assert!(bad.unwrap_err().contains("code@name"));
 }
+
+/// An entry with a mark approves what the action does now: another table
+/// or other processing asks again.
+#[test]
+fn approval_ends_when_the_content_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |table: &str, note: &str| {
+        std::fs::write(
+            dir.path().join("load.sql"),
+            format!("{note}\nINSERT INTO {table} SELECT * FROM staging;\nDELETE FROM staging;\n"),
+        )
+        .unwrap();
+    };
+    let found = |accept: &[String], extra: &str| {
+        let mut def = flow(&[&format!("load sql file = \"load.sql\"\n{extra}")], &[]);
+        def.accept_findings = accept.to_vec();
+        let f = check_workflow(&def, &opts(dir.path()));
+        f.into_iter()
+            .find(|f| f.code == "retry-adds-again")
+            .unwrap()
+    };
+    write("sales", "");
+    let first = found(&[], "retries = 2");
+    assert!(
+        first.entry.starts_with("retry-adds-again@load#"),
+        "{first:?}"
+    );
+    let accept = vec![first.entry.clone()];
+    let f = found(&accept, "retries = 2");
+    assert!(f.accepted && !f.changed && !f.unmarked, "{f:?}");
+    // A note or a layout changes nothing.
+    assert!(found(&accept, "retries = 2\nnote = \"monthly\"").accepted);
+    // More retries, then another table in the file the action runs.
+    let f = found(&accept, "retries = 3");
+    assert!(!f.accepted && f.changed, "{f:?}");
+    write("payments", "");
+    let f = found(&accept, "retries = 2");
+    assert!(!f.accepted && f.changed, "{f:?}");
+    // The old form of entry still accepts, and says that it has no mark,
+    // but not beside a mark that no longer matches.
+    let old = vec!["retry-adds-again@load".to_string()];
+    let f = found(&old, "retries = 2");
+    assert!(f.accepted && f.unmarked, "{f:?}");
+    let f = found(&[old[0].clone(), accept[0].clone()], "retries = 2");
+    assert!(!f.accepted && f.changed, "{f:?}");
+}
+
+#[test]
+fn approval_of_a_pipeline_and_its_parameters() {
+    let found = |table: &str, other: &str, accept: &[String]| {
+        let mut def = crate::definition::parse(&format!(
+            "[parameters]\nTABLE = \"{table}\"\nOTHER = \"{other}\"\n\n\
+             [[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n\n\
+             [[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = \"sqlite://x.db\"\n\
+             table = \"${{TABLE}}\"\n"
+        ))
+        .unwrap();
+        def.accept_findings = accept.to_vec();
+        check_pipeline(&def, &opts(Path::new("/x"))).remove(0)
+    };
+    let accept = vec![found("sales", "a", &[]).entry];
+    assert!(found("sales", "a", &accept).accepted);
+    // A parameter the steps do not use changes nothing.
+    assert!(found("sales", "b", &accept).accepted);
+    assert!(found("payments", "a", &accept).changed);
+}

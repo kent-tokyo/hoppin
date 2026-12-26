@@ -529,6 +529,10 @@ impl Ctx<'_> {
             self.sub(&sql)?
         };
         let url = self.sub(url)?;
+        if crate::neo4j::is_url(&url) {
+            let n = crate::neo4j::run_script(&url, &sql)?;
+            return Ok(format!("{n} Cypher statements ran"));
+        }
         std::thread::spawn(move || -> Result<(), String> {
             crate::db_step::runtime()?.block_on(async move {
                 if url == "snowflake://" {
@@ -1014,6 +1018,11 @@ impl Ctx<'_> {
             .map(|u| self.sub(u))
             .collect::<Result<Vec<_>, _>>()?;
         let n = urls.len();
+        let (graphs, urls): (Vec<_>, Vec<_>) =
+            urls.into_iter().partition(|u| crate::neo4j::is_url(u));
+        for u in &graphs {
+            crate::neo4j::run_script(u, "RETURN 1")?;
+        }
         std::thread::spawn(move || -> Result<(), String> {
             crate::db_step::runtime()?.block_on(async move {
                 for u in &urls {

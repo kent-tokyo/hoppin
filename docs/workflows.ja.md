@@ -59,6 +59,27 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 - `success` と `fail` のアクションは、その結果でワークフローをすぐに終えます。
 - `hoppin run` はアクションごとに 1 行を表示し、成功なら 0、失敗なら 1 で終了します。`--json` を付けると結果を JSON で出力します（`ok`、`status`、アクションごとの `name`、`type`、`ok`、`message`、`seconds`）。
 
+## SFTP フォルダー
+
+`sftp-put` は `local` の通常ファイルを `remote` に送り、`sftp-get` は逆方向に受信する。`pattern` はファイル名全体に照合する正規表現で、既定は `.*`。どちらも設定済みの `known_hosts` を使う。場所が違う場合は `HOPPIN_SFTP_KNOWN_HOSTS` を指定する。認証は `HOPPIN_SFTP_KEY` か `HOPPIN_SFTP_PASSWORD`、または `password` に `${SFTP_PASSWORD}` のような変数参照を指定する。アクションにパスワードを直接書くと拒否する。
+
+```toml
+[[actions]]
+name = "send files"
+type = "sftp-put"
+host = "${SFTP_HOST}"
+port = "22"
+user = "${SFTP_USER}"
+remote = "/upload"
+local = "export"
+pattern = '.*\.csv'
+create-target = true
+preserve-time = true
+fail-if-empty = true
+```
+
+`create-target` は送り先のフォルダーを作り、`preserve-time` は更新日時を SFTP の 1 秒精度で保ち、`fail-if-empty` は一致するファイルがないと失敗にする。転送はファイルごとに確定するため、後で失敗しても先に送ったファイルは残る。サブフォルダーとシンボリックリンクは飛ばす。送り先の既存ファイルは、サーバーが対応していれば不可分に置き換える。対応していない場合は、既存ファイルを消さずに失敗する。
+
 ## アクション
 
 どのアクションにも `name`、`type`、任意の `note` があります。どのアクションにも `retries = N`（失敗したら最大 N 回やり直す）、`retry-wait = 秒`（やり直しの間隔）、`parallel = true`（上記）を書けます。相対パスはワークフローファイルからの相対です。

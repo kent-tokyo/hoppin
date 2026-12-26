@@ -14,6 +14,10 @@ on:
       - 'crates/hoppin-engine/src/snowflake_staged_replace.rs'
       - 'crates/hoppin-server/src/schedule.rs'
       - 'crates/hoppin-server/src/schedule/**'
+      - 'crates/hoppin-server/src/approval.rs'
+      - 'crates/hoppin-server/src/approval/**'
+      - 'crates/hoppin-server/src/promote.rs'
+      - 'crates/hoppin-server/src/promote/**'
       - '.github/workflows/formal-tla.yml'
       # Tests named in formal/tla/tests.txt
       - 'crates/hoppin-cli/tests/formal_links.rs'
@@ -32,6 +36,10 @@ on:
       - 'crates/hoppin-engine/src/snowflake_staged_replace.rs'
       - 'crates/hoppin-server/src/schedule.rs'
       - 'crates/hoppin-server/src/schedule/**'
+      - 'crates/hoppin-server/src/approval.rs'
+      - 'crates/hoppin-server/src/approval/**'
+      - 'crates/hoppin-server/src/promote.rs'
+      - 'crates/hoppin-server/src/promote/**'
       - '.github/workflows/formal-tla.yml'
       # Tests named in formal/tla/tests.txt
       - 'crates/hoppin-cli/tests/formal_links.rs'
