@@ -1,0 +1,30 @@
+# The Rust test that puts the code in the situation of each case of cases.txt
+# that must violate something. spec  BUG  file  test
+AtomicIncremental ledger-first     crates/hoppin-cli/tests/incremental/atomic.rs   sqlite_atomic_incremental_survives_process_kill
+AtomicIncremental split-commit     crates/hoppin-cli/tests/incremental/atomic.rs   sqlite_atomic_incremental_survives_process_kill
+AtomicIncremental no-fence         crates/hoppin-cli/tests/incremental/lookback.rs sqlite_atomic_lookback_rejects_stale_writer
+AtomicIncremental no-lookback      crates/hoppin-cli/tests/incremental/lookback.rs sqlite_atomic_lookback_captures_late_boundary_and_same_timestamp_keys
+AtomicIncremental full-page-closes crates/hoppin-cli/tests/incremental/lookback.rs sqlite_atomic_lookback_resumes_the_original_window_after_process_kill
+
+# BUG=none: the documented limit of appending outputs.
+Checkpoint none                    crates/hoppin-cli/tests/formal_links.rs         an_incremental_append_adds_twice_when_the_mark_was_not_saved
+Checkpoint mark-first              crates/hoppin-cli/tests/incremental/checkpoints.rs partial_failure_then_rerun
+Checkpoint mark-after-first-output crates/hoppin-cli/tests/incremental/checkpoints.rs partial_failure_then_rerun
+Checkpoint mark-is-source-max      crates/hoppin-engine/src/checkpoint.rs          checkpoint_selects_largest_wide_value_and_key
+
+Recovery marker-separate           crates/hoppin-cli/tests/incremental/recovery.rs sqlite_pipeline_recovers_after_process_kill_between_outputs
+Recovery no-unique-marker          crates/hoppin-cli/tests/formal_links.rs         two_resumes_at_once_write_each_output_once
+Recovery ready-before-files        crates/hoppin-cli/tests/formal_links.rs         two_resumes_at_once_write_each_output_once
+
+Scheduler start-then-save          crates/hoppin-server/src/schedule.rs            a_turn_that_cannot_be_saved_does_not_start
+Scheduler no-compare               crates/hoppin-server/src/schedule.rs            only_one_taker_gets_a_turn
+Scheduler claim-then-record        crates/hoppin-server/src/schedule.rs            a_taken_turn_is_in_history_and_shows_a_stop
+Scheduler skip-unrecorded          crates/hoppin-server/src/schedule.rs            a_skipped_turn_is_recorded
+
+Graph keeps-queue-open             crates/hoppin-engine/tests/graph.rs             a_failing_output_stops_every_step_and_writes_nothing
+Graph commit-each                  crates/hoppin-engine/tests/graph.rs             a_failing_output_stops_every_step_and_writes_nothing
+Graph two-queues                   crates/hoppin-engine/tests/graph.rs             a_join_fed_twice_from_one_input_finishes
+
+SnowflakeReplace no-transaction    crates/hoppin-engine/src/snowflake_staged_replace.rs failures_in_any_copy_or_update_leave_old_target
+SnowflakeReplace no-delete         crates/hoppin-engine/src/snowflake_staged_replace.rs successful_run_commits_once_and_failed_commit_is_unknown
+SnowflakeReplace says-aborted      crates/hoppin-engine/src/snowflake_staged_replace.rs successful_run_commits_once_and_failed_commit_is_unknown

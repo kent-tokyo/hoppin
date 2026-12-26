@@ -22,6 +22,14 @@ names to check only those: `formal/tla/run.sh Scheduler Graph`.
 and the property each must violate. A broken design that passes means the
 model no longer looks at what it claims to.
 
+## From a broken design to a test
+
+`tests.txt` names, for every case that must violate something, the Rust test
+that puts the code in the same situation. `run.sh` fails when a case has no
+test or the named test is gone. `crates/hoppin-cli/tests/formal_links.rs`
+also checks that what `hoppin run --check` warns about does happen when the
+definition is run.
+
 ## Limits
 
 - A model is not the Rust code. A change to the order of steps in the code

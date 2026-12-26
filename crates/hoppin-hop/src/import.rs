@@ -24,6 +24,7 @@ mod database;
 mod files;
 mod finish;
 mod formats;
+pub(crate) use formats::Formats;
 mod guards;
 mod inject;
 mod mapping;
@@ -823,6 +824,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     if matches!(s.type_id.as_str(), "GroupBy" | "MemoryGroupBy") {
         return crate::import_std::group_by(s, &db.integer_fields, notes);
     }
+    if s.type_id == "ConcatFields" {
+        return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));
+    }
     if let Some(r) = crate::import_std::standard(s, notes) {
         return r;
     }
@@ -892,6 +896,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "SelectValues" => select_values(s, notes, db.formats.get(&s.name)),
         "JoinRows" => join_rows(s, db),
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
+        "XMLOutput" => crate::import_xml::plain(s, notes),
         "LoadFileInput" => load_file_input(s, notes),
         "PropertyInput" => property_input(s),
         "FilterRows" => {
@@ -2691,6 +2696,38 @@ mod tests {
             "{notes:?}"
         );
         assert!(notes.iter().any(|n| n.contains("password")), "{notes:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn generic_connections_follow_their_jdbc_url() {
+        let dir = std::env::temp_dir().join(format!("hoppin-generic-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("metadata/rdbms")).unwrap();
+        std::fs::write(
+            dir.join("metadata/rdbms/g.json"),
+            r#"{"name":"g","rdbms":{"GENERIC":{"pluginId":"GENERIC","username":"${DB_USER}",
+               "password":"${DB_PASSWORD}","manualUrl":"jdbc:postgresql://${DB_HOST}:5432/sales?ssl=true"}}}"#,
+        )
+        .unwrap();
+        let project = Project::load(&dir);
+        assert_eq!(project.connections[0].database, "POSTGRESQL");
+        let mut ctx = DbCtx {
+            project: &project,
+            folder: Path::new(""),
+            urls: vec![],
+            connection_variables: Vec::new(),
+            fed: Default::default(),
+            once_triggers: Default::default(),
+            incoming: Default::default(),
+            integer_fields: Default::default(),
+            formats: Default::default(),
+            mapping_paths: Vec::new(),
+        };
+        ctx.url("g", &mut vec![]).unwrap();
+        assert_eq!(
+            ctx.urls[0].1,
+            "postgres://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:5432/sales"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

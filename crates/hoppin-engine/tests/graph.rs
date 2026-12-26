@@ -1025,3 +1025,76 @@ fn profiling_reports_each_step_without_changing_rows() {
             .all(|s| s.processing_ns.is_some())
     );
 }
+
+/// `Graph.tla`: one input feeds both sides of a join (one through a filter)
+/// and a second output, with far more rows than the queues hold.
+fn join_fed_twice(d: &Path, last: &str) -> Result<(), String> {
+    let mut input = String::from("id\n");
+    (0..50_000).for_each(|i| input.push_str(&format!("{i}\n")));
+    std::fs::write(d.join("in.csv"), input).unwrap();
+    let def = parse(&format!(
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "even"
+type = "filter"
+condition = "id % 2 = 0"
+[[steps]]
+name = "join"
+type = "join"
+left = "in"
+right = "even"
+keys = ["id"]
+how = "left"
+[[steps]]
+name = "joined"
+type = "csv-output"
+file = "joined.csv"
+[[steps]]
+name = "all"
+type = "csv-output"
+file = "{last}"
+[[hops]]
+from = "in"
+to = "join"
+[[hops]]
+from = "in"
+to = "even"
+[[hops]]
+from = "even"
+to = "join"
+[[hops]]
+from = "in"
+to = "all"
+[[hops]]
+from = "join"
+to = "joined"
+"#
+    ))?;
+    let opts = opts(d);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(run(&def, &opts).map(|_| ()).map_err(|e| e.to_string()));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the run stops: no deadlock")
+}
+
+#[test]
+fn a_join_fed_twice_from_one_input_finishes() {
+    let d = dir("fed-twice");
+    join_fed_twice(&d, "all.csv").unwrap();
+    assert_eq!(read(&d, "joined.csv").lines().count(), 50_001);
+    assert_eq!(read(&d, "all.csv").lines().count(), 50_001);
+}
+
+#[test]
+fn a_failing_output_stops_every_step_and_writes_nothing() {
+    let d = dir("fed-twice-fails");
+    std::fs::write(d.join("blocker"), "").unwrap();
+    join_fed_twice(&d, "blocker/all.csv").unwrap_err();
+    assert!(!d.join("joined.csv").exists());
+}

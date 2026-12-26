@@ -127,7 +127,11 @@ pub(super) fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
-pub(super) fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+pub(crate) fn concat_fields(
+    s: &Step,
+    notes: &mut Vec<String>,
+    carried: Option<&crate::import::Formats>,
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let cf = e.child("ConcatFields");
     let target = cf
@@ -138,8 +142,8 @@ pub(super) fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
     if names.is_empty() {
         return Err("no fields to join".into());
     }
-    // The mask a field is written with, when Hoppin applies it: Hop writes a
-    // Number with no format as `7.0`.
+    // The mask of the transform's own field, used only for a value whose
+    // format is not known. Hop writes a Number with no format as `7.0`.
     let mask = |f: &Element| -> Option<String> {
         let format = txt(f, "format").filter(|x| !x.is_empty());
         match (txt(f, "type").unwrap_or("String"), format) {
@@ -170,9 +174,21 @@ pub(super) fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
         .iter()
         .filter_map(|f| {
             let name = txt(f, "name")?;
-            let value = match mask(f) {
-                Some(mask) => format!("hop_to_string({}, '{mask}')", column(name)),
-                None => column(name),
+            // Hop writes a value with the format it carries, not with the
+            // format of this transform's field.
+            let ty = txt(f, "type").unwrap_or("String");
+            let col = column(name);
+            let with = |mask: &str| format!("hop_to_string({col}, '{mask}')");
+            let value = match carried.and_then(|all| all.get(name)) {
+                Some(c) if c.as_read => col.clone(),
+                Some(c) if !c.mask.is_empty() => with(&c.mask.replace('\'', "''")),
+                found => match ty {
+                    "Boolean" => format!("if({col} is null, null, if({col}, 'Y', 'N'))"),
+                    "Number" if found.is_some() => with("0.0#########"),
+                    "BigNumber" if found.is_some() => with("0.0###################"),
+                    _ if found.is_some() => col.clone(),
+                    _ => mask(f).map_or_else(|| col.clone(), |m| with(&m)),
+                },
             };
             Some(match f.raw_text_of("nullif") {
                 Some(default) => format!("coalesce(to_text({value}), {})", text(default)),

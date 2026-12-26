@@ -253,6 +253,123 @@ pub(crate) fn advanced(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>
     Ok(out)
 }
 
+/// Hop's plain XML Output: one element per row inside one root element.
+pub(crate) fn plain(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let file_el = e.child("file");
+    for (k, what) in [
+        ("zipped", "zipped output"),
+        ("add_date", "a date in the file name"),
+        ("add_time", "a time in the file name"),
+        ("SpecifyFormat", "a date and time format in the file name"),
+    ] {
+        if file_el.is_some_and(|f| flag(f, k)) {
+            return Err(format!("{what} is not supported yet"));
+        }
+    }
+    if file_el
+        .and_then(|f| txt(f, "splitevery"))
+        .is_some_and(|n| n != "0")
+    {
+        return Err("splitting into several files is not supported yet".into());
+    }
+    // "Include transform number": a single copy is number 0.
+    let split = file_el.is_some_and(|f| flag(f, "split"));
+    if split && txt(e, "copies").is_some_and(|n| n != "1") {
+        return Err("one file per transform copy is not supported yet".into());
+    }
+    let mut file = file_name(e).ok_or("no file name")?;
+    if split {
+        file = match file.rsplit_once('.') {
+            Some((stem, ext)) if !ext.contains(['/', '}']) => format!("{stem}_0.{ext}"),
+            _ => format!("{file}_0"),
+        };
+    }
+    if let Some(enc) = txt(e, "encoding")
+        && !enc.eq_ignore_ascii_case("UTF-8")
+    {
+        return Err(format!("encoding {enc}: Hoppin writes XML in UTF-8 only"));
+    }
+    let fields: Vec<&Element> = e
+        .child("fields")
+        .map(|f| f.children_named("field").collect())
+        .unwrap_or_default();
+    if fields.is_empty() {
+        return Err("no fields are listed; list the fields to write".into());
+    }
+    let mut attributes = String::new();
+    let mut elements = String::new();
+    let mut calc = Vec::new();
+    for f in fields {
+        let field = txt(f, "name").ok_or("a field without a name")?;
+        let tag = txt(f, "element").unwrap_or(field);
+        if !tag
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-.".contains(c))
+            || !tag.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        {
+            return Err(format!("`{tag}` is not an XML element name"));
+        }
+        let mut name = field.to_string();
+        if let Some(mask) = txt(f, "format") {
+            match formatted(field, mask) {
+                Some(expr) => {
+                    name = format!("{field} ({mask})");
+                    calc.push((name.clone(), expr));
+                }
+                None => notes.push(format!(
+                    "{}: format {mask} of {field} is not applied",
+                    s.name
+                )),
+            }
+        } else if matches!(txt(f, "type"), Some("Number" | "Date" | "Timestamp")) {
+            notes.push(format!(
+                "{}: {field} has no format mask, so its text can differ from Hop's",
+                s.name
+            ));
+        }
+        let value = format!(
+            "{{{}}}",
+            esc(&name, true).replace("{{", "{").replace("}}", "}")
+        );
+        match txt(f, "content_type") {
+            Some("Attribute") => attributes.push_str(&format!(" {tag}=\"{value}\"")),
+            _ => elements.push_str(&format!("    <{tag}>{value}</{tag}>\n")),
+        }
+    }
+    let root = txt(e, "xml_main_element").unwrap_or("Rows");
+    let row = txt(e, "xml_repeat_element").unwrap_or("Row");
+    let space = txt(e, "name_space")
+        .map(|n| format!(" xmlns=\"{}\"", esc(n, true)))
+        .unwrap_or_default();
+    let body = if elements.is_empty() {
+        "/>\n".to_string()
+    } else {
+        format!(">\n{elements}  </{row}>\n")
+    };
+    let template =
+        format!("<{root}{space}>\n  <{row} hoppin:each=\"row\"{attributes}{body}</{root}>\n");
+    let mut out = Vec::new();
+    if !calc.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "formats"),
+            kind: StepKind::Calc { columns: calc },
+            note: None,
+        });
+    }
+    out.push(StepDef {
+        name: s.name.clone(),
+        kind: StepKind::XmlOutput {
+            file,
+            template,
+            compact: false,
+            empty_elements: !file_el.is_some_and(|f| flag(f, "omit_null_values")),
+        },
+        note: None,
+    });
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +425,39 @@ mod tests {
   </region>
 </regions>
 "#
+        );
+        hoppin_engine::xml_out::Template::parse(template).unwrap();
+    }
+
+    #[test]
+    fn plain_output_writes_one_element_per_row() {
+        let xml = r#"<transform><name>x</name><type>XMLOutput</type><copies>1</copies>
+<fields><field><name>f1</name><element>one</element><content_type>Element</content_type></field>
+<field><name>id</name><content_type>Attribute</content_type></field></fields>
+<file><name>out/o</name><extension>xml</extension><split>N</split><omit_null_values>Y</omit_null_values></file>
+<xml_main_element>Rows</xml_main_element><xml_repeat_element>Row</xml_repeat_element></transform>"#;
+        let s = Step {
+            name: "x".into(),
+            type_id: "XMLOutput".into(),
+            connection: None,
+            runs: Vec::new(),
+            variables: Default::default(),
+            sets_variables: Default::default(),
+            element: crate::xml::parse(xml.as_bytes()).unwrap(),
+        };
+        let steps = plain(&s, &mut Vec::new()).unwrap();
+        let StepKind::XmlOutput {
+            template,
+            empty_elements,
+            ..
+        } = &steps[0].kind
+        else {
+            panic!()
+        };
+        assert!(!empty_elements);
+        assert_eq!(
+            template,
+            "<Rows>\n  <Row hoppin:each=\"row\" id=\"{id}\">\n    <one>{f1}</one>\n  </Row>\n</Rows>\n"
         );
         hoppin_engine::xml_out::Template::parse(template).unwrap();
     }

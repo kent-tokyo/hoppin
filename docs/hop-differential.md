@@ -38,7 +38,9 @@ Intended differences, not covered by these files:
 - In a Formula, an empty Date stays empty (`YEAR` of it is not `1900`).
 - Group by writes nothing as the median of a group with no values, where Hop writes `NaN`.
 - A field's number or date format is followed up to Text File Output only through transforms the importer knows (sorting, filtering, joins, Select values, group by, Calculator and a few more). Other transforms end it, and the value is written in Hoppin's text form.
-- A Text File Input date written in a loose form (for example a one-digit day with `dd`) is rejected; Hop reads it.
+- A JSON number without a format keeps its digits as written (`1.50`); Hop reads it as a Number and writes `1.5`. Hoppin does this so that large amounts stay exact.
+- A lazy-conversion CSV field that a step reads is typed. Its output uses the field's format, where Hop may write the file's own text.
+- A date written in a loose form that Hop reads is rejected, except a one-digit month, day, hour, minute or second followed by a separator or the end of the value.
 - Date mask letters for week numbers and time zones (`w`, `F`, `z`, `Z`, `X`) are not applied; the import says so.
 
 ## Known difference: missing CSV field metadata

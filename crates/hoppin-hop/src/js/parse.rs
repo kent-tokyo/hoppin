@@ -18,6 +18,18 @@ pub(super) enum E {
     Cond(Box<E>, Box<E>, Box<E>),
 }
 
+/// How tightly a JavaScript operator binds.
+fn precedence(op: &str) -> u8 {
+    match op {
+        "||" => 1,
+        "&&" => 2,
+        "==" | "!=" | "===" | "!==" => 3,
+        "<" | "<=" | ">" | ">=" => 4,
+        "+" | "-" => 5,
+        _ => 6,
+    }
+}
+
 pub(super) struct Parser {
     pub(super) t: Vec<(Tok, usize)>,
     pub(super) i: usize,
@@ -215,8 +227,8 @@ impl Parser {
                         false,
                     ));
                 }
-                let (x, xt) = self.emit(a)?;
-                let (y, yt) = self.emit(b)?;
+                let (mut x, xt) = self.emit(a)?;
+                let (mut y, yt) = self.emit(b)?;
                 let op = match o.as_str() {
                     "+" if xt || yt => "||",
                     "+" => {
@@ -234,6 +246,17 @@ impl Parser {
                     "||" => "or",
                     other => other,
                 };
+                // The script's brackets, where the text would read
+                // otherwise without them.
+                for (text, child, right) in [(&mut x, a, false), (&mut y, b, true)] {
+                    if let E::Bin(c, ..) = &**child
+                        && (precedence(c) < precedence(o)
+                            || right && precedence(c) == precedence(o)
+                            || op != "||" && c == "+" && text.contains("||"))
+                    {
+                        *text = format!("({text})");
+                    }
+                }
                 (format!("{x} {op} {y}"), op == "||")
             }
             E::Prop(x, p) if p == "length" => {
