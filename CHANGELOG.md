@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Releases build and test every Python wheel, profile-guided as published, before the version is tagged. When GitHub has no macOS runner, the Linux and Windows wheels reach PyPI first; the macOS wheels and then the source distribution follow under the same version.
+
 ## [0.8.19] - 2026-12-26
 
 0.8.18 is on crates.io and GitHub, but not on PyPI: building its Linux wheels failed.

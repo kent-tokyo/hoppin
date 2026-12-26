@@ -2,8 +2,11 @@ name: Release
 
 # A release happens when the workspace version on main has no `v<version>` tag
 # yet: bump the version (and CHANGELOG) in a PR, merge it, and this workflow
-# tests on 3 OS, creates the tag, publishes to crates.io and creates the
-# GitHub Release. Pushing a `v*` tag by hand also works.
+# tests on 3 OS, builds and tests the Python wheels and the Windows zip, and
+# only then creates the tag, publishes to crates.io and creates the GitHub
+# Release. Release Python uploads the wheels of this run to PyPI. So a build
+# that fails leaves nothing published, and the same version can be fixed.
+# Pushing a `v*` tag by hand also works.
 
 on:
   push:
@@ -80,12 +83,63 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --workspace --locked --no-fail-fast --features hoppin/ldap,hoppin/mongodb
 
+  wheels:
+    name: wheels
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    uses: ./.github/workflows/python-wheels.yml
+    with:
+      ref: ${{ needs.check.outputs.ref }}
+      version: ${{ needs.check.outputs.version }}
+
+  # Windows zip for people without Rust: hoppin.exe + start-hoppin.bat,
+  # smoke-tested on Windows.
+  windows-zip:
+    name: Windows zip
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      ref: ${{ needs.check.outputs.ref }}
+
+  # Nothing is published before this job passes (scripts/release_gate.py).
+  gate:
+    name: release gate
+    needs: [check, test, wheels, windows-zip]
+    if: ${{ !cancelled() && needs.check.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Check every job of this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > jobs.json
+          python3 scripts/release_gate.py jobs.json "$GITHUB_RUN_ATTEMPT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+      # What Release Python publishes: the version and the released commit.
+      - env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: echo "$VERSION $(git rev-parse HEAD)" > release.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-ref
+          path: release.txt
+          overwrite: true
+
   publish:
     name: tag + crates.io + GitHub Release
     permissions:
       contents: write
-    needs: [check, test]
-    if: needs.check.outputs.release == 'true'
+    needs: [check, gate]
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -166,14 +220,20 @@ jobs:
             gh release create "v$VERSION" --title "Hoppin $VERSION" --notes-file notes.md --verify-tag
           fi
 
-  # Windows zip for people without Rust: hoppin.exe + start-hoppin.bat,
-  # smoke-tested on Windows before it is attached to the release.
-  windows-zip:
-    name: Windows zip
-    needs: [check, publish]
+  # A job of its own, so that a zip built in a later attempt is still attached.
+  attach:
+    name: Attach the Windows zip
+    needs: [check, windows-zip, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.windows-zip.result == 'success' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-    if: needs.check.outputs.release == 'true'
-    uses: ./.github/workflows/windows-package.yml
-    with:
-      release_tag: v${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: hoppin-*-windows-x64.zip
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.check.outputs.version }}
+        run: gh release upload "$TAG" hoppin-*-windows-x64.zip --clobber --repo "$GITHUB_REPOSITORY"

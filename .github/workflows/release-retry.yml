@@ -2,7 +2,8 @@ name: Retry release without a runner
 
 # GitHub sometimes gives up on finding a hosted runner (mostly macOS) and
 # cancels the job, which skips the rest of the release. Run those jobs again.
-# Jobs that ran and failed are left alone.
+# Jobs that ran and failed are left alone. The release gate fails on purpose
+# while a runner is missing, so it does not count as a failure.
 
 on:
   workflow_run:
@@ -30,7 +31,8 @@ jobs:
           jobs=$(gh api "$RUN/attempts/$ATTEMPT/jobs?per_page=100" --jq '.jobs')
           unstarted=$(jq '[.[] | select(.conclusion == "cancelled" or .conclusion == "failure")
             | select((.runner_name // "") == "")] | length' <<<"$jobs")
-          failed=$(jq '[.[] | select(.conclusion == "failure" and (.runner_name // "") != "")] | length' <<<"$jobs")
+          failed=$(jq '[.[] | select(.conclusion == "failure" and (.runner_name // "") != ""
+            and .name != "release gate")] | length' <<<"$jobs")
           echo "without a runner: $unstarted, failed: $failed"
           if [ "$unstarted" -gt 0 ] && [ "$failed" -eq 0 ]; then
             gh api -X POST "$RUN/rerun-failed-jobs"

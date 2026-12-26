@@ -2,9 +2,9 @@ name: Windows package
 
 # Builds hoppin-<version>-windows-x64.zip (hoppin.exe with the web UI,
 # start-hoppin.bat, README.txt, LICENSE), runs the smoke test on it and
-# keeps it as a workflow artifact. Called by the release workflow with
-# `release_tag` to attach the zip to the GitHub Release; can also be run by
-# hand from the Actions tab to get a zip of any branch.
+# keeps it as a workflow artifact. The release workflow calls this before it
+# creates the tag and attaches the artifact to the GitHub Release afterwards;
+# it can also be run by hand from the Actions tab to get a zip of any branch.
 
 on:
   workflow_dispatch:
@@ -17,11 +17,10 @@ on:
       - ".github/workflows/windows-package.yml"
   workflow_call:
     inputs:
-      release_tag:
-        description: "Upload the zip to this GitHub Release (e.g. v0.1.1)"
+      ref:
+        description: Commit or tag to build
         type: string
-        required: false
-        default: ""
+        required: true
 
 permissions:
   contents: read
@@ -39,8 +38,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # Build the released commit, not whatever main is now.
-          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
+          # Build the commit being released, not whatever main is now.
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -73,21 +72,4 @@ jobs:
           name: ${{ steps.pkg.outputs.zip }}
           path: ${{ steps.pkg.outputs.zip }}
           retention-days: 14
-
-  # A job of its own, so that only the upload can write to the repository.
-  attach:
-    name: Attach to the GitHub Release
-    needs: zip
-    if: inputs.release_tag != ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.zip.outputs.zip }}
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
-          ZIP: ${{ needs.zip.outputs.zip }}
-        run: gh release upload "$TAG" "$ZIP" --clobber --repo "$GITHUB_REPOSITORY"
+          overwrite: true
