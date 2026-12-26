@@ -63,6 +63,8 @@ parquet = { version = "60", default-features = false, features = ["arrow", "snap
 arrow-array = "60"
 arrow-schema = "60"
 arrow-cast = { version = "60", default-features = false }
+arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
+sas7bdat = "0.10.5"
 object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"

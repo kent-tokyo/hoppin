@@ -607,7 +607,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "json-output" | "json-group-output" | "xml-output" | "xml-input" | "parquet-input"
         | "parquet-output" | "data-grid" | "properties-input" | "file-list" => files::step(&f)?,
         "fixed-width-input" | "fixed-width-output" | "dbf-input" | "avro-input" | "avro-output"
-        | "access-input" => formats::step(&f)?,
+        | "access-input" | "arrow-input" | "arrow-output" | "regex-input" | "sas-input" => formats::step(&f)?,
         "rest-input" | "db-input" | "db-output" | "db-sync" | "dimension" | "diff"
         | "kafka-input" | "kafka-output" | "db-query" | "neo4j-cypher" | "ldap-input"
         | "ldap-output" | "mongodb-input" | "mongodb-output" | "mongodb-delete" | "http"

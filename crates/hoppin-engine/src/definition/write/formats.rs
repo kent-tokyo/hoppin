@@ -1,5 +1,6 @@
 //! Writing fixed-width, DBF, Avro and Access steps.
 
+use crate::formats::regex::Unmatched;
 use super::*;
 use crate::formats::{FormatInput, FormatOutput, InputFormat, OutputFormat, fixed};
 
@@ -66,6 +67,29 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
             }
             opt(o, "password", &r.password);
         }
+        InputFormat::Arrow { columns } => {
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+        }
+        InputFormat::Regex(r) => {
+            let _ = writeln!(o, "pattern = {}", q(&r.pattern));
+            opt(o, "encoding", &r.encoding);
+            if r.skip_header > 0 {
+                let _ = writeln!(o, "skip-header = {}", r.skip_header);
+            }
+            match r.unmatched {
+                Unmatched::Error => {}
+                Unmatched::Reject => o.push_str("unmatched = \"reject\"\n"),
+                Unmatched::Skip => o.push_str("unmatched = \"skip\"\n"),
+            }
+        }
+        InputFormat::Sas(r) => {
+            if !r.columns.is_empty() {
+                arr(o, &r.columns);
+            }
+            opt(o, "encoding", &r.encoding);
+        }
     }
     hdrs(o, &i.headers);
 }
@@ -82,6 +106,8 @@ pub(super) fn output(o: &mut String, out: &FormatOutput) {
             }
             layout(o, &w.fields);
         }
-        OutputFormat::Avro { compression } => opt(o, "compression", compression),
+        OutputFormat::Avro { compression } | OutputFormat::Arrow { compression } => {
+            opt(o, "compression", compression)
+        }
     }
 }

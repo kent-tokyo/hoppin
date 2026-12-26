@@ -292,6 +292,17 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                     r.columns = r.columns.iter().map(|c| f(c)).collect();
                     r.password = o(&r.password, f);
                 }
+                crate::formats::InputFormat::Arrow { columns } => {
+                    *columns = columns.iter().map(|c| f(c)).collect();
+                }
+                crate::formats::InputFormat::Regex(r) => {
+                    r.pattern = f(&r.pattern);
+                    r.encoding = o(&r.encoding, f);
+                }
+                crate::formats::InputFormat::Sas(r) => {
+                    r.columns = r.columns.iter().map(|c| f(c)).collect();
+                    r.encoding = o(&r.encoding, f);
+                }
             }
             StepKind::FormatInput(i)
         }
@@ -300,7 +311,8 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             out.file = f(&out.file);
             match &mut out.format {
                 crate::formats::OutputFormat::FixedWidth(w) => w.encoding = o(&w.encoding, f),
-                crate::formats::OutputFormat::Avro { compression } => {
+                crate::formats::OutputFormat::Avro { compression }
+                | crate::formats::OutputFormat::Arrow { compression } => {
                     *compression = o(compression, f)
                 }
             }
