@@ -37,7 +37,7 @@ use std::fmt::Write as _;
 
 use hoppin_core::data::{DataType, Schema, Value};
 use hoppin_core::date::{Timestamp, parse_date, parse_timestamp};
-use hoppin_core::number::{parse_number, parse_number_cow};
+use hoppin_core::number::{parse_leading_point, parse_number, parse_number_cow};
 use rust_decimal::Decimal;
 
 use crate::funcs::{self, Func};
@@ -896,7 +896,8 @@ const TOO_SMALL: &str = "the result is too small to keep (28 decimal places at m
 /// The value as a number; `Ok(None)` for NULL; `Err` names the expression.
 pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
     let text = |t: &str| -> Option<Num> {
-        let n = parse_number_cow(t.trim())?;
+        let n = parse_number_cow(t.trim())
+            .or_else(|| parse_leading_point(t).map(std::borrow::Cow::Owned))?;
         if !n.bytes().any(|b| b == b'.')
             && let Ok(i) = n.parse::<i64>()
         {

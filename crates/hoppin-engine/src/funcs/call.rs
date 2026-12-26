@@ -48,7 +48,13 @@ impl<'a> Call<'a> {
             None => Ok(None),
             Some(Num::Int(n)) => Ok(Some(n)),
             Some(n) => match n.dec() {
-                Some(d) if d.fract().is_zero() => Ok(d.to_string().parse().ok()),
+                Some(d) if d.fract().is_zero() => d
+                    .trunc()
+                    .normalize()
+                    .to_string()
+                    .parse()
+                    .map(Some)
+                    .map_err(|_| format!("{}(): `{v}` is too large for an integer", self.f.name)),
                 _ => Err(format!(
                     "{}(): {} is `{v}`, not a whole number",
                     self.f.name,

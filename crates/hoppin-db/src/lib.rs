@@ -48,8 +48,26 @@ impl std::error::Error for DbError {}
 
 impl From<sqlx::Error> for DbError {
     fn from(e: sqlx::Error) -> Self {
-        DbError(e.to_string())
+        let text = e.to_string();
+        let postgres = matches!(&e, sqlx::Error::Database(d)
+            if d.try_downcast_ref::<sqlx::postgres::PgDatabaseError>().is_some());
+        DbError(if postgres {
+            without_server_line(text)
+        } else {
+            text
+        })
     }
+}
+
+/// PostgreSQL ends its messages with the line of its own source code that
+/// raised them (`at line 666`), which reads as a line of the data.
+fn without_server_line(mut text: String) -> String {
+    if let Some(at) = text.rfind(" at line ")
+        && text[at + 9..].bytes().all(|b| b.is_ascii_digit())
+    {
+        text.truncate(at);
+    }
+    text
 }
 
 enum Conn {
@@ -567,7 +585,17 @@ impl Db {
                             .is_some_and(|n| n.eq_ignore_ascii_case(column))
                     })
                     .and_then(|r| r.get(type_at)?.as_deref())
-                    .map_or(value::Raw::Plain, value::Raw::of_declared)
+                    .map_or(value::Raw::Plain, |declared| {
+                        // MySQL's geometry types are bytes there; PostgreSQL
+                        // has its own `point` and `polygon`, written as text.
+                        if matches!(self.dialect, Dialect::MySql | Dialect::MariaDb)
+                            && is_geometry(declared)
+                        {
+                            value::Raw::Binary
+                        } else {
+                            value::Raw::of_declared(declared)
+                        }
+                    })
             })
             .collect();
         self.raw = Some((table.to_owned(), columns.to_vec(), found.clone()));
@@ -1036,7 +1064,7 @@ impl Session for Db {
                     .execute(c)
                     .await
                     .map(|_| ())
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| DbError::from(e).0)
             }
             Conn::Pg(c) => {
                 // COPY in text format: the server converts each value with
@@ -1062,12 +1090,15 @@ impl Session for Db {
                     }
                 }
                 let sql = format!("COPY {table} ({cols}) FROM STDIN");
-                let mut copy = c.copy_in_raw(&sql).await.map_err(|e| e.to_string())?;
+                let mut copy = c.copy_in_raw(&sql).await.map_err(|e| DbError::from(e).0)?;
                 if let Err(e) = copy.send(data).await {
                     let _ = copy.abort(e.to_string()).await;
-                    return Err(e.to_string());
+                    return Err(DbError::from(e).0);
                 }
-                copy.finish().await.map(|_| ()).map_err(|e| e.to_string())
+                copy.finish()
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| DbError::from(e).0)
             }
             Conn::My(c) => {
                 let one = format!("({})", vec!["?"; columns.len()].join(", "));
@@ -1132,6 +1163,24 @@ impl Session for Db {
             }
         }
     }
+}
+
+/// MySQL and MariaDB column types that hold geometry.
+fn is_geometry(declared: &str) -> bool {
+    let base = declared.split([' ', '(']).next().unwrap_or("");
+    [
+        "geometry",
+        "point",
+        "linestring",
+        "polygon",
+        "multipoint",
+        "multilinestring",
+        "multipolygon",
+        "geometrycollection",
+        "geomcollection",
+    ]
+    .iter()
+    .any(|t| base.eq_ignore_ascii_case(t))
 }
 
 #[cfg(test)]

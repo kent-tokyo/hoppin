@@ -454,8 +454,17 @@ impl Func {
             F::HopNumberRange => func.ranges = Some(hop_number_range::compile(args)?),
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
                 let p = lit(1, "pattern")?;
-                func.re =
-                    Some(Regex::new(&p).map_err(|e| format!("{canon}(): bad pattern `{p}`: {e}"))?);
+                let re =
+                    Regex::new(&p).map_err(|e| format!("{canon}(): bad pattern `{p}`: {e}"))?;
+                // A replacement written in the expression is checked now,
+                // not on the first row that matches.
+                if f == F::RegexReplace
+                    && let Some(Expr::Lit(Value::Text(to))) = args.get(2)
+                    && !matches!(args.get(3), Some(Expr::Lit(Value::Bool(true))))
+                {
+                    text::group_references(&re, to).map_err(|e| format!("{canon}(): {e}"))?;
+                }
+                func.re = Some(re);
             }
             F::FormatDate => func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?),
             // `java` is not a date pattern: it asks for Java's own text.
