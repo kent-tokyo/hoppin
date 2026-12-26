@@ -321,11 +321,21 @@ impl Run {
         what: &str,
         rows: impl IntoIterator<Item = Row>,
     ) -> Result<Run, DataError> {
+        Run::write_all(dir, what, rows.into_iter().map(Ok))
+    }
+
+    /// [`Run::write`] for rows that are themselves read from somewhere.
+    fn write_all(
+        dir: &std::path::Path,
+        what: &str,
+        rows: impl IntoIterator<Item = Result<Row, DataError>>,
+    ) -> Result<Run, DataError> {
         let (file, f) = TempFile::create(dir, what)?;
         let mut w = BufWriter::with_capacity(1 << 16, f);
         let mut n = 0u64;
         let mut buf = Vec::new();
         for r in rows {
+            let r = r?;
             buf.clear();
             encode(&r, &mut buf);
             w.write_all(&(buf.len() as u32).to_le_bytes())
@@ -634,6 +644,32 @@ pub(crate) fn decode(b: &[u8]) -> Option<Row> {
 }
 
 /// Merges sorted runs (ties: earlier runs first, so a sort stays stable).
+/// Runs merged at once. Each holds a file open, and a process may only have
+/// so many (256 by default on macOS).
+const MAX_RUNS: usize = 64;
+
+/// Merges the runs into one once there are [`MAX_RUNS`], keeping the order of
+/// equal rows: a later run stays after the merged one.
+pub(crate) fn compact(
+    dir: &std::path::Path,
+    what: &str,
+    runs: &mut Vec<Run>,
+    keys: &[Key],
+) -> Result<(), DataError> {
+    if runs.len() < MAX_RUNS {
+        return Ok(());
+    }
+    let mut merge = Merge::new(runs, keys.to_vec())?;
+    let one = Run::write_all(
+        dir,
+        what,
+        std::iter::from_fn(|| merge.next_row().transpose()),
+    )?;
+    drop(merge);
+    *runs = vec![one];
+    Ok(())
+}
+
 pub struct Merge<'a> {
     readers: Vec<RunReader<'a>>,
     heads: Vec<Option<Row>>,
@@ -960,5 +996,43 @@ mod sort_tests {
             let order = |r: &[Row]| r.iter().map(|r| r.row).collect::<Vec<_>>();
             assert_eq!(order(&packed), order(&plain), "{keys:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    #[test]
+    fn many_runs_become_one_and_keep_their_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = vec![Key {
+            index: 0,
+            desc: false,
+            ignore_case: false,
+        }];
+        let row = |k: i64, n: i64| Row {
+            row: n as u64,
+            values: vec![Value::Int(k), Value::Int(n)],
+        };
+        let mut runs = Vec::new();
+        for n in 0..(MAX_RUNS * 3) as i64 {
+            runs.push(Run::write(dir.path(), "t", [row(n % 2, n)]).unwrap());
+            compact(dir.path(), "t", &mut runs, &keys).unwrap();
+            assert!(runs.len() < MAX_RUNS);
+        }
+        let mut merge = Merge::new(&runs, keys).unwrap();
+        let mut got = Vec::new();
+        while let Some(r) = merge.next_row().unwrap() {
+            got.push((r.values[0].clone(), r.values[1].clone()));
+        }
+        let want: Vec<_> = (0..2)
+            .flat_map(|k| {
+                (0..(MAX_RUNS * 3) as i64)
+                    .filter(move |n| n % 2 == k)
+                    .map(move |n| (Value::Int(k), Value::Int(n)))
+            })
+            .collect();
+        assert_eq!(got, want);
     }
 }

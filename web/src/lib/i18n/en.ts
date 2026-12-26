@@ -170,6 +170,7 @@ const en = {
   'msg.type_errors': '{column}: {count} values are not {type}, first on line {line}',
   'error.title': 'Could not read the file',
   'error.server': 'Hoppin is not answering. Is `hoppin serve` still running?',
+  'error.changed': 'Someone else saved this file after you opened it. Your changes are still here: choose Download to keep a copy, then open the file again.',
   'lang': 'Language',
   'theme': 'Theme',
   'theme.auto': 'Theme: Auto',

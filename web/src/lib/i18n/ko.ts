@@ -172,6 +172,7 @@ const ko: Dict = {
   'msg.type_errors': '"{column}"의 값 {count}개가 {type} 형식이 아닙니다(처음은 {line}행)',
   'error.title': '파일을 읽지 못했습니다',
   'error.server': 'Hoppin이 응답하지 않습니다. `hoppin serve`가 실행 중인지 확인해 주세요.',
+  'error.changed': '파일을 연 뒤에 다른 사용자가 저장했습니다. 변경 내용은 화면에 남아 있습니다. ‘다운로드’로 사본을 저장한 다음 파일을 다시 여세요.',
   'lang': '표시 언어',
   'theme': '테마',
   'theme.auto': '테마: 자동',

@@ -172,6 +172,7 @@ const ja: Dict = {
   'msg.type_errors': '「{column}」の {count} 件の値が{type}ではありません（最初は {line} 行目）',
   'error.title': 'ファイルを読み取れませんでした',
   'error.server': 'Hoppin から応答がありません。`hoppin serve` が動いているか確認してください。',
+  'error.changed': '開いた後に、ほかの人がこのファイルを保存しました。あなたの変更は画面に残っています。「ダウンロード」で控えを保存してから、ファイルを開き直してください。',
   'lang': '表示言語',
   'theme': 'テーマ',
   'theme.auto': 'テーマ: 自動',

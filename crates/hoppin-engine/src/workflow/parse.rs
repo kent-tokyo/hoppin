@@ -45,15 +45,16 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
         "source_comments",
         "keep-failures",
     ];
+    // Before the keys: a newer file may well have keys this release lacks.
+    if let Some(f) = root.get("format")
+        && f.as_integer() != Some(1)
+    {
+        return Err("this file needs a newer Hoppin (`format` is not 1)".into());
+    }
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
             return Err(unknown_key(k, TOP, "the workflow"));
         }
-    }
-    if let Some(f) = root.get("format")
-        && f.as_integer() != Some(1)
-    {
-        return Err("format must be 1".into());
     }
     let mut def = WorkflowDef {
         name: match root.get("name") {

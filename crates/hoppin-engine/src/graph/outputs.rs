@@ -22,6 +22,11 @@ pub(super) trait FileOut {
     }
 }
 
+/// An error writing `path`, so a full disk says which file it was.
+fn named(path: &std::path::Path, e: impl std::fmt::Display) -> DataError {
+    DataError::new(Location::default(), format!("{}: {e}", path.display()))
+}
+
 pub(super) struct CsvOut(pub(super) Option<CsvSink<CsvTarget>>);
 
 /// A CSV file; names ending in `.gz` are written with gzip.
@@ -91,24 +96,20 @@ impl FileOut for CsvOut {
     }
 }
 
-pub(super) struct JsonOut(pub(super) crate::json::JsonWriter);
+pub(super) struct JsonOut(pub(super) crate::json::JsonWriter, pub(super) PathBuf);
 
 impl FileOut for JsonOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
-        self.0
-            .begin(schema)
-            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+        self.0.begin(schema).map_err(|e| named(&self.1, e))
     }
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
         self.0
             .write(row)
             .map(|_| None)
-            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+            .map_err(|e| named(&self.1, e))
     }
     fn finish(&mut self) -> Result<(), DataError> {
-        self.0
-            .finish()
-            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+        self.0.finish().map_err(|e| named(&self.1, e))
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.into_file().map(Pending::File)
@@ -265,24 +266,20 @@ impl FileOut for BoundedOut {
     }
 }
 
-pub(super) struct ParquetOut(pub(super) crate::parquet::ParquetWriter);
+pub(super) struct ParquetOut(pub(super) crate::parquet::ParquetWriter, pub(super) PathBuf);
 
 impl FileOut for ParquetOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
-        self.0
-            .begin(schema)
-            .map_err(|e| DataError::new(Location::default(), e))
+        self.0.begin(schema).map_err(|e| named(&self.1, e))
     }
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
         self.0
             .write(row)
             .map(|_| None)
-            .map_err(|e| DataError::new(Location::default(), e))
+            .map_err(|e| named(&self.1, e))
     }
     fn finish(&mut self) -> Result<(), DataError> {
-        self.0
-            .finish()
-            .map_err(|e| DataError::new(Location::default(), e))
+        self.0.finish().map_err(|e| named(&self.1, e))
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.into_file().map(Pending::File)

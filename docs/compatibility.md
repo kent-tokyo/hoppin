@@ -1,0 +1,45 @@
+# Compatibility and upgrades
+
+English | [Japanese](compatibility.ja.md)
+
+What a newer release of Hoppin keeps working, from 1.0.0 on. Before 1.0.0 the
+same is the intent, but a minor release may break it and says so in the
+[CHANGELOG](../CHANGELOG.md).
+
+## Kept through all 1.x releases
+
+- **Definition files** (`format = 1`: pipelines, workflows, pipeline tests).
+  A file a 1.x release reads is read by every later 1.x release. A release
+  refuses a file from a newer format with "needs a newer Hoppin". New settings
+  are optional, and an older release may refuse a file that uses one.
+- **The run history file** (`.hoppin/history.sqlite`). A newer release opens
+  it and keeps its runs, schedules and saved connections. Going back to an
+  older release after that is not tested: keep a copy first.
+- **Command names, options and exit codes** of `hoppin`, and the functions of
+  the Python package. One that is replaced keeps working until 2.0.0 and is
+  listed as deprecated in the CHANGELOG.
+
+## What may change
+
+- **Results, when they were wrong.** A fix that changes output is listed in the
+  CHANGELOG under "Changed" or "Fixed".
+- Messages and logs meant for people, the Web UI, and the HTTP API the Web UI
+  uses.
+- Anything documented as a preview.
+
+## Upgrading
+
+1. Read the CHANGELOG sections since your release.
+2. Copy `.hoppin/` and your definitions (keeping them in Git does this for the
+   definitions).
+3. Run your [pipeline tests](tests.md) and `hoppin run --check` with the new
+   release before the schedules use it.
+4. Definitions imported from Apache Hop are not rewritten by an upgrade. See
+   what a new import would change with `hoppin hop import --diff` (given the
+   original Hop files); it writes nothing. See
+   [Moving from Apache Hop](hop-migration.md).
+
+## Not verified
+
+Loads into a real Snowflake account are not part of the release tests; they use
+stand-ins. Test your own loads there before relying on them.

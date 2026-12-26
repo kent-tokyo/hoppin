@@ -1,0 +1,18 @@
+name = "watch sales.csv"
+
+[[actions]]
+name = "updated?"
+type = "file-fresh"
+file = "/data/inbox/sales.csv"
+max-age = "24h"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "sales.csv is missing or has not been updated for 24 hours"
+
+[[hops]]
+from = "updated?"
+to = "tell"
+when = "failure"

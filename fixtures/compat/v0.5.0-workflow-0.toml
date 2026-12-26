@@ -1,0 +1,39 @@
+name = "monthly"
+
+[parameters]
+YM = "202611"
+
+[[actions]]
+name = "check file"
+type = "file-exists"
+file = "inbox/sales_${YM}.csv"
+
+[[actions]]
+name = "load"
+type = "pipeline"
+file = "load.toml"
+params = { YM = "${YM}" }
+
+[[actions]]
+name = "archive"
+type = "move-files"
+files = "inbox/sales_*.csv"
+to = "done"
+
+[[actions]]
+name = "no file"
+type = "fail"
+message = "sales_${YM}.csv is missing"
+
+[[hops]]
+from = "check file"
+to = "load"
+
+[[hops]]
+from = "load"
+to = "archive"
+
+[[hops]]
+from = "check file"
+to = "no file"
+when = "failure"

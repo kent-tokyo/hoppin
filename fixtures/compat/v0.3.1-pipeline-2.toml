@@ -1,0 +1,9 @@
+[parameters]
+DWH_URL = "postgres://etl:${DWH_PASSWORD}@db.example.com:5432/dwh"
+
+[[steps]]
+name = "売上"
+type = "db-output"
+url = "${DWH_URL}"
+table = "public.sales"
+truncate = true

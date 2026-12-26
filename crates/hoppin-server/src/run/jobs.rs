@@ -268,8 +268,11 @@ pub(super) async fn start_job(
         if stored.is_some()
             && let Some(s) = history::store()
         {
-            // Best effort: the answer stays in memory either way.
-            let _ = handle.block_on(s.finish(id, &a));
+            // The answer stays in memory either way; without it the history
+            // would call the run interrupted after a restart.
+            if let Err(e) = handle.block_on(s.finish(id, &a)) {
+                eprintln!("warning: run {id} was not saved in the run history: {e}");
+            }
         }
         metrics.finish(&a);
         *job.answer.lock().expect("not poisoned") = Some(a);

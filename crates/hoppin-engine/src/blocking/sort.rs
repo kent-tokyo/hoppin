@@ -118,6 +118,7 @@ impl Sort {
         sort_rows(keys, &mut self.buf);
         let run = Run::write(&self.dir, "sort", self.buf.drain(..))?;
         self.runs.push(run);
+        compact(&self.dir, "sort", &mut self.runs, &self.resolved)?;
         self.size = 0;
         Ok(())
     }
