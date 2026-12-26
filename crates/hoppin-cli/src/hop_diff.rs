@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+mod brackets;
+
 /// The definition as text, without what does not affect a run: the
 /// comments, where steps are drawn, notes and tags.
 fn canonical(text: &str) -> Result<String, String> {
@@ -55,8 +57,6 @@ pub(crate) fn changes(existing: &str, fresh: &str) -> Result<Changes, String> {
     let old: Vec<&str> = old.lines().collect();
     let new: Vec<&str> = new.lines().collect();
     let ops = line_diff(&old, &new);
-    let bare = |l: &str| l.replace(['(', ')', ' '], "");
-    let brackets = |l: &str| l.matches('(').count();
     let removed: Vec<&str> = ops
         .iter()
         .filter(|o| o.0 == '-')
@@ -66,11 +66,7 @@ pub(crate) fn changes(existing: &str, fresh: &str) -> Result<Changes, String> {
         .iter()
         .filter(|o| o.0 == '+')
         .map(|o| o.1.trim())
-        .filter(|n| {
-            removed
-                .iter()
-                .any(|o| bare(o) == bare(n) && brackets(n) > brackets(o))
-        })
+        .filter(|n| removed.iter().any(|o| brackets::lost_in_line(o, n)))
         .map(str::to_string)
         .collect();
     let mut diff = String::new();

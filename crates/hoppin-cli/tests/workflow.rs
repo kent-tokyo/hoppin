@@ -1214,9 +1214,13 @@ fn strict_run_refuses_and_approvals_are_updated_in_the_file() {
 #[test]
 fn strict_run_refuses_a_formula_that_lost_brackets() {
     let dir = temp("brackets");
-    let source = include_str!("../../../fixtures/hop/convert/スクリプト.hpl")
-        .replace("数量 * 単価;", "(数量 + 0) * 単価;");
-    std::fs::write(dir.join("p.hpl"), source).unwrap();
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/brackets");
+    std::fs::copy(fixtures.join("script.hpl"), dir.join("p.hpl")).unwrap();
+    std::fs::copy(
+        fixtures.join("script-0.8.16.hoppin.toml"),
+        dir.join("p.hoppin.toml"),
+    )
+    .unwrap();
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
             .args(args)
@@ -1224,25 +1228,10 @@ fn strict_run_refuses_a_formula_that_lost_brackets() {
             .output()
             .unwrap()
     };
-    let out = run(&["hop", "import", "p.hpl", "-o", "p.hoppin.toml"]);
-    let converted = std::fs::read_to_string(dir.join("p.hoppin.toml")).unwrap();
-    assert!(
-        converted.contains("(数量 + 0) * 単価"),
-        "{out:?}\n{converted}"
-    );
-    let check = ["run", "p.hoppin.toml", "--check", "--strict"];
-    let out = run(&check);
-    assert!(
-        !String::from_utf8_lossy(&out.stderr).contains("dropped brackets"),
-        "{out:?}"
-    );
-    // As 0.8.16 wrote it.
-    let old = converted.replace("(数量 + 0) * 単価", "数量 + 0 * 単価");
-    std::fs::write(dir.join("p.hoppin.toml"), old).unwrap();
     let out = run(&["run", "p.hoppin.toml", "--strict"]);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("dropped brackets"));
-    assert_eq!(run(&check).status.code(), Some(3));
+    assert!(!dir.join("out").exists(), "nothing may run");
     // Also through a workflow that runs it.
     std::fs::write(
         dir.join("w.toml"),
@@ -1251,5 +1240,44 @@ fn strict_run_refuses_a_formula_that_lost_brackets() {
     .unwrap();
     let out = run(&["run", "w.toml", "--strict"]);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Definitions as 0.8.16 (brackets dropped) and 0.8.19 (kept) wrote them,
+/// against what the importer writes now.
+#[test]
+fn old_conversions_are_told_apart_from_later_ones() {
+    let dir = temp("converted");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/brackets");
+    for (version, status) in [("0.8.16", 3), ("0.8.19", 0)] {
+        std::fs::copy(fixtures.join("script.hpl"), dir.join("p.hpl")).unwrap();
+        let converted = fixtures.join(format!("script-{version}.hoppin.toml"));
+        std::fs::copy(converted, dir.join("p.hoppin.toml")).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(["run", "p.hoppin.toml", "--check", "--strict"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status), "{version}: {out:?}");
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args([
+                "hop",
+                "import",
+                "--diff",
+                "p.hpl",
+                "-o",
+                "p.hoppin.toml",
+                "--json",
+            ])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            text.contains("round(数量"),
+            status == 3,
+            "{version}: {text}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
