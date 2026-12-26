@@ -350,3 +350,5 @@ First measurement (2026-12-16, Hoppin 0.1.0 vs Hop 2.20, `benchmarks/README.md`)
 Second measurement (2026-12-16, after the three-thread read path, #39 / #40; Mac M4): CSV 10M rows 4.0–5.8× read and 5.0–5.3× convert (met), about 9 MiB peak memory, converted files byte-identical.
 
 Third measurement (2026-12-23, Hoppin 0.8.11 vs Hop 2.20 running the same `.hpl` files, cloud VM): Excel 100k rows 21.8× (final target met), lookup 1.8–3.7× and group-by 3.6–9.7× (met), CSV conversion as an imported pipeline 3.8× at 1M rows (met) and 1.7× at 10M (**not met**), peak memory 2–28 % of Hop (met). CLI start-up 2.9 ms, server start-up 7 ms, idle server 21 MiB, 10 GB CSV conversion in 14 MiB (all met).
+
+Fourth measurement (2026-12-26, Hoppin 0.8.17 vs Hop 2.20, cloud VM): Excel 100k rows 26.7×, lookup 2.0–5.3×, group-by 1.6–4.4× (the final 2× is missed at 10M), imported CSV conversion 16.5× at 1M and 6.6× at 10M (final 5× met), 10 GB CSV conversion in 13 MiB.
