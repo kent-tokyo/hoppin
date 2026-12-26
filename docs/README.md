@@ -12,6 +12,7 @@ For installation and a first run, start with the [project README](../README.md).
 - [Pipeline tests](tests.md)
 - [Design check](design-check.md)
 - [Compatibility and upgrades](compatibility.md)
+- [Problems other tools had, checked in Hoppin](competitor-issues.md)
 
 ## Files and data
 

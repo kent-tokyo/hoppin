@@ -167,20 +167,72 @@ pub(crate) fn resolve(current: &str, next: &str) -> String {
     }
 }
 
-/// The `rel="next"` URL of a `Link` header.
+/// The `rel="next"` URL of `Link` headers (RFC 8288): the URL sits between
+/// `<` and `>` and may hold commas; `rel` may be unquoted or list several
+/// names.
 fn link_next(header: &str) -> Option<String> {
-    for part in header.split(',') {
-        let (url, params) = part.split_once(';')?;
-        let url = url.trim().strip_prefix('<')?.strip_suffix('>')?;
-        if params.split(';').any(|p| {
-            p.trim()
-                .replace(' ', "")
-                .eq_ignore_ascii_case("rel=\"next\"")
-        }) {
-            return Some(url.to_string());
+    let mut rest = header;
+    while let Some(start) = rest.find('<') {
+        let (url, after) = rest[start + 1..].split_once('>')?;
+        // The parameters run to the next comma outside quotes.
+        let mut quoted = false;
+        let end = after
+            .find(|c| {
+                quoted ^= c == '"';
+                c == ',' && !quoted
+            })
+            .unwrap_or(after.len());
+        let next = after[..end].split(';').any(|p| {
+            p.split_once('=').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("rel")
+                    && v.trim()
+                        .trim_matches('"')
+                        .split_ascii_whitespace()
+                        .any(|r| r.eq_ignore_ascii_case("next"))
+            })
+        });
+        if next {
+            return Some(url.trim().to_string());
         }
+        rest = &after[end..];
     }
     None
+}
+
+/// The body as text, decoded by the `charset` of its `Content-Type` (UTF-8
+/// without one).
+pub(crate) fn body_text(content_type: Option<&str>, bytes: Vec<u8>) -> Result<String, String> {
+    let charset = content_type.and_then(|t| {
+        t.split(';').skip(1).find_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            k.trim()
+                .eq_ignore_ascii_case("charset")
+                .then(|| v.trim().trim_matches('"').to_string())
+        })
+    });
+    let encoding = match &charset {
+        Some(c) => encoding_rs::Encoding::for_label(c.as_bytes())
+            .ok_or_else(|| format!("the response is in `{c}`, which Hoppin cannot read"))?,
+        None => encoding_rs::UTF_8,
+    };
+    let (text, _, bad) = encoding.decode(&bytes);
+    if bad {
+        return Err(format!(
+            "the response holds bytes that are not {}",
+            encoding.name()
+        ));
+    }
+    Ok(text.into_owned())
+}
+
+/// The wait before another try. `Retry-After: 0` still waits a little, so
+/// that the tries are not used up at once.
+pub(crate) fn retry_wait(attempt: u32, retry_after: Option<u64>) -> Duration {
+    let backoff = 1u64 << (attempt - 1).min(6);
+    Duration::from_secs(match retry_after {
+        Some(0) | None => backoff.min(60),
+        Some(s) => s.min(60),
+    })
 }
 
 /// Fetches pages of rows.
@@ -214,9 +266,10 @@ impl Pager {
         })
     }
 
-    /// One request, tried again on 429, 5xx and time-outs. The body and the
-    /// `Link` header.
-    fn get(&self, url: &str) -> Result<(String, Option<String>), String> {
+    /// One request, tried again on 429, 5xx, time-outs and answers cut off.
+    /// The body, the `Link` header and the URL that answered (after
+    /// redirects), which relative links are read against.
+    fn get(&self, url: &str) -> Result<(String, Option<String>, String), String> {
         let shown = redact(url);
         let post = self
             .o
@@ -229,7 +282,9 @@ impl Pager {
         loop {
             attempt += 1;
             let method = if post { "POST" } else { "GET" };
+            let mut answered = url.to_string();
             let result = crate::redirect::follow(url, method, |at, trusted, method| {
+                answered = at.to_string();
                 let own = trusted.then_some(&self.o.headers).into_iter().flatten();
                 if method == "POST" {
                     let mut req = self
@@ -254,9 +309,6 @@ impl Pager {
                     req.call()
                 }
             });
-            let wait = |retry_after: Option<u64>| {
-                Duration::from_secs(retry_after.unwrap_or(1 << (attempt - 1)).min(60))
-            };
             match result {
                 Ok(mut r) => {
                     let status = r.status().as_u16();
@@ -265,22 +317,33 @@ impl Pager {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|v| v.trim().parse::<u64>().ok());
-                    let link = r
+                    let links: Vec<&str> = r
                         .headers()
-                        .get("link")
+                        .get_all("link")
+                        .iter()
+                        .filter_map(|v| v.to_str().ok())
+                        .collect();
+                    let link = (!links.is_empty()).then(|| links.join(", "));
+                    let content_type = r
+                        .headers()
+                        .get("content-type")
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_string);
-                    let body = r
-                        .body_mut()
-                        .with_config()
-                        .limit(1 << 30)
-                        .read_to_string()
-                        .map_err(|e| format!("{shown}: reading the response failed: {e}"))?;
+                    let bytes = match r.body_mut().with_config().limit(1 << 30).read_to_vec() {
+                        Ok(b) => b,
+                        Err(_) if attempt <= RETRIES => {
+                            std::thread::sleep(retry_wait(attempt, None));
+                            continue;
+                        }
+                        Err(e) => return Err(format!("{shown}: reading the response failed: {e}")),
+                    };
+                    let body = body_text(content_type.as_deref(), bytes)
+                        .map_err(|e| format!("{shown}: {e}"))?;
                     if (200..300).contains(&status) {
-                        return Ok((body, link));
+                        return Ok((body, link, answered));
                     }
                     if (status == 429 || status >= 500) && attempt <= RETRIES {
-                        std::thread::sleep(wait(retry_after));
+                        std::thread::sleep(retry_wait(attempt, retry_after));
                         continue;
                     }
                     let snippet: String = body.chars().take(200).collect();
@@ -299,7 +362,7 @@ impl Pager {
                 Err(e) => {
                     let timeout = matches!(e, ureq::Error::Timeout(_));
                     if timeout && attempt <= RETRIES {
-                        std::thread::sleep(wait(None));
+                        std::thread::sleep(retry_wait(attempt, None));
                         continue;
                     }
                     return Err(format!(
@@ -328,7 +391,7 @@ impl Pager {
                 max * 10
             ));
         }
-        let (body, link) = self.get(&url)?;
+        let (body, link, answered) = self.get(&url)?;
         self.fetched += 1;
         let shown = redact(&url);
         let doc: J = serde_json::from_str(body.trim_start_matches('\u{feff}')).map_err(|e| {
@@ -349,7 +412,7 @@ impl Pager {
         self.next_url = if let Some(next) = next_value {
             next.map(|v| match &self.o.cursor_param {
                 Some(param) => with_param(&self.o.url, param, &v),
-                None => resolve(&url, &v),
+                None => resolve(&answered, &v),
             })
         } else if let Some(param) = &self.o.page_param {
             if items.is_empty() {
@@ -361,7 +424,7 @@ impl Pager {
         } else {
             link.as_deref()
                 .and_then(link_next)
-                .map(|n| resolve(&url, &n))
+                .map(|n| resolve(&answered, &n))
         };
         let sends_own = !self.o.headers.is_empty() || self.o.body.is_some();
         if let Some(next) = &self.next_url
@@ -419,6 +482,32 @@ mod tests {
             redact("https://user:pw@a.test/x?key=secret"),
             "https://a.test/x"
         );
+    }
+
+    #[test]
+    fn link_headers_retries_and_charsets() {
+        for header in [
+            r#"<https://a.test/x?f=a,b>; rel="next""#,
+            "<https://a.test/x?f=a,b>; rel=next",
+            r#"<https://a.test/p>; rel="prev, last", <https://a.test/x?f=a,b>; rel="last next""#,
+        ] {
+            assert_eq!(
+                link_next(header),
+                Some("https://a.test/x?f=a,b".into()),
+                "{header}"
+            );
+        }
+        assert_eq!(retry_wait(1, Some(0)), Duration::from_secs(1));
+        assert_eq!(retry_wait(3, None), Duration::from_secs(4));
+        assert_eq!(retry_wait(1, Some(7)), Duration::from_secs(7));
+        let text = |t: Option<&str>, b: &[u8]| body_text(t, b.to_vec());
+        assert_eq!(
+            text(Some("application/json; charset=Shift_JIS"), b"\x93\xfa").unwrap(),
+            "日"
+        );
+        assert_eq!(text(None, "é".as_bytes()).unwrap(), "é");
+        assert!(text(None, b"\xe9").unwrap_err().contains("UTF-8"));
+        assert!(text(Some("text/plain; charset=nope"), b"x").is_err());
     }
 
     #[test]

@@ -203,9 +203,6 @@ impl Http {
                     format!("{shown}: {e}")
                 }
             })?;
-            let wait = |retry_after: Option<u64>| {
-                Duration::from_secs(retry_after.unwrap_or(1 << (attempt - 1)).min(60))
-            };
             let sent = crate::redirect::follow(url, method, |at, trusted, method| {
                 self.agent.run(request(at, trusted, method)?)
             });
@@ -218,7 +215,7 @@ impl Http {
                         .and_then(|v| v.to_str().ok())
                         .and_then(|v| v.trim().parse::<u64>().ok());
                     if (status == 429 || status >= 500) && attempt <= retries {
-                        std::thread::sleep(wait(retry_after));
+                        std::thread::sleep(crate::rest::retry_wait(attempt, retry_after));
                         continue;
                     }
                     let mut hs = serde_json::Map::new();
@@ -231,24 +228,35 @@ impl Http {
                     let text = if method == "HEAD" {
                         String::new()
                     } else {
-                        r.body_mut()
-                            .with_config()
-                            .limit(1 << 30)
-                            .read_to_string()
-                            .map_err(|e| {
-                                if self.o.hide_endpoint {
-                                    "reading the HTTP response failed".into()
-                                } else {
-                                    format!("{shown}: reading the response failed: {e}")
-                                }
-                            })?
+                        let content_type = r
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let failed = |e: String| {
+                            if self.o.hide_endpoint {
+                                "reading the HTTP response failed".to_string()
+                            } else {
+                                format!("{shown}: reading the response failed: {e}")
+                            }
+                        };
+                        let bytes = match r.body_mut().with_config().limit(1 << 30).read_to_vec() {
+                            Ok(b) => b,
+                            // Only a request that changes nothing is sent again.
+                            Err(_) if attempt <= retries && method == "GET" => {
+                                std::thread::sleep(crate::rest::retry_wait(attempt, None));
+                                continue;
+                            }
+                            Err(e) => return Err(failed(e.to_string())),
+                        };
+                        crate::rest::body_text(content_type.as_deref(), bytes).map_err(failed)?
                     };
                     return Ok((status, text, serde_json::Value::Object(hs).to_string()));
                 }
                 Err(e) => {
                     let timeout = matches!(e, ureq::Error::Timeout(_));
                     if timeout && attempt <= retries {
-                        std::thread::sleep(wait(None));
+                        std::thread::sleep(crate::rest::retry_wait(attempt, None));
                         continue;
                     }
                     return Err(format!(

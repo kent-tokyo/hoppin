@@ -86,11 +86,70 @@ pub fn data_type(d: Dialect, name: &str) -> DataType {
                 DataType::Integer
             }
             "DECIMAL" | "NUMERIC" => decimal,
+            "BIT" => DataType::Integer,
             "FLOAT" | "DOUBLE" => DataType::Float,
             "DATE" => DataType::Date,
             "DATETIME" | "TIMESTAMP" => DataType::Timestamp,
             _ => DataType::String,
         }
+    }
+}
+
+/// Columns whose text is not their content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Raw {
+    #[default]
+    Plain,
+    /// `BINARY`, `VARBINARY`, `BLOB`, `bytea`: bytes, written `0x41FF`.
+    Binary,
+    /// MySQL `BIT(n)`: a number.
+    Bit,
+}
+
+impl Raw {
+    /// By a declared type such as `varbinary(16)`, `bit(3)` or `bytea`.
+    pub fn of_declared(declared: &str) -> Raw {
+        let base = declared
+            .split([' ', '('])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match base.as_str() {
+            "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" | "bytea" => {
+                Raw::Binary
+            }
+            "bit" => Raw::Bit,
+            _ => Raw::Plain,
+        }
+    }
+}
+
+/// `0x41FF`, the form binary values are read in.
+pub fn hex_text(bytes: &[u8]) -> Value {
+    let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+    Value::Text(format!("0x{hex}"))
+}
+
+/// The bytes of `0x41FF` (or PostgreSQL's `\x41ff`); `None` for other text.
+pub fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let hex = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("\\x"))?;
+    if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// A MySQL `BIT(n)` value: its bytes are a big-endian number.
+pub fn bit_value(bytes: &[u8]) -> Value {
+    let n = bytes.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b));
+    match i64::try_from(n) {
+        Ok(n) => Value::Int(n),
+        Err(_) => Value::Decimal(n.to_string()),
     }
 }
 
@@ -104,10 +163,7 @@ pub fn from_text(ty: DataType, raw: Option<Vec<u8>>) -> Value {
     let s = match String::from_utf8(bytes) {
         Ok(s) => s,
         // Binary columns (BLOB, VARBINARY): hex, like the MySQL client.
-        Err(e) => {
-            let hex: String = e.as_bytes().iter().map(|b| format!("{b:02X}")).collect();
-            return Value::Text(format!("0x{hex}"));
-        }
+        Err(e) => return hex_text(e.as_bytes()),
     };
     let typed = match ty {
         DataType::Boolean => match s.as_str() {

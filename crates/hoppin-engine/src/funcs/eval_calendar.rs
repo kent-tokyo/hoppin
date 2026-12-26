@@ -15,7 +15,7 @@ impl Func {
                             let Some(zone) = c.text(0)? else {
                                 return Ok(Value::Null);
                             };
-                            zone.parse::<chrono_tz::Tz>()
+                            zone.parse::<crate::zones::Tz>()
                                 .map_err(|_| format!("zoned_time(): unknown time zone {zone:?}"))?
                         }
                     };
@@ -23,7 +23,7 @@ impl Func {
                         let Some(input) = c.text(1)? else {
                             return Ok(Value::Null);
                         };
-                        chrono::DateTime::parse_from_rfc3339(&input)
+                        chrono::DateTime::parse_from_rfc3339(&with_colon(&input))
                             .map_err(|e| format!("zoned_time(): expected RFC 3339 timestamp: {e}"))?
                             .to_utc()
                     } else {
@@ -341,5 +341,25 @@ impl Func {
             },
             _ => unreachable!("not one of these functions"),
         })
+    }
+}
+
+/// `+09` and `+0900` as RFC 3339 writes them (`+09:00`); PostgreSQL and
+/// other databases print the short forms.
+fn with_colon(text: &str) -> std::borrow::Cow<'_, str> {
+    let t = text.trim();
+    // The offset follows the time, so a date alone has none.
+    let Some(i) = t.rfind(['+', '-']).filter(|&i| i > 10) else {
+        return t.into();
+    };
+    let (time, offset) = t.split_at(i);
+    let digits = &offset[1..];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return t.into();
+    }
+    match digits.len() {
+        2 => format!("{time}{offset}:00").into(),
+        4 => format!("{time}{}:{}", &offset[..3], &offset[3..]).into(),
+        _ => t.into(),
     }
 }
