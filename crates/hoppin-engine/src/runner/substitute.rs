@@ -949,6 +949,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             types,
             fail_if_none,
             content,
+            hop_columns,
         } => StepKind::FileList {
             folder: f(folder),
             pattern: f(pattern),
@@ -958,6 +959,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             types: *types,
             fail_if_none: *fail_if_none,
             content: *content,
+            hop_columns: *hop_columns,
         },
         StepKind::DataGrid {
             columns,

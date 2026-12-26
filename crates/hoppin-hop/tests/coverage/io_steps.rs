@@ -287,8 +287,8 @@ fn get_file_names() {
                 folder,
                 &format!("<filter><filterfiletype>{ty}</filterfiletype></filter>"),
             ),
-            &[&format!("types: {ours}")],
-            &["columns are"],
+            &[&format!("types: {ours}"), "hop_columns: true"],
+            &[],
         );
     }
     ok(

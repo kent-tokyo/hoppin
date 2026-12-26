@@ -224,6 +224,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'header-columns': ['Headers from columns', '列から作るヘッダー', '由列生成的请求头', '由欄產生的標頭', '열에서 만들 헤더'],
   'body-column': ['Column sent as the body', '本文にする列', '作为正文的列', '作為內容的欄', '본문으로 보낼 열'],
   'form-columns': ['Form fields from columns', 'フォーム項目にする列', '作为表单字段的列', '作為表單欄位的欄', '폼 항목 열'],
+  'hop-columns': ['All columns of Hop', 'Hop と同じすべての列', '与 Hop 相同的全部列', '與 Hop 相同的全部欄', 'Hop과 같은 모든 열'],
   'content-type': ['Content type', 'コンテンツの種類', '内容类型', '內容類型', '콘텐츠 유형'],
   'status': ['Column for the status code', 'ステータスを入れる列', '状态码列', '狀態碼欄', '상태 코드 열'],
   'check-site.status': ['Expected status codes', '想定するステータス', '预期状态码', '預期狀態碼', '예상 상태 코드'],

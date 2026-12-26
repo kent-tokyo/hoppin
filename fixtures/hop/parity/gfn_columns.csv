@@ -1,0 +1,3 @@
+short_filename,type,exists,ishidden,isreadable,iswriteable,size,extension,rooturi
+gfn_one.txt,file,Y,N,Y,Y,2,txt,file:///
+gfn_two.txt,file,Y,N,Y,Y,8,txt,file:///

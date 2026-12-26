@@ -330,6 +330,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "types",
             "fail-if-none",
             "content",
+            "hop-columns",
             "regex",
             "exclude-regex",
         ],

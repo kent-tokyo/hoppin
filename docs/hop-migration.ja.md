@@ -55,6 +55,8 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 
 解析処理と Transform・アクションの一覧は、Apache Hop 2.20 のソースリリースに含まれるすべての `.hpl` と `.hwf`（パイプライン 1,945、ワークフロー 1,037、Transform 249 種類、アクション 81 種類。大半は統合テスト）で確認した。統合テスト（68 プロジェクト、2,521 ファイル）の解析は約 0.5 秒。読み込めなかったのは、Hop のリンターのテスト用にわざと壊してある 1 ファイルだけ。
 
+レポートは **Database / file work** も別に数える。その定義と実行先がすべて、RDB とファイルだけを使う定義の件数だ。グラフ DB・NoSQL、キュー、Beam / Spark、クラウドのアプリ、AI モデルを使う定義はこの行から除く（`--json` の `other_systems` に使っているものが出る）。
+
 ## `hoppin hop import`
 
 プロジェクト全体を試すには、`hoppin hop import --dry-run --json ./hop-project` を実行します。単独の定義と、ワークフローからたどれる子定義の変換結果を確認できます。エラーや警告を確認したら、`hoppin hop import ./hop-project` で変換できる定義を元のファイルと同じ場所に保存します。[プロジェクト一括移行の確認項目](hop-project-compatibility.ja.md)を参照してください。
