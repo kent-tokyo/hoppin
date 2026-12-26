@@ -11,6 +11,7 @@ For installation and a first run, start with the [project README](../README.md).
 - [Workflows](workflows.md)
 - [Pipeline tests](tests.md)
 - [Design check](design-check.md)
+- [Compatibility and upgrades](compatibility.md)
 
 ## Files and data
 

@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.18] - 2026-12-26
+
+If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff` shows which formulas lost brackets and what a new import would change.
+
 ### Added
 
+- Change approval: with users, changes made in the Web UI to chosen folders wait until another administrator approves them. [Change approval](docs/approvals.md)
+- Move between environments: the Web UI puts chosen definitions and the files they run into a bundle, and on another server shows the differences, the missing values and the design check before writing, keeping that server's parameter values. [Moving between environments](docs/promote.md)
+- Schedules: time limits per schedule, "finish by" a time of day or "within" a number of minutes. A run that has not finished in time is shown in the list and sent to the failure webhook, also while it is still running. [Notifications](docs/notifications.md)
+- Versions of definitions: the Web UI keeps each saved version with who saved it, shows what changed by step and line, and restores one. Passwords are not stored. [Versions](docs/versions.md)
+- Audit log: who signed in, ran, saved, moved, restored or changed what in the Web UI, searchable and downloadable as CSV. [Audit log](docs/audit.md)
+- Map page in the Web UI and `hoppin lineage`: the tables and files each pipeline and workflow reads and writes, what runs what, and the schedules, with what a change would affect and a column followed back across files. Nothing is run to find this. [Lineage and dependencies](docs/lineage.md)
+- `hoppin hop import --diff` shows what a new import would change in definitions converted earlier, and names the lines where 0.8.16 or earlier dropped brackets of JavaScript arithmetic. `hoppin run` warns about such a definition when its `.hpl` is beside it.
 - MongoDB: `mongodb-input`, `mongodb-output` and `mongodb-delete` steps, and import of Hop's MongoDB Input, Output and Delete. Built with the `mongodb` cargo feature.
 - Released binaries, the Docker image and the Python wheels include the `ldap` and `mongodb` features; `cargo install hoppin` needs `--features ldap,mongodb` for them. `hop analyze` counts a file that needs a missing feature as partial.
 - LDAP: `ldap-input` and `ldap-output` steps (search; insert, upsert, update, add, delete, remove attribute, rename), and import of Hop's LDAP Input and LDAP Output. Built with the `ldap` cargo feature.
@@ -20,11 +31,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop import: a run configuration that is plainly Hop's local engine is no longer reported.
 - Hop import: canvas notes keep their drop shadow, and a note is reported only when it has a setting the web editor does not show.
 - Hop import: a Data Grid or Generate Rows without fields sends rows with no columns, as in Hop, instead of an added `row` column.
+- Python: the guide has a strict setup for production (rejected rows stop the job).
+- A written [compatibility and upgrade policy](docs/compatibility.md), with tests that definitions documented by earlier releases and a 0.6.1 run history are still read.
+- Manual tests of a full disk and a lost network (`scripts/qa/fault_tests.py`), and of continuous running (`scripts/qa/soak.py`).
+- Schedules: past runs say when the next one should end; a likely overrun is shown and reported at the start.
+- Running a past run again first says when it did not finish and which tables would get the same rows again. Nothing is run again by itself.
+
+### Changed
+
+- Faster type conversion in pipelines imported from Apache Hop: a number column that needs no cleaning is left as read (group-by over 1M rows about 2.8x faster than in 0.8.17).
+- Design check: `--check` prints an `accept-findings` entry with a mark of the content (`code@name#3f9a1c07b2de`). When what the action or the pipeline does changes, the finding shows again, fails `--strict` and says that it was accepted before. Entries without a mark still work as in 0.8.17, and `--check` lists them with the marked form. Hoppin 0.8.17 does not match entries with a mark and shows those findings.
+- Documentation: an index of all guides (`docs/README.md`), the short Hop notes merged into `docs/hop-transforms.md`, old plans moved to `docs/archive/`, shorter READMEs with new Web UI, MCP and Pentaho guides, and new benchmark records for 0.8.17. CI checks documentation links and the index.
 
 ### Fixed
 
 - `file-list` given a file instead of a folder lists that file, as Hop's Get File Names does.
 - Hop import: found by comparing with Apache Hop 2.20 and fixed: XML Output ignored the fields' format masks and wrote booleans as `true` / `false`; Calculator's string length of an empty value is 0 and `CEIL` / `FLOOR` with an Integer result are whole numbers; a Boolean changed to String or Integer by Select Values is `Y` / `N` or 1 / 0.
+- Imported pipelines keep each field's number and date format through more transforms (string operations, Value Mapper, Number Range, Coalesce, Set Value, Analytic Query, JavaScript, lookups, table outputs and others), so a Text File Output writes them as Hop does.
+- An imported Calculator division with a Number result is written as a Number (`3.0`), also for two Integer inputs.
+- Sorting or grouping far more rows than `memory` holds failed with "Too many open files": temporary files are now merged as they pile up.
+- A PostgreSQL, MySQL or SQL Server that does not answer a new connection is given up after 30 seconds instead of waiting for good.
+- Writing JSON or Parquet to a full disk names the file.
+- A run that cannot be saved in the run history, and a schedule that cannot be read, are reported on the server's error output.
+- A definition from a newer format says it needs a newer Hoppin, also when it has settings this release does not know.
+- Web UI: the message for a file someone else saved says that your changes are still there and how to keep them.
+
+### Internal
+
+- Tests: the database tests (`db.yml`, now with Kafka too) upload their coverage to Codecov under a `db` flag, so the figure includes the code that only runs against a real server.
 
 ## [0.8.17] - 2026-12-26
 
@@ -1176,7 +1210,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.17...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.18...HEAD
+[0.8.18]: https://github.com/kent-tokyo/hoppin/compare/v0.8.17...v0.8.18
 [0.8.17]: https://github.com/kent-tokyo/hoppin/compare/v0.8.16...v0.8.17
 [0.8.16]: https://github.com/kent-tokyo/hoppin/compare/v0.8.15...v0.8.16
 [0.8.15]: https://github.com/kent-tokyo/hoppin/compare/v0.8.14...v0.8.15

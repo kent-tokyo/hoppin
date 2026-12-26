@@ -11,6 +11,7 @@
 - [ワークフロー](workflows.ja.md)
 - [パイプラインのテスト](tests.ja.md)
 - [設計チェック](design-check.ja.md)
+- [互換性とアップグレード](compatibility.ja.md)
 
 ## ファイルとデータ
 
