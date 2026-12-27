@@ -423,6 +423,24 @@ fn visit(
     nodes: &mut Vec<Node>,
     truncated: &mut bool,
 ) {
+    let mut pending = vec![key];
+    while let Some(key) = pending.pop() {
+        if seen.len() >= 256 {
+            *truncated = true;
+            break;
+        }
+        visit_one(definition, key, seen, nodes, truncated, &mut pending);
+    }
+}
+
+fn visit_one(
+    definition: &PipelineDef,
+    key: Key,
+    seen: &mut HashSet<Key>,
+    nodes: &mut Vec<Node>,
+    truncated: &mut bool,
+    pending: &mut Vec<Key>,
+) {
     if seen.contains(&key) {
         return;
     }
@@ -821,9 +839,8 @@ fn visit(
         status,
         dependencies: dependencies.clone(),
     });
-    for dependency in dependencies {
-        visit(definition, dependency, seen, nodes, truncated);
-    }
+    // An explicit DFS stack keeps instrumented Linux runs independent of graph depth.
+    pending.extend(dependencies.into_iter().rev());
 }
 
 #[cfg(test)]
