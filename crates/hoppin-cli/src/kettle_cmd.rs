@@ -274,6 +274,7 @@ pub fn assess(input: &Path, shared: Option<&Element>) -> Result<Assessment, Stri
                     &crate::hop_cmd::default_output(&path),
                     &mut Vec::new(),
                     &mut planned,
+                    &mut Vec::new(),
                     shared,
                     false,
                 );
@@ -297,9 +298,7 @@ pub fn assess(input: &Path, shared: Option<&Element>) -> Result<Assessment, Stri
                             notes,
                         )
                     }
-                    Err(error) => {
-                        ("not_importable", Some(safe_reason(&error)), 0)
-                    }
+                    Err(error) => ("not_importable", Some(safe_reason(&error)), 0),
                 };
                 *statuses.entry(status.to_string()).or_default() += 1;
                 records.push(serde_json::json!({"path": label, "kind": kind, "steps": steps.len(), "step_types": steps, "status": status, "reason": reason, "note_lines": notes, "dependencies": dependencies}))
@@ -448,6 +447,7 @@ fn import(args: &[String]) -> Result<u8, String> {
         &output,
         &mut active,
         &mut planned,
+        &mut Vec::new(),
         shared.as_ref(),
         draft,
     )?;
@@ -498,6 +498,7 @@ fn plan_import(
     output: &Path,
     active: &mut Vec<PathBuf>,
     planned: &mut Vec<(PathBuf, String)>,
+    done: &mut Vec<PathBuf>,
     shared: Option<&Element>,
     draft: bool,
 ) -> Result<(), String> {
@@ -509,6 +510,10 @@ fn plan_import(
             "cyclic Pentaho job dependency: {}",
             input.display()
         ));
+    }
+    // A file that several entries run is converted once.
+    if done.contains(&absolute) {
+        return Ok(());
     }
     let folder = absolute.parent().ok_or("input has no parent folder")?;
     let output_parent = output
@@ -686,9 +691,10 @@ fn plan_import(
     planned.push((output, text));
     for child in children {
         let child_output = crate::hop_cmd::default_output(&child);
-        plan_import(&child, &child_output, active, planned, shared, draft)?;
+        plan_import(&child, &child_output, active, planned, done, shared, draft)?;
     }
     active.pop();
+    done.push(absolute);
     Ok(())
 }
 
@@ -713,6 +719,7 @@ mod tests {
             &dir.join("group.hoppin.toml"),
             &mut Vec::new(),
             &mut planned,
+            &mut Vec::new(),
             None,
             false,
         )

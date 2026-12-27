@@ -276,6 +276,7 @@ const KETTLE_STEPS: &[&str] = &[
     "Dummy",
     "ExcelInput",
     "ExecSQL",
+    "FileExists",
     "FieldsChangeSequence",
     "FieldSplitter",
     "FilterRows",
@@ -503,8 +504,7 @@ fn kettle_step(
             && child.text_of("sql").is_some_and(|sql| sql.contains("${"))
         {
             return Err(
-                "Pentaho TableInput SQL with inactive variables cannot be imported safely"
-                    .into(),
+                "Pentaho TableInput SQL with inactive variables cannot be imported safely".into(),
             );
         }
         let name = child
@@ -549,8 +549,7 @@ fn kettle_step(
                     .ok_or("Pentaho TableOutput has an empty target field")?;
                 if !streams.insert(stream) || !columns.insert(column) {
                     return Err(
-                        "Pentaho TableOutput duplicate mapped fields are not supported"
-                            .into(),
+                        "Pentaho TableOutput duplicate mapped fields are not supported".into(),
                     );
                 }
             }
@@ -563,9 +562,7 @@ fn kettle_step(
         // `parallel` only splits a file between step copies, and more than
         // one copy is rejected below.
         if yes(child, "include_filename", false) {
-            return Err(
-                "Pentaho CsvInput option include_filename is not supported yet".into(),
-            );
+            return Err("Pentaho CsvInput option include_filename is not supported yet".into());
         }
         for field in ["filename_field", "rownum_field"] {
             if child.text_of(field).is_some() {
@@ -578,9 +575,7 @@ fn kettle_step(
             .child("fields")
             .is_none_or(|fields| fields.children_named("field").next().is_none())
         {
-            return Err(
-                "Pentaho CsvInput without declared fields is not supported yet".into(),
-            );
+            return Err("Pentaho CsvInput without declared fields is not supported yet".into());
         }
         // Pentaho's XML loader treats a missing header tag as false.
         if child.child("header").is_none() {
@@ -617,19 +612,22 @@ fn kettle_step(
         .collect();
         if !targets.is_empty() {
             if targets.len() == 2 && targets[0] == targets[1] {
-                return Err("Pentaho FilterRows with the same true and false target is not supported".into());
+                return Err(
+                    "Pentaho FilterRows with the same true and false target is not supported"
+                        .into(),
+                );
             }
             let name = child
                 .text_of("name")
                 .ok_or("Pentaho FilterRows has no name")?;
             let hops = outgoing.get(name).map(Vec::as_slice).unwrap_or_default();
-            if targets.iter().any(|target| {
-                hops.iter().filter(|hop| hop.as_str() == *target).count() != 1
-            }) || hops.iter().any(|hop| !targets.contains(&hop.as_str()))
+            if targets
+                .iter()
+                .any(|target| hops.iter().filter(|hop| hop.as_str() == *target).count() != 1)
+                || hops.iter().any(|hop| !targets.contains(&hop.as_str()))
             {
                 return Err(
-                    "Pentaho FilterRows targets must match its enabled outgoing hops"
-                        .into(),
+                    "Pentaho FilterRows targets must match its enabled outgoing hops".into(),
                 );
             }
         }
@@ -830,6 +828,17 @@ fn kettle_entry(entry: &mut Element, starts: &mut usize) -> Result<(), String> {
                 "WORKFLOW"
             }
             .into();
+        }
+        // A message box only shows text: it is logged instead.
+        "MSGBOX_INFO" => {
+            for child in &mut entry.children {
+                match child.name.as_str() {
+                    "type" => child.text = "WRITE_TO_LOG".into(),
+                    "bodymessage" => child.name = "logmessage".into(),
+                    "titremessage" => child.name = "logsubject".into(),
+                    _ => {}
+                }
+            }
         }
         ty if KETTLE_ENTRIES.contains(&ty) => {}
         _ => return Err(format!("Pentaho job entry type {ty} is not supported yet")),

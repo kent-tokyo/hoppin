@@ -1023,7 +1023,10 @@ fn analyze_names_what_is_unsupported_without_values() {
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("UserDefinedJavaClass is not supported"), "{text}");
+    assert!(
+        text.contains("UserDefinedJavaClass is not supported"),
+        "{text}"
+    );
     assert!(text.contains("calc (ScriptValueMod)"), "{text}");
     assert!(!text.contains("hunter2"), "{text}");
     std::fs::remove_dir_all(dir).unwrap();

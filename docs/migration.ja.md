@@ -17,12 +17,24 @@ Apache Hop（`.hpl`、`.hwf`）、Pentaho（`.ktr`、`.kjb`）、Talend（`.item
 hoppin migrate --out ./converted ./project
 ```
 
-フォルダーを `./converted` にコピーし（データファイルも含み、リンクは除く）、変換できるファイルをコピー側の同じ場所に変換します。相対パスはそのまま使えます。変換できないものは理由とともに `./converted/migration-report.txt` に一覧にします。元のファイルは変更しません。
+フォルダーを `./converted` にコピーし（データファイルも含み、リンクは除く）、変換できるファイルをコピー側の同じ場所に変換します。相対パスはそのまま使えます。変換できないものは理由とともに `./converted/migration-report.txt` に一覧にします。元のファイルは変更しません。一覧の先頭には、影響するファイルが多い理由を示します。
+
+### 変換できないファイルの下書き
+
+Pentaho、Talend、KNIME のファイルに対応できないものがあっても、変換できる部分は下書きとして書き出せます。
+
+```sh
+hoppin kettle import --draft job.ktr          # job.draft.toml を作成
+hoppin talend import --draft MyJob_0.1.item   # MyJob.draft.toml を作成
+hoppin knime import --draft ./MyWorkflow      # MyWorkflow/workflow.draft.toml を作成
+```
+
+`migrate --out` もこの下書きを書き出します。変換できなかった部分は `todo` という種類のステップになり、`note` に理由が入ります。`todo` が残っている下書きは実行できません。Hoppin のステップに置き換え、接続（hops）と先頭のメモを確認し、ファイル名を変えてから、[出力を比較](#出力の比較)してください。下書きは出発点なので、`todo` の前後の変換済みステップも確認してください。
 
 | 現在のツール | ガイド | 現時点で変換できる割合 |
 |---|---|---|
 | Apache Hop | [Apache Hop からの移行](hop-migration.ja.md) | [互換性レポート](hop-compat-report.ja.md)を参照 |
-| Pentaho Data Integration | [Pentaho](pentaho.ja.md) | Pentaho ソースのサンプル 406 本中 148 本 |
+| Pentaho Data Integration | [Pentaho](pentaho.ja.md) | Pentaho ソースのサンプル 406 本中 149 本 |
 | Talend Studio | [Talend](talend.ja.md) | 公開書籍 2 冊のサンプルジョブ 128 本中 44 本 |
 | KNIME | [KNIME](knime.ja.md) | 公開ワークフロー例 183 本中 3 本（分析系が中心） |
 

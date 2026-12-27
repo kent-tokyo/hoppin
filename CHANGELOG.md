@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin kettle import --draft`, `hoppin talend import --draft` and `hoppin knime import --draft` write what converts of a file that does not: the rest is a `todo` step with the reason, and a draft does not run while it has one. `hoppin migrate --out` writes these drafts and starts its report with the most common reasons.
+- Pentaho import: the File exists step and the message box job entry; a file run by several job entries is converted once.
+
+### Changed
+
+- `hoppin kettle analyze` and `hoppin migrate` say which step, entry or setting stops a Pentaho file instead of "unsupported type or setting". Quoted values and addresses are left out.
+
 ### Internal
 
 - The long functions that read each step type and convert each Apache Hop and Pentaho step are split into one function per type, and the Hop conversion into stages. No behavior changes: importing 2,234 sample Hop files gives the same output as before.

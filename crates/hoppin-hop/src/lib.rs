@@ -5,8 +5,8 @@
 //! ([`analyze::analyze`], `hoppin hop analyze`).
 
 pub mod analyze;
-pub mod draft;
 pub mod catalog;
+pub mod draft;
 mod formula;
 mod hop_flatten;
 #[cfg(test)]

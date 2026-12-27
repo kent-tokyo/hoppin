@@ -230,6 +230,13 @@ fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
          Compare the results with the old tool's before relying on them.\n",
         manual.len()
     );
+    let common = common_reasons(&manual);
+    if !common.is_empty() {
+        list.push_str("\nMost common reasons (files):\n");
+        for (reason, count) in common {
+            list.push_str(&format!("{count:6}  {reason}\n"));
+        }
+    }
     for (path, reason) in &manual {
         list.push_str(&format!("\n{path}\n    {reason}\n"));
     }
@@ -247,6 +254,36 @@ fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
         report_path.display()
     );
     Ok(0)
+}
+
+/// The reasons that stop the most files, without the name of the step each
+/// is about, so that the same problem counts once per file.
+fn common_reasons(manual: &[(String, String)]) -> Vec<(String, usize)> {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for (_, reason) in manual {
+        let mut seen = std::collections::BTreeSet::new();
+        for part in reason.split("; ") {
+            let part = part.lines().next().unwrap_or("").trim();
+            // `step name (Type): problem` counts as `Type: problem`.
+            let general = match part.split_once("): ") {
+                Some((head, problem)) => match head.rsplit_once('(') {
+                    Some((_, ty)) => format!("{ty}: {problem}"),
+                    None => part.to_string(),
+                },
+                None => part.to_string(),
+            };
+            if !general.is_empty() {
+                seen.insert(general);
+            }
+        }
+        for general in seen {
+            *counts.entry(general).or_default() += 1;
+        }
+    }
+    let mut counts: Vec<(String, usize)> = counts.into_iter().filter(|c| c.1 > 1).collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    counts.truncate(10);
+    counts
 }
 
 pub fn run(args: &[String]) -> Result<u8, String> {

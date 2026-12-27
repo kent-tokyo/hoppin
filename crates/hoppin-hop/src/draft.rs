@@ -9,7 +9,10 @@ pub(crate) const UNCONVERTED: &str = "UNCONVERTED: ";
 /// The settings that replace those of a step that was not converted.
 pub(crate) fn todo(reason: &str) -> [String; 1] {
     let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-    [format!("note = {}", quote(&format!("{UNCONVERTED}{reason}")))]
+    [format!(
+        "note = {}",
+        quote(&format!("{UNCONVERTED}{reason}"))
+    )]
 }
 
 /// Marks the steps and actions that stand for something not converted.

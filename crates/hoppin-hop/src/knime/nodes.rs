@@ -1687,8 +1687,10 @@ pub(super) fn convert(
                     if !draft {
                         return Err(e);
                     }
-                    out.notes
-                        .push(format!("{} ({}): not converted: {e}", node.name, node.factory));
+                    out.notes.push(format!(
+                        "{} ({}): not converted: {e}",
+                        node.name, node.factory
+                    ));
                     // Drop what the failed conversion had added.
                     out.steps.truncate(written);
                     let reason = format!("{}: {e}", node.factory);
