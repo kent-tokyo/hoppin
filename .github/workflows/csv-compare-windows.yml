@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/csv-compare-windows.yml
       - crates/hoppin-cli/src/compare_csv.rs
+      - crates/hoppin-cli/tests/unit/compare_csv_tests.rs
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:

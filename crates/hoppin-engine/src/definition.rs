@@ -664,6 +664,18 @@ pub enum StepKind {
     ClickHouseInput(Box<crate::clickhouse::ClickHouseOptions>),
     /// Append rows to a ClickHouse table after the run succeeds.
     ClickHouseOutput(Box<crate::clickhouse::ClickHouseOptions>),
+    /// Read a Firebird table or query.
+    FirebirdInput(Box<crate::firebird::FirebirdOptions>),
+    /// Append rows to a Firebird table after the run succeeds.
+    FirebirdOutput(Box<crate::firebird::FirebirdOptions>),
+    /// Read a Cassandra table or query.
+    CassandraInput(Box<crate::cassandra::CassandraOptions>),
+    /// Append rows to a Cassandra table after the run succeeds.
+    CassandraOutput(Box<crate::cassandra::CassandraOptions>),
+    /// Read a Dynamo table or query.
+    DynamoInput(Box<crate::dynamodb::DynamoOptions>),
+    /// Append rows to a Dynamo table after the run succeeds.
+    DynamoOutput(Box<crate::dynamodb::DynamoOptions>),
     /// Read an Elasticsearch or OpenSearch index.
     ElasticInput(Box<crate::elasticsearch::ElasticOptions>),
     /// Index rows after the run succeeds.
@@ -833,6 +845,9 @@ pub const STEP_TYPES: &[&str] = &[
     "arrow-output",
     "regex-input",
     "sas-input",
+    "spss-input",
+    "stata-input",
+    "shapefile-input",
     "access-input",
     "rest-input",
     "db-input",
@@ -907,6 +922,12 @@ pub const STEP_TYPES: &[&str] = &[
     "mongodb-delete",
     "clickhouse-input",
     "clickhouse-output",
+    "firebird-input",
+    "firebird-output",
+    "cassandra-input",
+    "cassandra-output",
+    "dynamodb-input",
+    "dynamodb-output",
     "elasticsearch-input",
     "elasticsearch-output",
     "trino-input",
@@ -930,6 +951,9 @@ impl StepKind {
             | StepKind::MongoOutput(_)
             | StepKind::MongoDelete(_)
             | StepKind::ClickHouseOutput(_)
+            | StepKind::FirebirdOutput(_)
+            | StepKind::CassandraOutput(_)
+            | StepKind::DynamoOutput(_)
             | StepKind::ElasticOutput(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::ClickHouseInput(c) => c
@@ -1042,6 +1066,12 @@ impl StepKind {
             StepKind::MongoDelete(_) => "mongodb-delete",
             StepKind::ClickHouseInput(_) => "clickhouse-input",
             StepKind::ClickHouseOutput(_) => "clickhouse-output",
+            StepKind::FirebirdInput(_) => "firebird-input",
+            StepKind::FirebirdOutput(_) => "firebird-output",
+            StepKind::CassandraInput(_) => "cassandra-input",
+            StepKind::CassandraOutput(_) => "cassandra-output",
+            StepKind::DynamoInput(_) => "dynamodb-input",
+            StepKind::DynamoOutput(_) => "dynamodb-output",
             StepKind::ElasticInput(_) => "elasticsearch-input",
             StepKind::ElasticOutput(_) => "elasticsearch-output",
             StepKind::TrinoInput(_) => "trino-input",
@@ -1161,6 +1191,9 @@ impl StepKind {
                 | StepKind::LdapInput(_)
                 | StepKind::MongoInput(_)
                 | StepKind::ClickHouseInput(_)
+                | StepKind::FirebirdInput(_)
+                | StepKind::CassandraInput(_)
+                | StepKind::DynamoInput(_)
                 | StepKind::ElasticInput(_)
                 | StepKind::TrinoInput(_)
         )
@@ -1208,6 +1241,9 @@ impl StepKind {
                 | StepKind::DbOutput { .. }
                 | StepKind::DbSync { .. }
                 | StepKind::ClickHouseOutput(_)
+                | StepKind::FirebirdOutput(_)
+                | StepKind::CassandraOutput(_)
+                | StepKind::DynamoOutput(_)
                 | StepKind::ElasticOutput(_)
         )
     }
@@ -1265,4 +1301,5 @@ pub fn read(path: &Path) -> Result<PipelineDef, String> {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/definition_tests.rs"]
 mod tests;

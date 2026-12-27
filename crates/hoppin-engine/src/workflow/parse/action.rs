@@ -18,6 +18,15 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
             ));
         }
     };
+    if ty == "todo" {
+        let why = get("note")
+            .and_then(|v| v.as_str())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        return Err(format!(
+            "{what}: this is a draft. Replace the `todo` action with Hoppin actions{why}"
+        ));
+    }
     let allowed: &[&str] = match action_keys(&ty) {
         Some(k) => k,
         None => {
@@ -169,6 +178,7 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
             manifest_sha256: opt("manifest-sha256")?
                 .map(|value| definition::parse_sha256(&value).map(|_| value))
                 .transpose()?,
+            connection: opt("connection")?,
         },
         "snowflake-warehouse" => {
             let operation = req("operation")?;
@@ -189,6 +199,7 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
                 warehouse,
                 operation,
                 size,
+                connection: opt("connection")?,
             }
         }
         "file-exists" => ActionKind::FileExists {

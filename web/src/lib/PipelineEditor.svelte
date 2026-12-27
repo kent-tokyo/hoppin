@@ -2973,7 +2973,13 @@
             {#each DB_KINDS as k (k)}<option value={k}>{DB_LABEL[k]}</option>{/each}
           </select>
         </label>
-        {#if draft.kind === 'sqlite'}
+        {#if draft.kind === 'snowflake'}
+          <label class="field">
+            <span>{t('pe.db.snowflakeName')}</span>
+            <input class="input mono" bind:value={draft.connection} autocomplete="off" spellcheck="false" />
+            <span class="muted small">{t('pe.db.snowflakeNote')}</span>
+          </label>
+        {:else if draft.kind === 'sqlite'}
           <label class="field">
             <span>{t('pe.db.file')}</span>
             <input class="input mono" bind:value={draft.file} placeholder="data/sales.db" />
@@ -3013,7 +3019,7 @@
           <label class="check">
             <input type="checkbox" bind:checked={draftShare} />{t('pe.db.share')}
           </label>
-          {#if draft.kind !== 'sqlite'}
+          {#if draft.kind !== 'sqlite' && draft.kind !== 'snowflake'}
             <label class="check">
               <input
                 type="checkbox"
@@ -3108,7 +3114,7 @@
           <button class="conn" onclick={() => editConnection(c)}>
             <Database size={16} strokeWidth={1.5} />
             <span class="conn-name mono">{c.name}</span>
-            <span class="conn-where mono">{DB_LABEL[c.kind]} · {c.kind === 'sqlite' ? c.file : `${c.host}/${c.database}`}</span>
+            <span class="conn-where mono">{DB_LABEL[c.kind]} · {c.kind === 'sqlite' ? c.file : c.kind === 'snowflake' ? c.connection : `${c.host}/${c.database}`}</span>
           </button>
         {/each}
         <button class="link" onclick={() => editConnection(null)}>

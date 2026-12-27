@@ -183,6 +183,8 @@ export interface ReplaceForm {
   skip_unrecognized: boolean;
   period_from_name: string;
   today: string;
+  /** Named Snowflake connection, or empty. */
+  connection: string;
 }
 
 export interface MonthRow {
@@ -199,6 +201,8 @@ export interface PlanAnswer {
     duplicate_files: string[];
     sql: string;
     text: string;
+    /** What was reviewed; empty when there is nothing to run. */
+    digest: string;
   };
   command: string;
   command_execute: string;
@@ -227,6 +231,17 @@ export function findFiles(folder: string, pattern: string) {
 
 export function planReplace(form: ReplaceForm) {
   return postJson<PlanAnswer>('/api/replace/plan', form);
+}
+
+export interface RunAnswer {
+  rows: number;
+  /** The same load was already in place. */
+  unchanged: boolean;
+  load_id: string;
+}
+
+export function runReplace(form: ReplaceForm, digest: string) {
+  return postJson<RunAnswer>('/api/replace/run', { form, digest });
 }
 
 /** The report of `hoppin verify-migration --json`. */

@@ -44,6 +44,7 @@ mod replace_exec;
 mod replace_plan;
 mod run_cmd;
 mod serve;
+mod serve_replace;
 mod service_cmd;
 mod snowflake_check;
 mod snowflake_copy;
@@ -88,6 +89,17 @@ Usage:
   hoppin compare-runs [--json] BEFORE AFTER compare saved execution reports
   hoppin verify-migration CHECKS.toml        one verdict from run reports and CSV outputs
   hoppin test <file.test.toml | folder>      run pipeline tests (see `hoppin test --help`)";
+
+/// The name a draft is written to, beside where the definition would be.
+fn draft_text(text: &str) -> String {
+    text.replace(".hoppin.toml", ".draft.toml")
+}
+
+fn draft_name(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_file_name(draft_text(
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+    ))
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

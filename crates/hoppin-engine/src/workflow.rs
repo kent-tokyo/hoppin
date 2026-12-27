@@ -8,7 +8,7 @@
 //! is the result of the last action run, as in Hop.
 
 #[cfg(test)]
-#[path = "snowflake_warehouse_tests.rs"]
+#[path = "../tests/unit/snowflake_warehouse_tests.rs"]
 mod snowflake_warehouse_tests;
 
 use std::path::{Path, PathBuf};
@@ -338,12 +338,16 @@ pub enum ActionKind {
         retain_failure: bool,
         /// Fail before connecting if the reviewed manifest has changed.
         manifest_sha256: Option<String>,
+        /// Name of the Snowflake connection (default: the unnamed one).
+        connection: Option<String>,
     },
     /// Inspect or change the state and size of a Snowflake warehouse.
     SnowflakeWarehouse {
         warehouse: String,
         operation: String,
         size: Option<String>,
+        /// Name of the Snowflake connection (default: the unnamed one).
+        connection: Option<String>,
     },
     /// Succeeds when the file or folder exists.
     FileExists {
@@ -802,8 +806,11 @@ use run::{child_task, snowflake_warehouse_sql, validate_fallback_pipeline};
 pub use run::{protect_notification_pipeline, run};
 
 #[cfg(test)]
+#[path = "../tests/unit/workflow_child_wait_tests.rs"]
 mod child_wait_tests;
 #[cfg(test)]
+#[path = "../tests/unit/workflow_file_tests.rs"]
 mod file_tests;
 #[cfg(test)]
+#[path = "../tests/unit/workflow_tests.rs"]
 mod tests;

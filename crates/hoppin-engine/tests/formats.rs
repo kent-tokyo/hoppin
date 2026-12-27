@@ -214,3 +214,115 @@ fn compressed_inputs_are_unpacked() {
         "id\n1\n"
     );
 }
+
+/// Both files hold `b.csv` and `dir/a.csv`; the second is encrypted (`pw`).
+#[test]
+fn a_7z_entry_is_unpacked_and_a_missing_password_is_named() {
+    let d = dir("7z");
+    std::fs::write(d.join("plain.7z"), include_bytes!("data/plain.7z")).unwrap();
+    std::fs::write(d.join("password.7z"), include_bytes!("data/password.7z")).unwrap();
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let read = |file: &str| format!("type = \"csv-input\"\nfile = \"{file}\"");
+    convert(&d, &read("plain.7z!dir/a.csv"), "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "id,name\n1,東京\n2,b\n"
+    );
+    let e = convert(&d, &read("password.7z!dir/a.csv"), "", out).unwrap_err();
+    assert!(e.contains("HOPPIN_ARCHIVE_PASSWORD"), "{e}");
+}
+
+#[test]
+fn tar_entries_are_unpacked_and_a_cut_file_stops() {
+    let d = dir("tar");
+    let gz = flate2::write::GzEncoder::new(
+        std::fs::File::create(d.join("a.tar.gz")).unwrap(),
+        flate2::Compression::default(),
+    );
+    let mut tar = tar::Builder::new(gz);
+    for (name, data) in [("a.csv", "id\n1\n"), ("b.csv", "id\n2\n")] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, data.as_bytes()).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let read = |file: &str| format!("type = \"csv-input\"\nfile = \"{file}\"");
+    convert(&d, &read("a.tar.gz!b.csv"), "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "id\n2\n"
+    );
+    let whole = std::fs::read(d.join("a.tar.gz")).unwrap();
+    std::fs::write(d.join("cut.tar.gz"), &whole[..whole.len() / 2]).unwrap();
+    assert!(convert(&d, &read("cut.tar.gz!b.csv"), "", out).is_err());
+}
+
+#[test]
+fn host_records_keep_amounts_and_japanese_text() {
+    let d = dir("ebcdic");
+    // 日本 between shift codes, -123.45 packed, 7 zoned, 1000 binary.
+    let record = [
+        0x0E, 0x45, 0x62, 0x45, 0x66, 0x0F, 0x12, 0x34, 0x5D, 0xF0, 0xC7, 0x03, 0xE8,
+    ];
+    std::fs::write(d.join("in.dat"), record.repeat(2)).unwrap();
+    let input = r#"type = "fixed-width-input"
+file = "in.dat"
+encoding = "ibm939"
+fields = [
+  { name = "name", width = 6 },
+  { name = "amount", width = 3, type = "packed", scale = 2 },
+  { name = "count", width = 2, type = "zoned" },
+  { name = "total", width = 2, type = "binary" },
+]"#;
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    convert(&d, input, "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "name,amount,count,total\n日本,-123.45,7,1000\n日本,-123.45,7,1000\n"
+    );
+    // A record cut short is never read in part.
+    std::fs::write(d.join("in.dat"), &record[..12]).unwrap();
+    assert!(convert(&d, input, "", out).is_err());
+}
+
+#[test]
+fn spss_and_stata_files_are_read() {
+    let d = dir("stats");
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    // Both written by Python (pyreadstat, pandas).
+    for (kind, name) in [("spss", "small.sav"), ("stata", "small.dta")] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(name);
+        std::fs::copy(from, d.join(name)).unwrap();
+        let input = format!("type = \"{kind}-input\"\nfile = \"{name}\"");
+        convert(&d, &input, "", out).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join("out.csv")).unwrap(),
+            "id,名前,amount,day\n1,山田,-123.45,2026-12-27\n2,,,\n",
+            "{name}"
+        );
+        let whole = std::fs::read(d.join(name)).unwrap();
+        std::fs::write(d.join(name), &whole[..whole.len() / 2]).unwrap();
+        assert!(convert(&d, &input, "", out).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_shapefile_is_read_with_its_table() {
+    let d = dir("shapefile");
+    // Written by Python (pyshp).
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    for name in ["area.shp", "area.dbf", "area.cpg"] {
+        std::fs::copy(from.join(name), d.join(name)).unwrap();
+    }
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let input = "type = \"shapefile-input\"\nfile = \"area.shp\"";
+    convert(&d, input, "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "name,geometry\n皇居,\"POLYGON ((0 0, 0 4, 4 4, 4 0, 0 0), (1 1, 2 1, 2 2, 1 2, 1 1))\"\n"
+    );
+}

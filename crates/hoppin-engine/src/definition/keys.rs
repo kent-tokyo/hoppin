@@ -93,7 +93,9 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "unmatched",
             "headers",
         ],
-        "sas-input" => &["file", "columns", "encoding", "headers"],
+        "sas-input" | "spss-input" | "stata-input" | "shapefile-input" => {
+            &["file", "columns", "encoding", "headers"]
+        }
         "access-input" => &["file", "table", "columns", "password", "headers"],
         "rest-input" => &[
             "url",
@@ -223,6 +225,12 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "clickhouse-input" => &["url", "query", "table"],
         "clickhouse-output" => &["url", "table"],
+        "firebird-input" => &["url", "query", "table"],
+        "firebird-output" => &["url", "table"],
+        "cassandra-input" => &["url", "query", "table"],
+        "cassandra-output" => &["url", "table"],
+        "dynamodb-input" => &["url", "table"],
+        "dynamodb-output" => &["url", "table"],
         "elasticsearch-input" => &["url", "index", "query", "columns"],
         "elasticsearch-output" => &["url", "index", "id-column"],
         "trino-input" => &["url", "query", "table"],

@@ -13,6 +13,27 @@ use serde::{Deserialize, Serialize};
 /// subcommand) and returns what it decided.
 pub type Planner = Arc<dyn Fn(&[String]) -> Result<PlanView, String> + Send + Sync>;
 
+/// Runs the load of `hoppin replace --execute` with these arguments, only if
+/// its plan still has the digest that was reviewed.
+pub type Runner = Arc<dyn Fn(&[String], &str) -> Result<RunView, RunError> + Send + Sync>;
+
+/// What a load did.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunView {
+    pub rows: u64,
+    /// The same load was already in place; nothing was written.
+    pub unchanged: bool,
+    pub load_id: String,
+}
+
+/// Why a load did not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// The files or the plan are not the ones that were reviewed.
+    Changed,
+    Failed(String),
+}
+
 /// What a dry run decided, for the confirmation screen.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PlanView {
@@ -27,6 +48,9 @@ pub struct PlanView {
     pub sql: String,
     /// The full dry-run text, as the command line prints it.
     pub text: String,
+    /// Identifies what was reviewed: the arguments, the months and the
+    /// content of the files. Empty when there is nothing to do.
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -103,6 +127,8 @@ pub struct ReplaceForm {
     pub period_from_name: String,
     /// `YYYYMM`, to try a schedule as if run in another month.
     pub today: String,
+    /// Named Snowflake connection (`HOPPIN_SNOWFLAKE_NAME_*`).
+    pub connection: String,
 }
 
 /// A file matched by the form's folder and pattern.
@@ -207,6 +233,9 @@ pub fn args(form: &ReplaceForm, files: &[FoundFile]) -> Result<Vec<String>, Stri
     if !form.today.trim().is_empty() {
         a.extend(["--today".into(), form.today.trim().to_string()]);
     }
+    if !form.connection.trim().is_empty() {
+        a.extend(["--connection".into(), form.connection.trim().to_string()]);
+    }
     if files.is_empty() {
         return Err("no file matches the pattern in this folder".into());
     }
@@ -239,97 +268,5 @@ fn quote(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn form() -> ReplaceForm {
-        ReplaceForm {
-            folder: "/data".into(),
-            pattern: "売上_*.csv".into(),
-            table: "DB.SALES.MONTHLY".into(),
-            period_kind: "month".into(),
-            period_column: "YM".into(),
-            columns: vec!["店舗".into(), " 金額 ".into(), "".into()],
-            sum_columns: vec!["金額".into()],
-            period: "last-2-months".into(),
-            on_missing: "skip".into(),
-            same_month: "".into(),
-            skip_unrecognized: true,
-            period_from_name: "strict".into(),
-            today: "".into(),
-        }
-    }
-
-    fn file(name: &str) -> FoundFile {
-        FoundFile {
-            name: name.into(),
-            path: format!("/data/{name}"),
-            months: vec![],
-            bytes: 0,
-        }
-    }
-
-    #[test]
-    fn form_to_args() {
-        let a = args(&form(), &[file("売上_202611.csv")]).unwrap();
-        assert_eq!(
-            a,
-            [
-                "--table",
-                "DB.SALES.MONTHLY",
-                "--month-column",
-                "YM",
-                "--columns",
-                "店舗,金額",
-                "--sum-columns",
-                "金額",
-                "--period",
-                "last-2-months",
-                "--skip-unrecognized",
-                "/data/売上_202611.csv"
-            ]
-        );
-        assert!(args(&form(), &[]).is_err());
-        let mut f = form();
-        f.columns.clear();
-        assert!(args(&f, &[file("a.csv")]).is_err());
-    }
-
-    #[test]
-    fn command_quotes_spaces() {
-        let cmd = command_line(&["--table".into(), "/my data/売上 202611.csv".into()], true);
-        assert!(cmd.starts_with("hoppin replace --table "));
-        assert!(cmd.ends_with(" --execute"));
-        assert!(
-            cmd.contains("'/my data/売上 202611.csv'")
-                || cmd.contains("\"/my data/売上 202611.csv\"")
-        );
-    }
-
-    #[test]
-    fn month_rows() {
-        let v = PlanView::new(
-            &["202610".into(), "202611".into(), "202612".into()],
-            &[("a_202611.csv".into(), "202611".into())],
-            &["202612".into()],
-            "202612".into(),
-        );
-        let actions: Vec<_> = v.months.iter().map(|m| m.action).collect();
-        assert_eq!(actions, ["skip", "replace", "delete"]);
-        assert_eq!(v.months[1].files, ["a_202611.csv"]);
-    }
-
-    #[test]
-    fn finds_files_with_months() {
-        let dir = tempfile::tempdir().unwrap();
-        for n in ["売上_202611.csv", "売上_202610.csv", "memo.txt"] {
-            std::fs::write(dir.path().join(n), "a\n1\n").unwrap();
-        }
-        let found = find_files(&dir.path().to_string_lossy(), "売上_*.csv").unwrap();
-        let names: Vec<_> = found.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["売上_202610.csv", "売上_202611.csv"]);
-        assert_eq!(found[1].months, ["202611"]);
-        assert!(find_files(&dir.path().to_string_lossy(), "../*.csv").is_err());
-        assert!(find_files("/no/such/folder", "*").is_err());
-    }
-}
+#[path = "../tests/unit/replace_tests.rs"]
+mod tests;

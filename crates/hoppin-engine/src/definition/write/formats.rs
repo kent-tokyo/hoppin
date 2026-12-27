@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::formats::regex::Unmatched;
-use crate::formats::{FormatInput, FormatOutput, InputFormat, OutputFormat, fixed};
+use crate::formats::{
+    FormatInput, FormatOutput, InputFormat, OutputFormat, fixed, shapefile, spss, stata,
+};
 
 fn layout(o: &mut String, fields: &[fixed::FixedField]) {
     o.push_str("fields = [\n");
@@ -12,6 +14,22 @@ fn layout(o: &mut String, fields: &[fixed::FixedField]) {
             items.push(format!("name = {}", q(name)));
         }
         items.push(format!("width = {}", f.width));
+        let (kind, scale) = match f.kind {
+            fixed::Kind::Text => (None, 0),
+            fixed::Kind::Dbcs => (Some("dbcs"), 0),
+            fixed::Kind::Zoned { scale } => (Some("zoned"), scale),
+            fixed::Kind::Packed { scale } => (Some("packed"), scale),
+            fixed::Kind::Binary { scale, .. } => (Some("binary"), scale),
+        };
+        if let Some(kind) = kind {
+            items.push(format!("type = \"{kind}\""));
+        }
+        if scale > 0 {
+            items.push(format!("scale = {scale}"));
+        }
+        if let fixed::Kind::Binary { signed: false, .. } = f.kind {
+            items.push("signed = false".into());
+        }
         if f.align == fixed::Align::Right {
             items.push("align = \"right\"".into());
         }
@@ -83,6 +101,14 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
                 Unmatched::Reject => o.push_str("unmatched = \"reject\"\n"),
                 Unmatched::Skip => o.push_str("unmatched = \"skip\"\n"),
             }
+        }
+        InputFormat::Spss(spss::ReadOptions { columns, encoding })
+        | InputFormat::Stata(stata::ReadOptions { columns, encoding })
+        | InputFormat::Shapefile(shapefile::ReadOptions { columns, encoding }) => {
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+            opt(o, "encoding", encoding);
         }
         InputFormat::Sas(r) => {
             if !r.columns.is_empty() {

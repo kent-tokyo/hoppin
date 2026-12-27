@@ -25,6 +25,8 @@ out of your shell history):
   mysql://user:password@host:3306/database
   mariadb://user:password@host:3306/database
   sqlite://file.db
+  snowflake:// or snowflake://NAME   (export only; the account and the
+                                     credentials come from HOPPIN_SNOWFLAKE_*)
 
 check   connects and reports settings that lose or confuse Japanese, Chinese
         and Korean text: non-UTF-8 database encodings, MySQL utf8mb3 columns
@@ -153,13 +155,18 @@ fn export(a: &Args) -> Result<u8, String> {
     let mut sink = CsvSink {
         out: csv::Writer::from_writer(BufWriter::new(out)),
     };
+    if a.table.is_some() == a.query.is_some() {
+        return Err("give one of --table or --query".to_string());
+    }
     runtime()?
         .block_on(async {
+            if hoppin_snowflake::is_url(&url) {
+                return export_snowflake(&url, a, &mut sink).await;
+            }
             let mut db = connect(&url).await?;
             let sql = match (&a.table, &a.query) {
-                (Some(t), None) => db.select_all(t),
-                (None, Some(q)) => q.clone(),
-                _ => return Err("give one of --table or --query".to_string()),
+                (Some(t), _) => db.select_all(t),
+                (None, q) => q.clone().unwrap_or_default(),
             };
             let report = db
                 .copy_query(&sql, &mut sink)
@@ -180,6 +187,25 @@ fn export(a: &Args) -> Result<u8, String> {
             }
             Ok(0)
         })
+}
+
+/// The SQL that reads what `--table` or `--query` names.
+fn snowflake_select(a: &Args) -> String {
+    match &a.table {
+        Some(t) => format!("SELECT * FROM {}", hoppin_snowflake::replace::quote_name(t)),
+        None => a.query.clone().unwrap_or_default(),
+    }
+}
+
+async fn export_snowflake(url: &str, a: &Args, sink: &mut CsvSink) -> Result<u64, String> {
+    let config = hoppin_snowflake::SnowflakeConfig::from_url(url).map_err(|e| e.to_string())?;
+    let mut session = hoppin_snowflake::connect(&config)
+        .await
+        .map_err(|e| e.to_string())?;
+    session
+        .copy_query(&snowflake_select(a), sink)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 enum Out {

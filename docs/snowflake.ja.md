@@ -100,7 +100,9 @@ file = "sales.csv"
 
 ### 複数の接続先
 
-パイプラインやワークフローで `url = "snowflake://PROD"` とすると、`HOPPIN_SNOWFLAKE_PROD_ACCOUNT`、`HOPPIN_SNOWFLAKE_PROD_USER` などを読む。名前付きの接続は、名前なしの設定を一切引き継がない。名前に使えるのは英数字と `_`。`hoppin replace` などのコマンドでは `HOPPIN_SNOWFLAKE_CONNECTION=PROD` を指定する。
+パイプラインやワークフローで `url = "snowflake://PROD"` とすると、`HOPPIN_SNOWFLAKE_PROD_ACCOUNT`、`HOPPIN_SNOWFLAKE_PROD_USER` などを読む。名前付きの接続は、名前なしの設定を一切引き継がない。名前に使えるのは英数字と `_`。`hoppin replace`・`hoppin snowflake-schema`・`hoppin snowflake-copy`・`hoppin snowflake-check` は `--connection PROD`、ワークフローの `snowflake-warehouse` と `snowflake-replace-staged` アクションは `connection = "PROD"` を指定できる。そのほかの場所では `HOPPIN_SNOWFLAKE_CONNECTION=PROD` を使う。
+
+`hoppin db export --url snowflake://PROD --table SALES.PUBLIC.ORDERS` は表やクエリを CSV に書き出し、ワークフローの `row-count` アクションは `snowflake://` の行数を数えられる。
 
 ### 接続の確認
 
@@ -152,7 +154,7 @@ Excel ファイルも同じく列名で対応づける。読み方は `hoppin in
 
 ## 外部ステージ経由の一括ロード（`--stage`）
 
-大きなファイルでは、外部ステージと、その URL が指す S3 フォルダーを指定する。
+大きなファイルでは、外部ステージと、その URL が指すフォルダーを指定する。
 
 ```sh
 hoppin replace --execute … --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin
@@ -170,6 +172,8 @@ CREATE STAGE SALES.PUBLIC.HOPPIN_STAGE
   STORAGE_INTEGRATION = my_s3_integration;
 GRANT USAGE ON STAGE SALES.PUBLIC.HOPPIN_STAGE TO ROLE HOPPIN_LOADER;
 ```
+
+フォルダーは Azure Blob Storage や Google Cloud Storage にも置ける。ステージの URL が `azure://アカウント.blob.core.windows.net/コンテナー/フォルダー` なら `--stage-url az://コンテナー/フォルダー`、`gcs://バケット/フォルダー` なら `gs://バケット/フォルダー` と書く。Azure へのアップロードには `AZURE_STORAGE_ACCOUNT`（ステージの URL にあるアカウント）と `AZURE_STORAGE_KEY`、SAS トークン、またはサービスプリンシパルを、Google Cloud には `GOOGLE_APPLICATION_CREDENTIALS` を使う。Azure と Google Cloud の経路はモックで確認しており、実アカウントでは試していない。
 
 S3 へのアップロードには通常の `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`・`AWS_REGION`（S3 互換ストレージは `AWS_ENDPOINT_URL`）を使う。このキーにはフォルダーへの `s3:PutObject` と `s3:DeleteObject` が必要。Hoppin が使う Snowflake ドライバーはファイルをアップロードできないため、Snowflake の内部ステージ（`PUT`）には対応していない。
 
@@ -208,6 +212,12 @@ hoppin replace --execute --table SALES.PUBLIC.売上明細 --month-column 対象
 
 日本語・中国語・韓国語のテーブル名・列名はそのまま使える。識別子は常に引用符で囲む。
 
+## Web 画面からの実行
+
+`hoppin serve` の「期間置換」ページは計画を表示したあと、**取り込みを実行**でサーバー上で実行する。接続にはサーバーの `HOPPIN_SNOWFLAKE_*` を使う（接続名を指定すれば別の設定）。読み込む前にファイルと計画を確認時の内容と照合し、違っていれば中止するので、もう一度確認する。同時に実行できる読み込みは 1 つで、ページを閉じても最後まで実行する。ユーザーとパスワードを使う場合、実行できるのは管理者だけで、監査ログに表の名前とともに記録される。このページでは `--stage` を指定できないので、大きなファイルは表示されたコマンドで実行する。
+
+パイプラインエディターでは、Snowflake の接続は `snowflake://` か `snowflake://NAME` で、**接続テスト**はそのデータベースの表を一覧表示する。
+
 ## 実際のアカウントでのテスト
 
 Hoppin 自身のテストはモックを使い、CI から Snowflake に接続することはありません。リリースを自分のアカウントで確かめるときは、明示的に有効にするテストを実行します。
@@ -226,7 +236,7 @@ GitHub Actions のワークフロー「Snowflake (real account)」は、手動�
 ## 現時点の制限
 
 - 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）と Excel（`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`）
-- ステージは一時テーブルへのバッチ `INSERT`。1 回の `INSERT` はバインド値 16,000 個まで（8 列なら 2,000 行、50 列なら 320 行）、行数は Snowflake の上限 16,384 行まで。大きなファイルには `--stage` を使う（Amazon S3 の外部ステージ。`PUT` を使う内部ステージには対応していない）
+- ステージは一時テーブルへのバッチ `INSERT`。1 回の `INSERT` はバインド値 16,000 個まで（8 列なら 2,000 行、50 列なら 320 行）、行数は Snowflake の上限 16,384 行まで。大きなファイルには `--stage` を使う（Amazon S3・Azure Blob Storage・Google Cloud Storage の外部ステージ。`PUT` を使う内部ステージには対応していない）
 
 ## テーブル定義の確認と列追加
 

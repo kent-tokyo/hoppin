@@ -107,6 +107,9 @@ pub async fn test(req: DbRequest) -> DbAnswer {
         url: redact_url(&url),
         ..DbAnswer::default()
     };
+    if url.starts_with("snowflake://") {
+        return test_snowflake(&url, answer).await;
+    }
     let hide = |e: String| match url.split_once("://").and_then(|(_, r)| r.rsplit_once('@')) {
         // A driver message may echo the URL.
         Some((auth, _)) => match auth.split_once(':') {
@@ -146,59 +149,32 @@ pub async fn test(req: DbRequest) -> DbAnswer {
     answer
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// How long a Snowflake connection and its two queries may take: a suspended
+/// warehouse has to start first.
+const SNOWFLAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
-    #[test]
-    fn values_come_from_secrets_then_parameters() {
-        let req = DbRequest {
-            url: "${DWH_URL}".into(),
-            parameters: vec![
-                (
-                    "DWH_URL".into(),
-                    "postgres://etl:${DWH_PASSWORD}@${DWH_HOST:-localhost}/dwh".into(),
-                ),
-                ("DWH_HOST".into(), "db.internal".into()),
-            ],
-            secrets: vec![("DWH_PASSWORD".into(), "pa:ss".into())],
-        };
-        assert_eq!(
-            resolve(&req).unwrap(),
-            "postgres://etl:pa:ss@db.internal/dwh"
-        );
-        let req = DbRequest {
-            url: "postgres://etl:${NO_SUCH_PASSWORD_X}@h/d".into(),
-            ..DbRequest::default()
-        };
-        assert_eq!(resolve(&req).unwrap_err(), ["NO_SUCH_PASSWORD_X"]);
+/// The same test for `snowflake://`, whose account and credentials come from
+/// environment variables.
+async fn test_snowflake(url: &str, mut answer: DbAnswer) -> DbAnswer {
+    let url = url.to_string();
+    let found = tokio::task::spawn_blocking(move || {
+        hoppin_engine::snowflake_probe::probe_blocking(&url, MAX_TABLES, SNOWFLAKE_TIMEOUT)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match found {
+        Ok(found) => {
+            answer.ok = true;
+            answer.dialect = Some("Snowflake".into());
+            answer.version = found.version;
+            answer.tables = found.tables;
+            answer.more = found.more;
+        }
+        Err(e) => answer.error = Some(e),
     }
-
-    #[tokio::test]
-    async fn sqlite_lists_tables() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        let url = format!("sqlite:{}?mode=rwc", path.display());
-        let mut db = Db::connect(&url).await.unwrap();
-        db.execute("CREATE TABLE 売上 (id INTEGER); CREATE VIEW v AS SELECT 1")
-            .await
-            .unwrap();
-        drop(db);
-        let a = test(DbRequest {
-            url,
-            ..DbRequest::default()
-        })
-        .await;
-        assert!(a.ok, "{:?}", a.error);
-        assert_eq!(a.dialect.as_deref(), Some("SQLite"));
-        assert_eq!(a.tables, ["v", "売上"]);
-
-        let a = test(DbRequest {
-            url: "db2://x".into(),
-            ..DbRequest::default()
-        })
-        .await;
-        assert!(!a.ok);
-        assert!(a.error.unwrap().contains("unsupported"));
-    }
+    answer
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/db_tests.rs"]
+mod tests;

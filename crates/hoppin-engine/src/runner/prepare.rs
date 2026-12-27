@@ -325,7 +325,7 @@ pub(super) fn prepare(
                     Some(remote) => {
                         if crate::archive::split(file).1.is_some() {
                             return Err(format!(
-                                "{file}: a file inside a zip can be chosen for local files only; a remote zip must hold one file"
+                                "{file}: a file inside an archive can be chosen for local files only; a remote archive must hold one file"
                             ));
                         }
                         if matches!(
@@ -406,6 +406,18 @@ pub(super) fn prepare(
             StepKind::ClickHouseInput(c) | StepKind::ClickHouseOutput(c) => Endpoint::Url(format!(
                 "clickhouse:{}",
                 c.table.as_deref().unwrap_or("query")
+            )),
+            StepKind::FirebirdInput(c) | StepKind::FirebirdOutput(c) => Endpoint::Url(format!(
+                "firebird:{}",
+                c.table.as_deref().unwrap_or("query")
+            )),
+            StepKind::CassandraInput(c) | StepKind::CassandraOutput(c) => Endpoint::Url(format!(
+                "cassandra:{}",
+                c.table.as_deref().unwrap_or("query")
+            )),
+            StepKind::DynamoInput(c) | StepKind::DynamoOutput(c) => Endpoint::Url(format!(
+                "dynamodb:{}",
+                c.table.as_deref().unwrap_or_default()
             )),
             // As above: the url can hold a password.
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {

@@ -174,6 +174,61 @@ fn sqlite_default(connection: &Element) -> Option<String> {
     Some(format!("sqlite://{path}"))
 }
 
+/// Why a file cannot be imported, without the values it holds: those can be
+/// passwords or addresses with credentials. Names of steps and settings stay.
+fn safe_reason(error: &str) -> String {
+    if error.contains("cyclic Pentaho job dependency") {
+        return "cyclic dependency".into();
+    }
+    if error.contains("multiple imports target") {
+        return "child output name collision".into();
+    }
+    let mut lines = Vec::new();
+    for line in error.lines().map(str::trim) {
+        if line.is_empty() || line == "cannot import yet:" || line.starts_with("Run `hoppin") {
+            continue;
+        }
+        lines.push(hide_values(line));
+    }
+    if lines.is_empty() {
+        "conversion or dependency could not be resolved".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Replaces quoted text and addresses in a message.
+fn hide_values(line: &str) -> String {
+    let mut out = String::new();
+    let mut quote = None;
+    for c in line.chars() {
+        match quote {
+            Some(end) if c == end => {
+                out.push('…');
+                out.push(c);
+                quote = None;
+            }
+            Some(_) => {}
+            None => {
+                out.push(c);
+                if matches!(c, '`' | '"') {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    out.split(' ')
+        .map(|word| {
+            if word.contains("://") || word.contains('/') || word.contains('\\') {
+                "…"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 type Assessment = (
     Vec<serde_json::Value>,
     BTreeMap<String, usize>,
@@ -219,7 +274,9 @@ pub fn assess(input: &Path, shared: Option<&Element>) -> Result<Assessment, Stri
                     &crate::hop_cmd::default_output(&path),
                     &mut Vec::new(),
                     &mut planned,
+                    &mut Vec::new(),
                     shared,
+                    false,
                 );
                 let (status, reason, notes) = match assessment {
                     Ok(()) => {
@@ -241,20 +298,7 @@ pub fn assess(input: &Path, shared: Option<&Element>) -> Result<Assessment, Stri
                             notes,
                         )
                     }
-                    Err(error) => {
-                        let reason = if error.contains("cyclic Pentaho job dependency") {
-                            "cyclic dependency"
-                        } else if error.contains("multiple imports target") {
-                            "child output name collision"
-                        } else if error.contains("not supported")
-                            || error.contains("cannot import yet")
-                        {
-                            "unsupported type or setting"
-                        } else {
-                            "conversion or dependency could not be resolved"
-                        };
-                        ("not_importable", Some(reason), 0)
-                    }
+                    Err(error) => ("not_importable", Some(safe_reason(&error)), 0),
                 };
                 *statuses.entry(status.to_string()).or_default() += 1;
                 records.push(serde_json::json!({"path": label, "kind": kind, "steps": steps.len(), "step_types": steps, "status": status, "reason": reason, "note_lines": notes, "dependencies": dependencies}))
@@ -277,7 +321,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         || args == ["import", "--help"]
     {
         println!(
-            "Usage: hoppin kettle analyze [--json] [--shared-objects FILE] <file.ktr | file.kjb | directory>\n       hoppin kettle import [--shared-objects FILE] [-o FILE] <file.ktr | file.kjb>"
+            "Usage: hoppin kettle analyze [--json] [--shared-objects FILE] <file.ktr | file.kjb | directory>\n       hoppin kettle import [--shared-objects FILE] [--draft | -o FILE] <file.ktr | file.kjb>"
         );
         return Ok(0);
     }
@@ -369,10 +413,12 @@ fn import(args: &[String]) -> Result<u8, String> {
     let mut input = None;
     let mut output = None;
     let mut shared_path = None;
+    let mut draft = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-o" => output = Some(PathBuf::from(iter.next().ok_or("-o needs a file")?)),
+            "--draft" => draft = true,
             "--shared-objects" => {
                 if shared_path
                     .replace(PathBuf::from(
@@ -389,11 +435,31 @@ fn import(args: &[String]) -> Result<u8, String> {
         }
     }
     let input = input.ok_or("give a .ktr or .kjb file")?;
+    if draft && output.is_some() {
+        return Err("a draft is named after its input; leave out -o".into());
+    }
     let output = output.unwrap_or_else(|| crate::hop_cmd::default_output(&input));
     let shared = read_shared(shared_path.as_deref())?;
     let mut planned = Vec::new();
     let mut active = Vec::new();
-    plan_import(&input, &output, &mut active, &mut planned, shared.as_ref())?;
+    plan_import(
+        &input,
+        &output,
+        &mut active,
+        &mut planned,
+        &mut Vec::new(),
+        shared.as_ref(),
+        draft,
+    )?;
+    if draft {
+        for (path, text) in &mut planned {
+            *path = crate::draft_name(path);
+            *text = hoppin_hop::draft::mark(&crate::draft_text(text));
+        }
+        if let Some((_, main)) = planned.first_mut() {
+            hoppin_hop::draft::guard(main);
+        }
+    }
     // Create all destinations exclusively. Roll back only files created by this
     // invocation if any destination exists or a write fails.
     let mut created = Vec::new();
@@ -432,7 +498,9 @@ fn plan_import(
     output: &Path,
     active: &mut Vec<PathBuf>,
     planned: &mut Vec<(PathBuf, String)>,
+    done: &mut Vec<PathBuf>,
     shared: Option<&Element>,
+    draft: bool,
 ) -> Result<(), String> {
     let absolute = input
         .canonicalize()
@@ -442,6 +510,10 @@ fn plan_import(
             "cyclic Pentaho job dependency: {}",
             input.display()
         ));
+    }
+    // A file that several entries run is converted once.
+    if done.contains(&absolute) {
+        return Ok(());
     }
     let folder = absolute.parent().ok_or("input has no parent folder")?;
     let output_parent = output
@@ -462,7 +534,11 @@ fn plan_import(
     }
     let bytes = std::fs::read(&absolute).map_err(|e| format!("{}: {e}", input.display()))?;
     let root = xml::parse(&bytes)?;
-    let mut file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
+    let mut file = if draft {
+        hoppin_hop::HopFile::parse_kettle_draft(&bytes)?
+    } else {
+        hoppin_hop::HopFile::parse_kettle(&bytes)?
+    };
     let mut cleared_secrets = Vec::new();
     for parameter in &mut file.parameters {
         if hoppin_hop::import::is_secret(&parameter.name) && parameter.default.take().is_some() {
@@ -615,124 +691,13 @@ fn plan_import(
     planned.push((output, text));
     for child in children {
         let child_output = crate::hop_cmd::default_output(&child);
-        plan_import(&child, &child_output, active, planned, shared)?;
+        plan_import(&child, &child_output, active, planned, done, shared, draft)?;
     }
     active.pop();
+    done.push(absolute);
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pentaho_group_by_reports_semantic_differences() {
-        let dir =
-            std::env::temp_dir().join(format!("hoppin-kettle-group-notes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("group.ktr");
-        std::fs::write(&input, r#"<transformation><info><name>groups</name></info>
-<order><hop><from>source</from><to>group</to><enabled>Y</enabled></hop></order>
-<step><name>source</name><type>DataGrid</type><fields><field><name>n</name><type>Integer</type></field></fields><data><line><item>1</item></line></data></step>
-<step><name>group</name><type>GroupBy</type><group/><fields><field><aggregate>total</aggregate><subject>n</subject><type>SUM</type></field></fields></step>
-</transformation>"#).unwrap();
-        let mut planned = Vec::new();
-        plan_import(
-            &input,
-            &dir.join("group.hoppin.toml"),
-            &mut Vec::new(),
-            &mut planned,
-            None,
-        )
-        .unwrap();
-        assert!(planned[0].1.contains("Pentaho groups consecutive rows"));
-        assert!(planned[0].1.contains("verify empty-input behavior"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn job_dependencies_resolve_local_paths_with_either_separator() {
-        let dir = std::env::temp_dir().join(format!("hoppin-kettle-deps-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("nested")).unwrap();
-        let job = dir.join("job.kjb");
-        std::fs::write(&job, "<job/>").unwrap();
-        std::fs::write(dir.join("nested/child.ktr"), "<transformation/>").unwrap();
-        let xml = r#"<job><entries>
-<entry><name>slash</name><type>TRANS</type><filename>${Internal.Job.Filename.Directory}/nested/child.ktr</filename></entry>
-<entry><name>backslash</name><type>TRANS</type><filename>${Internal.Job.Filename.Directory}\nested\child.ktr</filename></entry>
-</entries></job>"#;
-        let root = xml::parse(xml.as_bytes()).unwrap();
-        let values = dependencies(&root, &job);
-        assert_eq!(
-            values
-                .iter()
-                .map(|v| v["status"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["available", "available"]
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn shared_sqlite_defaults_exclude_ambiguous_or_sensitive_settings() {
-        let parse = |inner: &str| {
-            xml::parse(format!("<connection>{inner}</connection>").as_bytes()).unwrap()
-        };
-        let valid = "<type>SQLITE</type><access>Native</access><database>/tmp/source.db</database>";
-        if cfg!(unix) {
-            assert_eq!(
-                sqlite_default(&parse(valid)).as_deref(),
-                Some("sqlite:///tmp/source.db")
-            );
-        } else {
-            assert!(sqlite_default(&parse(valid)).is_none());
-        }
-        for extra in [
-            "<password>secret</password>",
-            "<username>user</username>",
-            "<read_only>true</read_only>",
-            "<attributes><attribute/></attributes>",
-        ] {
-            assert!(sqlite_default(&parse(&format!("{valid}{extra}"))).is_none());
-        }
-        for database in [
-            "relative.db",
-            "/tmp/file?mode=rwc",
-            "/tmp/日本語.db",
-            ":memory:",
-            "/tmp/${DB}",
-        ] {
-            assert!(
-                sqlite_default(&parse(&format!(
-                    "<type>SQLITE</type><database>{database}</database>"
-                )))
-                .is_none()
-            );
-        }
-        assert!(
-            sqlite_default(&parse(
-                "<type>SQLITE</type><access>JNDI</access><database>/tmp/x.db</database>"
-            ))
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn recognizes_pentaho_xml_roots() {
-        let ktr = xml::parse(
-            br#"<transformation><step><name>x</name><type>Dummy</type></step></transformation>"#,
-        )
-        .unwrap();
-        assert_eq!(
-            inventory(&ktr).unwrap(),
-            ("transformation", vec!["Dummy".into()])
-        );
-        let kjb = xml::parse(
-            br#"<job><entries><entry><name>s</name><type>SPECIAL</type></entry></entries></job>"#,
-        )
-        .unwrap();
-        assert_eq!(inventory(&kjb).unwrap(), ("job", vec!["SPECIAL".into()]));
-        let malformed = xml::parse(b"<transformation><step/></transformation>").unwrap();
-        assert!(inventory(&malformed).is_err());
-    }
-}
+#[path = "../tests/unit/kettle_cmd_tests.rs"]
+mod tests;

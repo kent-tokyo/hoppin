@@ -79,6 +79,9 @@ pub struct HopFile {
     /// Pipelines: the field names Hop adds to error rows, by source
     /// transform.
     pub error_fields: Vec<ErrorFields>,
+    /// Keep what cannot be converted as placeholders, for a draft.
+    #[serde(skip)]
+    pub draft: bool,
 }
 
 /// Names of the fields Hop adds to the rows a transform sends to its error
@@ -166,10 +169,21 @@ impl HopFile {
     /// Only explicitly reviewed step types are accepted; unsupported steps
     /// and error routes stop conversion before any output is written.
     pub fn parse_kettle(bytes: &[u8]) -> Result<HopFile, String> {
+        HopFile::parse_kettle_as(bytes, false)
+    }
+
+    /// Like `parse_kettle`, but a step or job entry that cannot be converted
+    /// becomes a placeholder that carries the reason.
+    pub fn parse_kettle_draft(bytes: &[u8]) -> Result<HopFile, String> {
+        HopFile::parse_kettle_as(bytes, true)
+    }
+
+    fn parse_kettle_as(bytes: &[u8], draft: bool) -> Result<HopFile, String> {
         let (mut root, comments) = xml::parse_with_comments(bytes)?;
         if root.name == "job" {
-            let mut file = kettle_job(root)?;
+            let mut file = kettle_job(root, draft)?;
             file.source_comments = comments;
+            file.draft = draft;
             return Ok(file);
         }
         if root.name != "transformation" {
@@ -209,188 +223,13 @@ impl HopFile {
             if child.name != "step" {
                 continue;
             }
-            let ty = child
-                .text_of("type")
-                .ok_or("a step has no type")?
-                .to_string();
-            if !KETTLE_STEPS.contains(&ty.as_str()) {
-                return Err(format!("Pentaho step type {ty} is not supported yet"));
+            if let Err(reason) = kettle_step(child, &outgoing) {
+                if !draft {
+                    return Err(reason);
+                }
+                placeholder(child, "Dummy", &reason);
+                child.name = "transform".to_string();
             }
-            if ty == "TableInput" {
-                if child.text_of("lookup").is_some()
-                    || yes(child, "execute_each_row", false)
-                    || yes(child, "lazy_conversion_active", false)
-                    || child.text_of("limit").is_some_and(|v| v != "0")
-                {
-                    return Err("Pentaho TableInput row parameters, lazy conversion and limits are not supported yet".into());
-                }
-                if !yes(child, "variables_active", false)
-                    && child.text_of("sql").is_some_and(|sql| sql.contains("${"))
-                {
-                    return Err(
-                        "Pentaho TableInput SQL with inactive variables cannot be imported safely"
-                            .into(),
-                    );
-                }
-                let name = child
-                    .text_of("name")
-                    .ok_or("Pentaho TableInput has no name")?;
-                if outgoing
-                    .values()
-                    .any(|targets| targets.iter().any(|target| target == name))
-                {
-                    return Err("Pentaho TableInput with incoming rows is not supported yet".into());
-                }
-            }
-            if ty == "TableOutput" {
-                for flag in [
-                    "ignore_errors",
-                    "return_keys",
-                    "tablename_in_field",
-                    "partitioning_enabled",
-                ] {
-                    if yes(child, flag, false) {
-                        return Err(format!(
-                            "Pentaho TableOutput option {flag} is not supported yet"
-                        ));
-                    }
-                }
-                if yes(child, "specify_fields", false) {
-                    let fields: Vec<_> = child
-                        .child("fields")
-                        .map(|f| f.children_named("field").collect())
-                        .unwrap_or_default();
-                    if fields.is_empty() {
-                        return Err("Pentaho TableOutput requires mapped fields".into());
-                    }
-                    let mut streams = BTreeSet::new();
-                    let mut columns = BTreeSet::new();
-                    for field in fields {
-                        let stream = field
-                            .text_of("stream_name")
-                            .ok_or("Pentaho TableOutput has an empty stream field")?;
-                        let column = field
-                            .text_of("column_name")
-                            .ok_or("Pentaho TableOutput has an empty target field")?;
-                        if !streams.insert(stream) || !columns.insert(column) {
-                            return Err(
-                                "Pentaho TableOutput duplicate mapped fields are not supported"
-                                    .into(),
-                            );
-                        }
-                    }
-                }
-            }
-            if ty == "CsvInput" {
-                if child.text_of("enclosure") != Some("\"") {
-                    return Err("Pentaho CsvInput requires a double-quote enclosure for now".into());
-                }
-                // `parallel` only splits a file between step copies, and more than
-                // one copy is rejected below.
-                if yes(child, "include_filename", false) {
-                    return Err(
-                        "Pentaho CsvInput option include_filename is not supported yet".into(),
-                    );
-                }
-                for field in ["filename_field", "rownum_field"] {
-                    if child.text_of(field).is_some() {
-                        return Err(format!(
-                            "Pentaho CsvInput option {field} is not supported yet"
-                        ));
-                    }
-                }
-                if child
-                    .child("fields")
-                    .is_none_or(|fields| fields.children_named("field").next().is_none())
-                {
-                    return Err(
-                        "Pentaho CsvInput without declared fields is not supported yet".into(),
-                    );
-                }
-                // Pentaho's XML loader treats a missing header tag as false.
-                if child.child("header").is_none() {
-                    child.children.push(Element {
-                        name: "header".into(),
-                        text: "N".into(),
-                        ..Default::default()
-                    });
-                }
-            }
-            // These built-ins denote the transformation file's directory.
-            // Rewrite only file paths, never user data or expressions.
-            if ty == "CsvInput" {
-                if let Some(path) = child.children.iter_mut().find(|c| c.name == "filename") {
-                    kettle_folder(path);
-                }
-            } else if let Some(file) = child.children.iter_mut().find(|c| c.name == "file") {
-                for path in file.children.iter_mut().filter(|c| c.name == "name") {
-                    kettle_folder(path);
-                }
-            }
-            if ty == "FilterRows" {
-                let condition = child
-                    .child("compare")
-                    .and_then(|e| e.child("condition"))
-                    .ok_or("Pentaho FilterRows has no condition")?;
-                validate_kettle_condition(condition)?;
-                let targets: Vec<&str> = [
-                    child.text_of("send_true_to"),
-                    child.text_of("send_false_to"),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                if !targets.is_empty() {
-                    if targets.len() == 2 && targets[0] == targets[1] {
-                        return Err("Pentaho FilterRows with the same true and false target is not supported".into());
-                    }
-                    let name = child
-                        .text_of("name")
-                        .ok_or("Pentaho FilterRows has no name")?;
-                    let hops = outgoing.get(name).map(Vec::as_slice).unwrap_or_default();
-                    if targets.iter().any(|target| {
-                        hops.iter().filter(|hop| hop.as_str() == *target).count() != 1
-                    }) || hops.iter().any(|hop| !targets.contains(&hop.as_str()))
-                    {
-                        return Err(
-                            "Pentaho FilterRows targets must match its enabled outgoing hops"
-                                .into(),
-                        );
-                    }
-                }
-            }
-            if ty == "GroupBy" && yes(child, "ignore_aggregate", false) {
-                return Err("Pentaho GroupBy ignore aggregate is not supported yet".into());
-            }
-            if child.text_of("copies").is_some_and(|n| n != "1") {
-                return Err(format!(
-                    "Pentaho {ty} with multiple copies is not supported yet"
-                ));
-            }
-            if child
-                .child("partitioning")
-                .and_then(|p| p.text_of("method"))
-                .is_some_and(|method| !method.eq_ignore_ascii_case("none"))
-            {
-                return Err(format!("partitioned Pentaho {ty} is not supported yet"));
-            }
-            // Get data from XML: Hop writes `xPath` where Pentaho writes `xpath`.
-            if ty == "getXMLData"
-                && let Some(fields) = child.children.iter_mut().find(|c| c.name == "fields")
-            {
-                for field in &mut fields.children {
-                    for tag in field.children.iter_mut().filter(|c| c.name == "xpath") {
-                        tag.name = "xPath".into();
-                    }
-                }
-            }
-            child.name = "transform".to_string();
-            if let Some(new) = kettle_type(&ty)
-                && let Some(t) = child.children.iter_mut().find(|e| e.name == "type")
-            {
-                t.text = new.to_string();
-            }
-            child.children.iter_mut().for_each(kettle_tags);
         }
         for child in &mut root.children {
             if child.name == "step_error_handling" {
@@ -399,6 +238,7 @@ impl HopFile {
         }
         let mut file = pipeline(&root);
         file.source_comments = comments;
+        file.draft = draft;
         Ok(file)
     }
 
@@ -436,6 +276,7 @@ const KETTLE_STEPS: &[&str] = &[
     "Dummy",
     "ExcelInput",
     "ExecSQL",
+    "FileExists",
     "FieldsChangeSequence",
     "FieldSplitter",
     "FilterRows",
@@ -635,7 +476,212 @@ fn pipeline(root: &Element) -> HopFile {
         error_fields,
         canvas_notes: canvas_notes(root),
         source_comments: Vec::new(),
+        draft: false,
     }
+}
+
+/// Rewrites one Pentaho step as the Hop transform that the importer reads.
+fn kettle_step(
+    child: &mut Element,
+    outgoing: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<(), String> {
+    let ty = child
+        .text_of("type")
+        .ok_or("a step has no type")?
+        .to_string();
+    if !KETTLE_STEPS.contains(&ty.as_str()) {
+        return Err(format!("Pentaho step type {ty} is not supported yet"));
+    }
+    if ty == "TableInput" {
+        if child.text_of("lookup").is_some()
+            || yes(child, "execute_each_row", false)
+            || yes(child, "lazy_conversion_active", false)
+            || child.text_of("limit").is_some_and(|v| v != "0")
+        {
+            return Err("Pentaho TableInput row parameters, lazy conversion and limits are not supported yet".into());
+        }
+        if !yes(child, "variables_active", false)
+            && child.text_of("sql").is_some_and(|sql| sql.contains("${"))
+        {
+            return Err(
+                "Pentaho TableInput SQL with inactive variables cannot be imported safely".into(),
+            );
+        }
+        let name = child
+            .text_of("name")
+            .ok_or("Pentaho TableInput has no name")?;
+        if outgoing
+            .values()
+            .any(|targets| targets.iter().any(|target| target == name))
+        {
+            return Err("Pentaho TableInput with incoming rows is not supported yet".into());
+        }
+    }
+    if ty == "TableOutput" {
+        for flag in [
+            "ignore_errors",
+            "return_keys",
+            "tablename_in_field",
+            "partitioning_enabled",
+        ] {
+            if yes(child, flag, false) {
+                return Err(format!(
+                    "Pentaho TableOutput option {flag} is not supported yet"
+                ));
+            }
+        }
+        if yes(child, "specify_fields", false) {
+            let fields: Vec<_> = child
+                .child("fields")
+                .map(|f| f.children_named("field").collect())
+                .unwrap_or_default();
+            if fields.is_empty() {
+                return Err("Pentaho TableOutput requires mapped fields".into());
+            }
+            let mut streams = BTreeSet::new();
+            let mut columns = BTreeSet::new();
+            for field in fields {
+                let stream = field
+                    .text_of("stream_name")
+                    .ok_or("Pentaho TableOutput has an empty stream field")?;
+                let column = field
+                    .text_of("column_name")
+                    .ok_or("Pentaho TableOutput has an empty target field")?;
+                if !streams.insert(stream) || !columns.insert(column) {
+                    return Err(
+                        "Pentaho TableOutput duplicate mapped fields are not supported".into(),
+                    );
+                }
+            }
+        }
+    }
+    if ty == "CsvInput" {
+        if child.text_of("enclosure") != Some("\"") {
+            return Err("Pentaho CsvInput requires a double-quote enclosure for now".into());
+        }
+        // `parallel` only splits a file between step copies, and more than
+        // one copy is rejected below.
+        if yes(child, "include_filename", false) {
+            return Err("Pentaho CsvInput option include_filename is not supported yet".into());
+        }
+        for field in ["filename_field", "rownum_field"] {
+            if child.text_of(field).is_some() {
+                return Err(format!(
+                    "Pentaho CsvInput option {field} is not supported yet"
+                ));
+            }
+        }
+        if child
+            .child("fields")
+            .is_none_or(|fields| fields.children_named("field").next().is_none())
+        {
+            return Err("Pentaho CsvInput without declared fields is not supported yet".into());
+        }
+        // Pentaho's XML loader treats a missing header tag as false.
+        if child.child("header").is_none() {
+            child.children.push(Element {
+                name: "header".into(),
+                text: "N".into(),
+                ..Default::default()
+            });
+        }
+    }
+    // These built-ins denote the transformation file's directory.
+    // Rewrite only file paths, never user data or expressions.
+    if ty == "CsvInput" {
+        if let Some(path) = child.children.iter_mut().find(|c| c.name == "filename") {
+            kettle_folder(path);
+        }
+    } else if let Some(file) = child.children.iter_mut().find(|c| c.name == "file") {
+        for path in file.children.iter_mut().filter(|c| c.name == "name") {
+            kettle_folder(path);
+        }
+    }
+    if ty == "FilterRows" {
+        let condition = child
+            .child("compare")
+            .and_then(|e| e.child("condition"))
+            .ok_or("Pentaho FilterRows has no condition")?;
+        validate_kettle_condition(condition)?;
+        let targets: Vec<&str> = [
+            child.text_of("send_true_to"),
+            child.text_of("send_false_to"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !targets.is_empty() {
+            if targets.len() == 2 && targets[0] == targets[1] {
+                return Err(
+                    "Pentaho FilterRows with the same true and false target is not supported"
+                        .into(),
+                );
+            }
+            let name = child
+                .text_of("name")
+                .ok_or("Pentaho FilterRows has no name")?;
+            let hops = outgoing.get(name).map(Vec::as_slice).unwrap_or_default();
+            if targets
+                .iter()
+                .any(|target| hops.iter().filter(|hop| hop.as_str() == *target).count() != 1)
+                || hops.iter().any(|hop| !targets.contains(&hop.as_str()))
+            {
+                return Err(
+                    "Pentaho FilterRows targets must match its enabled outgoing hops".into(),
+                );
+            }
+        }
+    }
+    if ty == "GroupBy" && yes(child, "ignore_aggregate", false) {
+        return Err("Pentaho GroupBy ignore aggregate is not supported yet".into());
+    }
+    if child.text_of("copies").is_some_and(|n| n != "1") {
+        return Err(format!(
+            "Pentaho {ty} with multiple copies is not supported yet"
+        ));
+    }
+    if child
+        .child("partitioning")
+        .and_then(|p| p.text_of("method"))
+        .is_some_and(|method| !method.eq_ignore_ascii_case("none"))
+    {
+        return Err(format!("partitioned Pentaho {ty} is not supported yet"));
+    }
+    // Get data from XML: Hop writes `xPath` where Pentaho writes `xpath`.
+    if ty == "getXMLData"
+        && let Some(fields) = child.children.iter_mut().find(|c| c.name == "fields")
+    {
+        for field in &mut fields.children {
+            for tag in field.children.iter_mut().filter(|c| c.name == "xpath") {
+                tag.name = "xPath".into();
+            }
+        }
+    }
+    child.name = "transform".to_string();
+    if let Some(new) = kettle_type(&ty)
+        && let Some(t) = child.children.iter_mut().find(|e| e.name == "type")
+    {
+        t.text = new.to_string();
+    }
+    child.children.iter_mut().for_each(kettle_tags);
+    Ok(())
+}
+
+/// Turns a step or job entry into one of type `ty` that does nothing and
+/// says why it is there.
+fn placeholder(e: &mut Element, ty: &str, reason: &str) {
+    e.children
+        .retain(|c| !matches!(c.name.as_str(), "description" | "copies" | "partitioning"));
+    for c in &mut e.children {
+        if c.name == "type" {
+            c.text = ty.to_string();
+        }
+    }
+    e.children.push(Element {
+        name: "description".into(),
+        text: format!("{}{reason}", crate::draft::UNCONVERTED),
+        ..Element::default()
+    });
 }
 
 // Pentaho's TRUE condition ignores its left field, unlike the Hop importer;
@@ -661,7 +707,146 @@ fn validate_kettle_condition(condition: &Element) -> Result<(), String> {
 
 // Restrict job conversion to local, synchronous child executions whose
 // behavior can be represented by the workflow importer.
-fn kettle_job(mut root: Element) -> Result<HopFile, String> {
+/// Rewrites one Pentaho job entry as the Hop action that the importer reads.
+fn kettle_entry(entry: &mut Element, starts: &mut usize) -> Result<(), String> {
+    let ty = entry.text_of("type").unwrap_or_default().to_string();
+    match ty.as_str() {
+        "SPECIAL" => {
+            let dummy = entry
+                .text_of("dummy")
+                .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+            if dummy {
+                if let Some(t) = entry.children.iter_mut().find(|e| e.name == "type") {
+                    t.text = "DUMMY".into();
+                }
+            } else if entry
+                .text_of("start")
+                .is_some_and(|v| v.eq_ignore_ascii_case("N"))
+                || entry
+                    .text_of("parallel")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+            {
+                return Err("only a sequential Pentaho start entry is supported".into());
+            } else {
+                *starts += 1;
+            }
+            if entry
+                .text_of("repeat")
+                .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+            {
+                return Err("repeating Pentaho jobs are not supported".into());
+            }
+        }
+        "TRANS" | "JOB" => {
+            if entry
+                .text_of("specification_method")
+                .is_some_and(|v| !v.eq_ignore_ascii_case("filename"))
+            {
+                return Err("only filename-based Pentaho child jobs are supported".into());
+            }
+            for flag in [
+                "arg_from_previous",
+                "params_from_previous",
+                "exec_per_row",
+                "clear_rows",
+                "clear_files",
+                "set_logfile",
+                "cluster",
+                "parallel",
+                "logging_remote_work",
+            ] {
+                if entry
+                    .text_of(flag)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                {
+                    return Err(format!("Pentaho job option {flag} is not supported"));
+                }
+            }
+            for field in [
+                "slave_server_name",
+                "transname",
+                "jobname",
+                "trans_object_id",
+                "job_object_id",
+            ] {
+                if entry.text_of(field).is_some() {
+                    return Err(format!("Pentaho job option {field} is not supported"));
+                }
+            }
+            if entry
+                .text_of("wait_until_finished")
+                .is_some_and(|v| v.eq_ignore_ascii_case("N"))
+            {
+                return Err("asynchronous Pentaho child jobs are not supported".into());
+            }
+            if entry
+                .child("arguments")
+                .is_some_and(|a| !a.children.is_empty())
+            {
+                return Err("Pentaho child arguments are not supported".into());
+            }
+            if entry.child("parameters").is_some_and(|p| {
+                p.children_named("parameter").next().is_some()
+                    || p.text_of("pass_all_parameters") == Some("N")
+            }) {
+                return Err("Pentaho child parameter overrides are not supported".into());
+            }
+            let filename = entry
+                .children
+                .iter_mut()
+                .find(|e| e.name == "filename")
+                .ok_or("Pentaho child has no filename")?;
+            for variable in [
+                "${Internal.Job.Filename.Directory}",
+                "${Internal.Entry.Current.Directory}",
+            ] {
+                filename.text = filename
+                    .text
+                    .replace(variable, "${Internal.Entry.Current.Folder}");
+            }
+            let path = filename.text.trim();
+            if path.is_empty()
+                || path
+                    .replace("${Internal.Entry.Current.Folder}", "")
+                    .contains("${")
+                || path.contains("://")
+            {
+                return Err("Pentaho child filename must be a local, static path".into());
+            }
+            let suffix = if ty == "TRANS" { ".ktr" } else { ".kjb" };
+            if !path.ends_with(suffix) {
+                return Err(format!("Pentaho {ty} filename must end in {suffix}"));
+            }
+            entry
+                .children
+                .iter_mut()
+                .find(|e| e.name == "type")
+                .unwrap()
+                .text = if ty == "TRANS" {
+                "PIPELINE"
+            } else {
+                "WORKFLOW"
+            }
+            .into();
+        }
+        // A message box only shows text: it is logged instead.
+        "MSGBOX_INFO" => {
+            for child in &mut entry.children {
+                match child.name.as_str() {
+                    "type" => child.text = "WRITE_TO_LOG".into(),
+                    "bodymessage" => child.name = "logmessage".into(),
+                    "titremessage" => child.name = "logsubject".into(),
+                    _ => {}
+                }
+            }
+        }
+        ty if KETTLE_ENTRIES.contains(&ty) => {}
+        _ => return Err(format!("Pentaho job entry type {ty} is not supported yet")),
+    }
+    Ok(())
+}
+
+fn kettle_job(mut root: Element, draft: bool) -> Result<HopFile, String> {
     let entries = root
         .children
         .iter_mut()
@@ -673,128 +858,11 @@ fn kettle_job(mut root: Element) -> Result<HopFile, String> {
         if entry.name != "entry" {
             continue;
         }
-        let ty = entry.text_of("type").unwrap_or_default().to_string();
-        match ty.as_str() {
-            "SPECIAL" => {
-                let dummy = entry
-                    .text_of("dummy")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
-                if dummy {
-                    if let Some(t) = entry.children.iter_mut().find(|e| e.name == "type") {
-                        t.text = "DUMMY".into();
-                    }
-                } else if entry
-                    .text_of("start")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("N"))
-                    || entry
-                        .text_of("parallel")
-                        .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
-                {
-                    return Err("only a sequential Pentaho start entry is supported".into());
-                } else {
-                    starts += 1;
-                }
-                if entry
-                    .text_of("repeat")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
-                {
-                    return Err("repeating Pentaho jobs are not supported".into());
-                }
+        if let Err(reason) = kettle_entry(entry, &mut starts) {
+            if !draft {
+                return Err(reason);
             }
-            "TRANS" | "JOB" => {
-                if entry
-                    .text_of("specification_method")
-                    .is_some_and(|v| !v.eq_ignore_ascii_case("filename"))
-                {
-                    return Err("only filename-based Pentaho child jobs are supported".into());
-                }
-                for flag in [
-                    "arg_from_previous",
-                    "params_from_previous",
-                    "exec_per_row",
-                    "clear_rows",
-                    "clear_files",
-                    "set_logfile",
-                    "cluster",
-                    "parallel",
-                    "logging_remote_work",
-                ] {
-                    if entry
-                        .text_of(flag)
-                        .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
-                    {
-                        return Err(format!("Pentaho job option {flag} is not supported"));
-                    }
-                }
-                for field in [
-                    "slave_server_name",
-                    "transname",
-                    "jobname",
-                    "trans_object_id",
-                    "job_object_id",
-                ] {
-                    if entry.text_of(field).is_some() {
-                        return Err(format!("Pentaho job option {field} is not supported"));
-                    }
-                }
-                if entry
-                    .text_of("wait_until_finished")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("N"))
-                {
-                    return Err("asynchronous Pentaho child jobs are not supported".into());
-                }
-                if entry
-                    .child("arguments")
-                    .is_some_and(|a| !a.children.is_empty())
-                {
-                    return Err("Pentaho child arguments are not supported".into());
-                }
-                if entry.child("parameters").is_some_and(|p| {
-                    p.children_named("parameter").next().is_some()
-                        || p.text_of("pass_all_parameters") == Some("N")
-                }) {
-                    return Err("Pentaho child parameter overrides are not supported".into());
-                }
-                let filename = entry
-                    .children
-                    .iter_mut()
-                    .find(|e| e.name == "filename")
-                    .ok_or("Pentaho child has no filename")?;
-                for variable in [
-                    "${Internal.Job.Filename.Directory}",
-                    "${Internal.Entry.Current.Directory}",
-                ] {
-                    filename.text = filename
-                        .text
-                        .replace(variable, "${Internal.Entry.Current.Folder}");
-                }
-                let path = filename.text.trim();
-                if path.is_empty()
-                    || path
-                        .replace("${Internal.Entry.Current.Folder}", "")
-                        .contains("${")
-                    || path.contains("://")
-                {
-                    return Err("Pentaho child filename must be a local, static path".into());
-                }
-                let suffix = if ty == "TRANS" { ".ktr" } else { ".kjb" };
-                if !path.ends_with(suffix) {
-                    return Err(format!("Pentaho {ty} filename must end in {suffix}"));
-                }
-                entry
-                    .children
-                    .iter_mut()
-                    .find(|e| e.name == "type")
-                    .unwrap()
-                    .text = if ty == "TRANS" {
-                    "PIPELINE"
-                } else {
-                    "WORKFLOW"
-                }
-                .into();
-            }
-            ty if KETTLE_ENTRIES.contains(&ty) => {}
-            _ => return Err(format!("Pentaho job entry type {ty} is not supported yet")),
+            placeholder(entry, "SUCCESS", &reason);
         }
         entry.name = "action".into();
     }
@@ -933,6 +1001,7 @@ fn workflow(root: &Element) -> HopFile {
         hops,
         error_routes: Vec::new(),
         error_fields: Vec::new(),
+        draft: false,
         canvas_notes: canvas_notes(root),
         source_comments: Vec::new(),
     }
@@ -1035,183 +1104,5 @@ pub fn variables_in(text: &str, out: &mut BTreeSet<String>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const HPL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<pipeline>
-  <info>
-    <name>売上</name>
-    <parameters>
-      <parameter><name>INPUT_DIR</name><default_value>/data</default_value><description/></parameter>
-    </parameters>
-  </info>
-  <order>
-    <hop><from>読込</from><to>選択</to><enabled>Y</enabled></hop>
-    <hop><from>選択</from><to>出力</to><enabled>N</enabled></hop>
-  </order>
-  <transform>
-    <name>読込</name><type>CSVInput</type>
-    <filename>${INPUT_DIR}/売上_%%YM%%.csv</filename>
-  </transform>
-  <transform><name>選択</name><type>SelectValues</type></transform>
-  <transform><name>出力</name><type>TableOutput</type><connection>dwh</connection></transform>
-  <transform_error_handling>
-    <error><source_transform>選択</source_transform><target_transform>出力</target_transform><is_enabled>Y</is_enabled></error>
-  </transform_error_handling>
-</pipeline>"#;
-
-    #[test]
-    fn pipeline_file() {
-        let p = HopFile::parse(HPL.as_bytes()).unwrap();
-        assert_eq!(p.kind, Kind::Pipeline);
-        assert_eq!(p.name, "売上");
-        assert_eq!(p.parameters[0].default.as_deref(), Some("/data"));
-        assert_eq!(p.steps.len(), 3);
-        let read = p.step("読込").unwrap();
-        assert_eq!(read.type_id, "CSVInput");
-        assert_eq!(
-            read.variables.iter().collect::<Vec<_>>(),
-            ["INPUT_DIR", "YM"]
-        );
-        assert_eq!(p.step("出力").unwrap().connection.as_deref(), Some("dwh"));
-        assert_eq!(p.enabled_hops().count(), 1);
-        assert_eq!(p.error_routes, [("選択".into(), "出力".into())]);
-    }
-
-    #[test]
-    fn workflow_file() {
-        let w = HopFile::parse(
-            br#"<workflow><name>main</name><parameters/>
-            <actions>
-              <action><name>Start</name><type>SPECIAL</type></action>
-              <action><name>load</name><type>PIPELINE</type><filename>${PROJECT_HOME}/load.hpl</filename></action>
-              <action><name>vars</name><type>SET_VARIABLES</type><fields><field><variable_name>YM</variable_name></field></fields></action>
-            </actions>
-            <hops>
-              <hop><from>Start</from><to>load</to><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>
-              <hop><from>load</from><to>vars</to><enabled>Y</enabled><evaluation>N</evaluation><unconditional>N</unconditional></hop>
-            </hops></workflow>"#,
-        )
-        .unwrap();
-        assert_eq!(w.kind, Kind::Workflow);
-        assert_eq!(w.step("load").unwrap().runs, ["${PROJECT_HOME}/load.hpl"]);
-        assert!(w.step("vars").unwrap().sets_variables.contains("YM"));
-        assert_eq!(w.hops[0].condition, Condition::Always);
-        assert_eq!(w.hops[1].condition, Condition::Failure);
-    }
-
-    #[test]
-    fn canvas_notes_preserve_text_coordinates_and_hop_settings() {
-        let notepads = r#"<notepads><notepad><note>日本語
- 二行目 &amp; 続き </note><xloc>12</xloc><yloc>34</yloc><width>120</width><heigth>45</heigth><fontname>日本語フォント</fontname><fontbold>Y</fontbold><unknown attr="v"><nested>kept</nested></unknown></notepad><notepad><note>二つ目</note><height>20</height></notepad></notepads>"#;
-        for doc in [
-            format!("<pipeline><info><name>p</name></info>{notepads}</pipeline>"),
-            format!("<workflow><name>w</name>{notepads}</workflow>"),
-        ] {
-            let file = HopFile::parse(doc.as_bytes()).unwrap();
-            let mut warnings = Vec::new();
-            let notes = import_canvas_notes(&file, &mut warnings);
-            assert_eq!(notes.len(), 2);
-            assert_eq!(notes[0].text, "日本語\n 二行目 & 続き ");
-            assert_eq!(
-                (notes[0].x, notes[0].y, notes[0].width, notes[0].height),
-                (Some(24), Some(51), Some(240), Some(67))
-            );
-            assert_eq!(notes[1].height, Some(30));
-            let original = notes[0].hop_source.as_ref().unwrap();
-            assert!(original.contains("日本語フォント"));
-            assert!(original.contains("\"text\":\"12\""));
-            assert!(original.contains("nested"));
-            assert!(warnings.iter().any(|w| w.contains("preserved")));
-        }
-    }
-
-    #[test]
-    fn configured_generated_header_preserves_text_and_warns_for_other_comments() {
-        let root = std::env::temp_dir().join(format!("hoppin-header-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("header.txt"), "License 日本語\nsecond line\n").unwrap();
-        std::fs::write(root.join("project-config.json"), r#"{"config":{"variables":[{"name":"HOP_LICENSE_HEADER_FILE","value":"${PROJECT_HOME}/header.txt"}]}}"#).unwrap();
-        let project = crate::project::Project::load(&root);
-        let check = |xml: &str, expected: &[bool], warning: bool| {
-            let file = HopFile::parse(xml.as_bytes()).unwrap();
-            let mut warnings = Vec::new();
-            let comments = import_source_comments(&file, &project, &root, &mut warnings);
-            assert_eq!(
-                comments
-                    .iter()
-                    .map(|c| c.generated_header)
-                    .collect::<Vec<_>>(),
-                expected
-            );
-            assert_eq!(!warnings.is_empty(), warning);
-            assert_eq!(
-                comments.iter().map(|c| &c.text).collect::<Vec<_>>(),
-                file.source_comments
-                    .iter()
-                    .map(|c| &c.text)
-                    .collect::<Vec<_>>()
-            );
-            let mut encoded = String::new();
-            hoppin_engine::definition::write_source_comments(&mut encoded, &comments);
-        };
-        check(
-            "<!--\r\nLicense 日本語\r\nsecond line\r\n--><pipeline/>",
-            &[true],
-            false,
-        );
-        check(
-            "<!--License 日本語\nsecond line + manual--><pipeline/>",
-            &[false],
-            true,
-        );
-        check(
-            "<pipeline><!--License 日本語\nsecond line--></pipeline>",
-            &[false],
-            true,
-        );
-        check(
-            "<!--License 日本語\nsecond line--><!--human--><pipeline/>",
-            &[true, false],
-            true,
-        );
-        check(
-            "<!--License 日本語\nsecond line--><!--License 日本語\nsecond line--><pipeline/>",
-            &[true, false],
-            true,
-        );
-        std::fs::remove_file(root.join("header.txt")).unwrap();
-        check(
-            "<!--License 日本語\nsecond line--><pipeline/>",
-            &[false],
-            true,
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn kettle_sources_keep_comments_before_conversion() {
-        let transform = HopFile::parse_kettle(
-            b"<!-- transform note --><transformation><info><name>x</name></info></transformation>",
-        )
-        .unwrap();
-        assert_eq!(transform.source_comments[0].text, " transform note ");
-        let job = HopFile::parse_kettle(b"<job><name>x</name><!-- job note --><entries><entry><name>Start</name><type>SPECIAL</type></entry></entries></job>").unwrap();
-        assert_eq!(job.source_comments[0].text, " job note ");
-        assert_eq!(job.source_comments[0].parent, "/job[1]");
-    }
-
-    #[test]
-    fn not_a_hop_file() {
-        let e = HopFile::parse(b"<html></html>").unwrap_err();
-        assert!(e.contains("<html>"), "{e}");
-    }
-
-    #[test]
-    fn variable_references() {
-        let mut v = BTreeSet::new();
-        variables_in("${A}/x/${ B }%%C%% 100% and 50%% ${unclosed", &mut v);
-        assert_eq!(v.into_iter().collect::<Vec<_>>(), ["A", "B", "C"]);
-    }
-}
+#[path = "../tests/unit/model_tests.rs"]
+mod tests;

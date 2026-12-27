@@ -444,4 +444,5 @@ pub(crate) async fn restore(
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/versions_tests.rs"]
 mod tests;

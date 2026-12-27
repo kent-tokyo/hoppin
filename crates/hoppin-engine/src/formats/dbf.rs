@@ -251,6 +251,13 @@ impl Source {
     }
 }
 
+impl Source {
+    /// Whether the record just handed out is marked as deleted.
+    pub(super) fn was_deleted(&self) -> bool {
+        self.record.first() == Some(&b'*')
+    }
+}
+
 /// Without a known code page only ASCII and valid UTF-8 are accepted, so a
 /// wrong guess never turns into unreadable text.
 fn decode_text(bytes: &[u8], encoding: Option<TextEncoding>) -> Result<String, String> {

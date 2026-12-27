@@ -28,7 +28,9 @@ Authentication uses the first one configured, in this order: key file, key text,
 
 ### More than one connection
 
-`url = "snowflake://PROD"` in a pipeline or workflow reads the variables `HOPPIN_SNOWFLAKE_PROD_ACCOUNT`, `HOPPIN_SNOWFLAKE_PROD_USER` and so on. A named connection takes nothing from the unnamed one. Names use letters, digits and `_`. For `hoppin replace` and other commands, set `HOPPIN_SNOWFLAKE_CONNECTION=PROD`.
+`url = "snowflake://PROD"` in a pipeline or workflow reads the variables `HOPPIN_SNOWFLAKE_PROD_ACCOUNT`, `HOPPIN_SNOWFLAKE_PROD_USER` and so on. A named connection takes nothing from the unnamed one. Names use letters, digits and `_`. `hoppin replace`, `hoppin snowflake-schema`, `hoppin snowflake-copy` and `hoppin snowflake-check` take `--connection PROD`; the workflow actions `snowflake-warehouse` and `snowflake-replace-staged` take `connection = "PROD"`. Elsewhere, set `HOPPIN_SNOWFLAKE_CONNECTION=PROD`.
+
+`hoppin db export --url snowflake://PROD --table SALES.PUBLIC.ORDERS` writes a table or query as CSV, and a workflow `row-count` action counts rows over a `snowflake://` URL.
 
 ### Checking the connection
 
@@ -80,7 +82,7 @@ A failed run can be run again as it is.
 
 ## Bulk loads through an external stage (`--stage`)
 
-For large files, give an external stage and the S3 folder its URL points at:
+For large files, give an external stage and the folder its URL points at:
 
 ```sh
 hoppin replace --execute … --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin
@@ -99,7 +101,9 @@ CREATE STAGE SALES.PUBLIC.HOPPIN_STAGE
 GRANT USAGE ON STAGE SALES.PUBLIC.HOPPIN_STAGE TO ROLE HOPPIN_LOADER;
 ```
 
-Hoppin uploads to S3 with the usual `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` (`AWS_ENDPOINT_URL` for S3-compatible storage). That key needs `s3:PutObject` and `s3:DeleteObject` on the folder. Snowflake's internal stages (`PUT`) are not supported, because the Snowflake driver Hoppin uses cannot upload files.
+The folder can also be in Azure Blob Storage or Google Cloud Storage. Write `--stage-url az://container/folder` or `gs://bucket/folder` for a stage whose URL is `azure://ACCOUNT.blob.core.windows.net/container/folder` or `gcs://bucket/folder`. Azure uploads with `AZURE_STORAGE_ACCOUNT` (the account in the stage URL) and `AZURE_STORAGE_KEY`, a SAS token or a service principal; Google Cloud uploads with `GOOGLE_APPLICATION_CREDENTIALS`. The Azure and Google Cloud paths have been tested with mocks, not against real accounts.
+
+For S3, Hoppin uploads with the usual `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` (`AWS_ENDPOINT_URL` for S3-compatible storage). That key needs `s3:PutObject` and `s3:DeleteObject` on the folder. Snowflake's internal stages (`PUT`) are not supported, because the Snowflake driver Hoppin uses cannot upload files.
 
 ## Re-runs (`--skip-unchanged`)
 
@@ -136,6 +140,12 @@ hoppin replace --execute --table SALES.PUBLIC.SALES_DETAIL --month-column TARGET
 
 Japanese, Chinese and Korean table and column names work as they are; identifiers are always quoted.
 
+## Running from the web UI
+
+The **Period replace** page of `hoppin serve` shows the plan, then **Run the load** runs it on the server with its `HOPPIN_SNOWFLAKE_*` variables (give a connection name for another set). Before loading, the server compares the files and the plan with what was reviewed and stops when they differ; review again in that case. One load runs at a time, and it finishes even if the page is closed. With users and passwords, only administrators can run it, and the run is recorded in the audit log with the table. The page does not offer `--stage`; copy the command for large files.
+
+In the pipeline editor, a Snowflake connection is `snowflake://` or `snowflake://NAME`, and **Test connection** lists the tables of its database.
+
 ## Testing against a real account
 
 Hoppin's own tests use mocks; nothing in CI connects to Snowflake. To check a release on your account, run the opt-in tests:
@@ -154,7 +164,7 @@ The workflow "Snowflake (real account)" runs these tests on GitHub Actions when 
 ## Current limits
 
 - Inputs: CSV / TSV / TXT (also gzip-compressed, such as `.csv.gz`) and Excel (`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`)
-- The stage is filled by batched `INSERT` into a temporary table. One `INSERT` holds at most 16,000 bound values (2,000 rows of 8 columns, 320 rows of 50 columns) and at most Snowflake's limit of 16,384 rows. For large files use `--stage` (external stage on Amazon S3; internal stages with `PUT` are not supported)
+- The stage is filled by batched `INSERT` into a temporary table. One `INSERT` holds at most 16,000 bound values (2,000 rows of 8 columns, 320 rows of 50 columns) and at most Snowflake's limit of 16,384 rows. For large files use `--stage` (external stage on Amazon S3, Azure Blob Storage or Google Cloud Storage; internal stages with `PUT` are not supported)
 
 ## SQL in pipelines and workflows
 

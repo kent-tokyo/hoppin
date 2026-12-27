@@ -581,6 +581,16 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             return Err(format!("{what} needs a `type` ({})", STEP_TYPES.join(", ")));
         }
     };
+    if ty == "todo" {
+        let why = t
+            .get("note")
+            .and_then(|v| v.as_str())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        return Err(format!(
+            "{what}: this is a draft. Replace the `todo` step with Hoppin steps{why}"
+        ));
+    }
     let Some(allowed) = step_keys(&ty) else {
         let hint = closest(&ty, STEP_TYPES.iter().copied())
             .map(|c| format!("did you mean `{c}`? "))
@@ -607,9 +617,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "json-output" | "json-group-output" | "xml-output" | "xml-input" | "parquet-input"
         | "parquet-output" | "data-grid" | "properties-input" | "file-list" => files::step(&f)?,
         "fixed-width-input" | "fixed-width-output" | "dbf-input" | "avro-input" | "avro-output"
-        | "access-input" | "arrow-input" | "arrow-output" | "regex-input" | "sas-input" => {
-            formats::step(&f)?
-        }
+        | "access-input" | "arrow-input" | "arrow-output" | "regex-input" | "sas-input"
+        | "spss-input" | "stata-input" | "shapefile-input" => formats::step(&f)?,
         "rest-input"
         | "db-input"
         | "db-output"
@@ -628,6 +637,12 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "http"
         | "clickhouse-input"
         | "clickhouse-output"
+        | "firebird-input"
+        | "firebird-output"
+        | "cassandra-input"
+        | "cassandra-output"
+        | "dynamodb-input"
+        | "dynamodb-output"
         | "elasticsearch-input"
         | "elasticsearch-output"
         | "trino-input"

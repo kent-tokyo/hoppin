@@ -597,4 +597,5 @@ pub(crate) async fn column(Json(r): Json<ColumnRequest>) -> Response {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/map_tests.rs"]
 mod tests;

@@ -279,6 +279,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'size': ['Size', 'サイズ', '大小', '大小', '크기'],
   'retain-failure': ['Keep data after a failure', '失敗時にデータを残す', '失败时保留数据', '失敗時保留資料', '실패 시 데이터 유지'],
   'manifest-sha256': ['SHA-256 of the manifest', 'マニフェストの SHA-256', '清单的 SHA-256', '資訊清單的 SHA-256', '매니페스트 SHA-256'],
+  'connection': ['Snowflake connection name', 'Snowflake の接続名', 'Snowflake 连接名称', 'Snowflake 連線名稱', 'Snowflake 연결 이름'],
   'result-variable': ['Variable for the result', '結果を入れる変数', '结果变量', '結果變數', '결과 변수'],
   'nonempty': ['The file must not be empty', '空でないことも確認', '要求文件非空', '要求檔案非空', '빈 파일이 아니어야 함'],
   'allow-missing': ['Succeed if the file is missing', 'ファイルがなくても成功', '文件缺失也算成功', '檔案不存在也算成功', '파일이 없어도 성공'],

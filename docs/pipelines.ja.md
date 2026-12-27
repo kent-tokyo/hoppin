@@ -57,13 +57,19 @@ file = "out/売上_${YM}.csv"
 | `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`、`yaml`: リスト、1 つのマッピング、`---` で区切った複数の文書で、それぞれ 1 行。自動判定し、`.yaml` / `.yml` は YAML として読む）、`path`（行の配列の位置 `data.items`。`"$"` は 1 つのオブジェクトだけの文書を 1 行として読む）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。リスト・構造体・マップは JSON 文字列、バイナリは `0x...`、その他の型はテキストとして読む。同じ名前の 2 列目には `_1` が付く |
-| `fixed-width-input` | `file`。`fields`（順に `{ name, width, align = "right", pad = "0", trim }`。`width` はファイルの文字コードでのバイト数、`name` のない項目は読み飛ばす。読むとき埋め字は取り除くので、ゼロ埋めのコードの先頭ゼロを残すには `trim = false`）、`encoding`（省略時は UTF-8。`cp932` など。UTF-16 は不可）、`records`（既定 `lines`。改行なしで並ぶ場合は `fixed`）、`starts-with`（この文字で始まるレコードだけ読む。全銀ファイルのデータレコードなど）、`skip-header`、`skip-footer`、`allow-short`。項目の合計と長さが違うレコードはエラー。値はすべて文字列なので、型は `cast` ステップで指定する |
+| `fixed-width-input` | `file`。`fields`（順に `{ name, width, align = "right", pad = "0", trim }`。`width` はファイルの文字コードでのバイト数、`name` のない項目は読み飛ばす。読むとき埋め字は取り除くので、ゼロ埋めのコードの先頭ゼロを残すには `trim = false`）、`encoding`（省略時は UTF-8。`cp932` など。UTF-16 は不可）、`records`（既定 `lines`。改行なしで並ぶ場合は `fixed`）、`starts-with`（この文字で始まるレコードだけ読む。全銀ファイルのデータレコードなど）、`skip-header`、`skip-footer`、`allow-short`。項目の合計と長さが違うレコードはエラー。値はすべて文字列なので、型は `cast` ステップで指定する。ホスト(汎用機)のファイルは下を参照 |
+| `spss-input` | `file`(`.sav`、`.zsav`)。`columns`、`encoding`(ファイルの指定を上書き)。値は保存されているコードのまま(値ラベルには置き換えない)。ユーザー定義の欠損値も保存された値のまま。SPSS の日付・時刻は日付・時刻になる。暗号化ファイルと `.por` は読めない |
+| `stata-input` | `file`(`.dta`)。`columns`、`encoding`(Stata 14 より前のファイル用。省略時は Windows-1252)。値は保存されているコードのまま。`.`、`.a`〜`.z` は NULL。`%td`、`%tc` は日付・日時、`%tw`、`%tm`、`%tq`、`%th`、`%ty` は期間の初日になる |
+| `shapefile-input` | `file`(`.shp`。同じ名前の `.dbf` を並べて置く。まとめた zip も可)。`columns`、`encoding`(属性の文字コード。`dbf-input` と同じ)。行は属性と、図形を WKT にした `geometry` 列(表に `geometry` 列があれば `geometry_wkt`)。座標は保存されたままで、`.prj` の投影は適用しない。マルチパッチは読めない |
 | `dbf-input` | `file`（dBase III / IV、Visual FoxPro。メモファイルも読む）。`encoding`（省略時は `.cpg` ファイルかヘッダーの言語バイトから）、`columns`、`include-deleted`。数値は正確に読む。NULL 可の列を持つ VFP の表は非対応 |
 | `avro-input` | `file`（Avro のオブジェクトコンテナー）。`columns`。小数は正確に読み、入れ子のレコード・配列・マップは JSON 文字列になる |
 | `access-input` | `file`（`.mdb` / `.accdb`）。`table`。`columns`、`password`。読み込み専用 |
 | `arrow-input` | `file`（Arrow IPC ファイル＝Feather バージョン 2、または Arrow ストリーム）、`columns`。型の扱いは Parquet と同じ |
 | `regex-input` | `file`、`pattern`（列ごとに名前付きグループを 1 つ持つ正規表現。例 `'(?<ip>\S+) (?<status>\d+)'`。行全体に一致する必要があります）、`encoding`、`skip-header`、`unmatched`（`error` が既定。`reject` は却下行として残す。`skip` は読み飛ばす）。空行は飛ばします。列はすべて文字列です |
 | `sas-input` | `file`（SAS データセット `.sas7bdat`）、`columns`、`encoding`（ファイルの指定を上書き）。読み込みのみ。フォーマットカタログの値ラベルは適用しません |
+| `firebird-input` | `url`(`firebird://user:password@host:3050/path/to/data.fdb`。ホストの後はデータベースの別名でもよい。パスワードは `HOPPIN_FIREBIRD_PASSWORD` でも指定可)。`query`(`SELECT`)か `table`。Firebird 3 以降。`NUMERIC`・`DECIMAL` は全桁保つ |
+| `cassandra-input` | `url`(`cassandra://user:password@host1,host2:9042/keyspace`。TLS は `cassandras://`、独自の認証局は `HOPPIN_CASSANDRA_CA`。パスワードは `HOPPIN_CASSANDRA_PASSWORD` でも指定可)。`query`(`SELECT ...`)か `table`。Cassandra と ScyllaDB。`decimal`・`varint` は全桁を文字列で読む(`cast` を足す)。コレクションとユーザー定義型は JSON |
+| `dynamodb-input` | `url`(`dynamodb://ap-northeast-1`。別の接続先は `dynamodb+http://localhost:8000`)。`table`。鍵は S3 と同じく `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN` から取る。表全体をスキャンし(読み込みキャパシティを消費する)、すべての属性が列になる。整数は `integer`、真偽値は `boolean`、ほかの数値は全桁を文字列で読む(`cast` を足す)。リスト・マップ・セットは JSON |
 | `clickhouse-input` | `url`（`clickhouse://user:password@host:8123/database`。TLS は `clickhouses://`）。`query`（`SELECT ...`。自分で `FORMAT` を書かない）か `table`。64 ビット整数と小数は全桁を保つ |
 | `elasticsearch-input` | Elasticsearch / OpenSearch。`url`（`http://user:password@host:9200` または `https://`。`HOPPIN_ELASTICSEARCH_PASSWORD` か `HOPPIN_ELASTICSEARCH_API_KEY`）、`index`（名前・エイリアス・パターン）、`query`（検索 API の query を JSON で）、`columns`。列は `_id` とマッピングの最上位の項目で、オブジェクトは JSON 文字列になります。検索がタイムアウトしたり一部のシャードで失敗したときは実行を止めます |
 | `trino-input` | `url`（`trino://user@host:8080/catalog/schema`。TLS は `trinos://`。パスワードには TLS が必要。`HOPPIN_TRINO_PASSWORD`）、`query` か `table`。decimal は桁をそのまま保ちます。タイムゾーン付き timestamp は文字列です。Trino 経由で Hive・Iceberg・Delta Lake の表も読めます |
@@ -135,6 +141,9 @@ file = "out/売上_${YM}.csv"
 | `fixed-width-output` | `file`。`fields` は入力と同じ、`encoding`、`line-ending`（既定 `crlf`、`lf`、`none`）。項目より長い値や、その文字コードで書けない文字はエラーで、切り捨てない |
 | `avro-output` | `file`。`compression`（既定 `null`、`deflate`、`snappy`、`zstd`）。列名は英数字と `_` のみ（日本語名などは `rename` ステップで変える） |
 | `arrow-output` | `file`、`compression`（`none` が既定、`lz4`、`zstd`）。`parquet-output` と同じ型の Arrow IPC ファイル（Feather バージョン 2） |
+| `firebird-output` | `url`。`table`(既存の表。列は名前で対応させる)。追加のみ。実行が成功してから 1 トランザクションで書くので、全行が入るか 1 行も入らないかのどちらか。列より多い小数桁や、秒の下 4 桁より細かい時刻は丸めずにエラー |
+| `cassandra-output` | `url`。`table`(既存の表。列は名前で対応させる)。実行が成功してから `INSERT` で書く。同じ主キーの行は置き換わり、空の値は null になる。トランザクションはないので、途中で失敗したら書けた行数を表示する(再実行すれば同じ行を書き直す)。counter と tuple は書けない |
+| `dynamodb-output` | `url`。`table`(既存の表。行にはキーの列が必要)。実行が成功してから書く。同じキーの項目は丸ごと置き換わる。数値の列は数値(38 桁まで)、`boolean` は BOOL、ほかは文字列(JSON の文字列も文字列のまま)で書き、空の値は省く。トランザクションはないので、途中で失敗したら書けた行数を表示する(再実行すれば書き直す) |
 | `clickhouse-output` | `url`。`table`（既存の表。列は名前で対応させる）。追加のみ。行は一時ファイルにためて、実行が成功してから 1 回のリクエストで送るので、失敗した実行は何も送らない。ClickHouse にはトランザクションがないため、そのリクエスト自体が途中で失敗した場合は表を確認する。値は列の型に合わせて先に変換し、ClickHouse が切り捨てや変更をする値（小数桁の超過、範囲外の日付、`Nullable` でない列の欠損）はエラーにする |
 | `elasticsearch-output` | `url` は入力と同じ。`index`（存在している必要があります）、`id-column`（既定は、行に `_id` があればそれ）。ID があれば文書を置き換えるので、再実行しても重複しません。行は一時ファイルに保持し、実行の成功後に送ります。トランザクションはないため、拒否された文書があれば、登録済みの件数を示して止まります |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)） |
@@ -164,7 +173,19 @@ template = '''
 
 **複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。空のファイル（0 バイトで列がないもの）は行がないものとして読み飛ばす。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 
-**Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`、`fixed-width-*`、`dbf-input`、`avro-*`、`access-input`、`arrow-*`、`regex-input`、`sas-input`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
+**ホスト(汎用機)のファイル。** `encoding` に IBM の EBCDIC コードページを指定します。`ibm037`、`ibm1047`、日本語は `ibm930`(カナ)と `ibm939`(英小文字)で、シフトコードの間は 2 バイト文字になります。EBCDIC のファイルは `records = "fixed"` で読みます(EBCDIC では指定がなくてもこれになります)。変換せずにバイナリで転送してください。項目には `type` も指定できます。`packed`(パック 10 進、`COMP-3`)、`zoned`(ゾーン 10 進、最後のバイトに符号)、`binary`(`COMP`、ビッグエンディアン、1〜16 バイト。符号なしは `signed = false`)、`dbcs`(シフトコードのない 2 バイト文字、`PIC G` / `N`)です。`scale = 2` で小数点以下 2 桁(PICTURE の `V`)になります。桁はすべて保たれ、数値や文字として読めないバイトがあれば実行は止まります。ほかの文字コードでも `packed` と `binary` の項目には `records = "fixed"` が必要です。
+
+```toml
+encoding = "ibm939"
+fields = [
+  { name = "名前", width = 20 },
+  { name = "金額", width = 6, type = "packed", scale = 2 },
+]
+```
+
+未対応: EBCDIC の書き出し、可変長レコード(RDW)、他社の漢字コード(JEF、KEIS、JIPS)。
+
+**Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`、`fixed-width-*`、`dbf-input`、`avro-*`、`access-input`、`arrow-*`、`regex-input`、`sas-input`、`spss-input`、`stata-input`、zip にまとめた `shapefile-input`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
 **Azure Blob Storage と Google Cloud Storage。** 同じステップで `file = "az://container/folder/file.csv"`、`file = "gs://bucket/folder/file.csv"` と書け、S3 と同じように動く。Azure は `AZURE_STORAGE_ACCOUNT` と `AZURE_STORAGE_KEY`（または `AZURE_STORAGE_SAS_TOKEN`、サービスプリンシパルの `AZURE_STORAGE_CLIENT_ID`・`AZURE_STORAGE_CLIENT_SECRET`・`AZURE_STORAGE_TENANT_ID`）を読み、`AZURE_STORAGE_ENDPOINT` で Azurite を指せる。Google Cloud は `GOOGLE_APPLICATION_CREDENTIALS`（サービスアカウントのキーファイル）を読む。
 
@@ -174,7 +195,7 @@ template = '''
 
 **FTP サーバー上のファイル。** 同じステップで `file = "ftps://user@host/data/sales.csv"` や `ftp://` が使えます（`/~/` はホームフォルダーからのパス。ユーザー名がなければ匿名でログイン）。パスワードは `HOPPIN_FTP_PASSWORD` に入れます。`ftps://` はポート 21 で TLS を開始し（990 は最初から TLS）、証明書を検証します。社内認証局は `HOPPIN_FTP_CA`（PEM ファイル）で指定します。`ftp://` はパスワードもデータも暗号化されないため、警告を表示します。書き込みは一時ファイル名で送ってから名前を変えます。
 
-**圧縮された入力ファイル。** 入力ステップは `file = "sales.zip"`、`.gz`、`.zst` をそのまま読めます。複数のファイルが入った zip は読むファイルを指定します（`file = "data.zip!2026/sales.csv"`）。日本語・中国語のファイル名にも対応します。パスワード付き zip は読めません。リモートの zip は中身が 1 ファイルである必要があり、圧縮ファイルに `expected-sha256` は使えません。
+**圧縮された入力ファイル。** 入力ステップは `.zip`、`.7z`、`.lzh`(`.lha`)、`.tar`(`.tar.gz` / `.tgz`、`.tar.bz2`、`.tar.xz`、`.tar.zst` も)、`.gz`、`.bz2`、`.xz`、`.zst` をそのまま読めます。複数のファイルが入ったアーカイブは読むファイルを指定します(`file = "data.zip!2026/sales.csv"`)。日本語・中国語のファイル名にも対応します。zip と 7z のパスワードは環境変数 `HOPPIN_ARCHIVE_PASSWORD` から取り、定義には書きません。リモートのアーカイブは中身が 1 ファイルである必要があり、圧縮ファイルに `expected-sha256` は使えません。
 
 
 Hop の Field Splitter を `keep_split_field` 有効で取り込むと、`split` の `append = true` を使い、分割後の列を末尾に追加します。`append = true` には `keep = true` が必要です。

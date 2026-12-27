@@ -136,8 +136,11 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Imports one file of the copy with the tool's own `import` command.
-fn import(tool: &str, path: &Path) -> Result<(), String> {
-    let args = ["import".to_string(), path.to_string_lossy().into_owned()];
+fn import(tool: &str, path: &Path, draft: bool) -> Result<(), String> {
+    let mut args = vec!["import".to_string(), path.to_string_lossy().into_owned()];
+    if draft {
+        args.push("--draft".to_string());
+    }
     let code = match tool {
         "Hop" => crate::hop_cmd::run(&args),
         "Pentaho" => crate::kettle_cmd::run(&args),
@@ -174,6 +177,7 @@ fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
     let records = found["files"].as_array().cloned().unwrap_or_default();
     let mut manual = Vec::new();
     let mut converted = 0;
+    let mut drafts = 0;
     // Pentaho jobs first: they convert what they call, too.
     let mut ordered: Vec<&Value> = records.iter().collect();
     ordered.sort_by_key(|r| {
@@ -184,6 +188,11 @@ fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
     for r in ordered {
         let label = r["path"].as_str().unwrap_or("");
         let (tool, relative) = label.split_once(": ").unwrap_or(("", label));
+        let mut path = out.join(relative);
+        // A folder that is itself one KNIME workflow is listed by name.
+        if !path.exists() {
+            path = out.to_path_buf();
+        }
         if !r["status"].as_str().is_some_and(|s| s.starts_with("ready")) {
             let reasons: Vec<&str> = r["status_notes"]
                 .as_array()
@@ -191,20 +200,20 @@ fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            manual.push((label.to_string(), reasons.join("; ")));
+            let mut reason = reasons.join("; ");
+            if tool != "Hop" && import(tool, &path, true).is_ok() {
+                drafts += 1;
+                reason.push_str("\n    A draft was written: replace its `todo` steps.");
+            }
+            manual.push((label.to_string(), reason));
             continue;
-        }
-        let mut path = out.join(relative);
-        // A folder that is itself one KNIME workflow is listed by name.
-        if !path.exists() {
-            path = out.to_path_buf();
         }
         // Already converted as part of the job that calls it.
         if tool == "Pentaho" && crate::hop_cmd::default_output(&path).exists() {
             converted += 1;
             continue;
         }
-        match import(tool, &path) {
+        match import(tool, &path, false) {
             Ok(()) => converted += 1,
             Err(e) => manual.push((label.to_string(), e.replace('\n', " "))),
         }
@@ -217,10 +226,17 @@ fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
     }
     manual.sort();
     let mut list = format!(
-        "Converted {converted} files; {} are left to do by hand.\n\
+        "Converted {converted} files; {} are left to do by hand, {drafts} of them with a draft.\n\
          Compare the results with the old tool's before relying on them.\n",
         manual.len()
     );
+    let common = common_reasons(&manual);
+    if !common.is_empty() {
+        list.push_str("\nMost common reasons (files):\n");
+        for (reason, count) in common {
+            list.push_str(&format!("{count:6}  {reason}\n"));
+        }
+    }
     for (path, reason) in &manual {
         list.push_str(&format!("\n{path}\n    {reason}\n"));
     }
@@ -232,12 +248,42 @@ fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
         .and_then(|mut f| std::io::Write::write_all(&mut f, list.as_bytes()))
         .map_err(|e| format!("{}: {e}", report_path.display()))?;
     println!(
-        "Converted {converted} files into {}; {} are left to do by hand, listed in {}",
+        "Converted {converted} files into {}; {} are left to do by hand ({drafts} with a draft), listed in {}",
         out.display(),
         manual.len(),
         report_path.display()
     );
     Ok(0)
+}
+
+/// The reasons that stop the most files, without the name of the step each
+/// is about, so that the same problem counts once per file.
+fn common_reasons(manual: &[(String, String)]) -> Vec<(String, usize)> {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for (_, reason) in manual {
+        let mut seen = std::collections::BTreeSet::new();
+        for part in reason.split("; ") {
+            let part = part.lines().next().unwrap_or("").trim();
+            // `step name (Type): problem` counts as `Type: problem`.
+            let general = match part.split_once("): ") {
+                Some((head, problem)) => match head.rsplit_once('(') {
+                    Some((_, ty)) => format!("{ty}: {problem}"),
+                    None => part.to_string(),
+                },
+                None => part.to_string(),
+            };
+            if !general.is_empty() {
+                seen.insert(general);
+            }
+        }
+        for general in seen {
+            *counts.entry(general).or_default() += 1;
+        }
+    }
+    let mut counts: Vec<(String, usize)> = counts.into_iter().filter(|c| c.1 > 1).collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    counts.truncate(10);
+    counts
 }
 
 pub fn run(args: &[String]) -> Result<u8, String> {

@@ -3,9 +3,15 @@
 use super::*;
 use crate::formats::{
     FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas,
+    shapefile, spss, stata,
 };
 
 const FIELD_KEYS: &[&str] = &["name", "width", "align", "pad", "trim"];
+/// Fields of an input can also be host numbers.
+const INPUT_FIELD_KEYS: &[&str] = &[
+    "name", "width", "align", "pad", "trim", "type", "scale", "signed",
+];
+const FIELD_TYPES: &[&str] = &["text", "dbcs", "zoned", "packed", "binary"];
 
 fn flag(f: &Fields, k: &str, default: bool) -> Result<bool, String> {
     match f.get(k) {
@@ -30,7 +36,45 @@ fn columns(f: &Fields) -> Result<Vec<String>, String> {
     }
 }
 
-fn layout(f: &Fields) -> Result<Vec<fixed::FixedField>, String> {
+/// The `type`, `scale` and `signed` of an input field.
+fn field_kind(t: &toml::Table, width: usize) -> Result<fixed::Kind, String> {
+    let ty = match t.get("type") {
+        None => "text",
+        Some(Value::String(s)) => s,
+        Some(_) => return Err("`type` must be a string".into()),
+    };
+    let numeric = matches!(ty, "zoned" | "packed" | "binary");
+    let scale = match t.get("scale") {
+        None => 0,
+        Some(Value::Integer(n)) if numeric && (0..=38).contains(n) => *n as usize,
+        Some(_) if numeric => return Err("`scale` is the decimal places, 0 to 38".into()),
+        Some(_) => return Err("`scale` is for zoned, packed and binary fields".into()),
+    };
+    let signed = match t.get("signed") {
+        None => true,
+        Some(Value::Boolean(b)) if ty == "binary" => *b,
+        Some(_) => return Err("`signed` is true or false, for binary fields".into()),
+    };
+    if numeric && ["align", "pad", "trim"].iter().any(|k| t.contains_key(*k)) {
+        return Err("`align`, `pad` and `trim` are for text fields".into());
+    }
+    Ok(match ty {
+        "text" => fixed::Kind::Text,
+        "dbcs" => fixed::Kind::Dbcs,
+        "zoned" => fixed::Kind::Zoned { scale },
+        "packed" => fixed::Kind::Packed { scale },
+        "binary" if width <= 16 => fixed::Kind::Binary { scale, signed },
+        "binary" => return Err("a binary field is at most 16 bytes".into()),
+        other => {
+            return Err(format!(
+                "`type` is one of {}, not \"{other}\"",
+                FIELD_TYPES.join(", ")
+            ));
+        }
+    })
+}
+
+fn layout(f: &Fields, keys: &[&str]) -> Result<Vec<fixed::FixedField>, String> {
     let what = &f.what;
     let example = "fields = [{ name = \"コード\", width = 4 }, { name = \"金額\", width = 10, align = \"right\", pad = \"0\" }]";
     let Some(Value::Array(items)) = f.get("fields") else {
@@ -45,8 +89,8 @@ fn layout(f: &Fields) -> Result<Vec<fixed::FixedField>, String> {
             return Err(format!("{what} must be a table, for example {example}"));
         };
         for k in t.keys() {
-            if !FIELD_KEYS.contains(&k.as_str()) {
-                return Err(format!("{what}: {}", unknown_key(k, FIELD_KEYS, "a field")));
+            if !keys.contains(&k.as_str()) {
+                return Err(format!("{what}: {}", unknown_key(k, keys, "a field")));
             }
         }
         let s = |k: &str| -> Result<Option<String>, String> {
@@ -84,12 +128,14 @@ fn layout(f: &Fields) -> Result<Vec<fixed::FixedField>, String> {
         if name.is_some() && fields.iter().any(|x: &fixed::FixedField| x.name == name) {
             return Err(format!("{what}: a second field with the same name"));
         }
+        let kind = field_kind(t, width).map_err(|e| format!("{what}: {e}"))?;
         fields.push(fixed::FixedField {
             name,
             width,
             align,
             pad,
             trim,
+            kind,
         });
     }
     if !fields.iter().any(|x| x.name.is_some()) {
@@ -111,6 +157,48 @@ fn encoding(f: &Fields) -> Result<Option<String>, String> {
     Ok(e)
 }
 
+fn fixed_input(f: &Fields) -> Result<fixed::ReadOptions, String> {
+    let what = &f.what;
+    let fields = layout(f, INPUT_FIELD_KEYS)?;
+    let name = f.opt("encoding")?;
+    let ebcdic = name.as_deref().and_then(crate::formats::ebcdic::page);
+    let encoding = match ebcdic {
+        Some(_) => name,
+        None => encoding(f)?,
+    };
+    let japanese = ebcdic.is_some_and(|p| p.is_japanese());
+    let unknown = encoding.as_deref().is_some_and(|e| e.contains("${"));
+    if !japanese && !unknown && fields.iter().any(|x| x.kind == fixed::Kind::Dbcs) {
+        return Err(format!(
+            "{what}: `type = \"dbcs\"` needs `encoding = \"ibm930\"` or \"ibm939\""
+        ));
+    }
+    let needs_fixed = fixed::needs_fixed_records(&fields, encoding.as_deref());
+    let lines = match f.opt("records")?.as_deref() {
+        // EBCDIC data sets have no line breaks.
+        None if ebcdic.is_some() => false,
+        None | Some("lines") if needs_fixed => {
+            return Err(format!("{what}: {}", fixed::NEEDS_FIXED));
+        }
+        None | Some("lines") => true,
+        Some("fixed") => false,
+        Some(other) => {
+            return Err(format!(
+                "{what}: `records` is \"lines\" or \"fixed\", not \"{other}\""
+            ));
+        }
+    };
+    Ok(fixed::ReadOptions {
+        fields,
+        encoding,
+        lines,
+        starts_with: f.opt("starts-with")?.filter(|s| !s.is_empty()),
+        skip_header: count(f, "skip-header")?,
+        skip_footer: count(f, "skip-footer")?,
+        allow_short: flag(f, "allow-short", false)?,
+    })
+}
+
 pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
     let what = &f.what;
     let input = |format: InputFormat| -> Result<StepKind, String> {
@@ -127,26 +215,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         })))
     };
     match f.ty.as_str() {
-        "fixed-width-input" => {
-            let lines = match f.opt("records")?.as_deref() {
-                None | Some("lines") => true,
-                Some("fixed") => false,
-                Some(other) => {
-                    return Err(format!(
-                        "{what}: `records` is \"lines\" or \"fixed\", not \"{other}\""
-                    ));
-                }
-            };
-            input(InputFormat::FixedWidth(fixed::ReadOptions {
-                fields: layout(f)?,
-                encoding: encoding(f)?,
-                lines,
-                starts_with: f.opt("starts-with")?.filter(|s| !s.is_empty()),
-                skip_header: count(f, "skip-header")?,
-                skip_footer: count(f, "skip-footer")?,
-                allow_short: flag(f, "allow-short", false)?,
-            }))
-        }
+        "fixed-width-input" => input(InputFormat::FixedWidth(fixed_input(f)?)),
         "fixed-width-output" => {
             let line_ending = match f.opt("line-ending")?.as_deref() {
                 None | Some("crlf") => "\r\n",
@@ -159,7 +228,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 }
             };
             output(OutputFormat::FixedWidth(fixed::WriteOptions {
-                fields: layout(f)?,
+                fields: layout(f, FIELD_KEYS)?,
                 encoding: encoding(f)?,
                 line_ending: line_ending.into(),
             }))
@@ -227,6 +296,18 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 unmatched,
             }))
         }
+        "spss-input" => input(InputFormat::Spss(spss::ReadOptions {
+            columns: columns(f)?,
+            encoding: f.opt("encoding")?,
+        })),
+        "stata-input" => input(InputFormat::Stata(stata::ReadOptions {
+            columns: columns(f)?,
+            encoding: f.opt("encoding")?,
+        })),
+        "shapefile-input" => input(InputFormat::Shapefile(shapefile::ReadOptions {
+            columns: columns(f)?,
+            encoding: f.opt("encoding")?,
+        })),
         "sas-input" => input(InputFormat::Sas(sas::ReadOptions {
             columns: columns(f)?,
             encoding: f.opt("encoding")?,
