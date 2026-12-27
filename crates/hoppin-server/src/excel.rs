@@ -50,6 +50,7 @@ pub struct ExcelPreview {
     pub headers: Vec<String>,
     /// First data rows; `line` is the row in the sheet.
     pub sample: Vec<crate::SampleRow>,
+    pub profile: hoppin_engine::reliability::ProfileReport,
     pub grid: Grid,
     pub issues: Vec<Issue>,
 }
@@ -239,7 +240,9 @@ pub fn preview_excel(
         });
     }
     let grid = read_grid(path, &options, &inspection.sheet)?;
+    let profile = crate::data_api::sample_profile(&headers, &sample, inspection.rows);
     Ok(ExcelPreview {
+        profile,
         issues: issues(&inspection),
         range: options.range.map(|r| r.to_string()),
         header_rows: options.header_rows.max(1),

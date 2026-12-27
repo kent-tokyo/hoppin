@@ -16,6 +16,32 @@ Parts of stages 2 and 3 are already done (fast CSV, CJK encodings, period replac
 
 Items marked “(Hop pain point)” come from recurring problems in Apache Hop's issue tracker; see [docs/hop-pain-points.md](docs/hop-pain-points.md).
 
+## Generic ETL reliability track
+
+Hoppin is industry-neutral. Domain-specific libraries and UI steps, including
+`hoppin-chematic`, are outside the core roadmap. Business rules run in user
+pipelines or through the generic extension contract. Apache Hop migration stays
+the first goal; Reliability receives particular attention alongside Performance,
+Compatibility, Usability and Extensibility.
+
+This R1–R10 track is separate from the existing Hop phase numbers. See
+[implemented settings, limits and runnable examples](docs/generic-reliability.md).
+The entries below distinguish the initial implementation from remaining work;
+they are not a claim that all ten phases are complete.
+
+| Order | Theme | Initial implementation | Remaining acceptance/work |
+|---|---|---|---|
+| R1 | Advanced Lookup | Eight match modes, metadata, unmatched policies | Large-workload performance baselines |
+| R2 | Temporal processing | Stream temporal/as-of lookup, half-open intervals, overlap validation | Broader timestamp/interchange corpus |
+| R3 | Data quality | Cross-column expressions, referential checks through lookup, dataset gates | Persistent approval-wait/resume UI |
+| R4 | Schema drift | Name-based contracts, type/addition/missing/length checks | Sheet rename/header movement suggestions, cross-run snapshots |
+| R5 | Profiling | Stream reports and five-language CSV/Excel preview | Larger-data distribution visualizations and optional sampling strategies |
+| R6 | Reconciliation | Count/sum/null/distinct/duplicate comparison, decimal tolerances, explained exclusions | Live destination-specific staging acceptance |
+| R7 | Matching | Bounded fuzzy lookup and candidate inspection | Scalable blocking and clustering |
+| R8 | Traceability | Extended column dependencies and pinned reference versions | Managed reference catalog and runtime provenance |
+| R9 | Extensions | Typed REST/process batches; Python and user-selected WASM runtime protocol | Embedded WASM sandbox and native plugin lifecycle |
+| R10 | Advanced transforms | Bounded parent traversal and generic unit conversion | Ancestor row expansion and broader unit catalog |
+
 ## Status
 
 Current version: 0.8.24 ([releases](https://github.com/kent-tokyo/hoppin/releases), crates.io and PyPI: `hoppin`). Hoppin reads CSV (CJK encodings), Excel, JSON, XML, Parquet, databases and REST APIs; runs pipelines and workflows with a graph engine; reloads chosen periods safely into Snowflake and databases; imports Apache Hop (and, for a limited set of steps, Pentaho) files; and offers a web editor with users and roles, schedules, a Python package and an MCP server. See the [README](README.md) and the [documentation index](docs/README.md).

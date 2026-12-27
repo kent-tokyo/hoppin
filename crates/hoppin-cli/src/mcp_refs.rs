@@ -292,6 +292,7 @@ impl Refs {
             | StepKind::Unique { .. }
             | StepKind::UniqueConsecutive { .. }
             | StepKind::Join { .. }
+            | StepKind::Reliability(_)
             | StepKind::Lookup { .. }
             | StepKind::Switch { .. }
             | StepKind::Append { .. }

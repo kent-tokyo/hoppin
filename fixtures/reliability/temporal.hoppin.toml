@@ -1,0 +1,42 @@
+name = "Temporal price lookup"
+
+[[steps]]
+name = "sales"
+type = "data-grid"
+columns = ["code", "date"]
+rows = [["A001", "2026-03-15"], ["A001", "2026-07-01"], ["A001", "2026-12-01"]]
+
+[[steps]]
+name = "prices"
+type = "data-grid"
+columns = ["code", "start", "end", "price"]
+rows = [["A001", "2025-01-01", "2026-04-01", "100"], ["A001", "2026-04-01", "2026-10-01", "120"], ["A001", "2026-10-01", "", "150"]]
+
+[[steps]]
+name = "lookup"
+type = "lookup"
+from = "prices"
+keys = ["code"]
+values = ["price"]
+mode = "error"
+as-of = "date"
+valid-from = "start"
+valid-to = "end"
+match-status = "match_status"
+match-count = "match_count"
+unmatched = "error"
+
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "temporal-output.csv"
+
+[[hops]]
+from = "sales"
+to = "lookup"
+[[hops]]
+from = "prices"
+to = "lookup"
+[[hops]]
+from = "lookup"
+to = "output"

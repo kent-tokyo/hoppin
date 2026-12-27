@@ -553,14 +553,17 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             how: f(how),
             memory: o(memory, f),
         },
+        StepKind::Reliability(c) => StepKind::Reliability(Box::new(c.substitute(f))),
         StepKind::Lookup {
             from,
             keys,
             values,
             defaults,
             first,
+            options,
             memory,
         } => StepKind::Lookup {
+            options: options.substitute(f),
             first: *first,
             from: f(from),
             keys: keys.iter().map(|(a, b)| (f(a), f(b))).collect(),

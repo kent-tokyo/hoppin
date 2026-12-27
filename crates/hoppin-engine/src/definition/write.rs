@@ -130,6 +130,14 @@ impl PipelineDef {
             let _ = writeln!(o, "name = {}", q(&s.name));
             let _ = writeln!(o, "type = {}", q(s.kind.type_name()));
             match &s.kind {
+                StepKind::Reliability(c) => {
+                    let mut table =
+                        toml::Table::try_from(&**c).expect("reliability definition serializes");
+                    table.remove("type");
+                    for (k, v) in table {
+                        let _ = writeln!(o, "{k} = {v}");
+                    }
+                }
                 k @ (StepKind::CsvInput { .. }
                 | StepKind::ExcelInput { .. }
                 | StepKind::CsvOutput { .. }

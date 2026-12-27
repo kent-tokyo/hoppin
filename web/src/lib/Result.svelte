@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DataProfile from './DataProfile.svelte';
   import PreviewTable from './PreviewTable.svelte';
   import { Workflow } from '@lucide/svelte';
   import { startPipeline } from './starter';
@@ -136,7 +137,8 @@
           </div>
         </dl>
 
-        <PreviewTable
+        {#if p.profile}<DataProfile report={p.profile} />{/if}
+<PreviewTable
           title={t('preview.title')}
           titleId="preview-title"
           headers={p.headers}

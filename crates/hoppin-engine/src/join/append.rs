@@ -76,7 +76,7 @@ impl Transform for Append {
 }
 
 /// The rows of `runs` in order, then `held`, each through `f`.
-pub(super) fn replay<'a>(runs: Vec<Run>, held: Vec<Row>, f: impl Fn(Row) -> Row + 'a) -> Rows<'a> {
+pub(crate) fn replay<'a>(runs: Vec<Run>, held: Vec<Row>, f: impl Fn(Row) -> Row + 'a) -> Rows<'a> {
     let mut run_rows = runs.into_iter().map(|run| {
         // Each run is read whole: it is at most the memory budget.
         let mut rows = Vec::new();

@@ -207,6 +207,7 @@ fn known_schema(
         if let StepKind::Lookup {
             from: lookup,
             values,
+            options,
             ..
         } = &step.kind
         {
@@ -214,13 +215,79 @@ fn known_schema(
                 return None;
             }
             let other = from(lookup, active, budget)?;
-            for (source, target) in values {
+            for (source, target) in values
+                .iter()
+                .filter(|_| options.mode != Some(hoppin_engine::join::MatchMode::Count))
+            {
                 if !other.contains(source) || schema.contains(target) {
                     return None;
                 }
                 schema.push(target.clone());
             }
+            for name in [
+                &options.match_status,
+                &options.match_count,
+                &options.matched_key,
+                &options.match_score,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if dynamic(name) || schema.contains(name) {
+                    return None;
+                }
+                schema.push(name.clone());
+            }
+            if options.mode == Some(hoppin_engine::join::MatchMode::Count)
+                && options.match_count.is_none()
+            {
+                if schema.contains(&"match_count".into()) {
+                    return None;
+                }
+                schema.push("match_count".into());
+            }
             return Some(schema);
+        }
+        if let StepKind::Reliability(c) = &step.kind {
+            use hoppin_engine::reliability::Definition as R;
+            match &**c {
+                R::Profile(_) => return Some(vec!["profile".into()]),
+                R::Reconcile(_) => {
+                    return Some(
+                        [
+                            "metric",
+                            "input",
+                            "output",
+                            "difference",
+                            "tolerance",
+                            "status",
+                            "exclusion_reason",
+                        ]
+                        .iter()
+                        .map(|s| (*s).into())
+                        .collect(),
+                    );
+                }
+                R::SchemaContract(c) => {
+                    let mut out = c.columns.keys().cloned().collect::<Vec<_>>();
+                    if c.allow_extra {
+                        out.extend(schema.into_iter().filter(|n| !c.columns.contains_key(n)));
+                    }
+                    out.push(c.report_column.clone());
+                    return Some(out);
+                }
+                R::QualityGate(c) => schema.push(c.report_column.clone()),
+                R::UnitConvert(c) => schema.push(c.into.clone()),
+                R::Hierarchy(_) => {
+                    schema.push("hierarchy_path".into());
+                    schema.push("hierarchy_depth".into());
+                }
+                R::ExternalUdf(c) => schema.extend(c.outputs.keys().cloned()),
+            }
+            return (schema.len() <= 1024
+                && schema.iter().all(|c| !dynamic(c))
+                && schema.iter().collect::<HashSet<_>>().len() == schema.len())
+            .then_some(schema);
         }
         if step.kind.is_output() {
             return Some(schema);
@@ -376,6 +443,13 @@ fn visit(
             };
         } else if step.kind.is_input() {
             status = "unverified";
+        } else if matches!(
+            step.kind,
+            StepKind::Lookup { .. } | StepKind::Reliability(_)
+        ) && known_schema(definition, &key.step, &mut HashSet::new(), &mut 0)
+            .is_some_and(|schema| !schema.contains(column))
+        {
+            status = "missing";
         } else if step.kind.is_output() {
             status = "pass";
             input_columns.push(column.clone());
@@ -412,71 +486,190 @@ fn visit(
                     }
                 }
                 StepKind::Lookup {
-                    from, keys, values, ..
+                    from,
+                    keys,
+                    values,
+                    options,
+                    ..
                 } => {
                     let links = definition.links();
                     let incoming: Vec<_> = links.iter().filter(|h| h.to == key.step).collect();
                     if !dynamic(from)
-                        && !values
-                            .iter()
-                            .chain(keys)
-                            .any(|(a, b)| dynamic(a) || dynamic(b))
                         && incoming
                             .iter()
                             .all(|h| matches!(h.when, Route::Rows | Route::True))
-                        && incoming.iter().filter(|h| &h.from == from).count() == 1
-                        && incoming.iter().any(|h| &h.from != from)
                     {
-                        if let Some((source, _)) =
-                            values.iter().find(|(_, target)| target == column)
-                        {
-                            status = "lookup";
-                            let mut deps = vec![Key {
-                                step: from.clone(),
-                                column: source.clone(),
-                            }];
-                            'keys: for (main_key, lookup_key) in keys {
-                                if deps.len() >= 256 {
-                                    *truncated = true;
-                                    break;
-                                }
-                                let lookup = Key {
-                                    step: from.clone(),
-                                    column: lookup_key.clone(),
+                        let source = values
+                            .iter()
+                            .find(|(_, target)| target == column)
+                            .filter(|_| options.mode != Some(hoppin_engine::join::MatchMode::Count))
+                            .map(|(s, _)| s);
+                        let count = options.match_count.as_deref().or_else(|| {
+                            (options.mode == Some(hoppin_engine::join::MatchMode::Count))
+                                .then_some("match_count")
+                        });
+                        let metadata = [
+                            options.match_status.as_deref(),
+                            count,
+                            options.matched_key.as_deref(),
+                            options.match_score.as_deref(),
+                        ]
+                        .contains(&Some(column.as_str()));
+                        if source.is_some() || metadata {
+                            status = if metadata { "computed" } else { "lookup" };
+                            let mut deps = Vec::new();
+                            let mut add = |step: &str, col: &str| {
+                                let dep = Key {
+                                    step: step.into(),
+                                    column: col.into(),
                                 };
-                                if !deps.contains(&lookup) {
-                                    deps.push(lookup);
+                                if !deps.contains(&dep) {
+                                    deps.push(dep);
                                 }
+                            };
+                            if let Some(source) = source {
+                                add(from, source);
+                            }
+                            for (main, reference) in keys {
+                                add(from, reference);
                                 for hop in incoming.iter().filter(|h| &h.from != from) {
-                                    let main = Key {
-                                        step: hop.from.clone(),
-                                        column: main_key.clone(),
-                                    };
-                                    if !deps.contains(&main) {
-                                        if deps.len() >= 256 {
-                                            *truncated = true;
-                                            break 'keys;
-                                        }
-                                        deps.push(main);
+                                    add(&hop.from, main);
+                                }
+                            }
+                            for reference in [
+                                &options.valid_from,
+                                &options.valid_to,
+                                &options.priority,
+                                &options.version_column,
+                            ]
+                            .into_iter()
+                            .flatten()
+                            {
+                                add(from, reference);
+                            }
+                            if let Some(at) = &options.as_of {
+                                for hop in incoming.iter().filter(|h| &h.from != from) {
+                                    add(&hop.from, at);
+                                }
+                            }
+                            if deps.len() > 256 {
+                                deps.truncate(256);
+                                *truncated = true;
+                            }
+                            if deps.iter().any(|d| dynamic(&d.column)) {
+                                status = "unknown";
+                            } else {
+                                explicit_dependencies = Some(deps);
+                            }
+                        } else {
+                            status = "pass";
+                            explicit_dependencies = Some(
+                                incoming
+                                    .iter()
+                                    .filter(|h| &h.from != from)
+                                    .map(|h| Key {
+                                        step: h.from.clone(),
+                                        column: column.clone(),
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
+                StepKind::Reliability(c) => {
+                    use hoppin_engine::reliability::Definition as R;
+                    match &**c {
+                        R::UnitConvert(c) if &c.into == column => {
+                            status = "computed";
+                            input_columns.push(c.column.clone());
+                        }
+                        R::Hierarchy(c)
+                            if ["hierarchy_path", "hierarchy_depth"].contains(&column.as_str()) =>
+                        {
+                            status = "computed";
+                            input_columns.extend([c.id.clone(), c.parent.clone()]);
+                        }
+                        R::QualityGate(c) if &c.report_column == column => {
+                            status = "computed";
+                            for rule in &c.rules {
+                                input_columns.extend(rule.columns.clone());
+                                if let Some(condition) = &rule.condition {
+                                    if let Ok(expr) = hoppin_engine::expr::parse(condition) {
+                                        expr_columns(&expr, &mut input_columns);
+                                    } else {
+                                        status = "unknown";
+                                    }
+                                }
+                            }
+                        }
+                        R::SchemaContract(c) if &c.report_column == column => {
+                            status = "computed";
+                            input_columns.extend(c.columns.keys().cloned());
+                        }
+                        R::SchemaContract(c)
+                            if c.optional.contains(column)
+                                && definition.links().iter().filter(|h| h.to == key.step).all(
+                                    |h| {
+                                        known_schema(
+                                            definition,
+                                            &h.from,
+                                            &mut HashSet::new(),
+                                            &mut 0,
+                                        )
+                                        .is_some_and(|schema| !schema.contains(column))
+                                    },
+                                ) =>
+                        {
+                            status = "computed";
+                        }
+                        R::SchemaContract(c) if c.cast && c.columns.contains_key(column) => {
+                            status = "computed";
+                            input_columns.push(column.clone());
+                        }
+                        R::SchemaContract(c)
+                            if !c.allow_extra && !c.columns.contains_key(column) =>
+                        {
+                            status = "missing";
+                        }
+                        R::ExternalUdf(c) if c.outputs.contains_key(column) => {
+                            status = "computed";
+                            input_columns.extend(c.columns.clone());
+                        }
+                        R::Profile(_) => {
+                            status = "computed";
+                            for h in definition.links().iter().filter(|h| h.to == key.step) {
+                                if let Some(names) =
+                                    known_schema(definition, &h.from, &mut HashSet::new(), &mut 0)
+                                {
+                                    input_columns.extend(names);
+                                } else {
+                                    status = "unknown";
+                                }
+                            }
+                        }
+                        R::Reconcile(c) => {
+                            status = "computed";
+                            let mut deps = Vec::new();
+                            for h in definition.links().iter().filter(|h| h.to == key.step) {
+                                for m in &c.metrics {
+                                    if let Some((_, cols)) = m.split_once(':') {
+                                        deps.extend(cols.split(',').map(|col| Key {
+                                            step: h.from.clone(),
+                                            column: col.into(),
+                                        }));
                                     }
                                 }
                             }
                             explicit_dependencies = Some(deps);
-                        } else {
-                            let main: Vec<_> = incoming
-                                .iter()
-                                .filter(|h| &h.from != from)
-                                .take(257)
-                                .map(|h| Key {
-                                    step: h.from.clone(),
-                                    column: column.clone(),
-                                })
-                                .collect();
-                            if !main.is_empty() {
-                                status = "pass";
-                                explicit_dependencies = Some(main);
-                            }
                         }
+                        _ => {
+                            status = "pass";
+                            input_columns.push(column.clone());
+                        }
+                    }
+                    if input_columns.iter().any(|c| dynamic(c)) {
+                        status = "unknown";
+                        input_columns.clear();
                     }
                 }
                 StepKind::Select {

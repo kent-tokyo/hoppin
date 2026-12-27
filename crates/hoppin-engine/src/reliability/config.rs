@@ -1,0 +1,318 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Definition {
+    ExternalUdf(UdfOptions),
+    Profile(ProfileOptions),
+    QualityGate(GateOptions),
+    SchemaContract(ContractOptions),
+    Reconcile(ReconcileOptions),
+    UnitConvert(UnitOptions),
+    Hierarchy(HierarchyOptions),
+}
+fn batch() -> usize {
+    128
+}
+fn timeout() -> u64 {
+    30000
+}
+fn max_bytes() -> usize {
+    8 * 1024 * 1024
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct UdfOptions {
+    /// rest or process; process programs are trusted code, never a sandbox.
+    pub transport: String,
+    pub url: Option<String>,
+    pub program: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub environment: BTreeMap<String, String>,
+    pub columns: Vec<String>,
+    pub outputs: BTreeMap<String, String>,
+    #[serde(default = "batch")]
+    pub batch_size: usize,
+    #[serde(default = "timeout")]
+    pub timeout_ms: u64,
+    #[serde(default = "max_bytes")]
+    pub max_bytes: usize,
+}
+fn report() -> String {
+    "quality_report".into()
+}
+fn sample() -> usize {
+    10000
+}
+fn depth() -> usize {
+    100
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ProfileOptions {
+    #[serde(default = "sample")]
+    pub sample_size: usize,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    #[default]
+    Error,
+    Warn,
+    Hold,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct GateRule {
+    pub name: String,
+    /// row-count, null-rate, duplicate-count, failure-rate, sum.
+    pub metric: String,
+    #[serde(default)]
+    pub columns: Vec<String>,
+    pub condition: Option<String>,
+    pub min: Option<String>,
+    pub max: Option<String>,
+    #[serde(default)]
+    pub action: Action,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct GateOptions {
+    pub rules: Vec<GateRule>,
+    #[serde(default = "report")]
+    pub report_column: String,
+    pub memory: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ContractOptions {
+    pub columns: BTreeMap<String, String>,
+    #[serde(default)]
+    pub optional: Vec<String>,
+    #[serde(default)]
+    pub allow_extra: bool,
+    #[serde(default)]
+    pub cast: bool,
+    #[serde(default)]
+    pub max_length: BTreeMap<String, usize>,
+    #[serde(default = "report")]
+    pub report_column: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ReconcileOptions {
+    pub from: String,
+    /// count, sum:amount, null-count:column, distinct-count:a,b, duplicate-count:a,b.
+    pub metrics: Vec<String>,
+    #[serde(default)]
+    pub tolerance: BTreeMap<String, String>,
+    #[serde(default)]
+    pub relative_tolerance: BTreeMap<String, String>,
+    #[serde(default)]
+    pub action: Action,
+    /// Rows intentionally excluded, used only for the count metric.
+    #[serde(default)]
+    pub excluded_rows: u64,
+    pub exclusion_reason: Option<String>,
+    pub memory: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct UnitOptions {
+    pub column: String,
+    pub into: String,
+    pub from: String,
+    pub to: String,
+    /// Optional user-defined affine conversion: output = input * factor + offset.
+    pub factor: Option<String>,
+    pub offset: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct HierarchyOptions {
+    pub id: String,
+    pub parent: String,
+    #[serde(default = "depth")]
+    pub max_depth: usize,
+    pub memory: Option<String>,
+}
+impl Definition {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::ExternalUdf(_) => "external-udf",
+            Self::Profile(_) => "profile",
+            Self::QualityGate(_) => "quality-gate",
+            Self::SchemaContract(_) => "schema-contract",
+            Self::Reconcile(_) => "reconcile",
+            Self::UnitConvert(_) => "unit-convert",
+            Self::Hierarchy(_) => "hierarchy",
+        }
+    }
+    pub fn second_input(&self) -> Option<&str> {
+        match self {
+            Self::Reconcile(c) => Some(&c.from),
+            _ => None,
+        }
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        let mem = match self {
+            Self::QualityGate(c) => c.memory.as_deref(),
+            Self::Reconcile(c) => c.memory.as_deref(),
+            Self::Hierarchy(c) => c.memory.as_deref(),
+            _ => None,
+        };
+        if let Some(m) = mem
+            && !m.contains("${")
+        {
+            crate::spill::parse_memory(m)?;
+        }
+        match self {
+            Self::ExternalUdf(c) => {
+                if !["rest", "process"].contains(&c.transport.as_str()) {
+                    return Err("UDF transport must be rest or process".into());
+                }
+                if c.batch_size == 0
+                    || c.batch_size > 10000
+                    || c.timeout_ms == 0
+                    || c.timeout_ms > 3600000
+                    || c.max_bytes == 0
+                    || c.max_bytes > 256 * 1024 * 1024
+                {
+                    return Err(
+                        "UDF batch-size, timeout-ms or max-bytes is outside its supported limits"
+                            .into(),
+                    );
+                }
+                if c.columns.is_empty() || c.outputs.is_empty() {
+                    return Err("UDF needs input columns and typed outputs".into());
+                }
+                if c.transport == "rest" {
+                    if c.program.is_some() || !c.arguments.is_empty() || !c.environment.is_empty() {
+                        return Err("REST UDF does not accept process settings".into());
+                    }
+                    if c.url.as_ref().is_none_or(|u| {
+                        !u.contains("${") && !u.starts_with("http://") && !u.starts_with("https://")
+                    }) {
+                        return Err("REST UDF needs an HTTP(S) url".into());
+                    }
+                } else {
+                    if c.url.is_some() || !c.headers.is_empty() {
+                        return Err("process UDF does not accept REST settings".into());
+                    }
+                    if c.program
+                        .as_ref()
+                        .is_none_or(|p| !p.contains("${") && !std::path::Path::new(p).is_absolute())
+                    {
+                        return Err("process UDF program must be an absolute path".into());
+                    }
+                    if !c.arguments.iter().any(|a| a == "{input}") {
+                        return Err("process UDF arguments must contain {input} (a private JSON input file)".into());
+                    }
+                }
+            }
+            Self::Profile(c) if c.sample_size == 0 || c.sample_size > 1_000_000 => {
+                return Err("sample-size must be 1..1000000".into());
+            }
+            Self::QualityGate(c) => {
+                if c.rules.is_empty() {
+                    return Err("quality-gate requires rules".into());
+                }
+                let mut names = std::collections::HashSet::new();
+                for r in &c.rules {
+                    if r.name.is_empty() || !names.insert(&r.name) {
+                        return Err("quality-gate rule names must be nonempty and unique".into());
+                    }
+                    if ![
+                        "row-count",
+                        "null-rate",
+                        "duplicate-count",
+                        "failure-rate",
+                        "sum",
+                    ]
+                    .contains(&r.metric.as_str())
+                    {
+                        return Err(format!("unknown quality metric {}", r.metric));
+                    }
+                    if r.min.is_none() && r.max.is_none() {
+                        return Err(format!("rule {} needs min or max", r.name));
+                    }
+                    if r.metric == "failure-rate" && r.condition.is_none() {
+                        return Err("failure-rate needs a condition (true means valid)".into());
+                    }
+                    if ["null-rate", "duplicate-count", "sum"].contains(&r.metric.as_str())
+                        && r.columns.is_empty()
+                    {
+                        return Err(format!("{} needs columns", r.metric));
+                    }
+                    if r.metric == "sum" && r.columns.len() != 1 {
+                        return Err("sum needs one column".into());
+                    }
+                }
+            }
+            Self::SchemaContract(c) => {
+                if c.columns.is_empty() {
+                    return Err("schema-contract needs columns".into());
+                }
+                if c.optional
+                    .iter()
+                    .chain(c.max_length.keys())
+                    .any(|s| !c.columns.contains_key(s))
+                {
+                    return Err("optional/max-length column must exist in columns".into());
+                }
+            }
+            Self::Reconcile(c) => {
+                if c.metrics.is_empty() {
+                    return Err("reconcile needs metrics".into());
+                }
+                if c.excluded_rows > 0
+                    && c.exclusion_reason
+                        .as_ref()
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err("excluded-rows needs an exclusion-reason".into());
+                }
+                if c.tolerance
+                    .keys()
+                    .chain(c.relative_tolerance.keys())
+                    .any(|k| !c.metrics.contains(k))
+                {
+                    return Err("tolerance names must appear in metrics".into());
+                }
+            }
+            Self::Hierarchy(c) if c.max_depth == 0 || c.max_depth > 10000 => {
+                return Err("max-depth must be 1..10000".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn substitute(&self, f: &mut impl FnMut(&str) -> String) -> Self {
+        fn walk(v: &mut toml::Value, f: &mut impl FnMut(&str) -> String) {
+            match v {
+                toml::Value::String(s) => *s = f(s),
+                toml::Value::Array(a) => {
+                    for v in a {
+                        walk(v, f)
+                    }
+                }
+                toml::Value::Table(t) => {
+                    let old = std::mem::take(t);
+                    for (k, mut v) in old {
+                        walk(&mut v, f);
+                        t.insert(f(&k), v);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut v = toml::Value::try_from(self).expect("reliability definition serializes");
+        walk(&mut v, f);
+        v.try_into()
+            .expect("substitution preserves the definition shape")
+    }
+}

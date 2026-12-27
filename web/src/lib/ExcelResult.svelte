@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DataProfile from './DataProfile.svelte';
   import PreviewTable from './PreviewTable.svelte';
   import { Workflow } from '@lucide/svelte';
   import { startPipeline } from './starter';
@@ -257,7 +258,8 @@
           {/if}
         </section>
 
-        <PreviewTable
+        {#if p.profile}<DataProfile report={p.profile} />{/if}
+<PreviewTable
           title={t('xl.read.title')}
           titleId="read-title"
           headers={p.headers}

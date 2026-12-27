@@ -791,7 +791,7 @@ mod actions;
 mod files;
 mod parse;
 mod run;
-mod shell;
+pub(crate) mod shell;
 mod system;
 mod table;
 mod write;

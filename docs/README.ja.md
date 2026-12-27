@@ -75,3 +75,5 @@
 ## 過去の計画と記録
 
 置き換え済みの計画と一度きりの調査は [`archive/`](archive/) にあります。内容は作成時点のもので、現在の製品の説明ではありません。
+
+- [汎用ETLの信頼性](generic-reliability.ja.md) / [English](generic-reliability.md): 高度なLookup・時点照合、品質ゲート、スキーマ契約、分析、突合、外部バッチ処理。
