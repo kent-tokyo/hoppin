@@ -241,3 +241,31 @@ fn tar_entries_are_unpacked_and_a_cut_file_stops() {
     std::fs::write(d.join("cut.tar.gz"), &whole[..whole.len() / 2]).unwrap();
     assert!(convert(&d, &read("cut.tar.gz!b.csv"), "", out).is_err());
 }
+
+#[test]
+fn host_records_keep_amounts_and_japanese_text() {
+    let d = dir("ebcdic");
+    // 日本 between shift codes, -123.45 packed, 7 zoned, 1000 binary.
+    let record = [
+        0x0E, 0x45, 0x62, 0x45, 0x66, 0x0F, 0x12, 0x34, 0x5D, 0xF0, 0xC7, 0x03, 0xE8,
+    ];
+    std::fs::write(d.join("in.dat"), record.repeat(2)).unwrap();
+    let input = r#"type = "fixed-width-input"
+file = "in.dat"
+encoding = "ibm939"
+fields = [
+  { name = "name", width = 6 },
+  { name = "amount", width = 3, type = "packed", scale = 2 },
+  { name = "count", width = 2, type = "zoned" },
+  { name = "total", width = 2, type = "binary" },
+]"#;
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    convert(&d, input, "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "name,amount,count,total\n日本,-123.45,7,1000\n日本,-123.45,7,1000\n"
+    );
+    // A record cut short is never read in part.
+    std::fs::write(d.join("in.dat"), &record[..12]).unwrap();
+    assert!(convert(&d, input, "", out).is_err());
+}

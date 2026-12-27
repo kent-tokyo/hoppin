@@ -57,7 +57,7 @@ file = "out/売上_${YM}.csv"
 | `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`、`yaml`: リスト、1 つのマッピング、`---` で区切った複数の文書で、それぞれ 1 行。自動判定し、`.yaml` / `.yml` は YAML として読む）、`path`（行の配列の位置 `data.items`。`"$"` は 1 つのオブジェクトだけの文書を 1 行として読む）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。リスト・構造体・マップは JSON 文字列、バイナリは `0x...`、その他の型はテキストとして読む。同じ名前の 2 列目には `_1` が付く |
-| `fixed-width-input` | `file`。`fields`（順に `{ name, width, align = "right", pad = "0", trim }`。`width` はファイルの文字コードでのバイト数、`name` のない項目は読み飛ばす。読むとき埋め字は取り除くので、ゼロ埋めのコードの先頭ゼロを残すには `trim = false`）、`encoding`（省略時は UTF-8。`cp932` など。UTF-16 は不可）、`records`（既定 `lines`。改行なしで並ぶ場合は `fixed`）、`starts-with`（この文字で始まるレコードだけ読む。全銀ファイルのデータレコードなど）、`skip-header`、`skip-footer`、`allow-short`。項目の合計と長さが違うレコードはエラー。値はすべて文字列なので、型は `cast` ステップで指定する |
+| `fixed-width-input` | `file`。`fields`（順に `{ name, width, align = "right", pad = "0", trim }`。`width` はファイルの文字コードでのバイト数、`name` のない項目は読み飛ばす。読むとき埋め字は取り除くので、ゼロ埋めのコードの先頭ゼロを残すには `trim = false`）、`encoding`（省略時は UTF-8。`cp932` など。UTF-16 は不可）、`records`（既定 `lines`。改行なしで並ぶ場合は `fixed`）、`starts-with`（この文字で始まるレコードだけ読む。全銀ファイルのデータレコードなど）、`skip-header`、`skip-footer`、`allow-short`。項目の合計と長さが違うレコードはエラー。値はすべて文字列なので、型は `cast` ステップで指定する。ホスト(汎用機)のファイルは下を参照 |
 | `dbf-input` | `file`（dBase III / IV、Visual FoxPro。メモファイルも読む）。`encoding`（省略時は `.cpg` ファイルかヘッダーの言語バイトから）、`columns`、`include-deleted`。数値は正確に読む。NULL 可の列を持つ VFP の表は非対応 |
 | `avro-input` | `file`（Avro のオブジェクトコンテナー）。`columns`。小数は正確に読み、入れ子のレコード・配列・マップは JSON 文字列になる |
 | `access-input` | `file`（`.mdb` / `.accdb`）。`table`。`columns`、`password`。読み込み専用 |
@@ -164,6 +164,18 @@ template = '''
 
 **複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。空のファイル（0 バイトで列がないもの）は行がないものとして読み飛ばす。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 
+**ホスト(汎用機)のファイル。** `encoding` に IBM の EBCDIC コードページを指定します。`ibm037`、`ibm1047`、日本語は `ibm930`(カナ)と `ibm939`(英小文字)で、シフトコードの間は 2 バイト文字になります。EBCDIC のファイルは `records = "fixed"` で読みます(EBCDIC では指定がなくてもこれになります)。変換せずにバイナリで転送してください。項目には `type` も指定できます。`packed`(パック 10 進、`COMP-3`)、`zoned`(ゾーン 10 進、最後のバイトに符号)、`binary`(`COMP`、ビッグエンディアン、1〜16 バイト。符号なしは `signed = false`)、`dbcs`(シフトコードのない 2 バイト文字、`PIC G` / `N`)です。`scale = 2` で小数点以下 2 桁(PICTURE の `V`)になります。桁はすべて保たれ、数値や文字として読めないバイトがあれば実行は止まります。ほかの文字コードでも `packed` と `binary` の項目には `records = "fixed"` が必要です。
+
+```toml
+encoding = "ibm939"
+fields = [
+  { name = "名前", width = 20 },
+  { name = "金額", width = 6, type = "packed", scale = 2 },
+]
+```
+
+未対応: EBCDIC の書き出し、可変長レコード(RDW)、他社の漢字コード(JEF、KEIS、JIPS)。
+
 **Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`、`fixed-width-*`、`dbf-input`、`avro-*`、`access-input`、`arrow-*`、`regex-input`、`sas-input`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
 **Azure Blob Storage と Google Cloud Storage。** 同じステップで `file = "az://container/folder/file.csv"`、`file = "gs://bucket/folder/file.csv"` と書け、S3 と同じように動く。Azure は `AZURE_STORAGE_ACCOUNT` と `AZURE_STORAGE_KEY`（または `AZURE_STORAGE_SAS_TOKEN`、サービスプリンシパルの `AZURE_STORAGE_CLIENT_ID`・`AZURE_STORAGE_CLIENT_SECRET`・`AZURE_STORAGE_TENANT_ID`）を読み、`AZURE_STORAGE_ENDPOINT` で Azurite を指せる。Google Cloud は `GOOGLE_APPLICATION_CREDENTIALS`（サービスアカウントのキーファイル）を読む。
@@ -174,7 +186,7 @@ template = '''
 
 **FTP サーバー上のファイル。** 同じステップで `file = "ftps://user@host/data/sales.csv"` や `ftp://` が使えます（`/~/` はホームフォルダーからのパス。ユーザー名がなければ匿名でログイン）。パスワードは `HOPPIN_FTP_PASSWORD` に入れます。`ftps://` はポート 21 で TLS を開始し（990 は最初から TLS）、証明書を検証します。社内認証局は `HOPPIN_FTP_CA`（PEM ファイル）で指定します。`ftp://` はパスワードもデータも暗号化されないため、警告を表示します。書き込みは一時ファイル名で送ってから名前を変えます。
 
-**圧縮された入力ファイル。** 入力ステップは `file = "sales.zip"`、`.gz`、`.zst` をそのまま読めます。複数のファイルが入った zip は読むファイルを指定します（`file = "data.zip!2026/sales.csv"`）。日本語・中国語のファイル名にも対応します。パスワード付き zip は読めません。リモートの zip は中身が 1 ファイルである必要があり、圧縮ファイルに `expected-sha256` は使えません。
+**圧縮された入力ファイル。** 入力ステップは `.zip`、`.7z`、`.lzh`(`.lha`)、`.tar`(`.tar.gz` / `.tgz`、`.tar.bz2`、`.tar.xz`、`.tar.zst` も)、`.gz`、`.bz2`、`.xz`、`.zst` をそのまま読めます。複数のファイルが入ったアーカイブは読むファイルを指定します(`file = "data.zip!2026/sales.csv"`)。日本語・中国語のファイル名にも対応します。zip と 7z のパスワードは環境変数 `HOPPIN_ARCHIVE_PASSWORD` から取り、定義には書きません。リモートのアーカイブは中身が 1 ファイルである必要があり、圧縮ファイルに `expected-sha256` は使えません。
 
 
 Hop の Field Splitter を `keep_split_field` 有効で取り込むと、`split` の `append = true` を使い、分割後の列を末尾に追加します。`append = true` には `keep = true` が必要です。

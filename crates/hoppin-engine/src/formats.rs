@@ -10,6 +10,7 @@ pub(crate) mod access;
 pub(crate) mod arrow;
 pub(crate) mod avro;
 pub(crate) mod dbf;
+pub(crate) mod ebcdic;
 pub(crate) mod fixed;
 pub(crate) mod regex;
 pub(crate) mod sas;

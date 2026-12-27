@@ -12,6 +12,22 @@ fn layout(o: &mut String, fields: &[fixed::FixedField]) {
             items.push(format!("name = {}", q(name)));
         }
         items.push(format!("width = {}", f.width));
+        let (kind, scale) = match f.kind {
+            fixed::Kind::Text => (None, 0),
+            fixed::Kind::Dbcs => (Some("dbcs"), 0),
+            fixed::Kind::Zoned { scale } => (Some("zoned"), scale),
+            fixed::Kind::Packed { scale } => (Some("packed"), scale),
+            fixed::Kind::Binary { scale, .. } => (Some("binary"), scale),
+        };
+        if let Some(kind) = kind {
+            items.push(format!("type = \"{kind}\""));
+        }
+        if scale > 0 {
+            items.push(format!("scale = {scale}"));
+        }
+        if let fixed::Kind::Binary { signed: false, .. } = f.kind {
+            items.push("signed = false".into());
+        }
         if f.align == fixed::Align::Right {
             items.push("align = \"right\"".into());
         }

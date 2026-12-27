@@ -1,0 +1,7 @@
+The *.bin tables are made from the mapping files of ICU
+(icu4c/source/data/mappings) by scripts/ebcdic_tables.py.
+
+Copyright (C) 2016 and later: Unicode, Inc. and others.
+License & terms of use: http://www.unicode.org/copyright.html
+Copyright (C) 1995-2007, International Business Machines Corporation and
+others. All Rights Reserved.
