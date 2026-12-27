@@ -221,7 +221,9 @@ fn blocks(mut file: BufReader<File>, little: bool) -> Result<Blocks, String> {
     file.read_exact(&mut trailer)
         .map_err(|_| bad("it ends before the block list"))?;
     let left: Vec<(u64, u64)> = trailer[24..]
-        .chunks_exact(24)
+        .as_chunks::<24>()
+        .0
+        .iter()
         .map(|b| {
             let size: [u8; 4] = b[20..24].try_into().expect("4 bytes");
             let size = if little {

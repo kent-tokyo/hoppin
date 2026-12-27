@@ -47,7 +47,9 @@ fn japanese() -> &'static [(u16, u16)] {
     static TABLE: OnceLock<Vec<(u16, u16)>> = OnceLock::new();
     TABLE.get_or_init(|| {
         JAPANESE
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 (
                     u16::from_be_bytes([c[0], c[1]]),
@@ -103,7 +105,12 @@ impl Page {
         if !self.japanese || !bytes.len().is_multiple_of(2) {
             return None;
         }
-        bytes.chunks_exact(2).map(Self::double).collect()
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| Self::double(c))
+            .collect()
     }
 
     pub fn is_japanese(&self) -> bool {
