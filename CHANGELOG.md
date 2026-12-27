@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin kettle import --draft`, `hoppin talend import --draft` and `hoppin knime import --draft` write what converts of a file that does not: the rest is a `todo` step with the reason, and a draft does not run while it has one. `hoppin migrate --out` writes these drafts and starts its report with the most common reasons.
 - Pentaho import: the File exists step and the message box job entry; a file run by several job entries is converted once.
 - Talend import: a `tJava` that only prints fixed text becomes a log action.
+- Inputs inside `.7z`, `.tar` (also `.tar.gz`, `.tbz2`, `.tar.xz`, `.tar.zst`) and `.lzh` archives, `.bz2` and `.xz` files, and password-protected zip and 7z files (password in `HOPPIN_ARCHIVE_PASSWORD`).
+- Amazon DynamoDB: `dynamodb-input` and `dynamodb-output` (writes by primary key).
+- Cassandra and ScyllaDB: `cassandra-input` and `cassandra-output` (writes by primary key).
+- Firebird 3 and later: `firebird-input` and `firebird-output` (appends in one transaction).
+- `shapefile-input`: the attributes of a shapefile and its shapes as WKT.
+- `spss-input` (`.sav`, `.zsav`) and `stata-input` (`.dta`).
+- `fixed-width-input` reads host (mainframe) files: EBCDIC `ibm037`, `ibm1047`, `ibm930`, `ibm939`, and packed, zoned and binary number fields.
+- Web UI: the period replace page can run the load after the review, on the server with its `HOPPIN_SNOWFLAKE_*` settings. It stops when the files or the plan changed since the review, one load runs at a time, only administrators can run it where users are set up, and the audit log records it. [Snowflake](docs/snowflake.md#running-from-the-web-ui)
+- `--stage` loads can go through external stages on Azure Blob Storage (`--stage-url az://…`) and Google Cloud Storage (`gs://…`), in `hoppin replace`, `snowflake-check` and pipelines.
+- The pipeline editor adds Snowflake connections (`snowflake://` or `snowflake://NAME`), and their connection test lists the tables.
+- `--connection NAME` for `hoppin replace`, `snowflake-schema` and `snowflake-copy`, and `connection = "NAME"` for the `snowflake-warehouse` and `snowflake-replace-staged` workflow actions.
+- The `row-count` workflow action and `hoppin db export` accept `snowflake://` URLs.
 
 ### Changed
 
