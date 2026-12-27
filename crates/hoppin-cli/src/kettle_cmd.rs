@@ -174,6 +174,61 @@ fn sqlite_default(connection: &Element) -> Option<String> {
     Some(format!("sqlite://{path}"))
 }
 
+/// Why a file cannot be imported, without the values it holds: those can be
+/// passwords or addresses with credentials. Names of steps and settings stay.
+fn safe_reason(error: &str) -> String {
+    if error.contains("cyclic Pentaho job dependency") {
+        return "cyclic dependency".into();
+    }
+    if error.contains("multiple imports target") {
+        return "child output name collision".into();
+    }
+    let mut lines = Vec::new();
+    for line in error.lines().map(str::trim) {
+        if line.is_empty() || line == "cannot import yet:" || line.starts_with("Run `hoppin") {
+            continue;
+        }
+        lines.push(hide_values(line));
+    }
+    if lines.is_empty() {
+        "conversion or dependency could not be resolved".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Replaces quoted text and addresses in a message.
+fn hide_values(line: &str) -> String {
+    let mut out = String::new();
+    let mut quote = None;
+    for c in line.chars() {
+        match quote {
+            Some(end) if c == end => {
+                out.push('…');
+                out.push(c);
+                quote = None;
+            }
+            Some(_) => {}
+            None => {
+                out.push(c);
+                if matches!(c, '`' | '"') {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    out.split(' ')
+        .map(|word| {
+            if word.contains("://") || word.contains('/') || word.contains('\\') {
+                "…"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 type Assessment = (
     Vec<serde_json::Value>,
     BTreeMap<String, usize>,
@@ -242,18 +297,7 @@ pub fn assess(input: &Path, shared: Option<&Element>) -> Result<Assessment, Stri
                         )
                     }
                     Err(error) => {
-                        let reason = if error.contains("cyclic Pentaho job dependency") {
-                            "cyclic dependency"
-                        } else if error.contains("multiple imports target") {
-                            "child output name collision"
-                        } else if error.contains("not supported")
-                            || error.contains("cannot import yet")
-                        {
-                            "unsupported type or setting"
-                        } else {
-                            "conversion or dependency could not be resolved"
-                        };
-                        ("not_importable", Some(reason), 0)
+                        ("not_importable", Some(safe_reason(&error)), 0)
                     }
                 };
                 *statuses.entry(status.to_string()).or_default() += 1;
