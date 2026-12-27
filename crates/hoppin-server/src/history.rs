@@ -145,6 +145,14 @@ impl Store {
             .await
             .map_err(what)?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        sqlx::raw_sql(crate::quality::SCHEMA)
+            .execute(&pool)
+            .await
+            .map_err(what)?;
+        sqlx::query("UPDATE quality_reviews SET status='interrupted' WHERE status='resuming'")
+            .execute(&pool)
+            .await
+            .map_err(what)?;
         sqlx::raw_sql(crate::audit::SCHEMA)
             .execute(&pool)
             .await
@@ -286,12 +294,25 @@ impl Store {
 
     /// Notes how run `id` ended.
     pub async fn finish(&self, id: u64, answer: &RunAnswer) -> Result<(), String> {
+        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+        if answer.quality_review.is_some() {
+            sqlx::query("INSERT INTO quality_reviews (run_id,status) VALUES (?,'pending') ON CONFLICT(run_id) DO NOTHING").bind(id as i64).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        }
         sqlx::query("UPDATE runs SET answer = ? WHERE id = ?")
             .bind(serde_json::to_string(answer).map_err(|e| e.to_string())?)
             .bind(id as i64)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+        sqlx::query(
+            "UPDATE quality_reviews SET status=? WHERE resumed_run=? AND status='resuming'",
+        )
+        .bind(crate::quality::completion(answer))
+        .bind(id as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
         self.purge(now_millis()).await
     }
 
@@ -301,8 +322,13 @@ impl Store {
             return Ok(());
         }
         let cutoff = now.saturating_sub(u64::from(self.info.keep_days) * 86_400_000);
-        sqlx::query("DELETE FROM runs WHERE started_at < ? AND answer IS NOT NULL")
+        sqlx::query("DELETE FROM runs WHERE started_at < ? AND answer IS NOT NULL AND id NOT IN (SELECT run_id FROM quality_reviews WHERE status IN ('pending','resuming','interrupted') OR decided_at >= ?)")
             .bind(cutoff as i64)
+            .bind(cutoff as i64)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        sqlx::query("DELETE FROM quality_reviews WHERE run_id NOT IN (SELECT id FROM runs)")
             .execute(&self.pool)
             .await
             .map_err(|e| e.to_string())?;

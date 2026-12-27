@@ -95,6 +95,7 @@
   function outcome(r: FileRun): string {
     if (!r.done) return t('pe.running');
     if (r.ok) return t('pe.history.ok');
+    if (r.state === 'awaiting-review') return t('quality.waiting');
     if (r.state === 'cancelled') return t('pe.state.cancelled');
     if (r.state === 'partial') return t('pe.state.partial');
     return t('pe.history.failed');
@@ -206,7 +207,7 @@
                 <td class="mono">{when(r.started_at)}</td>
                 <td>
                   {r.name || r.file} <span class="mono muted small">{r.file}</span>
-                  {#if r.done && !r.ok && r.state !== 'cancelled'}
+                  {#if r.done && !r.ok && r.state !== 'cancelled' && r.state !== 'awaiting-review'}
                     <p class="small bad">{r.problem ?? t('wf.failedHidden')}</p>
                   {/if}
                 </td>

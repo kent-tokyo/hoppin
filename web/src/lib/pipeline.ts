@@ -241,7 +241,7 @@ export interface RunAnswer {
   checkpoint_unsaved?: boolean;
 }
 
-export type RunState = 'ok' | 'rolled-back' | 'partial' | 'cancelled';
+export type RunState = 'ok' | 'rolled-back' | 'partial' | 'cancelled' | 'awaiting-review';
 
 export interface OutputStatus {
   name: string;

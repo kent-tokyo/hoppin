@@ -148,6 +148,7 @@ impl RunEach {
             params.push((k.clone(), v.clone()));
         }
         let opts = RunOptions {
+            quality_review: None,
             base_dir: path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())

@@ -189,6 +189,7 @@ pub fn is_running(id: u64) -> bool {
 #[derive(Default)]
 pub(super) struct RunSettings {
     pub(super) profile_steps: bool,
+    pub(super) quality_review: Option<Arc<hoppin_engine::reliability::QualityReview>>,
     pub(super) completion: Option<tokio::sync::oneshot::Sender<RunAnswer>>,
     /// The file in the folder that runs.
     pub(super) file: Option<String>,
@@ -205,7 +206,9 @@ pub(super) async fn start_job(
     resume_from: Option<String>,
     settings: RunSettings,
 ) -> u64 {
+    let p = declared(&p, &secrets);
     let RunSettings {
+        quality_review,
         profile_steps,
         completion,
         file,
@@ -257,6 +260,7 @@ pub(super) async fn start_job(
             &secrets,
             &base_dir,
             Watch {
+                quality_review,
                 progress: Some(job.progress.clone()),
                 cancel: Some(job.cancel.clone()),
                 reject_file,
@@ -342,4 +346,39 @@ pub fn rejected_file(id: u64) -> Option<PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     history::restrict(&dir, 0o700).ok()?;
     Some(dir.join(format!("{id}.csv")))
+}
+
+/// Resume only a server-authorized review. Original sources are re-read; the
+/// engine compares the complete content before it permits an exception.
+pub(crate) async fn start_quality_review(
+    p: Pipeline,
+    secrets: Vec<(String, String)>,
+    base_dir: PathBuf,
+    origin: u64,
+    review: Arc<hoppin_engine::reliability::QualityReview>,
+) -> Result<u64, String> {
+    let store = history::store()
+        .ok_or("persistent history is required before starting a quality continuation")?;
+    let p = declared(&p, &secrets);
+    let started = history::now_millis();
+    let origin_record = history::Origin {
+        again_of: Some(origin),
+        started_by: STARTED_BY.try_with(Clone::clone).ok().flatten(),
+        ..Default::default()
+    };
+    let id = store.begin(&p, started, &origin_record).await?;
+    Ok(start_job(
+        p,
+        secrets,
+        base_dir,
+        Some(origin),
+        None,
+        None,
+        RunSettings {
+            quality_review: Some(review),
+            noted: Some((id, started)),
+            ..RunSettings::default()
+        },
+    )
+    .await)
 }

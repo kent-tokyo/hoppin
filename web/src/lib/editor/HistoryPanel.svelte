@@ -76,7 +76,7 @@
                 <span class="state" data-state={!e.done ? 'running' : e.ok ? 'ok' : e.state === 'cancelled' ? 'cancelled' : 'bad'}>
                   {#if !e.done}{t('pe.running')}{:else if e.ok}<CircleCheck size={14} strokeWidth={1.5} />{t(
                       'pe.history.ok',
-                    )}{:else if e.state === 'cancelled'}<Square size={14} strokeWidth={1.5} />{t('pe.state.cancelled')}{:else if e.state === 'partial'}<TriangleAlert
+                    )}{:else if e.state === 'awaiting-review'}<a href="#/approvals">{t('quality.waiting')}</a>{:else if e.state === 'cancelled'}<Square size={14} strokeWidth={1.5} />{t('pe.state.cancelled')}{:else if e.state === 'partial'}<TriangleAlert
                       size={14}
                       strokeWidth={1.5}
                     />{t('pe.state.partial')}{:else if e.state === 'rolled-back'}<TriangleAlert size={14} strokeWidth={1.5} />{t(

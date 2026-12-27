@@ -33,7 +33,7 @@ they are not a claim that all ten phases are complete.
 |---|---|---|---|
 | R1 | Advanced Lookup | Eight match modes, metadata, unmatched policies | Large-workload performance baselines |
 | R2 | Temporal processing | Stream temporal/as-of lookup, half-open intervals, overlap validation | Broader timestamp/interchange corpus |
-| R3 | Data quality | Cross-column expressions, referential checks through lookup, dataset gates | Persistent approval-wait/resume UI |
+| R3 | Data quality | Cross-column expressions, referential checks, dataset gates and persistent reviewed resume | Implemented; restart, concurrency, input-change and browser checks cover reviewed resume |
 | R4 | Schema drift | Name-based contracts, type/addition/missing/length checks | Sheet rename/header movement suggestions, cross-run snapshots |
 | R5 | Profiling | Stream reports and five-language CSV/Excel preview | Larger-data distribution visualizations and optional sampling strategies |
 | R6 | Reconciliation | Count/sum/null/distinct/duplicate comparison, decimal tolerances, explained exclusions | Live destination-specific staging acceptance |

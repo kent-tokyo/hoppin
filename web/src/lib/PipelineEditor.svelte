@@ -2075,6 +2075,10 @@
         <X size={16} strokeWidth={1.5} />
       </button>
     </div>
+  {:else if runResult?.state === 'awaiting-review'}
+    <div class="banner neutral" role="status"><p><strong>{t('quality.waiting')}</strong></p><a class="btn" href="#/approvals">{t('quality.open')}</a>
+      <button class="icon" aria-label={t('pe.close')} title={t('pe.close')} onclick={() => (runResult = null)}><X size={16} strokeWidth={1.5} /></button>
+    </div>
   {:else if runResult?.problem}
     {@const rp = runResult.problem}
     {@const repair = columnRepair(rp.step, rp.message)}

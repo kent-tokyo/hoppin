@@ -114,6 +114,8 @@
     <div class="result" role="status">
       {#if answer.cancelled}
         <p><Square size={16} strokeWidth={1.5} />{t(workflow ? 'pe.runCancelledWf' : 'pe.runCancelled')}</p>
+      {:else if answer.state === 'awaiting-review'}
+        <p>{t('quality.waiting')}</p><a class="btn" href="#/approvals">{t('quality.open')}</a>
       {:else if answer.problem}
         <p class="bad"><TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong> <span class="mono">{answer.problem.message}</span></span></p>
         <button class="btn" onclick={onopen}><FolderOpen size={14} strokeWidth={1.5} />{t('lib.run.fix')}</button>

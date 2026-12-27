@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import QualityReviews from './QualityReviews.svelte';
   import { i18n } from './i18n.svelte';
   import { failure } from './editor/failure';
   import { definitionDiff } from './definitionDiff';
@@ -131,6 +132,8 @@
     </div>
   {/if}
 </section>
+
+<QualityReviews {me} />
 
 <style>
   .approvals { display: flex; flex-direction: column; gap: 16px; }

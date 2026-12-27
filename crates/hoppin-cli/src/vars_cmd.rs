@@ -72,6 +72,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         definition::read(&file)?.parameters
     };
     let opts = RunOptions {
+        quality_review: None,
         base_dir: PathBuf::from("."),
         params,
         use_env: true,

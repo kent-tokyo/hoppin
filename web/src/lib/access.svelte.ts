@@ -75,7 +75,7 @@ export interface FileRun {
   started_by: string | null;
   done: boolean;
   ok: boolean;
-  state: 'ok' | 'rolled-back' | 'partial' | 'cancelled' | null;
+  state: 'ok' | 'rolled-back' | 'partial' | 'cancelled' | 'awaiting-review' | null;
   millis: number;
   read: number;
   written: number;

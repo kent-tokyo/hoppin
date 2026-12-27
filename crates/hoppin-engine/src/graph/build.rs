@@ -71,6 +71,7 @@ pub(crate) fn build_cached(
         capture: None,
         bounded_capture: None,
         breakpoint: None,
+        quality_review: None,
     };
     let n = plan.steps.len();
     let mut built = Built {

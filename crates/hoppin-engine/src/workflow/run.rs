@@ -650,6 +650,7 @@ impl Ctx<'_> {
             out.push((k.clone(), self.sub(v)?));
         }
         Ok(RunOptions {
+            quality_review: None,
             base_dir: path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
