@@ -200,13 +200,18 @@ impl Refs {
                 self.path(f, base, scope, file);
             }
             StepKind::Reliability(c) => {
-                if let hoppin_engine::reliability::Definition::ExternalUdf(c) = &**c {
-                    if c.transport == "wasm" {
-                        if let Some(module) = &c.module {
-                            self.path(module, base, scope, file);
-                        }
-                    } else {
-                        self.unknown(file, name, "external UDF may have immediate side effects");
+                if let Reliability::ExternalUdf(c) = &**c {
+                    if c.transport == "wasm"
+                        && let Some(module) = &c.module
+                    {
+                        self.path(module, base, scope, file);
+                    }
+                    // Import-free WASM does not start a program. REST has no
+                    // local file dependency; every other transport requires
+                    // the same explicit shell permission as a shell action.
+                    if c.transport != "wasm" && c.transport != "rest" {
+                        self.shell
+                            .push(format!("{}: step `{name}`", file.display()));
                     }
                 }
             }
@@ -281,14 +286,6 @@ impl Refs {
                 self.database(&q.url, Some(&q.query), scope, file);
             }
             StepKind::Dimension(d) => self.database(&d.url, None, scope, file),
-            StepKind::Reliability(c) => {
-                if let Reliability::ExternalUdf(u) = &**c
-                    && u.transport != "rest"
-                {
-                    self.shell
-                        .push(format!("{}: step `{name}`", file.display()));
-                }
-            }
             // No local files: the network, or rows already read.
             StepKind::RestInput { .. }
             | StepKind::Http(_)
