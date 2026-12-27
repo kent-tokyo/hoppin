@@ -7,660 +7,671 @@ pub(super) fn step(
     notes: &mut Vec<String>,
     carried: Option<&super::formats::Formats>,
 ) -> Result<Vec<StepDef>, String> {
+    match s.type_id.as_str() {
+        "CSVInput" | "CsvInput" => csv_input_step(s, notes, carried),
+        "TextFileInput" | "TextFileInput2" => text_file_input_step(s, notes),
+        "TextFileOutput" => text_file_output_step(s, notes, carried),
+        other => unreachable!("`{other}` is imported elsewhere"),
+    }
+}
+
+fn csv_input_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    carried: Option<&super::formats::Formats>,
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
-    match s.type_id.as_str() {
-        "CSVInput" | "CsvInput" => {
-            let file = e.text_of("filename").ok_or("no file name")?.to_string();
-            if e.text_of("filename_field").is_some() {
-                return Err("reads file names from a field; not supported yet".into());
-            }
-            let header = yes(e, "header").unwrap_or(true);
-            let enclosure = e.child("enclosure").map(|v| v.text.clone());
-            if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
-                hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
-            }
-            let mut steps = with_field_names(
-                s,
-                StepKind::CsvInput {
-                    blank_row_columns: None,
-                    file_row_number: None,
-                    quoted_empty: None,
-                    window: Default::default(),
-                    null_values: Some(Vec::new()),
-                    missing_columns: None,
-                    min_file_rows: 0,
-                    expected_files: None,
-                    expected_sha256: None,
-                    expected_bytes: None,
-                    min_modified_unix: None,
-                    headers: Vec::new(),
-                    file,
-                    encoding: e.text_of("encoding").map(str::to_string),
-                    delimiter: e.text_of("separator").map(str::to_string),
-                    enclosure,
-                    header: Some(header),
-                },
-                true,
-            )?;
-            // `carried` is only given here when every step after this one
-            // passes its fields through unread.
-            let keeps_text = yes(e, "lazy_conversion") == Some(true) && carried.is_some();
-            let mut casts = Vec::new();
-            let mut values = Vec::new();
-            let mut unsupported = Vec::new();
-            if e.child("fields")
-                .is_none_or(|fields| fields.children_named("field").next().is_none())
-            {
-                note(UNDECLARED_CSV_FIELDS.into());
-            }
-            if let Some(fields) = e.child("fields") {
-                for field in fields.children_named("field") {
-                    let Some(name) = field.text_of("name") else {
-                        continue;
-                    };
-                    let name = name.trim().trim_start_matches('\u{feff}');
-                    if field.text_of("type").unwrap_or("String") == "String" {
-                        continue;
-                    }
-                    // Lazy conversion keeps the bytes of the file, so a number or
-                    // date that only passes through to an output stays as
-                    // text. Hop rewrites integers, and a field that any step
-                    // reads has to be typed.
-                    let as_read = carried.is_some_and(|c| c.contains_key(name));
-                    if keeps_text && (as_read || field.text_of("type") != Some("Integer")) {
-                        continue;
-                    }
-                    match text_input_type(field, name) {
-                        Ok(typed) if typed.cast.is_some() => {
-                            let (value, cast) = typed_value(column(name), &typed);
-                            values.push((name.to_string(), value));
-                            if let Some(cast) = cast {
-                                casts.push((name.to_string(), cast));
-                            }
-                        }
-                        _ => unsupported.push(name.to_string()),
-                    }
-                }
-            }
-            if !values.is_empty() {
-                steps.push(StepDef {
-                    name: named(&s.name, "values"),
-                    kind: StepKind::Calc { columns: values },
-                    note: None,
-                });
-            }
-            if !casts.is_empty() {
-                steps.push(StepDef {
-                    name: named(&s.name, "types"),
-                    kind: StepKind::Cast { columns: casts },
-                    note: None,
-                });
-            }
-            if !unsupported.is_empty() {
-                note(format!(
-                    "field types or formats for {} are not applied; verify them and add conversions",
-                    unsupported.join(", ")
-                ));
-            }
-            note("CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input".into());
-            Ok(steps)
-        }
-        "TextFileInput" | "TextFileInput2" => {
-            validate_text_file_input(e)?;
-            let file = input_file(e)?;
-            if file.contains("/**/") {
-                note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
-            }
-            if let Some(escape) = e.raw_text_of("escapechar") {
-                let encoding = e.text_of("encoding").unwrap_or("");
-                if escape == "␛" && encoding.eq_ignore_ascii_case("Windows-31J") {
-                    note("the configured escape character U+241B cannot occur in Windows-31J input; quoted records use the standard CSV rules".into());
-                } else {
-                    return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
-                }
-            }
-            let record_count = |key: &str| -> Result<usize, String> {
-                e.text_of(key).map_or(Ok(1), |value| {
-                    value
-                        .trim()
-                        .parse()
-                        .map_err(|_| format!("TextFileInput {key} must be a nonnegative integer"))
-                })
+    let file = e.text_of("filename").ok_or("no file name")?.to_string();
+    if e.text_of("filename_field").is_some() {
+        return Err("reads file names from a field; not supported yet".into());
+    }
+    let header = yes(e, "header").unwrap_or(true);
+    let enclosure = e.child("enclosure").map(|v| v.text.clone());
+    if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
+        hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
+    }
+    let mut steps = with_field_names(
+        s,
+        StepKind::CsvInput {
+            blank_row_columns: None,
+            file_row_number: None,
+            quoted_empty: None,
+            window: Default::default(),
+            null_values: Some(Vec::new()),
+            missing_columns: None,
+            min_file_rows: 0,
+            expected_files: None,
+            expected_sha256: None,
+            expected_bytes: None,
+            min_modified_unix: None,
+            headers: Vec::new(),
+            file,
+            encoding: e.text_of("encoding").map(str::to_string),
+            delimiter: e.text_of("separator").map(str::to_string),
+            enclosure,
+            header: Some(header),
+        },
+        true,
+    )?;
+    // `carried` is only given here when every step after this one
+    // passes its fields through unread.
+    let keeps_text = yes(e, "lazy_conversion") == Some(true) && carried.is_some();
+    let mut casts = Vec::new();
+    let mut values = Vec::new();
+    let mut unsupported = Vec::new();
+    if e.child("fields")
+        .is_none_or(|fields| fields.children_named("field").next().is_none())
+    {
+        note(UNDECLARED_CSV_FIELDS.into());
+    }
+    if let Some(fields) = e.child("fields") {
+        for field in fields.children_named("field") {
+            let Some(name) = field.text_of("name") else {
+                continue;
             };
-            let mut header = Some(yes(e, "header").unwrap_or(false));
-            let skip_leading = if header == Some(true) {
-                let count = record_count("nr_headerlines")?;
-                header = Some(count != 0);
-                count.saturating_sub(1)
-            } else {
-                0
-            };
-            let skip_trailing = if yes(e, "footer") == Some(true) {
-                record_count("nr_footerlines")?
-            } else {
-                0
-            };
-            if skip_leading != 0 || skip_trailing != 0 {
-                note("header and footer counts apply to parsed CSV records; check multiline metadata".into());
+            let name = name.trim().trim_start_matches('\u{feff}');
+            if field.text_of("type").unwrap_or("String") == "String" {
+                continue;
             }
-            let enclosure = Some(e.raw_text_of("enclosure").unwrap_or("").to_string());
-            if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
-                hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
+            // Lazy conversion keeps the bytes of the file, so a number or
+            // date that only passes through to an output stays as
+            // text. Hop rewrites integers, and a field that any step
+            // reads has to be typed.
+            let as_read = carried.is_some_and(|c| c.contains_key(name));
+            if keeps_text && (as_read || field.text_of("type") != Some("Integer")) {
+                continue;
             }
-            if yes(e, "enclosure_breaks") == Some(false) {
-                note(
-                    "Hoppin accepts quoted newlines; check the Hop enclosure_breaks setting".into(),
-                );
-            }
-            if file.contains('*') || file.contains('?') {
-                note("file masks are expanded locally in sorted path order; check matching files and order".into());
-            }
-            if e.text_of("encoding").is_none() {
-                note("TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding".into());
-            }
-            let mut steps = with_field_names(
-                s,
-                StepKind::CsvInput {
-                    blank_row_columns: (yes(e, "noempty") == Some(false)).then(|| {
-                        e.child("fields")
-                            .map_or(0, |f| f.children_named("field").count().max(1))
-                            as u64
-                    }),
-                    quoted_empty: quoted_empty_kept(e).then(|| QUOTED_EMPTY.to_string()),
-                    file_row_number: rows_numbered_per_file(e)
-                        .then(|| e.text_of("rownum_field").map(str::to_string))
-                        .flatten(),
-                    window: RecordWindow {
-                        skip_leading,
-                        skip_trailing,
-                    },
-                    null_values: Some(Vec::new()),
-                    missing_columns: if text_input_optional(e) {
-                        let count = e
-                            .child("fields")
-                            .map_or(0, |f| f.children_named("field").count());
-                        Some((1..=count).map(|i| format!("column_{i}")).collect())
-                    } else {
-                        None
-                    },
-                    min_file_rows: 0,
-                    expected_files: None,
-                    expected_sha256: None,
-                    expected_bytes: None,
-                    min_modified_unix: None,
-                    headers: Vec::new(),
-                    file: file.clone(),
-                    encoding: e.text_of("encoding").map(str::to_string),
-                    delimiter: e.raw_text_of("separator").map(str::to_string),
-                    enclosure,
-                    header,
-                },
-                true,
-            )?;
-            // Text File Input uses the fields in their XML order, independent
-            // of the header names. CSV File Input uses different matching rules.
-            let per_file = rows_numbered_per_file(e)
-                .then(|| e.text_of("rownum_field"))
-                .flatten();
-            if let Some(StepDef {
-                kind: StepKind::CsvFields { columns, header },
-                ..
-            }) = steps.get_mut(1)
-            {
-                *header = false;
-                if let Some(number) = per_file {
-                    columns.insert(0, number.to_string());
-                }
-            }
-            let fields: Vec<_> = e
-                .child("fields")
-                .into_iter()
-                .flat_map(|f| f.children_named("field"))
-                .collect();
-            if fields.is_empty() {
-                return Err(
-                    "TextFileInput has no declared fields; an explicit field list is required"
-                        .into(),
-                );
-            }
-            // The dedicated function follows Hop's String NULL/default/trim
-            // order. Remove the generic trim emitted by with_field_names.
-            let trim_step = named(&s.name, "trim");
-            steps.retain(|step| step.name != trim_step);
-            let mut columns = Vec::new();
-            let mut repeated = Vec::new();
-            let mut casts = Vec::new();
-            let mut mask_fields = Vec::new();
-            for field in fields {
-                let name = field
-                    .text_of("name")
-                    .ok_or("TextFileInput field has no name")?
-                    .trim()
-                    .trim_start_matches('\u{feff}');
-                let nullif = field.raw_text_of("nullif").unwrap_or("");
-                let ifnull = field.raw_text_of("ifnull").unwrap_or("");
-                let trim = field.text_of("trim_type").unwrap_or("none");
-                let mut value = format!(
-                    "hop_text_input_string({}, {}, {}, {})",
-                    column(name),
-                    literal(nullif, "String"),
-                    literal(ifnull, "String"),
-                    literal(trim, "String")
-                );
-                // Unless the file is Unix only, Hop drops the CR of a CR LF
-                // inside an enclosed value.
-                if e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
-                    && !e
-                        .text_of("format")
-                        .is_some_and(|f| f.eq_ignore_ascii_case("Unix"))
-                {
-                    value = format!(
-                        "replace({value}, {}, {})",
-                        literal("\r\n", "String"),
-                        literal("\n", "String")
-                    );
-                }
-                let typed = text_input_type(field, name)?;
-                if typed.cast.is_some() {
-                    let (converted, cast) = typed_value(value, &typed);
-                    value = converted;
+            match text_input_type(field, name) {
+                Ok(typed) if typed.cast.is_some() => {
+                    let (value, cast) = typed_value(column(name), &typed);
+                    values.push((name.to_string(), value));
                     if let Some(cast) = cast {
                         casts.push((name.to_string(), cast));
                     }
-                    if typed.mask_affects_output {
-                        mask_fields.push(name.to_string());
-                    }
                 }
-                if quoted_empty_kept(e) {
-                    // Typed values are NULL either way.
-                    let empty = if typed.cast.is_some() { "null" } else { "''" };
-                    value = format!(
-                        "if({} = {}, {empty}, {value})",
-                        column(name),
-                        literal(QUOTED_EMPTY, "String")
-                    );
-                }
-                columns.push((name.to_string(), value));
-                if yes(field, "repeat") == Some(true) {
-                    repeated.push(hoppin_engine::repeat::RepeatColumn {
-                        to: name.to_string(),
-                        from: name.to_string(),
-                        take: hoppin_engine::repeat::Take::NotNull,
-                    });
-                }
+                _ => unsupported.push(name.to_string()),
             }
-            steps.push(StepDef {
-                name: named(&s.name, "string values"),
-                kind: StepKind::Calc { columns },
-                note: None,
-            });
-            if !casts.is_empty() {
-                steps.push(StepDef {
-                    name: named(&s.name, "types"),
-                    kind: StepKind::Cast { columns: casts },
-                    note: None,
-                });
-            }
-            if !mask_fields.is_empty() {
-                note(format!(
-                    "TextFileInput format masks for {} are used to read the values; outputs without a format of their own write them in Hoppin's default format",
-                    mask_fields.join(", ")
-                ));
-            }
-            if !repeated.is_empty() {
-                steps.push(StepDef {
-                    name: named(&s.name, "repeat fields"),
-                    kind: StepKind::Repeat {
-                        group: Vec::new(),
-                        columns: repeated,
-                    },
-                    note: None,
-                });
-            }
-            if let Some(number) = per_file {
-                // Hop puts the row number after the fields.
-                let mut columns: Vec<String> = e
-                    .child("fields")
-                    .into_iter()
-                    .flat_map(|f| f.children_named("field"))
-                    .filter_map(|f| f.text_of("name"))
-                    .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
-                    .collect();
-                columns.push(number.to_string());
-                steps.push(StepDef {
-                    name: named(&s.name, "row number"),
-                    kind: StepKind::Select {
-                        columns,
-                        keep_unspecified: false,
-                    },
-                    note: None,
-                });
-            } else if yes(e, "rownum") == Some(true)
-                && let Some(column) = e.text_of("rownum_field")
-            {
-                steps.push(StepDef {
-                    name: named(&s.name, "row number"),
-                    kind: StepKind::Sequence {
-                        column: column.to_string(),
-                        start: 1,
-                        increment: 1,
-                        max: None,
-                        reset: Vec::new(),
-                    },
-                    note: None,
-                });
-            }
-            let limit = e
-                .text_of("limit")
-                .and_then(|v| v.parse::<i64>().ok())
-                .filter(|n| *n > 0);
-            if let Some(limit) = limit {
-                const COUNTER: &str = "__hop_row_limit";
-                steps.push(StepDef {
-                    name: named(&s.name, "row count"),
-                    kind: StepKind::Sequence {
-                        column: COUNTER.to_string(),
-                        start: 1,
-                        increment: 1,
-                        max: None,
-                        reset: Vec::new(),
-                    },
-                    note: None,
-                });
-                steps.push(StepDef {
-                    name: named(&s.name, "row limit"),
-                    kind: StepKind::Filter {
-                        condition: format!("{COUNTER} <= {limit}"),
-                    },
-                    note: None,
-                });
-                steps.push(StepDef {
-                    name: named(&s.name, "drop row count"),
-                    kind: StepKind::Remove {
-                        columns: vec![COUNTER.to_string()],
-                    },
-                    note: None,
-                });
-            }
-            if text_input_optional(e) {
-                note("TextFileInput optional local paths produce zero rows when absent; without guarded output a downstream output may replace earlier data".into());
-            }
-            note("TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior".into());
-            Ok(steps)
         }
-        "TextFileOutput" => {
-            if yes(e, "fileNameInField") == Some(true) {
-                return Err(
-                    "TextFileOutput fileNameInField: output paths from rows are not supported"
-                        .into(),
-                );
-            }
-            let mut file = file_name(e).ok_or("no file name")?;
-            let f = e.child("file").expect("file_name found it");
-            // "Include transform number in file name": a single copy is number 0.
-            if yes(f, "split") == Some(true) {
-                if e.text_of("copies").is_some_and(|n| n.trim() != "1") {
-                    return Err("one file per transform copy is not supported yet".into());
-                }
-                if yes(f, "add_date") == Some(true)
-                    || yes(f, "add_time") == Some(true)
-                    || yes(f, "haspartno") == Some(true)
-                {
-                    return Err(
-                        "a transform number with other name parts is not supported yet".into(),
-                    );
-                }
-                let name = f.text_of("name").expect("file_name found it");
-                file.insert_str(name.len(), "_0");
-            }
-            for (flag, what) in [
-                ("append", "appending"),
-                ("add_date", "a date in the file name"),
-                ("add_time", "a time in the file name"),
-                ("haspartno", "part numbers"),
-            ] {
-                if yes(f, flag) == Some(true) {
-                    return Err(format!("{what} is not supported yet"));
-                }
-            }
-            let quote_all =
-                yes(e, "enclosure_forced") == Some(true) || yes(e, "force_enclosure") == Some(true);
-            let hop_enclosure_fix_disabled = yes(e, "enclosure_fix_disabled").unwrap_or(true);
-            if yes(f, "fast_dump") == Some(true) {
-                return Err(
-                    "TextFileOutput fast_dump formatting cannot be reproduced by csv-output".into(),
-                );
-            }
-            let header = yes(e, "header").unwrap_or(false);
-            let footer = yes(e, "footer") == Some(true);
-            if e.text_of("encoding").is_some_and(|value| {
-                let normalized = value.replace(['-', '_'], "").to_ascii_lowercase();
-                matches!(
-                    normalized.as_str(),
-                    "utf16" | "utf16le" | "utf16be" | "unicode"
-                )
-            }) {
-                return Err("TextFileOutput UTF-16 BOM handling is not supported".into());
-            }
+    }
+    if !values.is_empty() {
+        steps.push(StepDef {
+            name: named(&s.name, "values"),
+            kind: StepKind::Calc { columns: values },
+            note: None,
+        });
+    }
+    if !casts.is_empty() {
+        steps.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !unsupported.is_empty() {
+        note(format!(
+            "field types or formats for {} are not applied; verify them and add conversions",
+            unsupported.join(", ")
+        ));
+    }
+    note("CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input".into());
+    Ok(steps)
+}
 
-            let enclosure = Some(
-                e.child("enclosure")
-                    .map_or_else(String::new, |value| value.text.clone()),
+fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
+    validate_text_file_input(e)?;
+    let file = input_file(e)?;
+    if file.contains("/**/") {
+        note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
+    }
+    if let Some(escape) = e.raw_text_of("escapechar") {
+        let encoding = e.text_of("encoding").unwrap_or("");
+        if escape == "␛" && encoding.eq_ignore_ascii_case("Windows-31J") {
+            note("the configured escape character U+241B cannot occur in Windows-31J input; quoted records use the standard CSV rules".into());
+        } else {
+            return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
+        }
+    }
+    let record_count = |key: &str| -> Result<usize, String> {
+        e.text_of(key).map_or(Ok(1), |value| {
+            value
+                .trim()
+                .parse()
+                .map_err(|_| format!("TextFileInput {key} must be a nonnegative integer"))
+        })
+    };
+    let mut header = Some(yes(e, "header").unwrap_or(false));
+    let skip_leading = if header == Some(true) {
+        let count = record_count("nr_headerlines")?;
+        header = Some(count != 0);
+        count.saturating_sub(1)
+    } else {
+        0
+    };
+    let skip_trailing = if yes(e, "footer") == Some(true) {
+        record_count("nr_footerlines")?
+    } else {
+        0
+    };
+    if skip_leading != 0 || skip_trailing != 0 {
+        note(
+            "header and footer counts apply to parsed CSV records; check multiline metadata".into(),
+        );
+    }
+    let enclosure = Some(e.raw_text_of("enclosure").unwrap_or("").to_string());
+    if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
+        hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
+    }
+    if yes(e, "enclosure_breaks") == Some(false) {
+        note("Hoppin accepts quoted newlines; check the Hop enclosure_breaks setting".into());
+    }
+    if file.contains('*') || file.contains('?') {
+        note(
+            "file masks are expanded locally in sorted path order; check matching files and order"
+                .into(),
+        );
+    }
+    if e.text_of("encoding").is_none() {
+        note("TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding".into());
+    }
+    let mut steps = with_field_names(
+        s,
+        StepKind::CsvInput {
+            blank_row_columns: (yes(e, "noempty") == Some(false)).then(|| {
+                e.child("fields")
+                    .map_or(0, |f| f.children_named("field").count().max(1)) as u64
+            }),
+            quoted_empty: quoted_empty_kept(e).then(|| QUOTED_EMPTY.to_string()),
+            file_row_number: rows_numbered_per_file(e)
+                .then(|| e.text_of("rownum_field").map(str::to_string))
+                .flatten(),
+            window: RecordWindow {
+                skip_leading,
+                skip_trailing,
+            },
+            null_values: Some(Vec::new()),
+            missing_columns: if text_input_optional(e) {
+                let count = e
+                    .child("fields")
+                    .map_or(0, |f| f.children_named("field").count());
+                Some((1..=count).map(|i| format!("column_{i}")).collect())
+            } else {
+                None
+            },
+            min_file_rows: 0,
+            expected_files: None,
+            expected_sha256: None,
+            expected_bytes: None,
+            min_modified_unix: None,
+            headers: Vec::new(),
+            file: file.clone(),
+            encoding: e.text_of("encoding").map(str::to_string),
+            delimiter: e.raw_text_of("separator").map(str::to_string),
+            enclosure,
+            header,
+        },
+        true,
+    )?;
+    // Text File Input uses the fields in their XML order, independent
+    // of the header names. CSV File Input uses different matching rules.
+    let per_file = rows_numbered_per_file(e)
+        .then(|| e.text_of("rownum_field"))
+        .flatten();
+    if let Some(StepDef {
+        kind: StepKind::CsvFields { columns, header },
+        ..
+    }) = steps.get_mut(1)
+    {
+        *header = false;
+        if let Some(number) = per_file {
+            columns.insert(0, number.to_string());
+        }
+    }
+    let fields: Vec<_> = e
+        .child("fields")
+        .into_iter()
+        .flat_map(|f| f.children_named("field"))
+        .collect();
+    if fields.is_empty() {
+        return Err(
+            "TextFileInput has no declared fields; an explicit field list is required".into(),
+        );
+    }
+    // The dedicated function follows Hop's String NULL/default/trim
+    // order. Remove the generic trim emitted by with_field_names.
+    let trim_step = named(&s.name, "trim");
+    steps.retain(|step| step.name != trim_step);
+    let mut columns = Vec::new();
+    let mut repeated = Vec::new();
+    let mut casts = Vec::new();
+    let mut mask_fields = Vec::new();
+    for field in fields {
+        let name = field
+            .text_of("name")
+            .ok_or("TextFileInput field has no name")?
+            .trim()
+            .trim_start_matches('\u{feff}');
+        let nullif = field.raw_text_of("nullif").unwrap_or("");
+        let ifnull = field.raw_text_of("ifnull").unwrap_or("");
+        let trim = field.text_of("trim_type").unwrap_or("none");
+        let mut value = format!(
+            "hop_text_input_string({}, {}, {}, {})",
+            column(name),
+            literal(nullif, "String"),
+            literal(ifnull, "String"),
+            literal(trim, "String")
+        );
+        // Unless the file is Unix only, Hop drops the CR of a CR LF
+        // inside an enclosed value.
+        if e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
+            && !e
+                .text_of("format")
+                .is_some_and(|f| f.eq_ignore_ascii_case("Unix"))
+        {
+            value = format!(
+                "replace({value}, {}, {})",
+                literal("\r\n", "String"),
+                literal("\n", "String")
             );
-            if !enclosure
-                .as_deref()
-                .is_some_and(|value| value.contains("${"))
+        }
+        let typed = text_input_type(field, name)?;
+        if typed.cast.is_some() {
+            let (converted, cast) = typed_value(value, &typed);
+            value = converted;
+            if let Some(cast) = cast {
+                casts.push((name.to_string(), cast));
+            }
+            if typed.mask_affects_output {
+                mask_fields.push(name.to_string());
+            }
+        }
+        if quoted_empty_kept(e) {
+            // Typed values are NULL either way.
+            let empty = if typed.cast.is_some() { "null" } else { "''" };
+            value = format!(
+                "if({} = {}, {empty}, {value})",
+                column(name),
+                literal(QUOTED_EMPTY, "String")
+            );
+        }
+        columns.push((name.to_string(), value));
+        if yes(field, "repeat") == Some(true) {
+            repeated.push(hoppin_engine::repeat::RepeatColumn {
+                to: name.to_string(),
+                from: name.to_string(),
+                take: hoppin_engine::repeat::Take::NotNull,
+            });
+        }
+    }
+    steps.push(StepDef {
+        name: named(&s.name, "string values"),
+        kind: StepKind::Calc { columns },
+        note: None,
+    });
+    if !casts.is_empty() {
+        steps.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !mask_fields.is_empty() {
+        note(format!(
+            "TextFileInput format masks for {} are used to read the values; outputs without a format of their own write them in Hoppin's default format",
+            mask_fields.join(", ")
+        ));
+    }
+    if !repeated.is_empty() {
+        steps.push(StepDef {
+            name: named(&s.name, "repeat fields"),
+            kind: StepKind::Repeat {
+                group: Vec::new(),
+                columns: repeated,
+            },
+            note: None,
+        });
+    }
+    if let Some(number) = per_file {
+        // Hop puts the row number after the fields.
+        let mut columns: Vec<String> = e
+            .child("fields")
+            .into_iter()
+            .flat_map(|f| f.children_named("field"))
+            .filter_map(|f| f.text_of("name"))
+            .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
+            .collect();
+        columns.push(number.to_string());
+        steps.push(StepDef {
+            name: named(&s.name, "row number"),
+            kind: StepKind::Select {
+                columns,
+                keep_unspecified: false,
+            },
+            note: None,
+        });
+    } else if yes(e, "rownum") == Some(true)
+        && let Some(column) = e.text_of("rownum_field")
+    {
+        steps.push(StepDef {
+            name: named(&s.name, "row number"),
+            kind: StepKind::Sequence {
+                column: column.to_string(),
+                start: 1,
+                increment: 1,
+                max: None,
+                reset: Vec::new(),
+            },
+            note: None,
+        });
+    }
+    let limit = e
+        .text_of("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|n| *n > 0);
+    if let Some(limit) = limit {
+        const COUNTER: &str = "__hop_row_limit";
+        steps.push(StepDef {
+            name: named(&s.name, "row count"),
+            kind: StepKind::Sequence {
+                column: COUNTER.to_string(),
+                start: 1,
+                increment: 1,
+                max: None,
+                reset: Vec::new(),
+            },
+            note: None,
+        });
+        steps.push(StepDef {
+            name: named(&s.name, "row limit"),
+            kind: StepKind::Filter {
+                condition: format!("{COUNTER} <= {limit}"),
+            },
+            note: None,
+        });
+        steps.push(StepDef {
+            name: named(&s.name, "drop row count"),
+            kind: StepKind::Remove {
+                columns: vec![COUNTER.to_string()],
+            },
+            note: None,
+        });
+    }
+    if text_input_optional(e) {
+        note("TextFileInput optional local paths produce zero rows when absent; without guarded output a downstream output may replace earlier data".into());
+    }
+    note("TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior".into());
+    Ok(steps)
+}
+
+fn text_file_output_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    carried: Option<&super::formats::Formats>,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
+    if yes(e, "fileNameInField") == Some(true) {
+        return Err(
+            "TextFileOutput fileNameInField: output paths from rows are not supported".into(),
+        );
+    }
+    let mut file = file_name(e).ok_or("no file name")?;
+    let f = e.child("file").expect("file_name found it");
+    // "Include transform number in file name": a single copy is number 0.
+    if yes(f, "split") == Some(true) {
+        if e.text_of("copies").is_some_and(|n| n.trim() != "1") {
+            return Err("one file per transform copy is not supported yet".into());
+        }
+        if yes(f, "add_date") == Some(true)
+            || yes(f, "add_time") == Some(true)
+            || yes(f, "haspartno") == Some(true)
+        {
+            return Err("a transform number with other name parts is not supported yet".into());
+        }
+        let name = f.text_of("name").expect("file_name found it");
+        file.insert_str(name.len(), "_0");
+    }
+    for (flag, what) in [
+        ("append", "appending"),
+        ("add_date", "a date in the file name"),
+        ("add_time", "a time in the file name"),
+        ("haspartno", "part numbers"),
+    ] {
+        if yes(f, flag) == Some(true) {
+            return Err(format!("{what} is not supported yet"));
+        }
+    }
+    let quote_all =
+        yes(e, "enclosure_forced") == Some(true) || yes(e, "force_enclosure") == Some(true);
+    let hop_enclosure_fix_disabled = yes(e, "enclosure_fix_disabled").unwrap_or(true);
+    if yes(f, "fast_dump") == Some(true) {
+        return Err(
+            "TextFileOutput fast_dump formatting cannot be reproduced by csv-output".into(),
+        );
+    }
+    let header = yes(e, "header").unwrap_or(false);
+    let footer = yes(e, "footer") == Some(true);
+    if e.text_of("encoding").is_some_and(|value| {
+        let normalized = value.replace(['-', '_'], "").to_ascii_lowercase();
+        matches!(
+            normalized.as_str(),
+            "utf16" | "utf16le" | "utf16be" | "unicode"
+        )
+    }) {
+        return Err("TextFileOutput UTF-16 BOM handling is not supported".into());
+    }
+
+    let enclosure = Some(
+        e.child("enclosure")
+            .map_or_else(String::new, |value| value.text.clone()),
+    );
+    if !enclosure
+        .as_deref()
+        .is_some_and(|value| value.contains("${"))
+    {
+        let quote = hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
+        if quote == b'\r' || quote == b'\n' {
+            return Err("TextFileOutput enclosure cannot be a newline".into());
+        }
+    }
+    let line_ending = match e.text_of("format").map(str::to_ascii_uppercase).as_deref() {
+        None => Some("native".to_string()),
+        Some("UNIX") => None,
+        Some("DOS") => Some("crlf".to_string()),
+        Some("CR") => Some("cr".to_string()),
+        Some("NONE") => Some("none".to_string()),
+        _ => return Err("TextFileOutput format is not UNIX, DOS, CR or None".into()),
+    };
+    let compression = e.text_of("compression");
+    if compression.is_some_and(|value| {
+        !value.eq_ignore_ascii_case("None") && !value.eq_ignore_ascii_case("GZip")
+    }) || (compression.is_none() && yes(f, "zipped") == Some(true))
+    {
+        return Err("TextFileOutput compression is not supported by csv-output".into());
+    }
+    let ending_line = e.raw_text_of("endedLine").map(str::to_string);
+    if yes(f, "pad") == Some(true) {
+        return Err("TextFileOutput padded output is not supported by csv-output".into());
+    }
+    if yes(e, "ignore_fields") == Some(true) {
+        return Err("TextFileOutput schema_definition fields are not supported".into());
+    }
+    if f.text_of("splitevery")
+        .is_some_and(|v| v.parse::<i64>().map_or(true, |n| n > 0))
+    {
+        return Err("TextFileOutput splitevery cannot be reproduced by csv-output".into());
+    }
+    let mut null_tokens = Vec::new();
+    let mut trim_columns = Vec::new();
+    let mut formats = Vec::new();
+    for field in e
+        .child("fields")
+        .into_iter()
+        .flat_map(|fields| fields.children_named("field"))
+    {
+        let name = field.text_of("name").unwrap_or("(unnamed)");
+        if let Some(marker) = field.raw_text_of("nullif") {
+            if field.text_of("name").is_none()
+                || null_tokens.iter().any(|(column, _)| column == name)
             {
-                let quote = hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
-                if quote == b'\r' || quote == b'\n' {
-                    return Err("TextFileOutput enclosure cannot be a newline".into());
-                }
+                return Err("TextFileOutput nullif needs a unique named field".into());
             }
-            let line_ending = match e.text_of("format").map(str::to_ascii_uppercase).as_deref() {
-                None => Some("native".to_string()),
-                Some("UNIX") => None,
-                Some("DOS") => Some("crlf".to_string()),
-                Some("CR") => Some("cr".to_string()),
-                Some("NONE") => Some("none".to_string()),
-                _ => return Err("TextFileOutput format is not UNIX, DOS, CR or None".into()),
-            };
-            let compression = e.text_of("compression");
-            if compression.is_some_and(|value| {
-                !value.eq_ignore_ascii_case("None") && !value.eq_ignore_ascii_case("GZip")
-            }) || (compression.is_none() && yes(f, "zipped") == Some(true))
-            {
-                return Err("TextFileOutput compression is not supported by csv-output".into());
-            }
-            let ending_line = e.raw_text_of("endedLine").map(str::to_string);
-            if yes(f, "pad") == Some(true) {
-                return Err("TextFileOutput padded output is not supported by csv-output".into());
-            }
-            if yes(e, "ignore_fields") == Some(true) {
-                return Err("TextFileOutput schema_definition fields are not supported".into());
-            }
-            if f.text_of("splitevery")
-                .is_some_and(|v| v.parse::<i64>().map_or(true, |n| n > 0))
-            {
-                return Err("TextFileOutput splitevery cannot be reproduced by csv-output".into());
-            }
-            let mut null_tokens = Vec::new();
-            let mut trim_columns = Vec::new();
-            let mut formats = Vec::new();
-            for field in e
-                .child("fields")
-                .into_iter()
-                .flat_map(|fields| fields.children_named("field"))
-            {
-                let name = field.text_of("name").unwrap_or("(unnamed)");
-                if let Some(marker) = field.raw_text_of("nullif") {
-                    if field.text_of("name").is_none()
-                        || null_tokens.iter().any(|(column, _)| column == name)
-                    {
-                        return Err("TextFileOutput nullif needs a unique named field".into());
-                    }
-                    null_tokens.push((name.to_string(), marker.to_string()));
-                }
-                if let Some(trim) = field.text_of("trim_type") {
-                    let mode = trim.to_ascii_lowercase();
-                    if mode != "none" {
-                        if !matches!(mode.as_str(), "left" | "right" | "both")
-                            || field.text_of("name").is_none()
-                            || trim_columns.iter().any(|(column, _)| column == name)
-                        {
-                            return Err(format!(
-                                "TextFileOutput field {name:?}: trim_type is not supported"
-                            ));
-                        }
-                        trim_columns.push((name.to_string(), mode));
-                    }
-                }
-                let formatted = field.text_of("format").is_some();
-                if formatted {
-                    if let Some(expr) = text_output_format(field, name)? {
-                        formats.push((name.to_string(), expr));
-                    }
-                } else if field.text_of("type").map_or("String", str::trim) == "String" {
-                    // Hop cuts a String to the field length and, unless "Do not
-                    // right-pad fields" is checked, pads it with spaces to it.
-                    let length = field
-                        .text_of("length")
-                        .map(|v| v.parse::<i64>())
-                        .transpose()
-                        .map_err(|_| {
-                            format!("TextFileOutput field {name:?}: length is not supported")
-                        })?
-                        .filter(|n| *n >= 0);
-                    if let Some(length) = length {
-                        if field
-                            .text_of("trim_type")
-                            .is_some_and(|t| !t.eq_ignore_ascii_case("none"))
-                            || length > 1_000_000
-                        {
-                            return Err(format!(
-                                "TextFileOutput field {name:?}: length with trimming or above 1000000 is not supported"
-                            ));
-                        }
-                        let value = column(name);
-                        let cut = if yes(f, "do_not_right_pad") == Some(true) || length == 0 {
-                            format!("substr({value}, 1, {length})")
-                        } else {
-                            format!(
-                                "substr(hop_pad_right(concat({value}, \" \"), {length}, \" \"), 1, {length})"
-                            )
-                        };
-                        formats.push((
-                            name.to_string(),
-                            format!("if({value} is null, null, {cut})"),
-                        ));
-                        note(format!(
-                            "output field {name:?} is cut to {length} characters{} as Hop does",
-                            if yes(f, "do_not_right_pad") == Some(true) {
-                                ""
-                            } else {
-                                " and padded with spaces"
-                            }
-                        ));
-                    }
-                } else {
-                    for option in ["length", "precision"] {
-                        if field
-                            .text_of(option)
-                            .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
-                        {
-                            return Err(format!(
-                                "TextFileOutput field {name:?}: {option} is not supported"
-                            ));
-                        }
-                    }
-                }
-            }
-            if !quote_all || enclosure.as_deref() == Some("") {
-                note("Hop output may leave delimiters, quotes or line breaks unquoted; use --guard-csv to reject ambiguous records".into());
-            }
-            if !null_tokens.is_empty() {
-                note("a non-NULL value colliding with a configured NULL token is rejected".into());
-            }
-            let mut out = Vec::new();
-            let fields: Vec<String> = e
-                .child("fields")
-                .map(|f| {
-                    f.children_named("field")
-                        .filter_map(|x| x.text_of("name").map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let fields_listed = fields.clone();
-            if !fields.is_empty() {
-                note(
-                    "fields without an output format of their own are written as read or cast"
-                        .into(),
-                );
-                out.push(StepDef {
-                    name: named(&s.name, "columns"),
-                    kind: StepKind::Select {
-                        columns: fields,
-                        keep_unspecified: false,
-                    },
-                    note: None,
-                });
-            }
-            // A field without a format of its own is written as it came.
-            let own: Vec<&str> = e
-                .child("fields")
-                .into_iter()
-                .flat_map(|f| f.children_named("field"))
-                .filter(|f| f.text_of("format").is_some())
-                .filter_map(|f| f.text_of("name"))
-                .collect();
-            for (name, c) in carried.into_iter().flatten() {
-                if c.mask.is_empty()
-                    || own.contains(&name.as_str())
-                    || formats.iter().any(|(n, _)| n == name)
-                    || (!fields_listed.is_empty() && !fields_listed.contains(name))
+            null_tokens.push((name.to_string(), marker.to_string()));
+        }
+        if let Some(trim) = field.text_of("trim_type") {
+            let mode = trim.to_ascii_lowercase();
+            if mode != "none" {
+                if !matches!(mode.as_str(), "left" | "right" | "both")
+                    || field.text_of("name").is_none()
+                    || trim_columns.iter().any(|(column, _)| column == name)
                 {
-                    continue;
+                    return Err(format!(
+                        "TextFileOutput field {name:?}: trim_type is not supported"
+                    ));
                 }
-                let value = column(name);
-                let expr = format!("hop_to_string({value}, {})", literal(&c.mask, "String"));
+                trim_columns.push((name.to_string(), mode));
+            }
+        }
+        let formatted = field.text_of("format").is_some();
+        if formatted {
+            if let Some(expr) = text_output_format(field, name)? {
                 formats.push((name.to_string(), expr));
             }
-            if !formats.is_empty() {
-                out.push(StepDef {
-                    name: named(&s.name, "formats"),
-                    kind: StepKind::Calc { columns: formats },
-                    note: None,
-                });
+        } else if field.text_of("type").map_or("String", str::trim) == "String" {
+            // Hop cuts a String to the field length and, unless "Do not
+            // right-pad fields" is checked, pads it with spaces to it.
+            let length = field
+                .text_of("length")
+                .map(|v| v.parse::<i64>())
+                .transpose()
+                .map_err(|_| format!("TextFileOutput field {name:?}: length is not supported"))?
+                .filter(|n| *n >= 0);
+            if let Some(length) = length {
+                if field
+                    .text_of("trim_type")
+                    .is_some_and(|t| !t.eq_ignore_ascii_case("none"))
+                    || length > 1_000_000
+                {
+                    return Err(format!(
+                        "TextFileOutput field {name:?}: length with trimming or above 1000000 is not supported"
+                    ));
+                }
+                let value = column(name);
+                let cut = if yes(f, "do_not_right_pad") == Some(true) || length == 0 {
+                    format!("substr({value}, 1, {length})")
+                } else {
+                    format!(
+                        "substr(hop_pad_right(concat({value}, \" \"), {length}, \" \"), 1, {length})"
+                    )
+                };
+                formats.push((
+                    name.to_string(),
+                    format!("if({value} is null, null, {cut})"),
+                ));
+                note(format!(
+                    "output field {name:?} is cut to {length} characters{} as Hop does",
+                    if yes(f, "do_not_right_pad") == Some(true) {
+                        ""
+                    } else {
+                        " and padded with spaces"
+                    }
+                ));
             }
-            out.push(StepDef {
-                name: s.name.clone(),
-                kind: StepKind::CsvOutput {
-                    header,
-                    footer,
-                    line_ending,
-                    ending_line,
-                    enclosure,
-                    trim_columns,
-                    null_tokens,
-                    hop_compat: true,
-                    hop_enclosure_fix_disabled,
-                    validate_csv: false,
-                    quote_all,
-                    null_token: None,
-                    min_rows: 0,
-                    file,
-                    encoding: e.text_of("encoding").map(str::to_string),
-                    delimiter: Some(
-                        e.child("separator")
-                            .map_or_else(String::new, |value| value.text.clone()),
-                    ),
-                },
-                note: None,
-            });
-            Ok(out)
+        } else {
+            for option in ["length", "precision"] {
+                if field
+                    .text_of(option)
+                    .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
+                {
+                    return Err(format!(
+                        "TextFileOutput field {name:?}: {option} is not supported"
+                    ));
+                }
+            }
         }
-        other => unreachable!("`{other}` is imported elsewhere"),
     }
+    if !quote_all || enclosure.as_deref() == Some("") {
+        note("Hop output may leave delimiters, quotes or line breaks unquoted; use --guard-csv to reject ambiguous records".into());
+    }
+    if !null_tokens.is_empty() {
+        note("a non-NULL value colliding with a configured NULL token is rejected".into());
+    }
+    let mut out = Vec::new();
+    let fields: Vec<String> = e
+        .child("fields")
+        .map(|f| {
+            f.children_named("field")
+                .filter_map(|x| x.text_of("name").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let fields_listed = fields.clone();
+    if !fields.is_empty() {
+        note("fields without an output format of their own are written as read or cast".into());
+        out.push(StepDef {
+            name: named(&s.name, "columns"),
+            kind: StepKind::Select {
+                columns: fields,
+                keep_unspecified: false,
+            },
+            note: None,
+        });
+    }
+    // A field without a format of its own is written as it came.
+    let own: Vec<&str> = e
+        .child("fields")
+        .into_iter()
+        .flat_map(|f| f.children_named("field"))
+        .filter(|f| f.text_of("format").is_some())
+        .filter_map(|f| f.text_of("name"))
+        .collect();
+    for (name, c) in carried.into_iter().flatten() {
+        if c.mask.is_empty()
+            || own.contains(&name.as_str())
+            || formats.iter().any(|(n, _)| n == name)
+            || (!fields_listed.is_empty() && !fields_listed.contains(name))
+        {
+            continue;
+        }
+        let value = column(name);
+        let expr = format!("hop_to_string({value}, {})", literal(&c.mask, "String"));
+        formats.push((name.to_string(), expr));
+    }
+    if !formats.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "formats"),
+            kind: StepKind::Calc { columns: formats },
+            note: None,
+        });
+    }
+    out.push(StepDef {
+        name: s.name.clone(),
+        kind: StepKind::CsvOutput {
+            header,
+            footer,
+            line_ending,
+            ending_line,
+            enclosure,
+            trim_columns,
+            null_tokens,
+            hop_compat: true,
+            hop_enclosure_fix_disabled,
+            validate_csv: false,
+            quote_all,
+            null_token: None,
+            min_rows: 0,
+            file,
+            encoding: e.text_of("encoding").map(str::to_string),
+            delimiter: Some(
+                e.child("separator")
+                    .map_or_else(String::new, |value| value.text.clone()),
+            ),
+        },
+        note: None,
+    });
+    Ok(out)
 }
 
 /// The expression that reads the text `value` as `typed`, and the type to

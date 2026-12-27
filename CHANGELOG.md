@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `spss-input` (`.sav`, `.zsav`) and `stata-input` (`.dta`).
 - `fixed-width-input` reads host (mainframe) files: EBCDIC `ibm037`, `ibm1047`, `ibm930`, `ibm939`, and packed, zoned and binary number fields.
 
+### Internal
+
+- The long functions that read each step type and convert each Apache Hop and Pentaho step are split into one function per type, and the Hop conversion into stages. No behavior changes: importing 2,234 sample Hop files gives the same output as before.
+
 ## [0.8.22] - 2026-12-27
 
 ### Added
@@ -77,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Talend import:
   - A tMap with several outputs gave each the columns of the last one.
   - An inner join in tMap could write a definition with a duplicate key.
+
 
 ### Internal
 
@@ -250,6 +255,7 @@ If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff
 - A definition from a newer format says it needs a newer Hoppin, also when it has settings this release does not know.
 - Web UI: the message for a file someone else saved says that your changes are still there and how to keep them.
 
+
 ### Internal
 
 - Tests: the database tests (`db.yml`, now with Kafka too) upload their coverage to Codecov under a `db` flag, so the figure includes the code that only runs against a real server.
@@ -339,6 +345,7 @@ Import Hop pipelines again if they have a JavaScript step with brackets in its a
 - `hoppin serve` no longer starts the same scheduled turn twice when it cannot save the schedule, stops right after starting the run, or two servers share one history file.
 - Opening a definition in the web editor no longer drops `fail-on-rejected = true` (pipelines) or `keep-failures = true` (workflows).
 - Imported Hop pipelines: two-digit years, checksum of non-text values, value mapping of booleans and numbers, Field Splitter trimming and types, and dates with `hh` and `a` now match Apache Hop.
+
 
 ### Internal
 
@@ -448,6 +455,7 @@ Some results differ from 0.8.12 because they now match Apache Hop or are exact. 
 
 - The Python package release builds with maturin 1.16.0: maturin 1.17.0 filled the disk while packing the source distribution, so 0.8.11 did not reach PyPI at first.
 
+
 ### Internal
 
 - Split the incremental load engine (`incremental.rs`) into checks, reconciliation and commit ledger modules; behavior is unchanged.
@@ -494,6 +502,7 @@ Some results differ from 0.8.12 because they now match Apache Hop or are exact. 
 - Writing CP932, CP949, GB18030, Big5 and the other legacy East Asian encodings is faster: encoding_rs now looks characters up in its full tables instead of searching them (`fast-legacy-encode`). 1,000,000 rows to CP932: 2.6 s → 0.9 s, to GB18030: 3.9 s → 1.1 s. Output is unchanged; the binary grows by about 180 KB. ([#402])
 - Expressions and functions, grouping, and reading CSV input do less work per row. Output is unchanged. ([#403])
 - Sorting by text columns is faster: most comparisons now look at a packed start of the sort key instead of the rows. 1,000,000 rows by two columns: 2.4 s → 1.3 s. ([#403])
+
 
 ### Internal
 
