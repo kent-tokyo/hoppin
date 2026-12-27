@@ -310,8 +310,11 @@ fn lookup_step(f: &Fields) -> Result<StepKind, String> {
             String::new()
         };
         let keys = list_or_pairs(req("keys")?, "keys").map_err(|e| format!("{what}: {e}"))?;
-        let values = list_or_pairs(req("values")?, "values").map_err(|e| format!("{what}: {e}"))?;
-        if keys.is_empty() || values.is_empty() {
+        let values = get("values")
+            .map(|v| list_or_pairs(v, "values"))
+            .transpose()?
+            .unwrap_or_default();
+        if keys.is_empty() || (values.is_empty() && opt("mode")?.as_deref() != Some("count")) {
             return Err(format!(
                 "{what}: a lookup step needs `keys` (keys = {{ \"商品コード\" = \"コード\" }}) and `values` (values = [\"商品名\"])"
             ));
@@ -330,7 +333,21 @@ fn lookup_step(f: &Fields) -> Result<StepKind, String> {
                     ));
                 }
             };
+            let mut settings = toml::Table::new();
+            for key in crate::join::LOOKUP_OPTION_KEYS {
+                if let Some(v) = get(key) {
+                    settings.insert((*key).into(), v.clone());
+                }
+            }
+            let options: crate::join::LookupOptions = toml::Value::Table(settings)
+                .try_into()
+                .map_err(|e| format!("{what}: {e}"))?;
+            options.validate().map_err(|e| format!("{what}: {e}"))?;
+            if get("keep").is_some() && options.mode.is_some() {
+                return Err(format!("{what}: use either keep or mode, not both"));
+            }
             StepKind::Lookup {
+                options,
                 from,
                 keys,
                 values,

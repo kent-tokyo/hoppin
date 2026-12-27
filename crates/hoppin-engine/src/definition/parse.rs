@@ -657,6 +657,21 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "append" | "detect-last-row" | "clone-rows" | "sequence" | "window" | "repeat"
         | "pivot" | "hop-pivot" | "unpivot" | "validate" | "delay" | "delay-fields" | "abort"
         | "log" | "detect-empty" | "to-result" | "from-result" | "set-variables" => rows::step(&f)?,
+        "external-udf" | "profile" | "quality-gate" | "schema-contract" | "reconcile"
+        | "unit-convert" | "hierarchy" => {
+            let mut table = Table::new();
+            table.insert("type".into(), Value::String(f.ty.clone()));
+            for key in super::step_keys(&f.ty).unwrap() {
+                if let Some(v) = f.get(key) {
+                    table.insert((*key).into(), v.clone());
+                }
+            }
+            let c: crate::reliability::Definition = Value::Table(table)
+                .try_into()
+                .map_err(|e| format!("{}: {e}", f.what))?;
+            c.validate().map_err(|e| format!("{}: {e}", f.what))?;
+            StepKind::Reliability(Box::new(c))
+        }
         _ => StepKind::Pass,
     };
     Ok(StepDef {

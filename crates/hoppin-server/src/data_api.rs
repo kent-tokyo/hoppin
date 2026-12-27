@@ -21,6 +21,7 @@ pub struct Preview {
     pub headers: Vec<String>,
     /// First rows with the expected number of fields.
     pub sample: Vec<SampleRow>,
+    pub profile: hoppin_engine::reliability::ProfileReport,
     /// Warnings, isolated rows and suspected mojibake as codes for the UI.
     pub issues: Vec<messages::Issue>,
 }
@@ -180,11 +181,48 @@ pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io:
             }
         }
     }
+    let profile = sample_profile(&headers, &sample, inspection.rows);
     Ok(Preview {
+        profile,
         issues: messages::issues(&inspection),
         inspection,
         delimiter_char,
         headers,
         sample,
     })
+}
+
+/// Profiling adds no extra file scan. Findings explicitly cover the preview
+/// sample; exact whole-file inspection statistics remain separate.
+pub(crate) fn sample_profile(
+    headers: &[String],
+    sample: &[SampleRow],
+    total: u64,
+) -> hoppin_engine::reliability::ProfileReport {
+    use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+    let schema = Schema::new(
+        headers
+            .iter()
+            .map(|h| Field::new(h, DataType::String))
+            .collect(),
+    );
+    let mut profiler = hoppin_engine::reliability::Profiler::new(schema, sample.len());
+    for r in sample {
+        profiler.observe(&Row {
+            row: r.line,
+            values: (0..headers.len())
+                .map(|i| {
+                    r.fields
+                        .get(i)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| Value::Text(s.clone()))
+                        .unwrap_or(Value::Null)
+                })
+                .collect(),
+        });
+    }
+    let mut report = profiler.report();
+    report.rows_seen = total;
+    report.complete = total == report.sampled_rows as u64;
+    report
 }

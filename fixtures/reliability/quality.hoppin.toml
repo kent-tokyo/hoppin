@@ -1,0 +1,23 @@
+name = "Quality gate before publication"
+fail-on-rejected = true
+
+[[steps]]
+name = "input"
+type = "data-grid"
+columns = ["id", "amount", "limit"]
+rows = [["001", "100", "200"], ["002", "120", "200"]]
+
+[[steps]]
+name = "gate"
+type = "quality-gate"
+rules = [
+  { name = "rows", metric = "row-count", min = "1" },
+  { name = "id", metric = "null-rate", columns = ["id"], max = "0" },
+  { name = "unique", metric = "duplicate-count", columns = ["id"], max = "0" },
+  { name = "within limit", metric = "failure-rate", condition = "amount <= limit", max = "0" },
+]
+
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "quality-output.csv"

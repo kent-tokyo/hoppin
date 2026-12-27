@@ -17,7 +17,14 @@ export interface ColumnStats {
   first_type_error_line: number | null;
 }
 
+export interface ProfileReport {
+  rows_seen: number; sampled_rows: number; complete: boolean; duplicate_rows: number;
+  columns: { column: string; inferred_type: string; null_rate: number; unique_rate: number;
+    anomalies: number; primary_key_candidate: boolean; findings: string[]; min: number | null; max: number | null }[];
+}
+
 export interface Preview {
+  profile?: ProfileReport;
   file: string;
   bytes: number;
   encoding: string;

@@ -16,9 +16,28 @@
 
 「（Hop の不満点）」の項目は、Apache Hop の issue で繰り返し報告されている問題から来ています。詳しくは [docs/hop-pain-points.ja.md](docs/hop-pain-points.ja.md)。
 
+## 汎用ETLの信頼性を強化する開発項目
+
+Hoppinは業界に依存しないETLに徹します。hoppin-chematicや化学物質専用のUIステップは本体の開発計画に含めません。専門ライブラリと業務ルールは、利用者のパイプラインや汎用拡張インターフェースで扱います。Apache Hopからの移行を最初の目標として維持し、Performance・Compatibility・Usability・Reliability・Extensibilityの5本柱のうち、信頼性の強化を重視します。
+
+以下のR1〜R10は既存のHop開発Phaseとは別の番号です。[設定・制限・実行例](docs/generic-reliability.ja.md)を参照してください。初期実装と残項目を区別し、10段階すべての完了とは扱いません。
+
+| 順序 | テーマ | 初期実装 | 残る作業・受け入れ確認 |
+|---|---|---|---|
+| R1 | マスター照合 | 8種類の一致モード、一致情報、未一致制御 | 大規模処理の性能基準 |
+| R2 | 時系列処理 | 任意ストリームの時点照合・As-of、終了を含まない期間、重複検証 | 日時形式・相互運用の検体拡充 |
+| R3 | データ品質 | 列間条件、Lookupによる参照検証、データセット品質ゲート | GUIの承認待ち状態の保存・再開 |
+| R4 | ファイル変更耐性 | 列名による契約、型・追加・欠落・長さ検査 | シート名・ヘッダー位置の変更候補、実行間の構造記録 |
+| R5 | データ分析 | ストリーム分析、CSV・Excelプレビューの5言語表示 | 大規模データの分布表示、抽出方式の選択 |
+| R6 | 正確性保証 | 件数・合計・NULL・ユニーク・重複突合、十進許容差、除外理由 | 接続先ごとの実ステージング検証 |
+| R7 | 名寄せ | 上限付き曖昧照合、候補の取得 | 大規模データの候補絞り込み・クラスタリング |
+| R8 | 追跡性 | 列の依存関係の拡充、参照版の固定 | 参照マスターの管理台帳、実行時の来歴保存 |
+| R9 | 拡張性 | 型付きREST・外部プロセスのバッチ契約、Python・利用者指定WASMランタイム連携 | 組み込みWASMサンドボックス、ネイティブプラグイン管理 |
+| R10 | 高度な変換 | 上限付き親子経路の展開、汎用単位変換 | 祖先ごとの行展開、単位辞書の拡充 |
+
 ## 現状
 
-現行バージョンは 0.8.24（[リリース](https://github.com/kent-tokyo/hoppin/releases)、crates.io と PyPI: `hoppin`）。CSV（CJK 文字コード）、Excel、JSON、XML、Parquet、データベース、REST API を読み、グラフ型エンジンでパイプラインとワークフローを実行し、指定期間を Snowflake やデータベースに安全に洗い替えます。Apache Hop（と、限られたステップの Pentaho）のファイルを取り込め、ユーザー・ロールや定期実行のある Web エディター、Python パッケージ、MCP サーバーがあります。[README](README_ja.md) と[ドキュメント一覧](docs/README.ja.md)を参照してください。
+現行バージョンは 0.8.25（[リリース](https://github.com/kent-tokyo/hoppin/releases)、crates.io と PyPI: `hoppin`）。CSV（CJK 文字コード）、Excel、JSON、XML、Parquet、データベース、REST API を読み、グラフ型エンジンでパイプラインとワークフローを実行し、指定期間を Snowflake やデータベースに安全に洗い替えます。Apache Hop（と、限られたステップの Pentaho）のファイルを取り込め、ユーザー・ロールや定期実行のある Web エディター、Python パッケージ、MCP サーバーがあります。[README](README_ja.md) と[ドキュメント一覧](docs/README.ja.md)を参照してください。
 
 次: 0.9.0 Apache Hop 互換性（Phase 9）→ 0.9.1 Pentaho の `.ktr` / `.kjb` の取り込み（Phase 10）→ 0.9.2 ビジュアルな列マッピング（Phase 11）→ 0.9.3 GUI でのステップのデバッグと部分実行（Phase 12）→ 1.0.0 安定性と本番運用（Phase 13）。0.8.x のパッチリリースでは精度・速度・メモリ使用量の改善を続ける。Web GUI（Phase 6）は毎リリースで少しずつ出す。主な比較対象は Apache Hop、Pentaho Data Integration（Kettle）、Talend Studio、KNIME。
 

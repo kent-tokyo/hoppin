@@ -160,3 +160,26 @@ file = "expected/in.csv"
     assert_eq!(r.paths, [d.join("a.csv")]);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn finds_steps_that_start_a_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("udf.hoppin.toml");
+    let walk_with = |settings: &str| {
+        let text = format!(
+            "[[steps]]\nname = \"in\"\ntype = \"data-grid\"\ncolumns = [\"a\"]\nrows = []\n\n\
+             [[steps]]\nname = \"call\"\ntype = \"external-udf\"\ncolumns = [\"a\"]\n\
+             outputs = {{ b = \"string\" }}\n{settings}\n\n\
+             [[steps]]\nname = \"end\"\ntype = \"pass\"\n"
+        );
+        std::fs::write(&file, text).unwrap();
+        walk(&file, &[], &[])
+    };
+    // The transport can come from a parameter, so only "rest" is let through.
+    let r =
+        walk_with("transport = \"process\"\nprogram = \"${PROGRAM}\"\narguments = [\"{input}\"]");
+    assert_eq!(r.shell.len(), 1);
+    assert!(r.shell[0].contains("step `call`"), "{:?}", r.shell);
+    let r = walk_with("transport = \"rest\"\nurl = \"https://example.com/\"");
+    assert!(r.shell.is_empty() && r.unresolved.is_empty());
+}

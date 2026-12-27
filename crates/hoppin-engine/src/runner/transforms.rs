@@ -380,16 +380,19 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             *all,
         ))),
         StepKind::Append { memory, .. } => Some(Box::new(Append::new(mem(memory)?))),
+        StepKind::Reliability(c) => Some(crate::reliability::build(c)?),
         StepKind::Lookup {
             keys,
             values,
             defaults,
             first,
+            options,
             memory,
             ..
         } => {
             let mut l = Lookup::new(keys.clone(), values.clone(), defaults.clone(), mem(memory)?);
             l.keep_first(*first);
+            l.options(options.clone());
             Some(Box::new(l))
         }
         StepKind::Constant { columns } => {

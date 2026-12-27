@@ -14,13 +14,13 @@ const DRAIN: Duration = Duration::from_secs(2);
 
 /// Why the program is no longer running.
 #[derive(Debug)]
-pub(super) enum End {
+pub(crate) enum End {
     Exited(ExitStatus),
     TimedOut,
     Cancelled,
 }
 
-pub(super) struct Finished {
+pub(crate) struct Finished {
     pub end: End,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -33,19 +33,36 @@ pub(super) struct Finished {
 /// open after `cmd` has ended. It is waited for until the time limit and then
 /// left alone; the exit status is that of `cmd`.
 pub(super) fn run(
+    cmd: Command,
+    timeout: Option<Duration>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Finished, String> {
+    run_limited(cmd, timeout, cancel, None, usize::MAX)
+}
+
+/// Runs a trusted external UDF with bounded captured output.
+pub(crate) fn run_limited(
     mut cmd: Command,
     timeout: Option<Duration>,
     cancel: Option<&AtomicBool>,
+    stop: Option<&AtomicBool>,
+    limit: usize,
 ) -> Result<Finished, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    if limit != usize::MAX {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let started = Instant::now();
     let mut child = tree::Child::spawn(cmd).map_err(|e| format!("cannot run the command: {e}"))?;
     let (done, closed) = mpsc::channel();
     let (out, err) = child.pipes();
-    let stdout = collect(out, done.clone());
-    let stderr = collect(err, done);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let stdout = collect(out, done.clone(), limit, overflow.clone());
+    let stderr = collect(err, done, limit, overflow.clone());
 
     let mut open = 2;
     let mut status = None;
@@ -59,7 +76,9 @@ pub(super) fn run(
         if let (Some(status), 0) = (status, open) {
             break End::Exited(status);
         }
-        let cancelled = cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+        let cancelled = cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+            || stop.is_some_and(|c| c.load(Ordering::Relaxed))
+            || overflow.load(Ordering::Relaxed);
         let left = timeout.map(|t| t.saturating_sub(started.elapsed()));
         if cancelled || left.is_some_and(|l| l.is_zero()) {
             if let Some(status) = status {
@@ -90,9 +109,16 @@ pub(super) fn run(
         }
         pause = (pause * 2).min(Duration::from_millis(50));
     };
+    #[cfg(unix)]
+    if limit != usize::MAX {
+        child.stop_udf_group();
+    }
     let take = |b: Arc<Mutex<Vec<u8>>>| {
         std::mem::take(&mut *b.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     };
+    if overflow.load(Ordering::Relaxed) {
+        return Err("external process output exceeds byte limit".into());
+    }
     Ok(Finished {
         end,
         stdout: take(stdout),
@@ -102,7 +128,12 @@ pub(super) fn run(
 
 /// Reads `from` to its end on a thread. The buffer can be taken earlier, when
 /// something keeps the pipe open.
-fn collect(from: impl Read + Send + 'static, done: mpsc::Sender<()>) -> Arc<Mutex<Vec<u8>>> {
+fn collect(
+    from: impl Read + Send + 'static,
+    done: mpsc::Sender<()>,
+    limit: usize,
+    overflow: Arc<AtomicBool>,
+) -> Arc<Mutex<Vec<u8>>> {
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let into = buffer.clone();
     std::thread::spawn(move || {
@@ -113,6 +144,10 @@ fn collect(from: impl Read + Send + 'static, done: mpsc::Sender<()>) -> Arc<Mute
                 Ok(0) => break,
                 Ok(n) => {
                     if let Ok(mut b) = into.lock() {
+                        if b.len().saturating_add(n) > limit {
+                            overflow.store(true, Ordering::Relaxed);
+                            break;
+                        }
                         b.extend_from_slice(&chunk[..n]);
                     }
                 }
@@ -243,6 +278,10 @@ mod tree {
     pub(super) struct Child(std::process::Child);
 
     impl Child {
+        pub(super) fn stop_udf_group(&mut self) {
+            let _ = kill(Pid::from_raw(-(self.0.id() as i32)), Signal::SIGKILL);
+        }
+
         pub(super) fn spawn(mut cmd: Command) -> io::Result<Self> {
             cmd.spawn().map(Self)
         }

@@ -180,6 +180,7 @@ pub(super) fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                 // As Apache Hop's database lookup: the first row a query
                 // returns for a key.
                 first: true,
+                options: Default::default(),
                 memory: memory.clone(),
             },
             note: s.note.clone(),

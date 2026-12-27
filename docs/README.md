@@ -75,3 +75,5 @@ For installation and a first run, start with the [project README](../README.md).
 ## Past plans and records
 
 Superseded plans and one-off investigations are in [`archive/`](archive/). They describe the state at their date, not the current product.
+
+- [Generic ETL reliability](generic-reliability.md) / [汎用ETLの信頼性](generic-reliability.ja.md): advanced/temporal lookup, quality gates, schema contracts, profiling, reconciliation and external batches.

@@ -1,0 +1,238 @@
+# Generic ETL reliability
+
+[日本語](generic-reliability.ja.md)
+
+Hoppin remains an industry-neutral ETL engine. Domain rules, specialist libraries
+and industry-specific UI steps belong in user pipelines or external libraries.
+Neither `hoppin-chematic` nor chemistry-specific steps are part of the core plan.
+The existing Apache Hop migration goal remains in place. Performance,
+Compatibility, Usability, Reliability and Extensibility guide the work below.
+
+## Advanced and temporal lookup
+
+The existing `lookup` step accepts these optional settings. Existing definitions
+using `keep = "first"` or the default last-record behavior continue to work.
+Use `mode` or `keep`, never both.
+
+| Mode | Result per main row |
+|---|---|
+| `first` / `last` | First / last matching reference record in input order |
+| `all` | One output row per matching reference record |
+| `error` | Abort on more than one match |
+| `count` | Add only the match count (default name `match_count`); `values` may be omitted |
+| `collect` | One JSON array per projected column, stored as string columns |
+| `priority` | Lowest `priority` value wins; `priority-desc = true` selects highest; ties retain input order |
+| `unique-only` | Project values only when exactly one record matches |
+
+`match-status`, `match-count`, `matched-key` and `match-score` name optional output
+columns. Status is `matched`, `unmatched` or `multiple`; count describes all
+eligible records before selection. `matched-key` is a JSON array of the selected
+reference key values (NULL when no record is selected). `match-score` requires
+fuzzy matching. Output column names must be distinct from each other and the
+main input. `unmatched = "default" | "skip" | "error"` controls missing matches
+and ambiguous `unique-only` rows. Defaults come from the existing `defaults`
+setting; collect returns empty arrays and count returns zero. NULL keys retain
+Hop stream lookup equality by default; use `nulls-equal = false` for NULL keys
+that must never join.
+
+A temporal lookup adds `as-of` (main event column), `valid-from` and optionally
+`valid-to` (reference columns). It compares timestamps after date conversion and
+keeps the original projected values and types. Intervals are **start-inclusive,
+end-exclusive**; a NULL end is unbounded. A NULL start, invalid timestamp or
+non-increasing interval fails. A NULL event has no match. Overlapping intervals
+within each reference key/version fail before held rows are released, unless
+`allow-overlaps = true` explicitly delegates ambiguity to the selected mode.
+Without `valid-to`, the latest start at or before the event is selected (as-of
+join); equal latest starts still participate in the ambiguity policy.
+
+`memory` retains its existing role as the early main-row spill threshold.
+`reference-memory` independently bounds the estimated reference-index state
+(default 256 MiB) once any of the settings above is used. It fails with a
+diagnostic rather than growing indefinitely. A lookup without them keeps only the
+projected values and has no such limit, as before.
+Legacy first/last/count paths retain one record and an exact duplicate count per
+key. Other modes retain candidates within that budget. For large ordinary joins,
+continue using the existing spilling `join` implementation.
+
+Run the self-contained example with:
+
+```sh
+hoppin run fixtures/reliability/temporal.hoppin.toml
+```
+
+Its three output prices are 100, 120 and 150. Output paths are relative to the
+pipeline file.
+
+## Quality gates and cross-column checks
+
+`quality-gate` holds main rows until all rules pass, spilling to disk when needed.
+Rules have a unique `name`, a `metric`, decimal-text `min` and/or `max`, and
+`action = "error" | "warn" | "hold"` (default error).
+
+| Metric | Settings and meaning |
+|---|---|
+| `row-count` | Number of input rows |
+| `null-rate` | `columns`; fraction of rows with any listed column NULL |
+| `duplicate-count` | `columns`; repeated composite keys beyond their first occurrence |
+| `failure-rate` | `condition`; fraction where the existing expression engine returns false |
+| `sum` | One name in `columns`; exact decimal total, ignoring NULL |
+
+Rates are fractions: `max = "0.01"` means 1%. Cross-column constraints use
+expressions such as `start <= end` or `debit = credit`. Combine lookup's
+`match-count` with `condition = "match_count > 0"` for referential integrity and
+unmatched-rate thresholds. A previous-period baseline can be provided through
+ordinary pipeline parameters and a calculated absolute minimum/maximum.
+
+An error withholds downstream rows. Warn releases them with a JSON rule report
+in `report-column` (default `quality_report`). Hold stops with an
+`approval required` diagnostic; persistent GUI waiting/resume is still planned.
+A failed run uses the runner's existing deferred output commit/rollback path;
+this does not make earlier external side effects transactional. Use the gate
+before side effects, and `fail-on-rejected = true` when any rejected row must
+prevent publication. See [the runnable example](../fixtures/reliability/quality.hoppin.toml).
+
+Distinct-key state is bounded by `memory`, separately from row spilling. Decimal
+checks use exact addition/multiplication and refuse unrepresentable precision;
+they never switch money comparisons to binary floats. Arithmetic currently uses
+the existing engine's 96-bit decimal representation (up to roughly 28 significant
+digits); larger values fail explicitly.
+
+## Schema contracts and drift
+
+`schema-contract` declares `columns = { id = "string", amount = "decimal(18,2)" }`.
+Columns are matched by name and emitted in contract-name order (sorted names),
+so changed source ordering is harmless. Missing required columns fail with the
+existing nearest-name suggestion. Names in `optional = ["note"]` may be missing
+and are filled with NULL. Extra columns fail unless `allow-extra = true`, which
+keeps them after the contracted columns and reports them as additions.
+
+Type changes fail unless `cast = true`; row conversion failures are rejected.
+`max-length = { id = 12 }` rejects oversized values to the normal error route.
+The `report-column` JSON lists reordered, converted, missing-optional and added
+columns. Rename suggestions do not automatically rename data. This checks the
+stream schema after a reader; it does not change the existing Excel sheet/header
+detector. Automatic sheet-rename suggestions and cross-run structural snapshots
+remain separate roadmap items.
+
+## Profiling
+
+`profile` consumes an arbitrary stream and emits one JSON report in a `profile`
+string column. `sample-size` defaults to 10,000 (1–1,000,000); samples also have a
+256 MiB estimated storage cap. It records rows seen, rows sampled and `complete`.
+Statistics describe the **first sampled rows**, not a random representative
+sample. Empty data never yields a primary key candidate.
+
+The report includes inferred types, NULL rate, non-NULL distinct ratio,
+duplicate-row count, candidate keys, numeric min/max, whitespace, leading-zero
+risk, normalized spelling variants, mixed character widths, mixed date formats,
+numeric contamination and potential IQR outliers. Findings are heuristics, not
+business-rule validation. Referential integrity needs an explicit reference and
+lookup/gate; profiling cannot infer an absent reference table. All-NULL columns
+have unknown inferred type. Candidate keys require no sampled NULLs or duplicates
+and must be validated against all rows before being used as keys.
+
+CSV and Excel upload previews display the same report in all five UI languages,
+using only existing preview rows and labeling incomplete samples. Their existing
+whole-file inspection counts remain separate. Profiling never rewrites values.
+
+## Reconciliation
+
+`reconcile` takes a second input named by `from` and emits report rows, one per
+entry in `metrics`:
+
+```toml
+metrics = ["count", "sum:amount", "distinct-count:customer", "null-count:amount", "duplicate-count:id"]
+tolerance = { "sum:amount" = "0.01" }
+relative-tolerance = { "sum:amount" = "0.0001" }
+action = "error"
+```
+
+Both inputs must have the named columns. Absolute and relative tolerances are
+nonnegative; the allowed difference is the larger of the absolute tolerance and
+`abs(input) * relative tolerance`. The second input is compared with the first;
+the reported difference is output minus expected input. Fractions use decimal
+text. Composite distinct/duplicate keys use comma-separated column names; NULL
+is a distinct key value. Duplicate count means records beyond the first per key.
+Count starts at zero, sum ignores NULL, and empty streams still produce metrics.
+
+`excluded-rows` subtracts explained exclusions from expected count only and
+requires `exclusion-reason`. Other metrics must already reflect the intended
+exclusions. Reports contain `metric`, `input`, `output`, `difference`, `tolerance`,
+`status` and `exclusion_reason`. Error/hold withholds reports on mismatch; warn
+emits warning rows. Compare actual destination reads in a subsequent pipeline
+when verifying a committed load. Within a single graph, all deferred outputs
+commit only after reconciliation succeeds; connect the comparison to the exact
+stream being staged, not a separate approximation. A report alone does not
+verify an unobserved remote table.
+
+## Matching, reference versions and lineage
+
+`fuzzy-threshold = 0.8` enables Unicode scalar Levenshtein similarity on string
+keys (minimum component score for composite keys). Only the highest-scoring
+eligible key group(s) above the threshold participate; equal scores stay
+ambiguous. It neither normalizes nor merges names automatically. Normalize in a
+preceding step when desired. Use `all`/`collect` to inspect duplicate candidates.
+Limits are 512 characters per key component, 10,000 reference keys and four
+million edit-matrix cells per main row. Larger work must be partitioned. Fuzzy
+and temporal matching are separate steps in this first implementation.
+
+`version-column` plus `reference-version` pins a reference subset before indexing
+and period validation. Use immutable master files and existing input hash checks
+to pin the actual content as well as its label. This is version selection, not a
+master-data editing/catalog service. The existing column-lineage API now traces
+lookup keys, temporal columns, priority, version and matching metadata, as well
+as the new quality and conversion steps. The definition's version/history stores
+the transformation settings; runtime row-by-row provenance storage is not added.
+
+## External UDF batches
+
+`external-udf` has a transport-neutral, ordered JSON contract. Select input
+`columns` and declare output column names/types in `outputs`. Outputs are ordered
+by sorted name. Batch size defaults to 128; set 1 for row calls. `timeout-ms`
+defaults to 30,000 and `max-bytes` to 8 MiB. Both are mandatory positive limits
+when overridden. Responses must contain exactly one scalar result tuple per
+input row, in order; malformed responses, arity/type errors and size/time failures
+stop the run. No request is retried automatically because external side effects
+may already have happened.
+
+Request: `{"protocol":"hoppin-udf-v1","columns":["name"],"rows":[["ＡＢＣ"]]}`
+
+Response: `{"rows":[["ABC"]]}`
+
+For REST, set `transport = "rest"`, an HTTP(S) `url`, and optional `headers`.
+Credentials are never repeated in transport errors. Redirects are not followed.
+For trusted programs, set `transport = "process"`, an absolute `program`, and
+`arguments` containing the literal `{input}` argument. Hoppin replaces that one
+argument with a private JSON input-file path; the program writes its JSON response
+to stdout. It runs in a private temporary directory with a cleared environment
+plus only explicit `environment` entries. Both output pipes are bounded. No
+shell is inserted and row values never become command arguments.
+
+[The Python example](../fixtures/reliability/normalize.py) uses only the standard
+library; users may import their own libraries in their own execution environment.
+A user-selected WASM runtime/CLI can implement the same process protocol; resource
+and filesystem/network permissions must be configured in that runtime. **Process
+execution is trusted code, not an OS sandbox.** Hoppin does not embed a Python or
+WASM runtime or provide a native dynamic-library ABI. Rust users can already
+implement the public `Transform` trait. A managed WASM sandbox/native plugin
+registry is still planned. External UDFs are excluded from local previews and
+untrusted editor changes and cannot be used in `fail-on-rejected` atomic runs.
+Explicit environment and argument values are masked from AI/non-admin views.
+
+## Hierarchies and units
+
+`hierarchy` takes `id` and `parent`, walks each parent chain and appends JSON
+`hierarchy_path` and integer `hierarchy_depth` (root = 0), preserving row order.
+It validates the full bounded index before releasing any row. NULL parents are
+roots; missing parents, duplicate/NULL IDs, cycles, `max-depth` (default 100 nodes)
+and memory overruns fail. It does not recursively run a pipeline or create a
+row for every ancestor.
+
+`unit-convert` takes `column`, `into`, `from` and `to`. Built-ins cover length
+(m/cm/mm/km/in/ft), mass (kg/g/mg/lb), time (s/min/h), volume (L/mL/m3) and
+temperature (C/K); incompatible dimensions fail. NULL stays NULL. Custom affine
+conversions set decimal-text `factor` and optional `offset`:
+`output = input * factor + offset`. These are explicitly user-defined units;
+Hoppin cannot check their dimensions. Exact addition/multiplication refuse
+precision loss; division may round to the decimal representation's capacity.
+Currency rates are reference/temporal data, not hard-coded unit conversions.

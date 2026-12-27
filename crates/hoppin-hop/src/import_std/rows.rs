@@ -417,6 +417,7 @@ pub(super) fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
             values,
             defaults,
             first: false,
+            options: Default::default(),
             memory: None,
         },
         note: None,

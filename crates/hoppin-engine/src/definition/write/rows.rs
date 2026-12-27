@@ -195,6 +195,16 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             if matches!(kind, StepKind::Lookup { first: true, .. }) {
                 let _ = writeln!(o, "keep = \"first\"");
             }
+            if let StepKind::Lookup { options, .. } = kind {
+                let table = toml::Table::try_from(options).expect("lookup options serialize");
+                let defaults =
+                    toml::Table::try_from(crate::join::LookupOptions::default()).unwrap();
+                for (k, v) in table {
+                    if defaults.get(&k) != Some(&v) {
+                        let _ = writeln!(o, "{k} = {v}");
+                    }
+                }
+            }
             opt(o, "memory", memory);
         }
         StepKind::Switch {
