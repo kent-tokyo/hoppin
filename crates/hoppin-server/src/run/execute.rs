@@ -52,10 +52,15 @@ pub(super) fn settle(a: &mut RunAnswer, p: &Pipeline, progress: &Progress) {
     } else {
         outs.iter().any(|o| o.state != "rolled-back")
     };
+    if a.cancelled {
+        a.quality_review = None;
+    }
     a.state = Some(if a.problem.is_none() {
         RunState::Ok
     } else if a.cancelled {
         RunState::Cancelled
+    } else if a.quality_review.is_some() {
+        RunState::AwaitingReview
     } else if anything_written {
         RunState::Partial
     } else {
@@ -95,6 +100,7 @@ pub(super) struct Watch {
     pub(super) reject_file: Option<PathBuf>,
     /// Workflows: the action to start at.
     pub(super) resume_from: Option<String>,
+    pub(super) quality_review: Option<Arc<hoppin_engine::reliability::QualityReview>>,
 }
 
 /// `p` with every secret declared as a parameter: passwords such as
@@ -134,9 +140,25 @@ pub(super) fn run_with(
             return answer;
         }
     };
+    let has_hold=def.steps.iter().any(|s|matches!(&s.kind,definition::StepKind::Reliability(c) if matches!(&**c,hoppin_engine::reliability::Definition::QualityGate(c) if c.rules.iter().any(|r|r.action==hoppin_engine::reliability::Action::Hold))));
+    if has_hold && history::without_passwords(p) != *p {
+        answer.problem=Some(Problem::from_engine("quality holds require secrets through parameters/environment; literal credentials cannot be persisted for a restart".into(),Some(p)));
+        return answer;
+    }
+    let review = if has_hold {
+        Some(
+            watch
+                .quality_review
+                .clone()
+                .unwrap_or_else(|| Arc::new(hoppin_engine::reliability::QualityReview::fresh())),
+        )
+    } else {
+        None
+    };
     let reject_file = watch.reject_file.clone();
     let progress = watch.progress.clone();
     let opts = RunOptions {
+        quality_review: review.clone(),
         progress: watch.progress,
         cancel: watch.cancel,
         reject_file: watch.reject_file,
@@ -160,6 +182,20 @@ pub(super) fn run_with(
             if let Some(progress) = progress {
                 answer.counts = progress.snapshot().iter().map(Count::from).collect();
             }
+        }
+    }
+    if answer.problem.as_ref().is_some_and(|p| {
+        p.message
+            .contains("quality-gate: approval required; output withheld")
+    }) && let Some(review) = review
+    {
+        let requests = review.pending();
+        if !requests.is_empty() {
+            answer.quality_review = Some(crate::quality::Waiting {
+                nonce: review.nonce().into(),
+                approved: review.approvals(),
+                requests,
+            });
         }
     }
     answer.millis = started.elapsed().as_millis() as u64;

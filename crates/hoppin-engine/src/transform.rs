@@ -87,6 +87,14 @@ pub trait Transform {
     ) {
     }
 
+    /// The authenticated caller's content-bound quality exception decisions.
+    fn set_quality_review(
+        &mut self,
+        _step: &str,
+        _review: std::sync::Arc<crate::reliability::QualityReview>,
+    ) {
+    }
+
     /// Called once after the last row: the rows held back
     /// ([`Outcome::Hold`]), in order.
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {

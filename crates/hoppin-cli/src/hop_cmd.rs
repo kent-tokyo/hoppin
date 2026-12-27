@@ -1066,6 +1066,7 @@ fn compare(args: &[String]) -> Result<u8, String> {
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_default();
     let opts = RunOptions {
+        quality_review: None,
         base_dir,
         params: params.clone(),
         use_env: true,

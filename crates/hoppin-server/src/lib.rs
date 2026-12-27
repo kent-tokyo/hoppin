@@ -136,6 +136,7 @@ pub mod ai;
 mod allowed;
 mod approval;
 mod audit;
+mod quality;
 pub use audit::{forward::start as start_audit_forwarding, from_cli as audit_command};
 pub mod auth;
 mod column_lineage;
@@ -303,6 +304,8 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
             "/api/pipeline/debug/{id}/cancel",
             post(pipeline_debug_cancel),
         )
+        .route("/api/quality-reviews", get(quality::list))
+        .route("/api/quality-reviews/{id}", post(quality::decide))
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))

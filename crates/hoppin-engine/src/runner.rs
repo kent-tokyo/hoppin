@@ -82,6 +82,9 @@ pub struct RunOptions {
     pub capture: Option<std::sync::Arc<Capture>>,
     /// Roll back outputs on any rejected or error-routed row.
     pub fail_on_rejected: bool,
+    /// Collect content-bound quality holds, or recheck previously approved
+    /// exceptions. The caller authenticates and persists its decisions.
+    pub quality_review: Option<std::sync::Arc<crate::reliability::QualityReview>>,
 }
 
 /// Message of the error a cancelled run ends with.
@@ -567,9 +570,31 @@ fn run_cached_inner(
         && capture.is_none()
         && !(opts.fail_on_rejected || def.fail_on_rejected)
         && breakpoint.is_none()
+        && opts.quality_review.is_none()
         && let Some(result) = crate::snowflake_pushdown::try_run(&plan, opts)?
     {
         return Ok(result);
+    }
+    if let Some(review) = &opts.quality_review {
+        if plan
+            .steps
+            .iter()
+            .any(|s| s.kind.writes() && !s.kind.is_output())
+        {
+            return Err(
+                "quality review requires deferred outputs; immediate side effects cannot be paused"
+                    .into(),
+            );
+        }
+        let mut resolved = def.clone();
+        resolved.steps = plan.steps.clone();
+        resolved.parameters.clear();
+        resolved.hops = plan.links.clone();
+        let base = hoppin_core::paths::canonicalize(&plan.base_dir)
+            .map_err(|e| format!("quality review base directory: {e}"))?;
+        let binding =
+            serde_json::to_string(&(resolved.to_toml(), base)).map_err(|e| e.to_string())?;
+        review.bind(&binding)?;
     }
     let built = graph::build_cached(plan, cached)?;
     if let Some(bp) = &breakpoint {
@@ -591,6 +616,7 @@ fn run_cached_inner(
             capture: opts.capture.clone(),
             bounded_capture: capture.clone(),
             breakpoint: breakpoint.clone(),
+            quality_review: opts.quality_review.clone(),
         },
     )?;
     // Every output has committed: copy the staged files to their places.

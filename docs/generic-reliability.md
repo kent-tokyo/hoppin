@@ -84,8 +84,12 @@ unmatched-rate thresholds. A previous-period baseline can be provided through
 ordinary pipeline parameters and a calculated absolute minimum/maximum.
 
 An error withholds downstream rows. Warn releases them with a JSON rule report
-in `report-column` (default `quality_report`). Hold stops with an
-`approval required` diagnostic; persistent GUI waiting/resume is still planned.
+in `report-column` (default `quality_report`). In `hoppin serve`, Hold records an `awaiting-review` run with its failed metrics
+and withholds outputs. The Approvals page lets an administrator record a reason
+and approve/resume or reject it. With named users, another administrator must
+review the run; local single-user mode permits its operator to decide. See the
+quality-review lifecycle below. CLI/library runs without a review context retain
+the `approval required` diagnostic.
 A failed run uses the runner's existing deferred output commit/rollback path;
 this does not make earlier external side effects transactional. Use the gate
 before side effects, and `fail-on-rejected = true` when any rejected row must
@@ -236,3 +240,37 @@ conversions set decimal-text `factor` and optional `offset`:
 Hoppin cannot check their dimensions. Exact addition/multiplication refuse
 precision loss; division may round to the decimal representation's capacity.
 Currency rates are reference/temporal data, not hard-coded unit conversions.
+
+## Quality-review lifecycle
+
+A pending quality decision is stored atomically with the run answer in the
+existing history database. Pending decisions survive server restarts and normal
+run-history retention. Decisions keep the reviewer, time, reason and resumed
+run ID. `GET /api/quality-reviews` lists up to 200 entries, pending first;
+`POST /api/quality-reviews/{run_id}` accepts `decision` (`approve` or `reject`),
+`reason`, and optional `secrets` name/value pairs. These routes require an
+administrator. The UI masks re-entered parameters and keeps them only in memory.
+Parameters supplied for the original run are retained by name, never by their
+secret values; environment variables, saved defaults or re-entry supply them on
+resume. Literal embedded credentials are rejected for reviewable runs because
+they cannot be restored safely after a restart.
+
+Resume is a **complete revalidation**, not a mid-stream checkpoint: it re-reads
+sources, runs the same resolved definition and computes a content-bound approval
+proof from every typed input row, row position, schema and gate configuration.
+Changing rows without changing counts, changing output locations, or changing
+settings requires another decision. Missing original sources fail without
+publishing. Only failed `hold` rules can be waived; `error` rules, precision
+failures and other runtime failures cannot be approved away. Multiple gates
+require separate decisions as they are encountered. No input row values or
+credentials are stored in a review request.
+
+A decision is claimed atomically before starting its continuation. Repeated
+approve deliveries return the same continuation; conflicting approve/reject
+requests cannot create a second run. Each engine review context is single-use.
+A decision interrupted while resuming is marked `interrupted` after restart and
+is **not automatically repeated**: inspect destination state and use existing
+recovery/reconciliation facilities before starting a new run. Pending review is
+not an active worker or a held database transaction. Immediate external side
+effects cannot participate; use deferred file/database outputs. The new outcome
+also appears in run history and Prometheus metrics as `awaiting-review`.

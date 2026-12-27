@@ -5,6 +5,8 @@ mod conversions;
 mod gate;
 mod profile;
 mod reconcile;
+mod review;
+pub use review::{QualityReview, ReviewProof, ReviewRequest, ReviewRule};
 mod udf;
 use crate::spill::{DEFAULT_MEMORY, Run, row_size};
 use crate::transform::{Rows, Transform};

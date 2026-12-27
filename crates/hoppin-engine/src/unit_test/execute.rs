@@ -181,6 +181,7 @@ pub fn run(
             }
         }
         let opts = RunOptions {
+            quality_review: None,
             base_dir: pipe_path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())

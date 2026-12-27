@@ -343,6 +343,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         }
         let def = workflow::parse(&src).map_err(|e| format!("{}: {e}", file.display()))?;
         let opts = RunOptions {
+            quality_review: None,
             base_dir,
             params,
             use_env: true,
@@ -392,6 +393,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         result_rows: None,
         capture: None,
         fail_on_rejected: false,
+        quality_review: None,
     };
     if let Some(level) = strict
         && !check

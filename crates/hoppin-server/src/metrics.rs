@@ -13,6 +13,7 @@ struct Metrics {
     active: AtomicU64,
     ok: AtomicU64,
     failed: AtomicU64,
+    awaiting_review: AtomicU64,
     partial: AtomicU64,
     cancelled: AtomicU64,
     interrupted: AtomicU64,
@@ -23,6 +24,7 @@ static RUNS: Metrics = Metrics {
     active: AtomicU64::new(0),
     ok: AtomicU64::new(0),
     failed: AtomicU64::new(0),
+    awaiting_review: AtomicU64::new(0),
     partial: AtomicU64::new(0),
     cancelled: AtomicU64::new(0),
     interrupted: AtomicU64::new(0),
@@ -57,6 +59,7 @@ impl Metrics {
              # TYPE hoppin_runs_finished_total counter\n\
              hoppin_runs_finished_total{{outcome=\"ok\"}} {}\n\
              hoppin_runs_finished_total{{outcome=\"failed\"}} {}\n\
+             hoppin_runs_finished_total{{outcome=\"awaiting-review\"}} {}\n\
              hoppin_runs_finished_total{{outcome=\"partial\"}} {}\n\
              hoppin_runs_finished_total{{outcome=\"cancelled\"}} {}\n\
              hoppin_runs_finished_total{{outcome=\"interrupted\"}} {}\n",
@@ -64,6 +67,7 @@ impl Metrics {
             get(&self.active),
             get(&self.ok),
             get(&self.failed),
+            get(&self.awaiting_review),
             get(&self.partial),
             get(&self.cancelled),
             get(&self.interrupted),
@@ -75,6 +79,8 @@ impl RunGuard<'_> {
     pub(crate) fn finish(mut self, answer: &RunAnswer) {
         let counter = if answer.cancelled || answer.state == Some(RunState::Cancelled) {
             &self.metrics.cancelled
+        } else if answer.state == Some(RunState::AwaitingReview) {
+            &self.metrics.awaiting_review
         } else if answer.state == Some(RunState::Partial) {
             &self.metrics.partial
         } else if answer.problem.is_some() || answer.state == Some(RunState::RolledBack) {

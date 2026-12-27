@@ -280,6 +280,7 @@ pub fn runs_csv(runs: &[RunEntry]) -> String {
             (false, ..) => "running",
             (_, _, Some(RunState::Ok)) | (_, true, None) => "ok",
             (_, _, Some(RunState::RolledBack)) => "rolled-back",
+            (_, _, Some(RunState::AwaitingReview)) => "awaiting-review",
             (_, _, Some(RunState::Partial)) => "partial",
             (_, _, Some(RunState::Cancelled)) => "cancelled",
             (_, false, None) => "failed",

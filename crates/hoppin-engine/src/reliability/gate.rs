@@ -3,7 +3,9 @@ use crate::expr::{self, Expr};
 use crate::transform::{Outcome, Rows, Transform};
 use hoppin_core::data::{DataError, DataType, Row, Schema, Value};
 use rust_decimal::Decimal;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::sync::Arc;
 struct RuleState {
     columns: Vec<usize>,
     condition: Option<Expr>,
@@ -18,6 +20,10 @@ pub struct Gate {
     rows: u64,
     buffer: Buffer,
     bytes: usize,
+    schema: Schema,
+    input_digest: Sha256,
+    step: String,
+    review: Option<Arc<QualityReview>>,
 }
 impl Gate {
     pub fn new(config: GateOptions) -> Self {
@@ -28,12 +34,17 @@ impl Gate {
             rows: 0,
             buffer,
             bytes: 0,
+            schema: Schema::default(),
+            input_digest: Sha256::new(),
+            step: String::new(),
+            review: None,
         }
     }
 }
 impl Transform for Gate {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
         self.rules.clear();
+        self.schema = input.clone();
         for r in &self.config.rules {
             let mut condition = r
                 .condition
@@ -74,8 +85,19 @@ impl Transform for Gate {
         add(&mut s, &self.config.report_column, DataType::String)?;
         Ok(s)
     }
+    fn set_quality_review(&mut self, step: &str, review: Arc<QualityReview>) {
+        self.step = step.into();
+        self.review = Some(review);
+    }
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
         self.rows += 1;
+        if self.review.is_some() {
+            let mut encoded = Vec::new();
+            crate::spill::encode(&row, &mut encoded);
+            self.input_digest
+                .update((encoded.len() as u64).to_le_bytes());
+            self.input_digest.update(encoded);
+        }
         for (def, state) in self.config.rules.iter().zip(&mut self.rules) {
             let increment = match def.metric.as_str() {
                 "row-count" => Decimal::ONE,
@@ -125,32 +147,59 @@ impl Transform for Gate {
         Ok(Outcome::Hold)
     }
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
-        let mut reports = vec![];
+        let mut reports = Vec::new();
+        let mut holds = Vec::new();
+        let mut failure = None;
         for (def, state) in self.config.rules.iter().zip(&self.rules) {
-            let value = if def.metric.ends_with("rate") {
-                if self.rows == 0 {
-                    Decimal::ZERO
-                } else {
-                    state.value / Decimal::from(self.rows)
-                }
+            let value = if def.metric.ends_with("rate") && self.rows > 0 {
+                state.value / Decimal::from(self.rows)
             } else {
                 state.value
             };
             let failed =
                 state.min.is_some_and(|x| value < x) || state.max.is_some_and(|x| value > x);
-            if failed && def.action != Action::Warn {
-                return Err(err(format!(
-                    "quality-gate {}: {} = {value}; {}",
-                    def.name,
-                    def.metric,
-                    if def.action == Action::Hold {
-                        "approval required; output withheld"
-                    } else {
-                        "quality threshold exceeded; output withheld"
-                    }
-                )));
+            if failed && def.action == Action::Error && failure.is_none() {
+                failure = Some(format!(
+                    "quality-gate {}: {} = {value}; quality threshold exceeded; output withheld",
+                    def.name, def.metric
+                ));
             }
-            reports.push(serde_json::json!({"name":def.name,"metric":def.metric,"value":value.to_string(),"status":if failed {"warning"}else{"pass"}}));
+            if failed && def.action == Action::Hold {
+                holds.push(ReviewRule {
+                    name: def.name.clone(),
+                    metric: def.metric.clone(),
+                    value: value.to_string(),
+                    min: def.min.clone(),
+                    max: def.max.clone(),
+                });
+            }
+            reports.push(serde_json::json!({"name":def.name,"metric":def.metric,"value":value.to_string(),"status":if failed {if def.action==Action::Hold {"held"}else{"warning"}}else{"pass"}}));
+        }
+        if let Some(failure) = failure {
+            return Err(err(failure));
+        }
+        if !holds.is_empty() {
+            let approved = match &self.review {
+                Some(review) => review
+                    .request(
+                        &self.step,
+                        self.rows,
+                        &self.schema,
+                        &self.config,
+                        &self.input_digest.clone().finalize(),
+                        holds,
+                    )
+                    .map_err(err)?,
+                None => false,
+            };
+            if !approved {
+                return Err(err("quality-gate: approval required; output withheld"));
+            }
+            for report in &mut reports {
+                if report["status"] == "held" {
+                    report["status"] = "approved".into();
+                }
+            }
         }
         let text = serde_json::to_string(&reports).unwrap();
         Ok(Box::new(self.buffer.take().map(move |r| {

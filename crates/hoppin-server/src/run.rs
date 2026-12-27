@@ -29,6 +29,7 @@ mod listing;
 mod preview;
 pub use execute::run;
 use execute::{Watch, declared, definition_of, options, run_with, settle};
+pub(crate) use jobs::start_quality_review;
 use jobs::{Job, RunSettings, job, jobs, start_job};
 pub use jobs::{
     RunStatus, cancel, is_running, rejected_file, start, start_profiled, start_triggered, status,
@@ -96,6 +97,8 @@ impl From<&StepReport> for Count {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunAnswer {
     pub problem: Option<Problem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_review: Option<crate::quality::Waiting>,
     pub counts: Vec<Count>,
     /// Output steps and where they wrote.
     pub outputs: Vec<(String, String)>,
@@ -134,6 +137,8 @@ pub enum RunState {
     Ok,
     /// It failed and nothing was written.
     RolledBack,
+    /// Quality exceptions wait for an authenticated decision; no output committed.
+    AwaitingReview,
     /// It failed after some outputs (a workflow: some actions) were
     /// written; running it again (an upsert output) or resuming the
     /// workflow brings the rest.
