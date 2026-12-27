@@ -342,6 +342,28 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "table = {}", q(v));
             }
         }
+        StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
+            let _ = writeln!(o, "url = {}", q(&e.url));
+            let _ = writeln!(o, "index = {}", q(&e.index));
+            if let Some(v) = &e.query {
+                let _ = writeln!(o, "query = {}", q(v));
+            }
+            if !e.columns.is_empty() {
+                list(o, "columns", &e.columns);
+            }
+            if let Some(v) = &e.id_column {
+                let _ = writeln!(o, "id-column = {}", q(v));
+            }
+        }
+        StepKind::TrinoInput(t) => {
+            let _ = writeln!(o, "url = {}", q(&t.url));
+            if let Some(v) = &t.query {
+                let _ = writeln!(o, "query = {}", q(v));
+            }
+            if let Some(v) = &t.table {
+                let _ = writeln!(o, "table = {}", q(v));
+            }
+        }
         StepKind::MongoInput(m) => {
             mongo_target(o, &m.target);
             for (key, v) in [("query", &m.query), ("projection", &m.projection)] {

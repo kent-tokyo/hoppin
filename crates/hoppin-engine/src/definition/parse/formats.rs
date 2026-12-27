@@ -1,7 +1,9 @@
 //! Reading fixed-width, DBF, Avro and Access steps.
 
 use super::*;
-use crate::formats::{FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed};
+use crate::formats::{
+    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas,
+};
 
 const FIELD_KEYS: &[&str] = &["name", "width", "align", "pad", "trim"];
 
@@ -188,6 +190,47 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 password: f.opt("password")?,
             }))
         }
+        "arrow-input" => input(InputFormat::Arrow {
+            columns: columns(f)?,
+        }),
+        "arrow-output" => {
+            let compression = f.opt("compression")?;
+            if !compression.as_deref().is_some_and(|c| c.contains("${")) {
+                crate::formats::arrow::codec(compression.as_deref())
+                    .map_err(|e| format!("{what}: {e}"))?;
+            }
+            output(OutputFormat::Arrow { compression })
+        }
+        "regex-input" => {
+            let Some(pattern) = f.opt("pattern")? else {
+                return Err(format!(
+                    "{what}: `pattern` is missing: a regular expression with one named group per column, for example '(?<ip>\\S+) (?<status>\\d+)'"
+                ));
+            };
+            if !pattern.contains("${") {
+                regex::compile(&pattern).map_err(|e| format!("{what}: {e}"))?;
+            }
+            let unmatched = match f.opt("unmatched")?.as_deref() {
+                None | Some("error") => regex::Unmatched::Error,
+                Some("reject") => regex::Unmatched::Reject,
+                Some("skip") => regex::Unmatched::Skip,
+                Some(other) => {
+                    return Err(format!(
+                        "{what}: `unmatched` is \"error\", \"reject\" or \"skip\", not \"{other}\""
+                    ));
+                }
+            };
+            input(InputFormat::Regex(regex::ReadOptions {
+                pattern,
+                encoding: encoding(f)?,
+                skip_header: count(f, "skip-header")?,
+                unmatched,
+            }))
+        }
+        "sas-input" => input(InputFormat::Sas(sas::ReadOptions {
+            columns: columns(f)?,
+            encoding: f.opt("encoding")?,
+        })),
         _ => unreachable!("only the format steps"),
     }
 }

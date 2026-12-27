@@ -323,6 +323,11 @@ pub(super) fn prepare(
                     }
                     None => Endpoint::File(resolve_path(file, &opts.base_dir)),
                     Some(remote) => {
+                        if crate::archive::split(file).1.is_some() {
+                            return Err(format!(
+                                "{file}: a file inside a zip can be chosen for local files only; a remote zip must hold one file"
+                            ));
+                        }
                         if matches!(
                             k,
                             StepKind::CsvInput {
@@ -367,7 +372,7 @@ pub(super) fn prepare(
                             crate::remote::Remote::Web(w) => {
                                 if k.is_output() {
                                     return Err(format!(
-                                        "{w}: writing to a web address is not supported; write to a local file, s3://, az://, gs:// or sftp://, or send rows with an `http` step"
+                                        "{w}: writing to a web address is not supported; write to a local file, s3://, az://, gs://, sftp:// or ftp://, or send rows with an `http` step"
                                     ));
                                 }
                                 w.headers = k.file_headers().to_vec();
@@ -402,6 +407,13 @@ pub(super) fn prepare(
                 "clickhouse:{}",
                 c.table.as_deref().unwrap_or("query")
             )),
+            // As above: the url can hold a password.
+            StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
+                Endpoint::Url(format!("elasticsearch:{}", e.index))
+            }
+            StepKind::TrinoInput(t) => {
+                Endpoint::Url(format!("trino:{}", t.table.as_deref().unwrap_or("query")))
+            }
             StepKind::PropertiesInput { file, .. } => {
                 if crate::remote::Remote::parse(file).is_some() {
                     return Err(format!(

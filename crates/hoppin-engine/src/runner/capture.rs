@@ -23,7 +23,9 @@ impl LocalPreview<'_> {
         if crate::remote::Remote::parse(file).is_some() {
             return Err(format!("step `{name}`: previews require local input files"));
         }
-        let path = resolve_path(file, base_dir);
+        let (archive, entry) = crate::archive::split(file);
+        let entry = entry.map(str::to_string);
+        let path = resolve_path(archive, base_dir);
         let real = hoppin_core::paths::canonicalize(&path)
             .map_err(|e| format!("step `{name}`: {}: {e}", path.display()))?;
         if !self.roots.is_empty() && !self.roots.iter().any(|root| real.starts_with(root)) {
@@ -40,6 +42,10 @@ impl LocalPreview<'_> {
             .into_os_string()
             .into_string()
             .map_err(|_| format!("step `{name}`: preview input path is not UTF-8"))?;
+        if let Some(entry) = entry {
+            file.push('!');
+            file.push_str(&entry);
+        }
         Ok(())
     }
 

@@ -34,7 +34,7 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 
 /// Rows per record batch, read or written.
-const BATCH: usize = 8192;
+pub(crate) const BATCH: usize = 8192;
 
 /// `compression` of `parquet-output`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +146,7 @@ impl ParquetSource {
 }
 
 /// The Hoppin type of an Arrow column (other types are read as text).
-fn hoppin_type(t: &A) -> DataType {
+pub(crate) fn hoppin_type(t: &A) -> DataType {
     match t {
         A::Boolean => DataType::Boolean,
         A::Int8 | A::Int16 | A::Int32 | A::Int64 | A::UInt8 | A::UInt16 | A::UInt32 => {
@@ -260,7 +260,7 @@ fn decimal_text(v: i128, scale: i8) -> String {
     format!("{}{int}.{frac}", if v < 0 { "-" } else { "" })
 }
 
-fn value(col: &dyn Array, i: usize) -> Result<Value, String> {
+pub(crate) fn value(col: &dyn Array, i: usize) -> Result<Value, String> {
     if col.is_null(i) {
         return Ok(Value::Null);
     }
@@ -506,7 +506,7 @@ impl ParquetWriter {
 
 /// A decimal as database drivers report `NUMERIC` and `DECIMAL` columns:
 /// without their precision and scale.
-fn scale_unknown(t: DataType) -> bool {
+pub(crate) fn scale_unknown(t: DataType) -> bool {
     matches!(
         t,
         DataType::Decimal {
@@ -518,7 +518,7 @@ fn scale_unknown(t: DataType) -> bool {
 
 /// Gives such columns the most digits after the point that `rows` has, as
 /// far as the digits before it leave room.
-fn find_scales(fields: &mut [Field], rows: &[Vec<Value>]) {
+pub(crate) fn find_scales(fields: &mut [Field], rows: &[Vec<Value>]) {
     for (c, f) in fields.iter_mut().enumerate() {
         if !scale_unknown(f.ty) {
             continue;

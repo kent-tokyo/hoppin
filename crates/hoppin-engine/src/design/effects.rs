@@ -651,6 +651,22 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                     e.push(Act::Read, env.table(&c.url, table), table, step);
                 }
             }
+            StepKind::ElasticOutput(o) => {
+                let act = if o.id_column.is_some() {
+                    Act::Change
+                } else {
+                    Act::Append
+                };
+                e.push(act, env.table(&o.url, &o.index), &o.index, step);
+            }
+            StepKind::ElasticInput(o) => {
+                e.push(Act::Read, env.table(&o.url, &o.index), &o.index, step);
+            }
+            StepKind::TrinoInput(t) => {
+                if let Some(table) = &t.table {
+                    e.push(Act::Read, env.table(&t.url, table), table, step);
+                }
+            }
             StepKind::Dimension(d) => {
                 e.push(Act::Change, env.table(&d.url, &d.table), &d.table, step);
             }

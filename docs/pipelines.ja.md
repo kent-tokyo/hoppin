@@ -61,7 +61,12 @@ file = "out/売上_${YM}.csv"
 | `dbf-input` | `file`（dBase III / IV、Visual FoxPro。メモファイルも読む）。`encoding`（省略時は `.cpg` ファイルかヘッダーの言語バイトから）、`columns`、`include-deleted`。数値は正確に読む。NULL 可の列を持つ VFP の表は非対応 |
 | `avro-input` | `file`（Avro のオブジェクトコンテナー）。`columns`。小数は正確に読み、入れ子のレコード・配列・マップは JSON 文字列になる |
 | `access-input` | `file`（`.mdb` / `.accdb`）。`table`。`columns`、`password`。読み込み専用 |
+| `arrow-input` | `file`（Arrow IPC ファイル＝Feather バージョン 2、または Arrow ストリーム）、`columns`。型の扱いは Parquet と同じ |
+| `regex-input` | `file`、`pattern`（列ごとに名前付きグループを 1 つ持つ正規表現。例 `'(?<ip>\S+) (?<status>\d+)'`。行全体に一致する必要があります）、`encoding`、`skip-header`、`unmatched`（`error` が既定。`reject` は却下行として残す。`skip` は読み飛ばす）。空行は飛ばします。列はすべて文字列です |
+| `sas-input` | `file`（SAS データセット `.sas7bdat`）、`columns`、`encoding`（ファイルの指定を上書き）。読み込みのみ。フォーマットカタログの値ラベルは適用しません |
 | `clickhouse-input` | `url`（`clickhouse://user:password@host:8123/database`。TLS は `clickhouses://`）。`query`（`SELECT ...`。自分で `FORMAT` を書かない）か `table`。64 ビット整数と小数は全桁を保つ |
+| `elasticsearch-input` | Elasticsearch / OpenSearch。`url`（`http://user:password@host:9200` または `https://`。`HOPPIN_ELASTICSEARCH_PASSWORD` か `HOPPIN_ELASTICSEARCH_API_KEY`）、`index`（名前・エイリアス・パターン）、`query`（検索 API の query を JSON で）、`columns`。列は `_id` とマッピングの最上位の項目で、オブジェクトは JSON 文字列になります。検索がタイムアウトしたり一部のシャードで失敗したときは実行を止めます |
+| `trino-input` | `url`（`trino://user@host:8080/catalog/schema`。TLS は `trinos://`。パスワードには TLS が必要。`HOPPIN_TRINO_PASSWORD`）、`query` か `table`。decimal は桁をそのまま保ちます。タイムゾーン付き timestamp は文字列です。Trino 経由で Hive・Iceberg・Delta Lake の表も読めます |
 | `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns`・`explode` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
 | `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで）、`columns`（シートの列名の代わりに使う名前を位置の順に指定。指定した列だけ読む） |
 | `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む）。`incremental`（列名。前回以降の行だけを読む）、`incremental-key`、`lookback`、`incremental-nulls`（[増分ロード](#増分ロード)を参照） |
@@ -129,7 +134,9 @@ file = "out/売上_${YM}.csv"
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
 | `fixed-width-output` | `file`。`fields` は入力と同じ、`encoding`、`line-ending`（既定 `crlf`、`lf`、`none`）。項目より長い値や、その文字コードで書けない文字はエラーで、切り捨てない |
 | `avro-output` | `file`。`compression`（既定 `null`、`deflate`、`snappy`、`zstd`）。列名は英数字と `_` のみ（日本語名などは `rename` ステップで変える） |
+| `arrow-output` | `file`、`compression`（`none` が既定、`lz4`、`zstd`）。`parquet-output` と同じ型の Arrow IPC ファイル（Feather バージョン 2） |
 | `clickhouse-output` | `url`。`table`（既存の表。列は名前で対応させる）。追加のみ。行は一時ファイルにためて、実行が成功してから 1 回のリクエストで送るので、失敗した実行は何も送らない。ClickHouse にはトランザクションがないため、そのリクエスト自体が途中で失敗した場合は表を確認する。値は列の型に合わせて先に変換し、ClickHouse が切り捨てや変更をする値（小数桁の超過、範囲外の日付、`Nullable` でない列の欠損）はエラーにする |
+| `elasticsearch-output` | `url` は入力と同じ。`index`（存在している必要があります）、`id-column`（既定は、行に `_id` があればそれ）。ID があれば文書を置き換えるので、再実行しても重複しません。行は一時ファイルに保持し、実行の成功後に送ります。トランザクションはないため、拒否された文書があれば、登録済みの件数を示して止まります |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)） |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
@@ -157,13 +164,17 @@ template = '''
 
 **複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。空のファイル（0 バイトで列がないもの）は行がないものとして読み飛ばす。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 
-**Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`、`fixed-width-*`、`dbf-input`、`avro-*`、`access-input`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
+**Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`、`fixed-width-*`、`dbf-input`、`avro-*`、`access-input`、`arrow-*`、`regex-input`、`sas-input`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
 **Azure Blob Storage と Google Cloud Storage。** 同じステップで `file = "az://container/folder/file.csv"`、`file = "gs://bucket/folder/file.csv"` と書け、S3 と同じように動く。Azure は `AZURE_STORAGE_ACCOUNT` と `AZURE_STORAGE_KEY`（または `AZURE_STORAGE_SAS_TOKEN`、サービスプリンシパルの `AZURE_STORAGE_CLIENT_ID`・`AZURE_STORAGE_CLIENT_SECRET`・`AZURE_STORAGE_TENANT_ID`）を読み、`AZURE_STORAGE_ENDPOINT` で Azurite を指せる。Google Cloud は `GOOGLE_APPLICATION_CREDENTIALS`（サービスアカウントのキーファイル）を読む。
 
 **SFTP サーバーのファイル。** 同じステップで `file = "sftp://user@host/data/売上.csv"` と書ける（ポートはホストの後に `:2222`。`sftp://user@host/~/in/売上.csv` はホームフォルダーからの相対パス）。ダウンロードとアップロードは S3 と同じ流れで、アップロードは同じフォルダーの一時ファイル名に書いてから名前を変えて置き換え、ないフォルダーは作る。サーバーのホスト鍵は `~/.ssh/known_hosts`（または `HOPPIN_SFTP_KNOWN_HOSTS` のファイル）に登録されている必要がある。未登録の鍵は実行を止め、フィンガープリントと登録用の `ssh-keyscan` の行を表示する（確認してから登録する）。鍵が変わっていれば必ず止める。サインイン: URL のパスワード（`sftp://user:pass@host/...`。`@` は `%40`）か `HOPPIN_SFTP_PASSWORD`、なければ `HOPPIN_SFTP_KEY` の秘密鍵（パスフレーズは `HOPPIN_SFTP_KEY_PASSPHRASE`）、なければ `~/.ssh/id_ed25519`・`id_ecdsa`・`id_rsa`。メッセージにパスワードは表示しない。
 
 **Web 上のファイル。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` は `file = "https://example.com/export/sales.csv"`（または `http://`）も読める。ファイルを丸ごと返す API やサイト向け。実行前に一時フォルダーへダウンロードする（S3 と同じ）。`headers` でリクエストヘッダーを付けられる。トークンはパラメーターか環境変数から渡すのが普通: `headers = { Authorization = "Bearer ${API_TOKEN}" }`。HTTP 429・5xx とタイムアウトは 3 回まで再試行する（`Retry-After` に従う）。メッセージの URL はクエリを省く（キーが入っていることが多いため）。ヘッダーは表示しない。Web アドレスは読み込み専用で、出力に `https://` を指定すると実行前に止まる（API へ行を送るには `http` ステップを使う）。ページ単位で行を返す JSON API には `rest-input` を使う。
+
+**FTP サーバー上のファイル。** 同じステップで `file = "ftps://user@host/data/sales.csv"` や `ftp://` が使えます（`/~/` はホームフォルダーからのパス。ユーザー名がなければ匿名でログイン）。パスワードは `HOPPIN_FTP_PASSWORD` に入れます。`ftps://` はポート 21 で TLS を開始し（990 は最初から TLS）、証明書を検証します。社内認証局は `HOPPIN_FTP_CA`（PEM ファイル）で指定します。`ftp://` はパスワードもデータも暗号化されないため、警告を表示します。書き込みは一時ファイル名で送ってから名前を変えます。
+
+**圧縮された入力ファイル。** 入力ステップは `file = "sales.zip"`、`.gz`、`.zst` をそのまま読めます。複数のファイルが入った zip は読むファイルを指定します（`file = "data.zip!2026/sales.csv"`）。日本語・中国語のファイル名にも対応します。パスワード付き zip は読めません。リモートの zip は中身が 1 ファイルである必要があり、圧縮ファイルに `expected-sha256` は使えません。
 
 
 Hop の Field Splitter を `keep_split_field` 有効で取り込むと、`split` の `append = true` を使い、分割後の列を末尾に追加します。`append = true` には `keep = true` が必要です。

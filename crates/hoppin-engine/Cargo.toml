@@ -23,6 +23,8 @@ mongodb = ["dep:mongodb", "dep:bson"]
 foldhash.workspace = true
 simdutf8.workspace = true
 flate2.workspace = true
+zip.workspace = true
+zstd = "0.14"
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true
 hoppin-csv.workspace = true
@@ -61,6 +63,9 @@ parquet = { version = "60", default-features = false, features = ["arrow", "snap
 arrow-array = "60"
 arrow-schema = "60"
 arrow-cast = { version = "60", default-features = false }
+arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
+sas7bdat = "0.10.5"
+suppaftp = { version = "13", default-features = false, features = ["rustls-aws-lc-rs", "deprecated"] }
 object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
