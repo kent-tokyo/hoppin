@@ -26,13 +26,14 @@ Compatibility, Usability and Extensibility.
 
 This R1–R10 track is separate from the existing Hop phase numbers. See
 [implemented settings, limits and runnable examples](docs/generic-reliability.md).
-The entries below distinguish the initial implementation from remaining work;
-they are not a claim that all ten phases are complete.
+The accepted R1–R10 follow-ups now have local acceptance coverage within the
+limits below. Live Snowflake verification remains deferred by user request;
+this does not replace the separate Apache Hop migration roadmap.
 
-| Order | Theme | Initial implementation | Remaining acceptance/work |
+| Order | Theme | Implementation | Acceptance and limits |
 |---|---|---|---|
-| R1 | Advanced Lookup | Eight match modes, metadata, unmatched policies | Large-workload performance baselines |
-| R2 | Temporal processing | Stream temporal/as-of lookup, half-open intervals, overlap validation | Broader timestamp/interchange corpus |
+| R1 | Advanced Lookup | Eight match modes, metadata, unmatched policies | Measured: [1M-row release baseline](benchmarks/reliability-lookup-2026-12-27.md), 100k keys, 3 repetitions; all 27M output rows verified |
+| R2 | Temporal processing | Stream temporal/as-of lookup, half-open intervals, overlap validation | Implemented: nanosecond/date/UTC-offset corpus and CSV, SQLite, both Excel epochs and pinned-reference parity |
 | R3 | Data quality | Cross-column expressions, referential checks, dataset gates and persistent reviewed resume | Implemented; restart, concurrency, input-change and browser checks cover reviewed resume |
 | R4 | Schema drift | Name-based runtime contracts; immutable input snapshots with explicit revision updates; CSV/Excel drift UI, confirmed sheet/header suggestions, embedded pipeline enforcement | Implemented; candidates cover the bounded preview grid and require confirmation |
 | R5 | Profiling | Bounded first/reservoir sampling, reproducible seed, numeric statistics/histograms and top-value distributions; configurable five-language CSV/Excel analysis | Implemented; sample scope, memory limitations and approximate display statistics are explicit |

@@ -2,6 +2,8 @@
 
 English | [Japanese](README.ja.md)
 
+[Advanced lookup acceptance baseline](reliability-lookup-2026-12-27.md): eight match modes and temporal lookup, 1M main rows, 100k master keys, exact full-output verification. This is a current-build baseline, separate from the Hop comparisons below.
+
 **Six typical Apache Hop pipelines run 7.3–27× faster in Hoppin** at
 1 million rows (Excel: 100,000) and 4.0–8.5× faster at 10 million, from the
 same `.hpl` files and with the same output rows. Hoppin starts in
