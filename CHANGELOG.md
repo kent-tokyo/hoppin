@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Quality gates of a server run can wait for review: another administrator approves or rejects with a reason, and the approved run checks its inputs again before publishing.
+- CSV and Excel file checks can save a versioned structure of a delivery and compare later ones with it, and create a `schema-contract` step from it.
+- `profile` can sample the whole input reproducibly and show distribution charts in the Web UI.
+- `db-output` can check row counts and `sum-columns` before and after committing a replacement, and `reconcile` reports explained exclusions.
+- `lookup.block-by` restricts fuzzy matching to groups, and a `fuzzy-cluster` step marks groups of likely duplicates.
+- `reference-input` and `reference-output` pin versioned master data by checksum; the Web UI keeps a reference catalog and records what each run read.
+- `hierarchy` can output one row per ancestor, and `unit-convert` covers ten kinds of units with exact arithmetic and explicit rounding.
+- `external-udf` can run a checksum-pinned WebAssembly module without imports (no files or network), or a trusted native plugin in a separate process. Native code is not sandboxed: it needs the same permission as a shell action.
+
+### Changed
+
+- Credential stores are opened through `keyring-core`, with a patched `zbus` on Linux (RUSTSEC-2026-0724). Saved passwords and keys are read as before.
+
 ### Fixed
 
 - CI: the nightly macOS and Windows run no longer cancels the run of a merge into main, and the weekly benchmark neither compares a release with itself nor fails on a single noisy measurement.
