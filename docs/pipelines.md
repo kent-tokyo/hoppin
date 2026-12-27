@@ -230,6 +230,8 @@ truncate = true
 
 Loads that replace rows (`truncate`, `mode`, and period replace with `hoppin replace` or `db load`) into one table take turns, so two runs started together leave what one of them loaded, never both. Plain appends do not wait for each other. PostgreSQL, MySQL / MariaDB and SQL Server use a lock only Hoppin takes: readers and other programs are not held up. Oracle locks the table for writing until the load commits (readers go on). On SQLite, writers wait for each other anyway. A pipeline with two `db-output` steps into one table, or with `run-each`, does not take the lock, so that it does not wait for itself.
 
+A run that is killed (or a machine that stops) leaves a file output and a database table as they were, or completely written; running it again is enough. A file output written halfway may remain next to the output as `.NAME.hoppin-….tmp`, which can be deleted while no run is writing it.
+
 Rows that may already be in the table are matched by key columns:
 
 ```toml
