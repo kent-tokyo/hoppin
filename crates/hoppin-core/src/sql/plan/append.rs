@@ -94,6 +94,7 @@ pub fn plan_append_direct(
     steps.extend(engine_check(d, &target.table));
     steps.push(Step::Begin(d.begin().to_string()));
     if truncate {
+        steps.extend(table_lock(d, &target.table));
         steps.push(Step::Sql(format!("DELETE FROM {table}")));
     }
     steps.extend([

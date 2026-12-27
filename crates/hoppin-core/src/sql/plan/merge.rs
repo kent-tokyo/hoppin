@@ -256,6 +256,13 @@ pub(super) fn plan_merge_inner(
     for (i, check) in checks.into_iter().enumerate() {
         plan.steps.insert(begin + i, check);
     }
+    let after_begin = 1 + plan
+        .steps
+        .iter()
+        .position(|s| matches!(s, Step::Begin(_)))
+        .expect("an append plan opens a transaction");
+    plan.steps
+        .splice(after_begin..after_begin, table_lock(d, &target.table));
     let label = format!("'({})'", mode.name());
     for step in &mut plan.steps {
         if let Step::Sql(q) = step

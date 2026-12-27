@@ -453,7 +453,9 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
                     .find(|(name, _)| *name == step.name)
                     .map(|(_, e)| e.clone())
                     .expect("listed");
+                let shares_table = shares_table(&plan.steps, &step);
                 Tail::Output(OutputSpec {
+                    shares_table,
                     step,
                     endpoint,
                     schema: built.inputs[o].clone(),
@@ -738,6 +740,23 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
         variables: std::mem::take(&mut *built.shared.variables.lock().expect("not poisoned")),
         rows: built.shared.result.lock().expect("not poisoned").take(),
     })
+}
+
+/// Whether another step of the pipeline may write the table `output` loads:
+/// a second `db-output` into it, or a child run by `run-each`.
+fn shares_table(steps: &[StepDef], output: &StepDef) -> bool {
+    let table = |s: &StepDef| match &s.kind {
+        // Schema and quoting aside: a wrong "yes" only skips the lock.
+        StepKind::DbOutput { table, .. } => table
+            .rsplit('.')
+            .next()
+            .map(|t| t.trim_matches(['"', '`']).to_lowercase()),
+        _ => None,
+    };
+    let mine = table(output);
+    mine.is_some()
+        && (steps.iter().filter(|s| table(s) == mine).count() > 1
+            || steps.iter().any(|s| matches!(s.kind, StepKind::RunEach(_))))
 }
 
 #[cfg(test)]

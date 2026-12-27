@@ -10,7 +10,7 @@ use hoppin_core::data::{
 };
 use hoppin_core::sql::{
     ColumnType, Dialect, LoadMeta, MergeMode, RunOptions, Step, Target, check_columns, coerce,
-    plan_append, plan_append_direct, plan_merge, plan_merge_changed, run_plan,
+    plan_append, plan_append_direct, plan_merge, plan_merge_changed, run_plan, table_lock,
 };
 use hoppin_db::{Db, redact_url};
 

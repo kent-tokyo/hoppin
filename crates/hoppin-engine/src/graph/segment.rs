@@ -18,6 +18,8 @@ pub(super) struct OutputSpec {
     pub(super) endpoint: Endpoint,
     pub(super) schema: Schema,
     pub(super) pipeline: String,
+    /// Another step of the pipeline may write the same table.
+    pub(super) shares_table: bool,
 }
 
 // One per segment, made once per run: the size does not matter.
@@ -209,6 +211,7 @@ impl Segment {
                 skip_unchanged: false,
                 stage: stage.clone(),
                 stage_url: stage_url.clone(),
+                unlocked: spec.shares_table,
             };
             let mut w = DbWriter::start(url, table, how, &spec.pipeline);
             if w.begin(&spec.schema).is_err() {

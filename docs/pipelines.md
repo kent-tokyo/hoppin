@@ -226,6 +226,10 @@ truncate = true
 
 `db-output` adds the rows to an existing table in one transaction: all rows or none. With `truncate = true` the old rows are deleted in the same transaction, so a failed run leaves the table as it was. Text values are converted to the column types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops the load and rolls it back, with its row and column. Rows go straight into the table inside the transaction (PostgreSQL uses `COPY`); with `truncate = true` they are staged first, so the old rows are deleted and the new ones copied in one short step. Each load is recorded in `hoppin_load_history`. Columns are matched by name, with a hint when only the case differs.
 
+#### Loads at the same time
+
+Loads that replace rows (`truncate`, `mode`, and period replace with `hoppin replace` or `db load`) into one table take turns, so two runs started together leave what one of them loaded, never both. Plain appends do not wait for each other. PostgreSQL, MySQL / MariaDB and SQL Server use a lock only Hoppin takes: readers and other programs are not held up. Oracle locks the table for writing until the load commits (readers go on). On SQLite, writers wait for each other anyway. A pipeline with two `db-output` steps into one table, or with `run-each`, does not take the lock, so that it does not wait for itself.
+
 Rows that may already be in the table are matched by key columns:
 
 ```toml

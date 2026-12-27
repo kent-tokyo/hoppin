@@ -145,6 +145,7 @@ pub fn plan_replace(
         }
     }
     steps.push(Step::Begin(d.begin().to_string()));
+    steps.extend(table_lock(d, &target.table));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
     if has_input {
         steps.push(Step::Sql(format!(
