@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Loading into a SQLite file (`db load`, `db-output`) is faster: the rows are written on a connection of their own, without the async driver (a CSV of 200,000 rows: about 1.5x). Stored values, types and error messages are unchanged.
 - The crates.io descriptions of `hoppin` and the `hoppin-*` crates say what each crate does and what it supports.
 - The crates.io page of `hoppin` starts with a pipeline to copy and run and an example of loading a file into Snowflake.
+- Large `.xlsx` sheets (over 256 MiB of XML, about 400,000 rows of 8 columns) are read by the fast reader as well: 500,000 rows took 1.4 s instead of 2.6 s. The values are the same.
 
 ## [0.8.23] - 2026-12-27
 
