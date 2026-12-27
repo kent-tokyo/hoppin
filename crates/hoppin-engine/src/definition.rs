@@ -832,10 +832,10 @@ pub struct PivotColumn {
 
 /// Step types, as written in the file.
 pub const STEP_TYPES: &[&str] = &[
-    "reference-input",
-    "reference-output",
     "csv-input",
     "excel-input",
+    "reference-input",
+    "reference-output",
     "csv-output",
     "excel-output",
     "json-input",
