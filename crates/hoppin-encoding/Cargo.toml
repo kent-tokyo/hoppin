@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-encoding"
-description = "Text encoding detection and strict conversion for UTF-8, UTF-16, Shift_JIS, GB18030, Big5, EUC-KR, and Windows code pages, with byte offsets for invalid input and mojibake checks."
+description = "Text encoding detection and strict conversion for UTF-8, UTF-16, and legacy CJK and European encodings (Shift_JIS, GB18030, Big5, EUC-KR, Windows-125x), with error offsets and mojibake checks."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

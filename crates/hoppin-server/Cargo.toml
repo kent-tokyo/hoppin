@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-server"
-description = "Web UI and HTTP API for the Hoppin ETL tool, built on Axum: a visual pipeline editor with data previews, run history, schedules, user roles, and Prometheus metrics."
+description = "Web UI and HTTP API for running Hoppin ETL jobs, built on Axum: a visual pipeline editor with data file previews, run history, schedules, user roles, and Prometheus metrics."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

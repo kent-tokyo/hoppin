@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-excel"
-description = "Excel reader for real-world files: streams large XLSX and XLSB sheets, reads XLS (back to Excel 5.0), ODS, and HTML, XML, or CSV saved as .xls, and detects header rows and dates."
+description = "Excel and OpenDocument spreadsheet reader for real-world files: streams large XLSX and XLSB, reads XLS (back to Excel 5.0), ODS, and HTML, XML, or CSV saved as .xls, and detects headers and dates."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

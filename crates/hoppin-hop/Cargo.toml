@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-hop"
-description = "Migration toolkit for Apache Hop, Pentaho, Talend, and KNIME: analyzes existing ETL projects, reports what is unsupported, and converts pipelines and workflows into Hoppin definitions."
+description = "Migration toolkit for Apache Hop, Pentaho, Talend, and KNIME: analyzes ETL projects, reports unsupported steps and actions, and imports pipelines and workflows as Hoppin definitions."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
