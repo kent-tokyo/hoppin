@@ -7,6 +7,7 @@ For installation and a first run, start with the [project README](../README.md).
 ## Start here
 
 - [Use Hoppin from Python](python.md)
+- [Use Hoppin from Rust](rust.md)
 - [Pipeline definitions](pipelines.md)
 - [Workflows](workflows.md)
 - [Pipeline tests](tests.md)

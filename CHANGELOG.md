@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `hoppin` crate is now also a library: `hoppin::pipeline` and `hoppin::workflow` run definition files (or collect a step's rows in memory), `hoppin::hop` analyzes and imports Apache Hop files, and `hoppin::csv`, `hoppin::excel` and `hoppin::db` read files and databases. Add it with `default-features = false` and the features you need; `cargo install hoppin` is unchanged. [Using Hoppin from Rust](docs/rust.md)
+
 ### Changed
 
 - Loading into a SQLite file (`db load`, `db-output`) is faster: the rows are written on a connection of their own, without the async driver (a CSV of 200,000 rows: about 1.5x). Stored values, types and error messages are unchanged.

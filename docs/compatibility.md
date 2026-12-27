@@ -16,7 +16,7 @@ same is the intent, but a minor release may break it and says so in the
   it and keeps its runs, schedules and saved connections. Going back to an
   older release after that is not tested: keep a copy first.
 - **Command names, options and exit codes** of `hoppin`, and the functions of
-  the Python package. One that is replaced keeps working until 2.0.0 and is
+  the Python package and of the `hoppin` Rust crate. One that is replaced keeps working until 2.0.0 and is
   listed as deprecated in the CHANGELOG.
 
 ## What may change
@@ -25,6 +25,8 @@ same is the intent, but a minor release may break it and says so in the
   CHANGELOG under "Changed" or "Fixed".
 - Messages and logs meant for people, the Web UI, and the HTTP API the Web UI
   uses.
+- The Rust APIs of the `hoppin-*` crates. Use the [`hoppin` crate](rust.md)
+  instead.
 - Anything documented as a preview.
 
 ## Upgrading

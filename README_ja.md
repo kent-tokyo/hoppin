@@ -186,6 +186,8 @@ df = hoppin.read_excel("売上.xlsx", sheet="明細").to_pandas()
 
 行は求められるまで Hoppin のエンジンの中にあり、表は pandas・Polars・Arrow に変換できる。詳しくは [Python](docs/python.ja.md)。
 
+Rust のプロジェクトからは、`hoppin` クレートで同じ定義を実行できる。詳しくは [Rust から使う](docs/rust.ja.md)。
+
 ## Apache Hop からの移行
 
 [Apache Hop 移行チュートリアル](docs/hop-migration-tutorial.ja.md)では、サンプルの変換から Hop と Hoppin の出力比較までを試せます。

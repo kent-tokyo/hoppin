@@ -180,6 +180,8 @@ df = hoppin.read_excel("销售.xlsx", sheet="明细").to_pandas()
 
 在需要之前，数据行一直留在 Hoppin 引擎中；表可以转换为 pandas、Polars 或 Arrow。详见 [Python](docs/python.md)。
 
+Rust 项目可以通过 `hoppin` crate 运行相同的定义。详见[在 Rust 中使用 Hoppin](docs/rust.md)（英文）。
+
 ## 从 Apache Hop 迁移
 
 查看 [Apache Hop 迁移教程](docs/hop-migration-tutorial.md)（英文），动手导入示例管道并比较 Hop 和 Hoppin 的 CSV 输出。
