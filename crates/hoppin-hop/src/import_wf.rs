@@ -73,63 +73,7 @@ pub fn convert(
     if file.kind != Kind::Workflow {
         return Err("not a workflow; import pipelines with the same command".into());
     }
-    // Two simultaneously eligible hops into the same action would run it
-    // twice. A success and failure hop are mutually exclusive.
-    let links: Vec<_> = file
-        .hops
-        .iter()
-        .enumerate()
-        .filter(|(_, hop)| hop.enabled)
-        .collect();
-    let mut groups = std::collections::HashMap::new();
-    let mut overlaps = Vec::new();
-    for (index, hop) in links {
-        let previous: &mut Vec<(usize, &crate::model::Hop)> =
-            groups.entry((&hop.from, &hop.to)).or_default();
-        for (first_index, first) in previous.iter() {
-            if first.condition == hop.condition
-                || first.condition == Condition::Always
-                || hop.condition == Condition::Always
-            {
-                overlaps.push((*first_index, index, *first, hop));
-            }
-        }
-        previous.push((index, hop));
-    }
-    overlaps.sort_by_key(|(first, second, _, _)| (*first, *second));
-    let mut conflicts = Vec::new();
-    for (first_index, second_index, first, second) in overlaps {
-        conflicts.push(format!(
-            "hops {} and {} overlap: {:?} -> {:?} ({:?} / {:?}); choose which hop to keep",
-            first_index + 1,
-            second_index + 1,
-            first.from,
-            first.to,
-            first.condition,
-            second.condition
-        ));
-    }
-    let mut notes = Vec::new();
-    for step in &file.steps {
-        let targets: Vec<_> = file
-            .enabled_hops()
-            .filter(|hop| hop.from == step.name && hop.condition == Condition::Failure)
-            .map(|hop| hop.to.as_str())
-            .collect();
-        if targets.len() > 1 {
-            notes.push(format!(
-                "{}: multiple failure hops run in order: {}; check fallback and notification ordering",
-                step.name, targets.join(", ")
-            ));
-        }
-    }
-    if !conflicts.is_empty() {
-        conflicts.extend(notes);
-        return Err(format!(
-            "ambiguous enabled workflow hops:\n  {}",
-            conflicts.join("\n  ")
-        ));
-    }
+    let mut notes = check_hop_overlaps(file)?;
     validate_workflow_graph(file)?;
     let mut problems = Vec::new();
     let mut db = DbCtx {
@@ -249,6 +193,104 @@ pub fn convert(
             problems.join("\n  ")
         ));
     }
+    let mut hops = workflow_hops(file, &starts, &actions, &split);
+    keep_reached(file, &starts, &mut actions, &mut hops, &mut notes)?;
+    let parameters = workflow_parameters(
+        file, project, folder, env_values, &actions, &db.urls, &mut notes,
+    );
+    let runs = child_files(&mut actions, project, folder, &parameters, &mut notes);
+    Ok(ImportedWorkflow {
+        definition: WorkflowDef {
+            keep_failures: false,
+            accept_findings: Vec::new(),
+            name: file.name.clone(),
+            description: None,
+            tags: Vec::new(),
+            parameters,
+            actions,
+            hops,
+            layout,
+            canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
+            setting_notes: Vec::new(),
+            source_comments: crate::model::import_source_comments(
+                file, project, folder, &mut notes,
+            ),
+        },
+        notes,
+        runs,
+    })
+}
+
+/// Refuses hops that would run an action twice; returns the notes on
+/// several failure hops.
+fn check_hop_overlaps(file: &HopFile) -> Result<Vec<String>, String> {
+    // Two simultaneously eligible hops into the same action would run it
+    // twice. A success and failure hop are mutually exclusive.
+    let links: Vec<_> = file
+        .hops
+        .iter()
+        .enumerate()
+        .filter(|(_, hop)| hop.enabled)
+        .collect();
+    let mut groups = std::collections::HashMap::new();
+    let mut overlaps = Vec::new();
+    for (index, hop) in links {
+        let previous: &mut Vec<(usize, &crate::model::Hop)> =
+            groups.entry((&hop.from, &hop.to)).or_default();
+        for (first_index, first) in previous.iter() {
+            if first.condition == hop.condition
+                || first.condition == Condition::Always
+                || hop.condition == Condition::Always
+            {
+                overlaps.push((*first_index, index, *first, hop));
+            }
+        }
+        previous.push((index, hop));
+    }
+    overlaps.sort_by_key(|(first, second, _, _)| (*first, *second));
+    let mut conflicts = Vec::new();
+    for (first_index, second_index, first, second) in overlaps {
+        conflicts.push(format!(
+            "hops {} and {} overlap: {:?} -> {:?} ({:?} / {:?}); choose which hop to keep",
+            first_index + 1,
+            second_index + 1,
+            first.from,
+            first.to,
+            first.condition,
+            second.condition
+        ));
+    }
+    let mut notes = Vec::new();
+    for step in &file.steps {
+        let targets: Vec<_> = file
+            .enabled_hops()
+            .filter(|hop| hop.from == step.name && hop.condition == Condition::Failure)
+            .map(|hop| hop.to.as_str())
+            .collect();
+        if targets.len() > 1 {
+            notes.push(format!(
+                "{}: multiple failure hops run in order: {}; check fallback and notification ordering",
+                step.name, targets.join(", ")
+            ));
+        }
+    }
+    if !conflicts.is_empty() {
+        conflicts.extend(notes);
+        return Err(format!(
+            "ambiguous enabled workflow hops:\n  {}",
+            conflicts.join("\n  ")
+        ));
+    }
+    Ok(notes)
+}
+
+/// Hops between the actions, leaving out the start action.
+fn workflow_hops(
+    file: &HopFile,
+    starts: &[&str],
+    actions: &[ActionDef],
+    split: &[(String, Vec<String>)],
+) -> Vec<WorkflowHop> {
     let mut hops = Vec::new();
     for h in file.enabled_hops() {
         if starts.contains(&h.from.as_str()) {
@@ -269,7 +311,7 @@ pub fn convert(
     }
     // A split action: the parts run in turn; its success hops leave from
     // the last part, its failure hops from every part.
-    for (orig, parts) in &split {
+    for (orig, parts) in split {
         let last = parts.last().expect("parts").clone();
         let mut out = Vec::new();
         for h in hops.drain(..) {
@@ -310,6 +352,18 @@ pub fn convert(
         }
         hops = out;
     }
+    hops
+}
+
+/// Leaves out what the start action does not reach and puts the first
+/// actions first.
+fn keep_reached(
+    file: &HopFile,
+    starts: &[&str],
+    actions: &mut Vec<ActionDef>,
+    hops: &mut Vec<WorkflowHop>,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     // Reachability must start at SPECIAL. Keeping the destination of an
     // unreachable link could turn it into an unintended entry action.
     let started: Vec<&str> = file
@@ -357,11 +411,23 @@ pub fn convert(
             .position(|s| *s == a.name)
             .unwrap_or(usize::MAX)
     });
+    Ok(())
+}
 
+/// The parameters written to the file; passwords are left out.
+fn workflow_parameters(
+    file: &HopFile,
+    project: &Project,
+    folder: &Path,
+    env_values: &[(String, String)],
+    actions: &[ActionDef],
+    urls: &[(String, String)],
+    notes: &mut Vec<String>,
+) -> Vec<(String, String)> {
     let config = project_values(project);
     let mut parameter_file = file.clone();
     let mut password_variables = std::collections::BTreeSet::new();
-    for action in &actions {
+    for action in actions {
         if let ActionKind::SftpGet(spec) | ActionKind::SftpPut(spec) = &action.kind
             && let Some(step) = parameter_file.steps.first_mut()
         {
@@ -387,8 +453,8 @@ pub fn convert(
         folder,
         &config,
         env_values,
-        &db.urls,
-        &mut notes,
+        urls,
+        notes,
     );
     // Password variables and secret-looking parameter defaults must not be
     // written, even when their names do not identify the SFTP connection.
@@ -406,6 +472,18 @@ pub fn convert(
             !secret
         });
     }
+    parameters
+}
+
+/// Points the actions that run other definitions at their imported names and
+/// returns the files to import with this one.
+fn child_files(
+    actions: &mut [ActionDef],
+    project: &Project,
+    folder: &Path,
+    parameters: &[(String, String)],
+    notes: &mut Vec<String>,
+) -> Vec<PathBuf> {
     let here = |s: &str| {
         let mut s = s.to_string();
         for v in [
@@ -418,7 +496,7 @@ pub fn convert(
         s.replace("${java.io.tmpdir}", "${HOPPIN_TEMP}")
     };
     let mut runs = Vec::new();
-    for a in &mut actions {
+    for a in actions {
         each_text(&mut a.kind, &here);
         let f = match &mut a.kind {
             ActionKind::Pipeline { file: f, .. }
@@ -428,7 +506,7 @@ pub fn convert(
             _ => None,
         };
         if let Some(f) = f {
-            match resolve(f, &parameters, folder) {
+            match resolve(f, parameters, folder) {
                 Some(p) => {
                     let p = if Path::new(&p).is_absolute() {
                         PathBuf::from(p)
@@ -464,27 +542,7 @@ pub fn convert(
             }
         }
     }
-    let _ = folder;
-    Ok(ImportedWorkflow {
-        definition: WorkflowDef {
-            keep_failures: false,
-            accept_findings: Vec::new(),
-            name: file.name.clone(),
-            description: None,
-            tags: Vec::new(),
-            parameters,
-            actions,
-            hops,
-            layout,
-            canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
-            setting_notes: Vec::new(),
-            source_comments: crate::model::import_source_comments(
-                file, project, folder, &mut notes,
-            ),
-        },
-        notes,
-        runs,
-    })
+    runs
 }
 
 /// Do not produce a runnable graph after silently dropping malformed hops or
