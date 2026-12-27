@@ -90,7 +90,7 @@ fail-if-empty = true
 | `pipeline-each-row` | `file`, `params`, `row-params`（パラメータ = 結果行の列） | 結果行 1 行ごとにパイプラインを順に実行します。その行が `from-result` の行になります。行がなければ実行しません。 |
 | `workflow` | `file`, `params` | 子ワークフローを実行します。 |
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
-| `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size` | Snowflake ウェアハウスの状態確認・操作を行います。 |
+| `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size`。`connection` | Snowflake ウェアハウスの状態確認・操作を行います。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
 | `file-fresh` | `file`、`max-age`。`allow-missing` | ファイルの更新から `max-age` 未満なら成功します。`"90s"`、`"30m"`、`"24h"`、`"2d"`、`"1d12h"` のように書きます。ファイル名に `*` や `?` を使うか、フォルダーを指定すると、最も新しいファイルで判断します。ファイルがなければ失敗します。`allow-missing = true` なら、代わりに `when = "missing"` のホップへ進みます。ローカルファイルだけに対応します。[古いファイルを通知する](#古いファイルを通知する)を参照してください。 |
 | `folder-empty` | `folder`、`regex`（省略可）、`subfolders`（既定 `false`） | 名前全体が正規表現に一致するファイルがなければ成功します。空のサブフォルダーはファイルとして数えません。シンボリックリンクとリモートフォルダーは未対応です。 |
@@ -312,7 +312,8 @@ Web エディターでは Apache Hop の `.hwf` ファイルを直接開くか�
 `suspend`、`resize` を指定できます。`resize` では `size = "X-Small"`
 のようにサイズを指定します。Adaptive ウェアハウスでは `enable` と
 `disable` を使います。接続設定は `HOPPIN_SNOWFLAKE_*` 環境変数から
-読みます。操作には Snowflake 側の権限が必要で、起動やサイズ変更により
+読みます。`connection = "名前"` を指定すると `HOPPIN_SNOWFLAKE_名前_*` を使います
+（`snowflake-replace-staged` でも指定できます）。操作には Snowflake 側の権限が必要で、起動やサイズ変更により
 クレジットが消費される場合があります。`status` は種類・状態・サイズを
 アクション結果に表示します。サイズが返らない種類もあります。
 

@@ -111,7 +111,11 @@ pub(super) fn write_kind(
             file,
             retain_failure,
             manifest_sha256,
+            connection,
         } => {
+            if let Some(name) = connection {
+                let _ = writeln!(o, "connection = {}", q(name));
+            }
             let _ = writeln!(o, "file = {}", q(file));
             if *retain_failure {
                 let _ = writeln!(o, "retain-failure = true");
@@ -124,7 +128,11 @@ pub(super) fn write_kind(
             warehouse,
             operation,
             size,
+            connection,
         } => {
+            if let Some(name) = connection {
+                let _ = writeln!(o, "connection = {}", q(name));
+            }
             let _ = writeln!(
                 o,
                 "warehouse = {}\noperation = {}",

@@ -1,10 +1,11 @@
-//! S3-backed temporary files for Snowflake bulk loading.
+//! Temporary files for Snowflake bulk loading, in the Amazon S3, Azure Blob
+//! Storage or Google Cloud Storage folder behind an external stage.
 
 use hoppin_snowflake::StageFiles;
 use std::path::Path;
 use std::time::Instant;
 
-/// Validated SQL stage name and the S3 folder it resolves to.
+/// Validated SQL stage name and the storage folder it resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageLocation {
     pub location: String,
@@ -44,20 +45,23 @@ impl StageLocation {
         if !valid_path(folder) || folder.contains("--") {
             return Err("stage folder contains an unsupported path component".into());
         }
-        let s3 = url
-            .strip_prefix("s3://")
-            .ok_or("stage-url must be an s3:// folder")?;
-        let (bucket, path) = s3.split_once('/').unwrap_or((s3, ""));
+        let (scheme, rest) = ["s3://", "az://", "gs://"]
+            .into_iter()
+            .find_map(|scheme| Some((scheme, url.strip_prefix(scheme)?)))
+            .ok_or("stage-url must be an s3://, az:// or gs:// folder")?;
+        let (bucket, path) = rest.split_once('/').unwrap_or((rest, ""));
         if bucket.is_empty()
-            || !bucket
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.'))
+            || !bucket.chars().all(|c| {
+                c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, '-' | '.')
+                    || (c == '_' && scheme == "gs://")
+            })
             || !valid_path(path)
         {
-            return Err(
-                "stage-url must be an s3:// bucket and folder without special path components"
-                    .into(),
-            );
+            return Err(format!(
+                "stage-url must be an {scheme} bucket or container and folder without special path components"
+            ));
         }
         Ok(Self {
             location: location.into(),
@@ -73,6 +77,19 @@ impl StageLocation {
         &self,
         session: &mut E,
     ) -> Result<(), String> {
+        let account = ["AZURE_STORAGE_ACCOUNT_NAME", "AZURE_STORAGE_ACCOUNT"]
+            .into_iter()
+            .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
+        self.check_account(session, account.as_deref()).await
+    }
+
+    /// [`check`](Self::check), with the Azure storage account the files are
+    /// uploaded to.
+    async fn check_account<E: hoppin_snowflake::Executor>(
+        &self,
+        session: &mut E,
+        account: Option<&str>,
+    ) -> Result<(), String> {
         let sql = format!(
             "DESCRIBE STAGE {} ->> SELECT GET(PARSE_JSON(\"property_value\"), 0)::STRING FROM $1 WHERE \"property\" = 'URL'",
             self.name
@@ -83,11 +100,11 @@ impl StageLocation {
             .map_err(|e| format!("cannot describe Snowflake stage {}: {e}", self.name))?
             .ok_or("Snowflake did not return the stage URL")?;
         let root = match values.as_slice() {
-            [root] if root.starts_with("s3://") => root.trim_end_matches('/'),
-            _ => return Err("Snowflake stage does not have exactly one S3 URL".into()),
+            [root] => own_form(root, account)?,
+            _ => return Err("Snowflake stage does not have exactly one URL".into()),
         };
         let expected = if self.folder.is_empty() {
-            root.to_string()
+            root.clone()
         } else {
             format!("{root}/{}", self.folder)
         };
@@ -100,7 +117,38 @@ impl StageLocation {
     }
 }
 
-/// A unique S3 folder behind a Snowflake external stage. Each load gets its
+/// The URL Snowflake reports for a stage, written the way `stage-url` takes
+/// it: `gcs://` is `gs://`, and `azure://ACCOUNT.blob.core.windows.net/…` is
+/// `az://…` when `account` is the account the files are uploaded to.
+fn own_form(root: &str, account: Option<&str>) -> Result<String, String> {
+    let root = root.trim_end_matches('/');
+    if root.starts_with("s3://") {
+        return Ok(root.into());
+    }
+    if let Some(rest) = root.strip_prefix("gcs://") {
+        return Ok(format!("gs://{rest}"));
+    }
+    let unsupported = || format!("Snowflake stage has an unsupported URL: {root}");
+    let (host, path) = root
+        .strip_prefix("azure://")
+        .and_then(|rest| rest.split_once('/'))
+        .ok_or_else(unsupported)?;
+    let stage = host
+        .strip_suffix(".blob.core.windows.net")
+        .ok_or_else(unsupported)?;
+    match account {
+        Some(account) if account.eq_ignore_ascii_case(stage) => Ok(format!("az://{path}")),
+        Some(account) => Err(format!(
+            "the Snowflake stage is in the Azure storage account {stage}, \
+             but AZURE_STORAGE_ACCOUNT is {account}"
+        )),
+        None => Err(format!(
+            "set AZURE_STORAGE_ACCOUNT to {stage}, the account of the stage"
+        )),
+    }
+}
+
+/// A unique folder behind a Snowflake external stage. Each load gets its
 /// own prefix, so concurrent loads do not see or reuse each other's files.
 pub struct S3Stage {
     location: String,
@@ -139,7 +187,7 @@ impl S3Stage {
             .pop_front()
             .expect("an upload is pending")
             .join()
-            .map_err(|_| "the S3 upload thread panicked".to_string())?;
+            .map_err(|_| "the upload thread panicked".to_string())?;
         self.wait_ns += started.elapsed().as_nanos();
         self.upload_ns += upload_ns;
         result
@@ -147,11 +195,11 @@ impl S3Stage {
 
     fn remote(&self, name: &str) -> Result<crate::remote::Remote, String> {
         crate::remote::Remote::parse(&format!("{}/{name}", self.url))
-            .unwrap_or_else(|| Err(format!("{} is not an S3 folder", self.url)))
+            .unwrap_or_else(|| Err(format!("{} is not a storage folder", self.url)))
     }
 }
 
-/// Runs `f` on its own thread: the S3 client starts its own runtime, which
+/// Runs `f` on its own thread: the storage client starts its own runtime, which
 /// cannot start inside the one running the Snowflake session.
 fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| s.spawn(f).join().expect("the S3 thread does not panic"))
@@ -277,6 +325,32 @@ FROM @OTHER",
                 .contains("does not match")
         );
         assert!(rt.block_on(stage.check(&mut Describe(None))).is_err());
+    }
+
+    #[test]
+    fn azure_and_google_stage_urls_are_compared_in_one_form() {
+        assert_eq!(
+            own_form("gcs://bucket/root/", None).unwrap(),
+            "gs://bucket/root"
+        );
+        let azure = "azure://acct.blob.core.windows.net/box/root/";
+        assert_eq!(own_form(azure, Some("ACCT")).unwrap(), "az://box/root");
+        assert!(
+            own_form(azure, Some("other"))
+                .unwrap_err()
+                .contains("is other")
+        );
+        assert!(
+            own_form(azure, None)
+                .unwrap_err()
+                .contains("AZURE_STORAGE_ACCOUNT to acct")
+        );
+        for root in ["azure://acct.example.com/box/", "https://x/y"] {
+            assert!(own_form(root, Some("acct")).is_err(), "{root}");
+        }
+        assert!(StageLocation::parse("@S", "az://box/root").is_ok());
+        assert!(StageLocation::parse("@S", "gs://my_bucket/root").is_ok());
+        assert!(StageLocation::parse("@S", "az://my_box/root").is_err());
     }
 
     #[test]

@@ -21,7 +21,8 @@ skip-file, skip-file-N or skip-file-N%. Partial loads exit with status 1.\n\
 \
 --header-format NAME --required-column NAME ... checks exact CSV headers before COPY.
 \
-Credentials come from HOPPIN_SNOWFLAKE_* environment variables.\n";
+Credentials come from HOPPIN_SNOWFLAKE_* environment variables, or from\n\
+HOPPIN_SNOWFLAKE_NAME_* with --connection NAME.\n";
 
 struct CsvReport {
     writer: csv::Writer<std::io::Stdout>,
@@ -78,6 +79,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let mut expected_args = Vec::new();
     let mut header_format = None;
     let mut columns = Vec::new();
+    let mut connection = None;
     let mut json = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -92,6 +94,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--table" => table = Some(value()?),
+            "--connection" => connection = Some(value()?),
             "--stage" => stage = Some(value()?),
             "--format" => {
                 let name = value()?;
@@ -153,7 +156,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         println!("{sql}");
         return Ok(0);
     }
-    let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+    let config = hoppin_snowflake::SnowflakeConfig::from_connection(connection.as_deref())
+        .map_err(|e| e.to_string())?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

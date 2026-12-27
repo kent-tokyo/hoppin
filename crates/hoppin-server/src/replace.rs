@@ -13,6 +13,27 @@ use serde::{Deserialize, Serialize};
 /// subcommand) and returns what it decided.
 pub type Planner = Arc<dyn Fn(&[String]) -> Result<PlanView, String> + Send + Sync>;
 
+/// Runs the load of `hoppin replace --execute` with these arguments, only if
+/// its plan still has the digest that was reviewed.
+pub type Runner = Arc<dyn Fn(&[String], &str) -> Result<RunView, RunError> + Send + Sync>;
+
+/// What a load did.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunView {
+    pub rows: u64,
+    /// The same load was already in place; nothing was written.
+    pub unchanged: bool,
+    pub load_id: String,
+}
+
+/// Why a load did not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// The files or the plan are not the ones that were reviewed.
+    Changed,
+    Failed(String),
+}
+
 /// What a dry run decided, for the confirmation screen.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PlanView {
@@ -27,6 +48,9 @@ pub struct PlanView {
     pub sql: String,
     /// The full dry-run text, as the command line prints it.
     pub text: String,
+    /// Identifies what was reviewed: the arguments, the months and the
+    /// content of the files. Empty when there is nothing to do.
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -103,6 +127,8 @@ pub struct ReplaceForm {
     pub period_from_name: String,
     /// `YYYYMM`, to try a schedule as if run in another month.
     pub today: String,
+    /// Named Snowflake connection (`HOPPIN_SNOWFLAKE_NAME_*`).
+    pub connection: String,
 }
 
 /// A file matched by the form's folder and pattern.
@@ -207,6 +233,9 @@ pub fn args(form: &ReplaceForm, files: &[FoundFile]) -> Result<Vec<String>, Stri
     if !form.today.trim().is_empty() {
         a.extend(["--today".into(), form.today.trim().to_string()]);
     }
+    if !form.connection.trim().is_empty() {
+        a.extend(["--connection".into(), form.connection.trim().to_string()]);
+    }
     if files.is_empty() {
         return Err("no file matches the pattern in this folder".into());
     }
@@ -257,6 +286,7 @@ mod tests {
             skip_unrecognized: true,
             period_from_name: "strict".into(),
             today: "".into(),
+            connection: "".into(),
         }
     }
 

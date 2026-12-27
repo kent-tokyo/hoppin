@@ -111,7 +111,8 @@ pub(crate) fn execute(
             ));
         }
     }
-    let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+    let config =
+        SnowflakeConfig::from_connection(p.connection.as_deref()).map_err(|e| e.to_string())?;
     let mut source = CsvFiles::new(input.to_vec(), p.columns.clone())
         .with_original_paths(input, &p.files)
         .with_source_names(p.sources.clone())

@@ -38,13 +38,15 @@ impl Ctx<'_> {
             ActionKind::SnowflakeReplaceStaged {
                 file,
                 manifest_sha256,
+                connection,
                 ..
-            } => self.snowflake_replace_staged_action(file, manifest_sha256),
+            } => self.snowflake_replace_staged_action(file, manifest_sha256, connection),
             ActionKind::SnowflakeWarehouse {
                 warehouse,
                 operation,
                 size,
-            } => self.snowflake_warehouse_action(warehouse, operation, size),
+                connection,
+            } => self.snowflake_warehouse_action(warehouse, operation, size, connection),
             ActionKind::PublishS3 {
                 file,
                 to,
@@ -559,6 +561,7 @@ impl Ctx<'_> {
         &mut self,
         file: &str,
         manifest_sha256: &Option<String>,
+        connection: &Option<String>,
     ) -> Result<String, String> {
         let path = self.path(file)?;
         let source = std::fs::read_to_string(&path)
@@ -576,9 +579,17 @@ impl Ctx<'_> {
         let mut manifest: snowflake_staged_replace::Manifest =
             toml::from_str(&source).map_err(|e| format!("{}: {e}", path.display()))?;
         manifest.resolve(|value| self.sub(value))?;
-        std::thread::spawn(move || crate::db_step::runtime()?.block_on(manifest.execute()))
-            .join()
-            .map_err(|_| "the Snowflake side crashed".to_string())?
+        let connection = self.connection(connection)?;
+        std::thread::spawn(move || {
+            crate::db_step::runtime()?.block_on(manifest.execute(connection.as_deref()))
+        })
+        .join()
+        .map_err(|_| "the Snowflake side crashed".to_string())?
+    }
+
+    /// The `connection` key with its variables expanded.
+    fn connection(&mut self, connection: &Option<String>) -> Result<Option<String>, String> {
+        connection.as_deref().map(|c| self.sub(c)).transpose()
     }
 
     fn snowflake_warehouse_action(
@@ -586,7 +597,9 @@ impl Ctx<'_> {
         warehouse: &str,
         operation: &str,
         size: &Option<String>,
+        connection: &Option<String>,
     ) -> Result<String, String> {
+        let connection = self.connection(connection)?;
         let warehouse = self.sub(warehouse)?;
         let size = size.as_deref().map(|s| self.sub(s)).transpose()?;
         let (sql, status) = snowflake_warehouse_sql(&warehouse, operation, size.as_deref())?;
@@ -595,7 +608,8 @@ impl Ctx<'_> {
             use hoppin_snowflake::Executor;
             crate::db_step::runtime()?.block_on(async move {
                 let config =
-                    hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+                    hoppin_snowflake::SnowflakeConfig::from_connection(connection.as_deref())
+                        .map_err(|e| e.to_string())?;
                 let mut session = hoppin_snowflake::connect(&config)
                     .await
                     .map_err(|e| e.to_string())?;
@@ -966,6 +980,11 @@ impl Ctx<'_> {
         let table = table.as_deref().map(|t| self.sub(t)).transpose()?;
         let query = query.as_deref().map(|t| self.sub(t)).transpose()?;
         let n = std::thread::spawn(move || -> Result<i64, String> {
+            if hoppin_snowflake::is_url(&url) {
+                let found =
+                    super::table::measure(&url, table.as_deref(), query.as_deref(), None, None)?;
+                return i64::try_from(found.rows).map_err(|e| e.to_string());
+            }
             crate::db_step::runtime()?.block_on(async move {
                 let mut db = crate::db_step::connect(&url).await?;
                 let sql = match (table, query) {

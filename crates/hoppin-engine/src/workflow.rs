@@ -338,12 +338,16 @@ pub enum ActionKind {
         retain_failure: bool,
         /// Fail before connecting if the reviewed manifest has changed.
         manifest_sha256: Option<String>,
+        /// Name of the Snowflake connection (default: the unnamed one).
+        connection: Option<String>,
     },
     /// Inspect or change the state and size of a Snowflake warehouse.
     SnowflakeWarehouse {
         warehouse: String,
         operation: String,
         size: Option<String>,
+        /// Name of the Snowflake connection (default: the unnamed one).
+        connection: Option<String>,
     },
     /// Succeeds when the file or folder exists.
     FileExists {

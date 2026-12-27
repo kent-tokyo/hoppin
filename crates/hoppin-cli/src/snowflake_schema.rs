@@ -19,7 +19,8 @@ and --locale say how the file writes numbers and dates.\n\
 Without --execute nothing is changed. Type mismatches prevent all changes.\n\
 Names are case-sensitive; quote shell arguments containing spaces or parentheses.\n\
 Example: --column 'ID=NUMBER(38,0)' --column 'NAME=VARCHAR(200)'\n\
-Credentials come from HOPPIN_SNOWFLAKE_* environment variables.\n";
+Credentials come from HOPPIN_SNOWFLAKE_* environment variables, or from\n\
+HOPPIN_SNOWFLAKE_NAME_* with --connection NAME.\n";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -30,6 +31,7 @@ struct Options {
     check: bool,
     format: ValueFormat,
     execute: bool,
+    connection: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -38,6 +40,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut from = None;
     let (mut execute, mut offline, mut check) = (false, false, false);
     let mut format = ValueFormat::default();
+    let mut connection = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -55,6 +58,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 }
                 from = Some(value()?.clone());
             }
+            "--connection" => connection = Some(value()?.clone()),
             "--execute" => execute = true,
             "--offline" => offline = true,
             "--check" => check = true,
@@ -81,6 +85,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         check,
         format,
         execute,
+        connection,
     };
     hoppin_snowflake::schema::plan(&options.table, &options.columns, None)?;
     Ok(options)
@@ -312,7 +317,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             _ => Ok(0),
         };
     }
-    let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+    let config = hoppin_snowflake::SnowflakeConfig::from_connection(options.connection.as_deref())
+        .map_err(|e| e.to_string())?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -122,7 +122,7 @@ use files_api::{
     browse_folder, connection_delete, connections_list, connections_save, db_test, pipeline_file,
     pipeline_files, tests_list, tests_run,
 };
-use replace_api::{replace_files, replace_plan};
+use replace_api::{replace_files, replace_plan, replace_run};
 use run_api::{
     pipeline_of_run, pipeline_run, pipeline_run_again, pipeline_run_cancel, pipeline_run_rejected,
     pipeline_run_repeats, pipeline_run_resume, pipeline_run_status, pipeline_runs,
@@ -196,6 +196,8 @@ struct Ui;
 #[derive(Clone, Default)]
 pub struct Options {
     pub planner: Option<replace::Planner>,
+    /// Runs a reviewed period replace (the CLI provides it).
+    pub runner: Option<replace::Runner>,
     pub any_host: bool,
     /// Asked of every API request (see [`auth`]).
     pub token: Option<String>,
@@ -251,6 +253,7 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         )
         .route("/api/replace/files", post(replace_files))
         .route("/api/replace/plan", post(replace_plan))
+        .route("/api/replace/run", post(replace_run))
         .route("/api/health", get(health))
         .route("/metrics", get(metrics::scrape))
         .route(
@@ -759,6 +762,7 @@ mod tests {
         let res = router_with(Options {
             token: None,
             planner: None,
+            runner: None,
             any_host: true,
             verifier: None,
             ..Options::default()
@@ -781,6 +785,52 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn a_replace_runs_only_what_was_reviewed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sales_202611.csv"), "YM,AMOUNT\n202611,1\n").unwrap();
+        let runner: replace::Runner = std::sync::Arc::new(|args: &[String], digest: &str| {
+            assert!(args.contains(&"--table".to_string()));
+            match digest {
+                "reviewed" => Ok(replace::RunView {
+                    rows: 1,
+                    unchanged: false,
+                    load_id: "load-1".into(),
+                }),
+                _ => Err(replace::RunError::Changed),
+            }
+        });
+        let options = Options {
+            runner: Some(runner),
+            ..Options::default()
+        };
+        let send = |digest: &str, options: Options| {
+            let body = serde_json::json!({
+                "form": {
+                    "folder": dir.path(), "pattern": "*.csv", "table": "DB.S.T",
+                    "period_column": "YM", "columns": ["YM", "AMOUNT"], "period": "202611",
+                },
+                "digest": digest,
+            });
+            router_with(options).oneshot(
+                Request::post("/api/replace/run")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let res = send("reviewed", options.clone()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = send("stale", options.clone()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("\"code\":\"changed\""));
+        let res = send("", options).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let res = send("reviewed", Options::default()).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
     }
 

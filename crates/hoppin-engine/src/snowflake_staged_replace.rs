@@ -315,9 +315,9 @@ impl Manifest {
         })
     }
 
-    pub(crate) async fn execute(&self) -> Result<String, String> {
+    pub(crate) async fn execute(&self, connection: Option<&str>) -> Result<String, String> {
         let plan = self.prepare()?;
-        let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+        let config = SnowflakeConfig::from_connection(connection).map_err(|e| e.to_string())?;
         let mut session = hoppin_snowflake::connect(&config)
             .await
             .map_err(|e| e.to_string())?;

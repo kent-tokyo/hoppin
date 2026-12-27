@@ -330,6 +330,9 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
         return Ok(None);
     }
     let p = prepare(raw)?;
+    if p.connection.is_some() {
+        return Err("--connection is only available for Snowflake replace (use --url)".into());
+    }
     let plan = match &p.inputs {
         None => None,
         Some(i) => {

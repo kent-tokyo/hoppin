@@ -44,6 +44,7 @@ mod replace_exec;
 mod replace_plan;
 mod run_cmd;
 mod serve;
+mod serve_replace;
 mod service_cmd;
 mod snowflake_check;
 mod snowflake_copy;

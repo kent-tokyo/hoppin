@@ -45,6 +45,7 @@ Run it (hoppin replace … --execute):
   --existing-work-table DB.SCHEMA.TABLE   use precreated work and history tables without DDL.
   --execute               connect to Snowflake and run the plan (default: print it).
                           Connection settings come from HOPPIN_SNOWFLAKE_* variables.
+  --connection NAME       use the HOPPIN_SNOWFLAKE_NAME_* variables instead
   --job NAME              job name used in notifications
   --skip-unchanged        do nothing if the last successful load into the table
                           replaced the same months from files with the same content
@@ -52,11 +53,13 @@ Run it (hoppin replace … --execute):
   --notify URL / --notify-success URL / --notify-failure URL
                           webhook for the result (Slack / Teams compatible)
   --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder
-                          bulk load: write the rows as gzip CSV files to the S3
+                          bulk load: write the rows as gzip CSV files to the
                           folder behind this external stage and load them with
                           COPY INTO (much faster than INSERT for large files).
-                          The files are deleted afterwards. S3 access comes from
-                          the AWS_* variables.
+                          The files are deleted afterwards. The folder is
+                          s3:// (AWS_* variables), az://container/folder
+                          (AZURE_STORAGE_* variables) or gs://bucket/folder
+                          (GOOGLE_APPLICATION_CREDENTIALS).
 
 CSV / TSV files (plain or .gz):
   --encoding ENC          utf-8, cp932, gb18030, big5, cp949, windows-1250, ... (default: detect)
@@ -197,6 +200,7 @@ struct Args {
     profile_output: Option<String>,
     stage: Option<String>,
     stage_url: Option<String>,
+    connection: Option<String>,
     job: Option<String>,
     notify: NotifyConfig,
     table: Option<String>,
@@ -290,6 +294,7 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             }
             "--stage" => a.stage = Some(val(arg)?),
             "--stage-url" => a.stage_url = Some(val(arg)?),
+            "--connection" => a.connection = Some(val(arg)?),
             "--skip-hidden" => a.excel.skip_hidden = true,
             "--password-env" => {
                 a.excel.password = Some(crate::excel_cmd::password_from(&val(arg)?, |v| {
@@ -427,7 +432,8 @@ fn local_offset_minutes() -> i32 {
 pub struct StageTarget {
     /// `@DB.SCHEMA.STAGE`, optionally with a folder of the stage.
     pub stage: String,
-    /// `s3://bucket/folder`, the same place as the stage's URL (and folder).
+    /// `s3://bucket/folder`, `az://container/folder` or `gs://bucket/folder`,
+    /// the same place as the stage's URL (and folder).
     pub url: String,
 }
 
@@ -437,8 +443,8 @@ fn stage_target(stage: Option<&str>, url: Option<&str>) -> Result<Option<StageTa
     match (stage, url) {
         (None, None) => Ok(None),
         (Some(_), None) | (None, Some(_)) => Err(format!(
-            "--stage and --stage-url go together: the external stage, and the S3 folder its \
-             URL points at (for example {example})"
+            "--stage and --stage-url go together: the external stage, and the storage folder \
+             its URL points at (for example {example})"
         )),
         (Some(stage), Some(url)) => {
             let stage = stage.trim().trim_end_matches('/');
@@ -453,14 +459,15 @@ fn stage_target(stage: Option<&str>, url: Option<&str>) -> Result<Option<StageTa
                     "--stage {stage:?}: a stage name has no quotes, spaces or semicolons"
                 ));
             }
-            match url.strip_prefix("s3://") {
-                Some(rest) if !rest.is_empty() => {}
-                _ => {
-                    return Err(format!(
-                        "--stage-url {url:?}: give the S3 folder of the stage, for example {example} \
-                         (only Amazon S3 and S3-compatible storage for now)"
-                    ));
-                }
+            let known = ["s3://", "az://", "gs://"].iter().any(|scheme| {
+                url.strip_prefix(scheme)
+                    .is_some_and(|rest| !rest.is_empty())
+            });
+            if !known {
+                return Err(format!(
+                    "--stage-url {url:?}: give the folder of the stage as s3://, az:// or gs://, \
+                     for example {example}"
+                ));
             }
             Ok(Some(StageTarget {
                 stage: stage.to_string(),
@@ -510,6 +517,8 @@ pub struct Prepared {
     pub profile_output: Option<String>,
     /// `--stage` and `--stage-url`: load through this external stage.
     pub stage: Option<StageTarget>,
+    /// `--connection`: the named Snowflake connection to run on.
+    pub connection: Option<String>,
     pub job: Option<String>,
     pub notify: NotifyConfig,
     /// How to read Excel source files.
@@ -562,6 +571,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             profile: false,
             profile_output: None,
             stage: None,
+            connection: None,
             job: None,
             notify: NotifyConfig::default(),
             excel: ExcelOptions::default(),
@@ -749,6 +759,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             profile: a.profile,
             profile_output: a.profile_output,
             stage: stage.clone(),
+            connection: a.connection,
             job: a.job,
             notify: a.notify,
             excel: a.excel.clone(),
@@ -869,6 +880,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         profile: a.profile,
         profile_output: a.profile_output,
         stage,
+        connection: a.connection,
         job: a.job,
         notify: a.notify,
         excel: a.excel,
@@ -1907,7 +1919,7 @@ mod tests {
             (None, Some("s3://b"), "go together"),
             (Some("DB.S.STAGE"), Some("s3://b"), "with @"),
             (Some("@S'; DROP"), Some("s3://b"), "no quotes"),
-            (Some("@S"), Some("gs://b/x"), "only Amazon S3"),
+            (Some("@S"), Some("https://b/x"), "s3://, az:// or gs://"),
         ] {
             let e = stage_target(stage, url).unwrap_err();
             assert!(e.contains(want), "{e}");

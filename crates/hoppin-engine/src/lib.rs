@@ -65,6 +65,7 @@ pub mod set_constant;
 pub mod sftp;
 pub mod sftp_upload;
 mod site;
+pub mod snowflake_probe;
 mod snowflake_pushdown;
 pub mod snowflake_stage;
 pub mod spill;
