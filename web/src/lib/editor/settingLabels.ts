@@ -8,6 +8,17 @@ import type { Locale } from '../i18n.svelte';
 type Names = [string, string, string, string, string];
 
 export const SETTING_LABELS: Record<string, Names> = {
+  'lookup.block-by': ["Exact blocking columns (names or main/reference pairs)", "候補を絞る完全一致列（列名または主入力と参照列の対応）", "精确分组列（列名或主输入/参照列对应）", "精確分組欄（欄名或主輸入/參照欄對應）", "후보를 제한할 정확 일치 열 (이름 또는 주 입력/참조 열 쌍)"],
+  'lookup.fuzzy-normalize': ["Normalize case, width and outer spaces for matching", "照合時に大小文字・文字幅・前後空白を統一", "匹配时统一大小写、字符宽度和两侧空格", "比對時統一大小寫、字元寬度和兩側空白", "조회 시 대소문자, 문자 너비 및 앞뒤 공백 정규화"],
+  'fuzzy-cluster.columns': ["Text columns to compare", "比較する文字列列", "要比较的文本列", "要比較的文字欄", "비교할 문자열 열"],
+  'fuzzy-cluster.block-by': ["Exact columns that restrict candidate groups", "候補グループを分ける完全一致列", "限制候选组的精确列", "限制候選群組的精確欄", "후보 그룹을 제한할 정확 일치 열"],
+  'fuzzy-cluster.threshold': ["Minimum pairwise similarity (0–1)", "組になる類似度の下限（0〜1）", "成对相似度下限（0–1）", "成對相似度下限（0–1）", "쌍별 최소 유사도 (0–1)"],
+  'fuzzy-cluster.normalize': ["Normalize case, width and outer spaces for comparison", "比較時に大小文字・文字幅・前後空白を統一", "比较时统一大小写、字符宽度和两侧空格", "比較時統一大小寫、字元寬度和兩側空白", "비교 시 대소문자, 문자 너비 및 앞뒤 공백 정규화"],
+  'fuzzy-cluster.nulls-equal': ["Allow NULL comparison and blocking keys to group", "NULLの比較列・グループ列同士も組にする", "允许NULL比较键和分组键形成同组", "允許NULL比較鍵和分組鍵形成同組", "NULL 비교 및 그룹 키끼리 그룹화 허용"],
+  'fuzzy-cluster.cluster-column': ["Output column for candidate cluster ID", "候補クラスタIDの出力列", "候选簇ID输出列", "候選群組ID輸出欄", "후보 클러스터 ID 출력 열"],
+  'fuzzy-cluster.size-column': ["Output column for candidate cluster size", "候補クラスタ件数の出力列", "候选簇大小输出列", "候選群組大小輸出欄", "후보 클러스터 크기 출력 열"],
+  'fuzzy-cluster.key-column': ["Output column for first candidate key", "先頭候補キーの出力列", "首个候选键输出列", "首個候選鍵輸出欄", "첫 후보 키 출력 열"],
+
   'lookup.mode': ['Multiple match policy', '複数一致時の選択', '多个匹配项策略', '多個符合項目策略', '다중 일치 처리'],
   'unit-convert.from': ['Source unit', '変換元の単位', '来源单位', '來源單位', '원본 단위'],
   'unit-convert.to': ['Destination unit', '変換先の単位', '目标单位', '目標單位', '대상 단위'],

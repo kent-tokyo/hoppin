@@ -38,6 +38,8 @@ pub const LOOKUP_OPTION_KEYS: &[&str] = &[
     "version-column",
     "reference-version",
     "fuzzy-threshold",
+    "block-by",
+    "fuzzy-normalize",
 ];
 mod lookup_options;
 pub use lookup_options::{LookupOptions, MatchMode, Unmatched};

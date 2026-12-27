@@ -37,7 +37,7 @@ they are not a claim that all ten phases are complete.
 | R4 | Schema drift | Name-based runtime contracts; immutable input snapshots with explicit revision updates; CSV/Excel drift UI, confirmed sheet/header suggestions, embedded pipeline enforcement | Implemented; candidates cover the bounded preview grid and require confirmation |
 | R5 | Profiling | Bounded first/reservoir sampling, reproducible seed, numeric statistics/histograms and top-value distributions; configurable five-language CSV/Excel analysis | Implemented; sample scope, memory limitations and approximate display statistics are explicit |
 | R6 | Reconciliation | Aggregate adjustments with reasons and expected/excluded reports; opt-in staged DB totals; before-COMMIT target checks for full/scoped replacement | Local acceptance implemented; live Snowflake acceptance deferred by user request |
-| R7 | Matching | Bounded fuzzy lookup and candidate inspection | Scalable blocking and clustering |
+| R7 | Matching | Exact blocked fuzzy indices with compact duplicate counts, optional normalization, and spillable connected-component candidate clusters | Implemented; explicit per-block work/memory bounds and preview scope |
 | R8 | Traceability | Extended column dependencies and pinned reference versions | Managed reference catalog and runtime provenance |
 | R9 | Extensions | Typed REST/process batches; Python and user-selected WASM runtime protocol | Embedded WASM sandbox and native plugin lifecycle |
 | R10 | Advanced transforms | Bounded parent traversal and generic unit conversion | Ancestor row expansion and broader unit catalog |

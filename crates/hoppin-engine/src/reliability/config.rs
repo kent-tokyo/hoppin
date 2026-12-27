@@ -10,6 +10,7 @@ pub enum Definition {
     Reconcile(ReconcileOptions),
     UnitConvert(UnitOptions),
     Hierarchy(HierarchyOptions),
+    FuzzyCluster(ClusterOptions),
 }
 fn batch() -> usize {
     128
@@ -158,6 +159,38 @@ pub struct HierarchyOptions {
     pub max_depth: usize,
     pub memory: Option<String>,
 }
+fn threshold() -> f64 {
+    0.8
+}
+fn cluster_column() -> String {
+    "cluster_id".into()
+}
+fn size_column() -> String {
+    "cluster_size".into()
+}
+fn key_column() -> String {
+    "cluster_key".into()
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ClusterOptions {
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub block_by: Vec<String>,
+    #[serde(default = "threshold")]
+    pub threshold: f64,
+    #[serde(default)]
+    pub normalize: bool,
+    #[serde(default)]
+    pub nulls_equal: bool,
+    #[serde(default = "cluster_column")]
+    pub cluster_column: String,
+    #[serde(default = "size_column")]
+    pub size_column: String,
+    #[serde(default = "key_column")]
+    pub key_column: String,
+    pub memory: Option<String>,
+}
 impl Definition {
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -168,6 +201,7 @@ impl Definition {
             Self::Reconcile(_) => "reconcile",
             Self::UnitConvert(_) => "unit-convert",
             Self::Hierarchy(_) => "hierarchy",
+            Self::FuzzyCluster(_) => "fuzzy-cluster",
         }
     }
     pub fn second_input(&self) -> Option<&str> {
@@ -181,6 +215,7 @@ impl Definition {
             Self::QualityGate(c) => c.memory.as_deref(),
             Self::Reconcile(c) => c.memory.as_deref(),
             Self::Hierarchy(c) => c.memory.as_deref(),
+            Self::FuzzyCluster(c) => c.memory.as_deref(),
             _ => None,
         };
         if let Some(m) = mem
@@ -315,6 +350,27 @@ impl Definition {
                     .any(|k| !c.metrics.contains(k))
                 {
                     return Err("tolerance names must appear in metrics".into());
+                }
+            }
+            Self::FuzzyCluster(c) => {
+                if c.columns.is_empty()
+                    || c.columns.len() > 16
+                    || c.block_by.len() > 32
+                    || c.columns
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != c.columns.len()
+                    || c.block_by
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != c.block_by.len()
+                {
+                    return Err("fuzzy-cluster needs 1..16 distinct text columns and at most 32 distinct blocking columns".into());
+                }
+                if !c.threshold.is_finite() || !(0.0..=1.0).contains(&c.threshold) {
+                    return Err("fuzzy-cluster threshold must be 0..1".into());
                 }
             }
             Self::Hierarchy(c) if c.max_depth == 0 || c.max_depth > 10000 => {

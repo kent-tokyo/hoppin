@@ -879,6 +879,7 @@ pub const STEP_TYPES: &[&str] = &[
     "external-udf",
     "profile",
     "quality-gate",
+    "fuzzy-cluster",
     "schema-contract",
     "reconcile",
     "unit-convert",

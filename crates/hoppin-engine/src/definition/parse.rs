@@ -658,7 +658,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "pivot" | "hop-pivot" | "unpivot" | "validate" | "delay" | "delay-fields" | "abort"
         | "log" | "detect-empty" | "to-result" | "from-result" | "set-variables" => rows::step(&f)?,
         "external-udf" | "profile" | "quality-gate" | "schema-contract" | "reconcile"
-        | "unit-convert" | "hierarchy" => {
+        | "unit-convert" | "hierarchy" | "fuzzy-cluster" => {
             let mut table = Table::new();
             table.insert("type".into(), Value::String(f.ty.clone()));
             for key in super::step_keys(&f.ty).unwrap() {

@@ -117,6 +117,7 @@ const ja: Dict = {
   "st.schema-contract": "スキーマ契約",
   "st.reconcile": "集計突合",
   "st.unit-convert": "単位変換",
+  "st.fuzzy-cluster": "重複候補のクラスタリング",
   "st.hierarchy": "階層展開",
   "st.external-udf": "外部UDF",
 

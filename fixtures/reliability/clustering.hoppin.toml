@@ -1,0 +1,20 @@
+name = "Blocked candidate clusters"
+
+[[steps]]
+name = "names"
+type = "data-grid"
+columns = ["name", "region"]
+rows = [["aaaa", "JP"], ["aabb", "JP"], ["aaab", "JP"], ["aaaa", "US"]]
+
+[[steps]]
+name = "candidates"
+type = "fuzzy-cluster"
+columns = ["name"]
+block-by = ["region"]
+threshold = 0.75
+normalize = false
+
+[[steps]]
+name = "inspect candidates"
+type = "csv-output"
+file = "cluster-candidates.csv"

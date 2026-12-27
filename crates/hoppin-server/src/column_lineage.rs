@@ -280,6 +280,11 @@ fn known_schema(
                 }
                 R::QualityGate(c) => schema.push(c.report_column.clone()),
                 R::UnitConvert(c) => schema.push(c.into.clone()),
+                R::FuzzyCluster(c) => schema.extend([
+                    c.cluster_column.clone(),
+                    c.size_column.clone(),
+                    c.key_column.clone(),
+                ]),
                 R::Hierarchy(_) => {
                     schema.push("hierarchy_path".into());
                     schema.push("hierarchy_depth".into());
@@ -538,6 +543,12 @@ fn visit(
                                     add(&hop.from, main);
                                 }
                             }
+                            for (main, reference) in &options.block_by {
+                                add(from, reference);
+                                for hop in incoming.iter().filter(|h| &h.from != from) {
+                                    add(&hop.from, main);
+                                }
+                            }
                             for reference in [
                                 &options.valid_from,
                                 &options.valid_to,
@@ -584,6 +595,14 @@ fn visit(
                         R::UnitConvert(c) if &c.into == column => {
                             status = "computed";
                             input_columns.push(c.column.clone());
+                        }
+                        R::FuzzyCluster(c)
+                            if [&c.cluster_column, &c.size_column, &c.key_column]
+                                .contains(&column) =>
+                        {
+                            status = "computed";
+                            input_columns.extend(c.columns.clone());
+                            input_columns.extend(c.block_by.clone());
                         }
                         R::Hierarchy(c)
                             if ["hierarchy_path", "hierarchy_depth"].contains(&column.as_str()) =>

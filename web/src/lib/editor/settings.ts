@@ -41,6 +41,7 @@ const MAIN: Record<string, string[]> = {
   lookup: ['from', 'keys', 'values', 'mode', 'unmatched', 'match-count', 'match-status'],
   profile: ['sample-size','sampling','seed'],
   'external-udf': ['transport', 'url', 'program', 'arguments', 'columns', 'outputs', 'batch-size'],
+  'fuzzy-cluster': ['columns','block-by','threshold','normalize'],
   'quality-gate': ['rules', 'report-column'],
   'schema-contract': ['columns', 'optional', 'allow-extra', 'cast'],
   reconcile: ['from', 'metrics', 'tolerance', 'excluded', 'exclusion-reason', 'action'],

@@ -117,6 +117,7 @@ const ko: Dict = {
   "st.schema-contract": "스키마 계약",
   "st.reconcile": "데이터 대사",
   "st.unit-convert": "단위 변환",
+  "st.fuzzy-cluster": "중복 후보 클러스터링",
   "st.hierarchy": "계층 처리",
   "st.external-udf": "외부 UDF",
 

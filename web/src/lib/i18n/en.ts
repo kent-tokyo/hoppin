@@ -115,6 +115,7 @@ const en = {
   "st.schema-contract": "Schema contract",
   "st.reconcile": "Reconciliation",
   "st.unit-convert": "Unit conversion",
+  "st.fuzzy-cluster": "Candidate clustering",
   "st.hierarchy": "Hierarchy",
   "st.external-udf": "External UDF",
 

@@ -117,6 +117,7 @@ const zhHant: Dict = {
   "st.schema-contract": "結構契約",
   "st.reconcile": "資料核對",
   "st.unit-convert": "單位轉換",
+  "st.fuzzy-cluster": "重複候選分群",
   "st.hierarchy": "階層展開",
   "st.external-udf": "外部 UDF",
 

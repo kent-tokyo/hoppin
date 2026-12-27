@@ -1,4 +1,5 @@
 //! Industry-neutral dataset checks, contracts and reports.
+mod clustering;
 mod config;
 mod contract;
 mod conversions;
@@ -24,6 +25,7 @@ pub fn build(def: &Definition) -> Result<Box<dyn Transform + Send>, String> {
         Definition::SchemaContract(c) => Box::new(contract::Contract::new(c.clone())),
         Definition::Reconcile(c) => Box::new(reconcile::Reconcile::new(c.clone())),
         Definition::UnitConvert(c) => Box::new(conversions::Units::new(c.clone())),
+        Definition::FuzzyCluster(c) => Box::new(clustering::Cluster::new(c.clone())),
         Definition::Hierarchy(c) => Box::new(conversions::Hierarchy::new(c.clone())),
     })
 }

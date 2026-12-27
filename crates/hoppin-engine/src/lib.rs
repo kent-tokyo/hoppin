@@ -29,6 +29,7 @@ pub mod flow;
 pub mod formats;
 mod ftp;
 pub mod funcs;
+mod fuzzy;
 mod graph;
 pub mod hop_field_split;
 mod hop_number_format;

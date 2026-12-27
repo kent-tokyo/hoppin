@@ -312,12 +312,69 @@ checks do not establish real-account COPY/session behavior.
 
 `fuzzy-threshold = 0.8` enables Unicode scalar Levenshtein similarity on string
 keys (minimum component score for composite keys). Only the highest-scoring
-eligible key group(s) above the threshold participate; equal scores stay
-ambiguous. It neither normalizes nor merges names automatically. Normalize in a
-preceding step when desired. Use `all`/`collect` to inspect duplicate candidates.
-Limits are 512 characters per key component, 10,000 reference keys and four
-million edit-matrix cells per main row. Larger work must be partitioned. Fuzzy
-and temporal matching are separate steps in this first implementation.
+eligible group(s) above the threshold participate; equal scores stay ambiguous.
+`first`, `last`, `all`, `collect` and priority ties use actual eligible reference
+input order, including streams whose source row numbers restart. The compact
+first/last/count/error/unique-only paths retain an exact match count without
+keeping all duplicate reference records.
+
+Use **`block-by = ["country"]`** to compare only candidates with exactly equal
+blocking values. Different names are supported with
+`block-by = { country = "region" }` (main → reference); an ordered list of pairs
+is also accepted. Blocking is an explicit restriction: matching names in another
+block are not examined. Normalize blocking values in preceding steps when desired.
+`fuzzy-normalize = true` optionally trims outer whitespace, normalizes character
+width and lowercases comparison keys. Projected values and `matched_key` retain
+the original reference data. NULL and empty text are distinct; with
+`nulls-equal = false`, NULL comparison or blocking keys do not match.
+
+Each block may contain up to 10,000 distinct normalized reference keys. The whole
+reference can exceed that number, subject to the configured `reference-memory`
+limit. A normalized exact hash hit bypasses the edit search. At threshold 1, only
+hash equality is needed, so the per-block key limit does not apply; the memory
+limit still does. Comparison keys are limited to 4,096 Unicode characters before and 512 after
+normalization, composite serialized blocking keys to 64 KiB, and edit work to
+four million matrix cells per main row. Exceeding a limit reports an error rather
+than returning partial candidates. Fuzzy and temporal matching remain separate
+steps.
+
+### Candidate clustering
+
+`fuzzy-cluster` retains every input row and adds `cluster_id`, `cluster_size` and
+`cluster_key` (configurable with `cluster-column`, `size-column`, `key-column`).
+Declare 1–16 string `columns`, optional exact `block-by` columns (up to 32),
+`threshold` (default 0.8) and optional `normalize = true`. The latter uses the same
+case/width/outer-space normalization as fuzzy lookup. The output is a proposal
+for inspection or later quality rules; the original fields remain unchanged.
+
+Clusters are **connected components** of qualifying pairs inside each exact
+block. For example, `aaaa` ↔ `aaab` and `aaab` ↔ `aabb` at threshold 0.75 link all
+three, even though `aaaa` and `aabb` have similarity 0.5. A late bridging record
+can join previously separate components; all final IDs/counts are emitted after
+the input ends. `cluster_id` is the earliest input ordinal in the component,
+`cluster_size` counts all its rows including duplicates, and `cluster_key` is the
+JSON key of that first original row. IDs are reproducible for the same ordered
+input, not permanent master IDs across reordered or edited deliveries.
+
+NULL comparison or blocking keys are singleton candidates by default.
+`nulls-equal = true` permits NULL keys to group with NULL, while NULL and empty
+text remain distinct. Exact normalized duplicates use a hash index; nonexact
+comparisons share the original/normalized character, 10,000-key/block and four-million-cell/row
+bounds above. At threshold 1 the exact index alone is used. Work/size/memory
+limits fail explicitly. Any clustering row error withholds the final dataset,
+including when that row has an error hop, because incomplete components could
+mislabel other rows. Validate/filter known invalid records before clustering
+when they should be excluded.
+
+`memory` defaults to 256 MiB, divided equally between the estimated candidate
+index and buffered rows; rows spill through the existing temporary-run lifecycle.
+A row larger than the buffer share, or an index larger than its share, stops the
+step. This controls estimated state, not a hard process-RSS ceiling. Spilled rows
+are replayed in original order after component resolution. The
+[runnable candidate example](../fixtures/reliability/clustering.hoppin.toml)
+shows a late bridge and a separate exact block. The editor can preview the
+metadata and trace its comparison/blocking dependencies; preview clusters cover
+only previewed rows, so execute the full pipeline before relying on their sizes.
 
 `version-column` plus `reference-version` pins a reference subset before indexing
 and period validation. Use immutable master files and existing input hash checks

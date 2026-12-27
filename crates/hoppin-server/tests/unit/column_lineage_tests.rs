@@ -470,3 +470,78 @@ to='m'
             .any(|n| n.step == "source" && n.column == "amount")
     );
 }
+
+#[test]
+fn candidate_clusters_trace_comparison_and_blocking_columns() {
+    let src = r#"
+[[steps]]
+name='source'
+type='data-grid'
+columns=['name','region','other']
+rows=[]
+[[steps]]
+name='groups'
+type='fuzzy-cluster'
+columns=['name']
+block-by=['region']
+cluster-column='candidate_id'
+size-column='candidate_size'
+key-column='representative'
+"#;
+    for column in ["candidate_id", "candidate_size", "representative"] {
+        let answer = run(src, "groups", column);
+        assert!(answer.error.is_none());
+        assert_eq!(answer.nodes[0].status, "computed");
+        for input in ["name", "region"] {
+            assert!(
+                answer
+                    .nodes
+                    .iter()
+                    .any(|n| n.step == "source" && n.column == input)
+            );
+        }
+        assert!(!answer.nodes.iter().any(|n| n.column == "other"));
+    }
+}
+#[test]
+fn fuzzy_lookup_records_both_sides_of_mapped_blocking_keys() {
+    let src = r#"
+[[steps]]
+name='events'
+type='data-grid'
+columns=['name','country']
+rows=[]
+[[steps]]
+name='master'
+type='data-grid'
+columns=['name','region','value']
+rows=[]
+[[steps]]
+name='match'
+type='lookup'
+from='master'
+keys=['name']
+values=['value']
+fuzzy-threshold=0.8
+block-by={country='region'}
+match-score='score'
+[[hops]]
+from='events'
+to='match'
+[[hops]]
+from='master'
+to='match'
+"#;
+    for column in ["value", "score"] {
+        let answer = run(src, "match", column);
+        assert!(answer.error.is_none());
+        for (step, column) in [("events", "country"), ("master", "region")] {
+            assert!(
+                answer
+                    .nodes
+                    .iter()
+                    .any(|n| n.step == step && n.column == column)
+            );
+        }
+    }
+}
