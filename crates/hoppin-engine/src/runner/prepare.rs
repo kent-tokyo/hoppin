@@ -407,6 +407,10 @@ pub(super) fn prepare(
                 "clickhouse:{}",
                 c.table.as_deref().unwrap_or("query")
             )),
+            StepKind::FirebirdInput(c) | StepKind::FirebirdOutput(c) => Endpoint::Url(format!(
+                "firebird:{}",
+                c.table.as_deref().unwrap_or("query")
+            )),
             // As above: the url can hold a password.
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
                 Endpoint::Url(format!("elasticsearch:{}", e.index))

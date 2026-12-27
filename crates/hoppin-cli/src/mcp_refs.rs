@@ -238,6 +238,9 @@ impl Refs {
             StepKind::ClickHouseInput(c) | StepKind::ClickHouseOutput(c) => {
                 self.database(&c.url, c.query.as_deref(), scope, file);
             }
+            StepKind::FirebirdInput(c) | StepKind::FirebirdOutput(c) => {
+                self.database(&c.url, c.query.as_deref(), scope, file);
+            }
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
                 self.database(&e.url, None, scope, file);
             }

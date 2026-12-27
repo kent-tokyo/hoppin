@@ -21,6 +21,7 @@ pub mod dimension;
 pub mod download;
 pub mod elasticsearch;
 pub mod expr;
+pub mod firebird;
 pub mod flatten;
 pub mod flow;
 pub mod formats;

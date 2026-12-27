@@ -1052,6 +1052,8 @@ const ja: Dict = {
   'st.elasticsearch-input': 'Elasticsearch 入力',
   'st.elasticsearch-output': 'Elasticsearch 出力',
   'st.trino-input': 'Trino 入力',
+  'st.firebird-input': 'Firebird 入力',
+  'st.firebird-output': 'Firebird 出力',
   'st.clickhouse-input': 'ClickHouse 入力',
   'st.clickhouse-output': 'ClickHouse 出力',
   'st.parquet-input': 'Parquet 入力',

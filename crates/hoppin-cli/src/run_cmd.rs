@@ -16,12 +16,12 @@ Usage:
 
 A definition lists steps: inputs (csv-input, excel-input, json-input,
 parquet-input, fixed-width-input, dbf-input, avro-input, access-input,
-arrow-input, regex-input, sas-input, spss-input, stata-input, shapefile-input, elasticsearch-input, trino-input,
-rest-input, db-input, clickhouse-input), transforms (select, remove, rename,
-constant, cast, filter, pass) and outputs (csv-output, excel-output,
-json-output, parquet-output, fixed-width-output, avro-output, arrow-output, db-output,
-elasticsearch-output,
-clickhouse-output), and [[hops]] between them
+arrow-input, regex-input, sas-input, spss-input, stata-input, shapefile-input,
+elasticsearch-input, trino-input, rest-input, db-input, clickhouse-input,
+firebird-input), transforms (select, remove, rename, constant, cast, filter,
+pass) and outputs (csv-output, excel-output, json-output, parquet-output,
+fixed-width-output, avro-output, arrow-output, db-output, elasticsearch-output,
+clickhouse-output, firebird-output), and [[hops]] between them
 for branches, merges, a filter's `false` rows and `error` rows. `hoppin hop
 import` writes one from an Apache Hop pipeline; see docs/pipelines.md.
 Every step runs on its own thread.

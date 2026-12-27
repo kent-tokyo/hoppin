@@ -342,6 +342,15 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "table = {}", q(v));
             }
         }
+        StepKind::FirebirdInput(c) | StepKind::FirebirdOutput(c) => {
+            let _ = writeln!(o, "url = {}", q(&c.url));
+            if let Some(v) = &c.query {
+                let _ = writeln!(o, "query = {}", q(v));
+            }
+            if let Some(v) = &c.table {
+                let _ = writeln!(o, "table = {}", q(v));
+            }
+        }
         StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
             let _ = writeln!(o, "url = {}", q(&e.url));
             let _ = writeln!(o, "index = {}", q(&e.index));

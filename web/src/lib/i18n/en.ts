@@ -1050,6 +1050,8 @@ const en = {
   'st.elasticsearch-input': 'Elasticsearch input',
   'st.elasticsearch-output': 'Elasticsearch output',
   'st.trino-input': 'Trino input',
+  'st.firebird-input': 'Firebird input',
+  'st.firebird-output': 'Firebird output',
   'st.clickhouse-input': 'ClickHouse input',
   'st.clickhouse-output': 'ClickHouse output',
   'st.parquet-input': 'Parquet input',

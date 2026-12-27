@@ -326,6 +326,23 @@ impl FileOut for ClickHouseOut {
     }
 }
 
+pub(super) struct FirebirdOut(pub(super) crate::firebird::Output);
+
+impl FileOut for FirebirdOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.write(row).map(|()| None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        Ok(())
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.pending().map(Pending::Step)
+    }
+}
+
 pub(super) struct ElasticOut(pub(super) crate::elasticsearch::Output);
 
 impl FileOut for ElasticOut {

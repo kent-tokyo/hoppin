@@ -1052,6 +1052,8 @@ const zhHans: Dict = {
   'st.elasticsearch-input': 'Elasticsearch 输入',
   'st.elasticsearch-output': 'Elasticsearch 输出',
   'st.trino-input': 'Trino 输入',
+  'st.firebird-input': 'Firebird 输入',
+  'st.firebird-output': 'Firebird 输出',
   'st.clickhouse-input': 'ClickHouse 输入',
   'st.clickhouse-output': 'ClickHouse 输出',
   'st.parquet-input': 'Parquet 输入',

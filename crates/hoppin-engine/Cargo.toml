@@ -71,6 +71,7 @@ arrow-cast = { version = "60", default-features = false }
 arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
 sas7bdat = "0.10.5"
 dta = "0.6"
+rsfbclient = { version = "0.31", default-features = false, features = ["pure_rust"] }
 suppaftp = { version = "13", default-features = false, features = ["rustls-aws-lc-rs", "deprecated"] }
 object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }

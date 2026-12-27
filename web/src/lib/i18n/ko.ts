@@ -1052,6 +1052,8 @@ const ko: Dict = {
   'st.elasticsearch-input': 'Elasticsearch 입력',
   'st.elasticsearch-output': 'Elasticsearch 출력',
   'st.trino-input': 'Trino 입력',
+  'st.firebird-input': 'Firebird 입력',
+  'st.firebird-output': 'Firebird 출력',
   'st.clickhouse-input': 'ClickHouse 입력',
   'st.clickhouse-output': 'ClickHouse 출력',
   'st.parquet-input': 'Parquet 입력',

@@ -27,6 +27,8 @@ const MAIN: Record<string, string[]> = {
   'trino-input': ['url', 'query', 'table'],
   'clickhouse-input': ['url', 'query', 'table'],
   'clickhouse-output': ['url', 'table'],
+  'firebird-input': ['url', 'query', 'table'],
+  'firebird-output': ['url', 'table'],
   'rest-input': ['url', 'method', 'headers', 'path'],
   'db-input': ['url', 'query', 'table'],
   'db-output': ['url', 'table', 'mode', 'keys'],

@@ -885,6 +885,20 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 table: c.table.as_deref().map(&mut *f),
             }))
         }
+        StepKind::FirebirdInput(c) => {
+            StepKind::FirebirdInput(Box::new(crate::firebird::FirebirdOptions {
+                url: f(&c.url),
+                query: c.query.as_deref().map(&mut *f),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::FirebirdOutput(c) => {
+            StepKind::FirebirdOutput(Box::new(crate::firebird::FirebirdOptions {
+                url: f(&c.url),
+                query: None,
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
         StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
             let options = Box::new(crate::elasticsearch::ElasticOptions {
                 url: f(&e.url),

@@ -185,6 +185,8 @@ impl PipelineDef {
                 | StepKind::MongoDelete(_)
                 | StepKind::ClickHouseInput(_)
                 | StepKind::ClickHouseOutput(_)
+                | StepKind::FirebirdInput(_)
+                | StepKind::FirebirdOutput(_)
                 | StepKind::ElasticInput(_)
                 | StepKind::ElasticOutput(_)
                 | StepKind::TrinoInput(_)
