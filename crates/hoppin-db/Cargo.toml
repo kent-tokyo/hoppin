@@ -27,7 +27,7 @@ tiberius = { version = "0.13", default-features = false, features = [
     "rustls",
     "chrono",
 ] }
-tokio = { version = "1", features = ["net", "time"] }
+tokio = { version = "1", features = ["net", "sync", "time"] }
 # Same libsqlite3-sys as sqlx (one SQLite in the binary).
 rusqlite = { version = "0.41", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
@@ -43,4 +43,5 @@ sqlx = { version = "0.9", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros", "sync"] }

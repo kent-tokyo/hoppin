@@ -7,6 +7,7 @@
 ## はじめに
 
 - [Python から使う](python.ja.md)
+- [Rust から使う](rust.ja.md)
 - [パイプライン定義](pipelines.ja.md)
 - [ワークフロー](workflows.ja.md)
 - [パイプラインのテスト](tests.ja.md)

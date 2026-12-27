@@ -15,7 +15,7 @@ Website: [hoppin-data.com](https://hoppin-data.com/)
 
 ![The Hoppin pipeline editor after a run: a sales CSV file is filtered, totaled by branch and written to CSV files, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
 
-> Hoppin is in development (0.x; the current release is 0.8.23). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.8.24). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Moving from another tool
 
@@ -185,6 +185,8 @@ df = hoppin.read_excel("sales.xlsx", sheet="Detail").to_pandas()
 ```
 
 The rows stay in Hoppin's engine until you ask for them; tables convert to pandas, Polars or Arrow. See [Python](docs/python.md).
+
+Rust projects can run the same definitions with the `hoppin` crate. See [Using Hoppin from Rust](docs/rust.md).
 
 ## Moving from Apache Hop
 

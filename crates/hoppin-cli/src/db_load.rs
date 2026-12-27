@@ -546,7 +546,7 @@ pub(crate) fn execute(
         )?;
         let mut source = CsvRecords::new(files, &types, job.csv.format)
             .binary_decimals(db.dialect() == Dialect::Sqlite);
-        match sql::run_plan(&mut db, plan, &mut source, RunOptions::default()).await {
+        match sql::run_plan(&mut db.loader(), plan, &mut source, RunOptions::default()).await {
             Ok(r) => {
                 diagnostics.rejected_rows = Some(r.rejected);
                 if let Some(s) = source.files.row_filter().summary() {

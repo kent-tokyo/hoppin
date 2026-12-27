@@ -48,7 +48,7 @@ pub(crate) async fn takes_numbers(
 
 /// SQLite's rule for a declared type: everything but no type and `BLOB` has
 /// an affinity that reads `5` and `'5'` alike.
-fn has_affinity(declared: &str) -> bool {
+pub(crate) fn has_affinity(declared: &str) -> bool {
     let t = declared.to_ascii_uppercase();
     ["INT", "CHAR", "CLOB", "TEXT"]
         .iter()

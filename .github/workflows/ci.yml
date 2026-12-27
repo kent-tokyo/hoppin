@@ -67,6 +67,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "library=true" >> "$GITHUB_OUTPUT"
             echo "web=true" >> "$GITHUB_OUTPUT"
             echo "e2e=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -79,6 +80,9 @@ jobs:
           else
             echo "rust=false" >> "$GITHUB_OUTPUT"
             echo "No Rust change: skipping Rust checks."
+          fi
+          if echo "$files" | grep -qE '^crates/hoppin-cli/(Cargo\.toml|src/lib\.rs|src/api/)|^crates/[^/]*/Cargo\.toml|^\.github/workflows/ci\.yml$'; then
+            echo "library=true" >> "$GITHUB_OUTPUT"
           fi
           # Web UI checks: only when web/ changed; browser tests also when
           # the server behind the UI changed.
@@ -118,6 +122,15 @@ jobs:
         run: cargo fmt --all --check
       - if: steps.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked
+      # The library compiles with each feature alone, not only with the
+      # command's defaults. Rarely changes, so only when its files do.
+      - if: steps.changes.outputs.library == 'true'
+        name: Library features
+        run: |
+          for features in "" csv excel db pipeline hop; do
+            echo "features: ${features:-none}"
+            cargo clippy -p hoppin --lib --no-default-features --features "$features" --locked
+          done
       - if: steps.changes.outputs.rust == 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:

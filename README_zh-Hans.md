@@ -15,7 +15,7 @@
 
 ![运行后的管道编辑器：筛选销售明细 CSV，按分店汇总并写入 CSV 文件；每个步骤下方显示行数，底部预览汇总结果](docs/images/pipeline-editor.zh-Hans.png)
 
-> Hoppin 仍在开发中（0.x，当前版本为 0.8.23）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
+> Hoppin 仍在开发中（0.x，当前版本为 0.8.24）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
 
 ## 从其他工具迁移
 
@@ -179,6 +179,8 @@ df = hoppin.read_excel("销售.xlsx", sheet="明细").to_pandas()
 ```
 
 在需要之前，数据行一直留在 Hoppin 引擎中；表可以转换为 pandas、Polars 或 Arrow。详见 [Python](docs/python.md)。
+
+Rust 项目可以通过 `hoppin` crate 运行相同的定义。详见[在 Rust 中使用 Hoppin](docs/rust.md)（英文）。
 
 ## 从 Apache Hop 迁移
 

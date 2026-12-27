@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.24] - 2026-12-27
+
+### Added
+
+- The `hoppin` crate is now also a library: `hoppin::pipeline` and `hoppin::workflow` run definition files (or collect a step's rows in memory), `hoppin::hop` analyzes and imports Apache Hop files, and `hoppin::csv`, `hoppin::excel` and `hoppin::db` read files and databases. Add it with `default-features = false` and the features you need; `cargo install hoppin` is unchanged. [Using Hoppin from Rust](docs/rust.md)
+
 ### Changed
 
+- Loading into a SQLite file (`db load`, `db-output`) is faster: the rows are written on a connection of their own, without the async driver (a CSV of 200,000 rows: about 1.5x). Stored values, types and error messages are unchanged.
 - The crates.io descriptions of `hoppin` and the `hoppin-*` crates say what each crate does and what it supports.
 - The crates.io page of `hoppin` starts with a pipeline to copy and run and an example of loading a file into Snowflake.
+- Large `.xlsx` sheets (over 256 MiB of XML, about 400,000 rows of 8 columns) are read by the fast reader as well: 500,000 rows took 1.4 s instead of 2.6 s. The values are the same.
 
 ## [0.8.23] - 2026-12-27
 
@@ -1429,7 +1437,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.23...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.24...HEAD
+[0.8.24]: https://github.com/kent-tokyo/hoppin/compare/v0.8.23...v0.8.24
 [0.8.23]: https://github.com/kent-tokyo/hoppin/compare/v0.8.22...v0.8.23
 [0.8.22]: https://github.com/kent-tokyo/hoppin/compare/v0.8.21...v0.8.22
 [0.8.21]: https://github.com/kent-tokyo/hoppin/compare/v0.8.20...v0.8.21

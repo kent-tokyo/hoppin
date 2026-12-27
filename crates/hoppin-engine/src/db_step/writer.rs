@@ -428,20 +428,21 @@ pub(super) async fn load(
             )),
         );
     }
-    let rows = run_plan(&mut db, &head, &mut source, RunOptions::default())
+    let mut loader = db.loader();
+    let rows = run_plan(&mut loader, &head, &mut source, RunOptions::default())
         .await
         .map(|r| r.rows)
         .map_err(|e| e.to_string())?;
     let go = gate.ready.send(()).is_ok() && gate.go.recv().is_ok();
     if !go {
-        let _ = db.execute(d.rollback()).await;
+        let _ = hoppin_core::sql::Session::execute(&mut loader, d.rollback()).await;
         return Err("another output failed; nothing was loaded".into());
     }
     let tail = hoppin_core::sql::Plan {
         steps: tail,
         ..plan
     };
-    run_plan(&mut db, &tail, &mut source, RunOptions::default())
+    run_plan(&mut loader, &tail, &mut source, RunOptions::default())
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows)

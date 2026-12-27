@@ -17,6 +17,7 @@
 mod check;
 mod create;
 mod lite;
+mod lite_load;
 mod mssql;
 mod oracle;
 mod value;
@@ -33,6 +34,7 @@ use sqlx::{
 
 pub use check::{Finding, Level};
 pub use create::{ColumnDef, create_table};
+pub use lite_load::Loader;
 
 /// Error from the database or the driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +90,9 @@ pub struct Db {
     cockroach: bool,
     /// SQLite: the file, read directly by [`Db::copy_query`].
     lite: Option<std::path::PathBuf>,
+    /// SQLite: a [`Loader`] may write to that file on its own connection (the
+    /// URL asks for nothing that would set that connection apart).
+    lite_writable: bool,
     /// SQLite: [`lite::takes_numbers`] for the last table and columns loaded,
     /// so that only the first batch waits for it. Forgotten when a statement
     /// may have changed a table.
@@ -256,6 +261,7 @@ impl Db {
                 dialect,
                 version,
                 lite: None,
+                lite_writable: false,
                 numbers: None,
                 raw: None,
                 cockroach: false,
@@ -266,6 +272,7 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: None,
+                lite_writable: false,
                 numbers: None,
                 raw: None,
                 cockroach: false,
@@ -276,6 +283,9 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: lite::file_of(url),
+                lite_writable: url
+                    .split_once('?')
+                    .is_none_or(|(_, q)| matches!(q, "mode=rwc" | "mode=rw")),
                 numbers: None,
                 raw: None,
                 cockroach: false,
@@ -292,6 +302,7 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: None,
+                lite_writable: false,
                 numbers: None,
                 raw: None,
                 cockroach: false,
@@ -328,6 +339,7 @@ impl Db {
                 dialect,
                 version: String::new(),
                 lite: None,
+                lite_writable: false,
                 numbers: None,
                 raw: None,
                 cockroach: false,
@@ -989,17 +1001,26 @@ impl Db {
             .ok_or_else(|| DbError(format!("query returned no rows: {sql}")))?
             .clone()
             .ok_or_else(|| DbError(format!("query returned NULL: {sql}")))?;
-        let t = text.trim();
-        t.parse::<i64>()
-            .or_else(|_| {
-                // `3.000` from a DECIMAL expression.
-                match t.split_once('.') {
-                    Some((i, f)) if f.bytes().all(|b| b == b'0') => i.parse::<i64>(),
-                    _ => t.parse::<i64>(),
-                }
-            })
-            .map_err(|_| DbError(format!("expected a number, got {text:?}")))
+        whole_number(&text).map_err(DbError)
     }
+
+    /// Drops what was learned about the last tables loaded.
+    fn forget_schema(&mut self) {
+        self.numbers = None;
+        self.raw = None;
+    }
+}
+
+/// The whole number a query's text holds (also `3.000`, as from a DECIMAL
+/// expression).
+fn whole_number(text: &str) -> Result<i64, String> {
+    let t = text.trim();
+    let t = match t.split_once('.') {
+        Some((i, f)) if f.bytes().all(|b| b == b'0') => i,
+        _ => t,
+    };
+    t.parse()
+        .map_err(|_| format!("expected a number, got {text:?}"))
 }
 
 fn data_err(e: DataError) -> DbError {
