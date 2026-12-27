@@ -97,6 +97,7 @@ pub(super) fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                 d.steps.push(StepDef {
                     name: out.clone(),
                     kind: StepKind::DbOutput {
+                        sum_columns: Vec::new(),
                         url: url.clone(),
                         table: table.clone(),
                         truncate: false,

@@ -107,6 +107,7 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
     };
     let target = match &plan.steps.last()?.kind {
         StepKind::DbOutput {
+            sum_columns,
             url,
             table,
             truncate: false,
@@ -119,6 +120,7 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
             stage_url: None,
             replace_by,
         } if Some(url) == input_url(plan)
+            && sum_columns.is_empty()
             && keys.is_empty()
             && update.is_empty()
             && replace_by.is_empty() =>

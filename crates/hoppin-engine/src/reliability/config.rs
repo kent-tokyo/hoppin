@@ -132,6 +132,9 @@ pub struct ReconcileOptions {
     /// Rows intentionally excluded, used only for the count metric.
     #[serde(default)]
     pub excluded_rows: u64,
+    /// Explicit aggregate adjustments for explained exclusions, by metric.
+    #[serde(default)]
+    pub excluded: BTreeMap<String, String>,
     pub exclusion_reason: Option<String>,
     pub memory: Option<String>,
 }
@@ -281,15 +284,30 @@ impl Definition {
                 }
             }
             Self::Reconcile(c) => {
-                if c.metrics.is_empty() {
-                    return Err("reconcile needs metrics".into());
+                if c.metrics.is_empty() || c.metrics.len() > 128 {
+                    return Err("reconcile needs 1..128 metrics".into());
                 }
-                if c.excluded_rows > 0
+                if (c.excluded_rows > 0 || !c.excluded.is_empty())
                     && c.exclusion_reason
                         .as_ref()
                         .is_none_or(|s| s.trim().is_empty())
                 {
-                    return Err("excluded-rows needs an exclusion-reason".into());
+                    return Err("exclusions need an exclusion-reason".into());
+                }
+                if (c.excluded_rows > 0
+                    && (!c.metrics.iter().any(|m| m == "count")
+                        || c.excluded.contains_key("count")))
+                    || c.excluded.keys().any(|k| !c.metrics.contains(k))
+                {
+                    return Err("excluded metrics must appear in metrics; use excluded-rows or excluded.count, not both".into());
+                }
+                if c.metrics
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != c.metrics.len()
+                {
+                    return Err("reconcile metrics must be unique".into());
                 }
                 if c.tolerance
                     .keys()

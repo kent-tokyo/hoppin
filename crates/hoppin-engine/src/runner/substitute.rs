@@ -400,6 +400,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             delete_when: f(delete_when),
         },
         StepKind::DbOutput {
+            sum_columns,
             url,
             table,
             truncate,
@@ -412,6 +413,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             stage,
             stage_url,
         } => StepKind::DbOutput {
+            sum_columns: sum_columns.iter().map(|v| f(v)).collect(),
             url: f(url),
             table: f(table),
             truncate: *truncate,

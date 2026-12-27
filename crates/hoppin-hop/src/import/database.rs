@@ -727,6 +727,7 @@ fn table_output_step(
     out.push(StepDef {
         name: s.name.clone(),
         kind: StepKind::DbOutput {
+            sum_columns: Vec::new(),
             stage: None,
             stage_url: None,
             url: db.url(conn, notes)?,
@@ -836,6 +837,7 @@ fn pg_bulk_loader_step(
     out.push(StepDef {
         name: s.name.clone(),
         kind: StepKind::DbOutput {
+            sum_columns: Vec::new(),
             stage: None,
             stage_url: None,
             url: db.url(conn, notes)?,
@@ -964,6 +966,7 @@ fn snowflake_bulk_loader_step(
     out.push(StepDef {
         name: s.name.clone(),
         kind: StepKind::DbOutput {
+            sum_columns: Vec::new(),
             stage: None,
             stage_url: None,
             url,
@@ -1168,6 +1171,7 @@ fn insert_update_step(
     out.push(StepDef {
         name: s.name.clone(),
         kind: StepKind::DbOutput {
+            sum_columns: Vec::new(),
             stage: None,
             stage_url: None,
             url: db.url(conn, notes)?,

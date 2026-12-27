@@ -1,0 +1,36 @@
+name = "Explained reconciliation"
+
+[[steps]]
+name = "all records"
+type = "data-grid"
+columns = ["amount"]
+rows = [["150"], ["-10"]]
+
+[[steps]]
+name = "accepted records"
+type = "data-grid"
+columns = ["amount"]
+rows = [["150"]]
+
+[[steps]]
+name = "reconcile"
+type = "reconcile"
+from = "accepted records"
+metrics = ["count", "sum:amount"]
+excluded = { count = "1", "sum:amount" = "-10" }
+exclusion-reason = "One refund record was excluded after review"
+
+[[steps]]
+name = "report"
+type = "csv-output"
+file = "reconciliation-output.csv"
+
+[[hops]]
+from = "all records"
+to = "reconcile"
+[[hops]]
+from = "accepted records"
+to = "reconcile"
+[[hops]]
+from = "reconcile"
+to = "report"

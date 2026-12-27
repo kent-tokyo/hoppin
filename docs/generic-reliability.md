@@ -251,6 +251,63 @@ commit only after reconciliation succeeds; connect the comparison to the exact
 stream being staged, not a separate approximation. A report alone does not
 verify an unobserved remote table.
 
+
+Use `excluded = { count = "1", "sum:amount" = "-10" }` to explain aggregate
+adjustments, together with a nonempty `exclusion-reason`. The expected output is
+`input - excluded`. A removed negative refund therefore increases the expected
+remaining sum. Count/cardinality adjustments must be nonnegative integers and
+cannot exceed the input metric; sum adjustments may be signed. The existing
+`excluded-rows` shorthand remains available for count, but cannot be combined
+with `excluded.count`. All adjustment/tolerance names must be declared metrics;
+1–128 distinct metrics are accepted. A mismatch message includes every failed
+metric with its input, excluded amount, expected output, actual output, difference
+and tolerance. Decimal/precision errors stop validation immediately.
+
+Report columns retain `metric`, `input`, `output`, `difference`, `tolerance`,
+`status`, `exclusion_reason` and append **`expected`, `excluded`**. The input
+remains unadjusted in the report. The runnable
+[explained refund example](../fixtures/reliability/reconciliation.hoppin.toml)
+produces count and amount reports. This is an explicit declaration of reviewed
+exclusions; Hoppin does not invent explanations for lost rows.
+
+### Validate staged database outputs
+
+`db-output` accepts `sum-columns = ["amount"]`. Columns must be distinct input
+columns with integer/decimal target types. The load checks source totals against
+staged values before preparing publication. Plain appends switch from the direct
+path to a staged load only when this option is selected; existing default load
+behavior is preserved. Key-based writes also check their staged source totals.
+For full replacement (`truncate = true`), target row count and sums are checked
+again **after inserting but before COMMIT**, so a trigger changing amounts or
+removing rows causes rollback. A failing reconciliation branch also prevents
+prepared database and file outputs from committing.
+
+Snowflake's ordinary bound-insert and S3/COPY output paths capture exact source
+totals and validate the staged row count/sums before updating the destination.
+Full replacement and `replace-by` replacement additionally check the resulting
+target rows/sums within the replacement scope before COMMIT. Integer/NUMBER
+metadata is required for configured sums; floating-point target types and typed
+floating-point source values are rejected by this path. Checks are not bypassed
+by Snowflake SQL pushdown. The separate pre-uploaded manifest replacement action
+retains its existing validation; `sum-columns` belongs to `db-output`.
+
+Append and key-based write checks establish the staged input totals; they do not
+assert that the entire destination equals that input (which may coexist with or
+update existing records). Use an explicit target query and `reconcile` for a
+whole-destination business comparison. Source totals use the existing bounded
+exact decimal accumulator (signed 128-bit units and up to 30 fractional places);
+unsupported totals fail. Relational checks follow the existing backend comparison
+rules: notably SQLite stores decimals as floating point and compares rounded
+values at six fractional places. Use a decimal database for stricter precision.
+
+Local acceptance covers actual SQLite staging, replacement, invalid values,
+trigger-modified amounts/row counts, and reconciliation withholding both DB and
+report outputs. The same database-output case is included for configured
+PostgreSQL/MySQL/MariaDB/SQL Server/Oracle integration test URLs. Snowflake SQL and
+source-total validation are tested with controlled executor responses. **Live
+Snowflake account acceptance is deferred at the user's request**; these local
+checks do not establish real-account COPY/session behavior.
+
 ## Matching, reference versions and lineage
 
 `fuzzy-threshold = 0.8` enables Unicode scalar Levenshtein similarity on string

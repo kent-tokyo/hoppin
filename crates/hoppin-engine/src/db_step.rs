@@ -17,6 +17,7 @@ use hoppin_db::{Db, redact_url};
 mod channel;
 mod snowflake;
 mod source;
+mod totals;
 mod writer;
 use channel::{Msg, RecvSource, SendSink};
 #[cfg(test)]

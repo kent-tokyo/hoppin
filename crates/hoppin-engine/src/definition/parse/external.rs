@@ -241,6 +241,7 @@ fn db_output_step(f: &Fields) -> Result<StepKind, String> {
         ));
     }
     Ok(StepKind::DbOutput {
+        sum_columns: names("sum-columns")?,
         url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
         table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
         truncate,

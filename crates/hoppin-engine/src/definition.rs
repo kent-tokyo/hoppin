@@ -327,6 +327,8 @@ pub enum StepKind {
     },
     /// Add the rows to a table, in one transaction: all rows or none.
     DbOutput {
+        /// Verify exact source totals against staged numeric values before publication.
+        sum_columns: Vec<String>,
         url: String,
         table: String,
         /// Delete the table's rows first (in the same transaction).

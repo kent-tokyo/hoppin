@@ -36,7 +36,7 @@ they are not a claim that all ten phases are complete.
 | R3 | Data quality | Cross-column expressions, referential checks, dataset gates and persistent reviewed resume | Implemented; restart, concurrency, input-change and browser checks cover reviewed resume |
 | R4 | Schema drift | Name-based runtime contracts; immutable input snapshots with explicit revision updates; CSV/Excel drift UI, confirmed sheet/header suggestions, embedded pipeline enforcement | Implemented; candidates cover the bounded preview grid and require confirmation |
 | R5 | Profiling | Bounded first/reservoir sampling, reproducible seed, numeric statistics/histograms and top-value distributions; configurable five-language CSV/Excel analysis | Implemented; sample scope, memory limitations and approximate display statistics are explicit |
-| R6 | Reconciliation | Count/sum/null/distinct/duplicate comparison, decimal tolerances, explained exclusions | Live destination-specific staging acceptance |
+| R6 | Reconciliation | Aggregate adjustments with reasons and expected/excluded reports; opt-in staged DB totals; before-COMMIT target checks for full/scoped replacement | Local acceptance implemented; live Snowflake acceptance deferred by user request |
 | R7 | Matching | Bounded fuzzy lookup and candidate inspection | Scalable blocking and clustering |
 | R8 | Traceability | Extended column dependencies and pinned reference versions | Managed reference catalog and runtime provenance |
 | R9 | Extensions | Typed REST/process batches; Python and user-selected WASM runtime protocol | Embedded WASM sandbox and native plugin lifecycle |

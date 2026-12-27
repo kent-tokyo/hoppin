@@ -262,6 +262,8 @@ fn known_schema(
                             "tolerance",
                             "status",
                             "exclusion_reason",
+                            "expected",
+                            "excluded",
                         ]
                         .iter()
                         .map(|s| (*s).into())

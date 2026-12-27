@@ -187,6 +187,7 @@ impl Segment {
             });
         }
         if let StepKind::DbOutput {
+            sum_columns,
             url,
             table,
             truncate,
@@ -201,6 +202,7 @@ impl Segment {
         } = &step.kind
         {
             let how = crate::db_step::Write {
+                sum_columns: sum_columns.clone(),
                 truncate: *truncate,
                 min_rows: *min_rows,
                 work_table: work_table.clone(),

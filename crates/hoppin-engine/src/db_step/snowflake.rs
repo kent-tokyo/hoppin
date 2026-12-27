@@ -73,6 +73,7 @@ pub(super) struct SnowflakeRows<'a> {
     pub(super) source: &'a mut RecvSource,
     pub(super) columns: Vec<String>,
     pub(super) types: Vec<ColumnType>,
+    pub(super) totals: &'a mut super::totals::Totals,
 }
 
 /// Fit text values to the target's column types, so that Snowflake cannot
@@ -107,6 +108,7 @@ impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
                         self.columns.len()
                     ));
                 }
+                self.totals.observe(&row)?;
                 fit_snowflake_row(&mut row, &self.columns, &self.types)?;
                 Ok(Some(
                     row.values
@@ -168,6 +170,7 @@ pub(super) async fn load_snowflake(
     let types = hoppin_snowflake::values::column_types(&mut session, &table, &columns)
         .await?
         .unwrap_or_else(|| vec![ColumnType::Other; columns.len()]);
+    let mut totals = super::totals::Totals::new(&columns, &types, &how.sum_columns)?;
     let target = quote_name(&table);
     let keys = if how.mode.is_some() && how.keys.is_empty() {
         let sql = format!(
@@ -242,6 +245,7 @@ pub(super) async fn load_snowflake(
                 source: &mut source,
                 columns: columns.clone(),
                 types: types.clone(),
+                totals: &mut totals,
             };
             hoppin_snowflake::exec::load_rows_staged(
                 &mut session,
@@ -271,6 +275,7 @@ pub(super) async fn load_snowflake(
                                 row.values.len()
                             ));
                         }
+                        totals.observe(&row)?;
                         fit_snowflake_row(&mut row, &columns, &types)?;
                         if check_json {
                             validate_snowflake_complex_row(&row, &columns, &target_types)?;
@@ -305,6 +310,18 @@ pub(super) async fn load_snowflake(
             }
             count
         };
+        if !how.sum_columns.is_empty() {
+            let actual = session
+                .query_i64(&format!("SELECT COUNT(*) FROM {stage}"))
+                .await
+                .map_err(|e| e.to_string())?;
+            if u64::try_from(actual).ok() != Some(count) {
+                return Err(format!(
+                    "staged row count differs: expected {count}, got {actual}; output withheld"
+                ));
+            }
+            totals.verify(&mut session, &stage).await?;
+        }
         if count < how.min_rows {
             return Err(minimum_rows_error(&table, count, how.min_rows));
         }
@@ -371,6 +388,38 @@ pub(super) async fn load_snowflake(
                 ))
                 .await
                 .map_err(|e| e.to_string())?;
+        }
+        if !how.sum_columns.is_empty()
+            && how.mode.is_none()
+            && (how.truncate || !how.replace_by.is_empty())
+        {
+            let scope = if how.truncate {
+                target.clone()
+            } else {
+                let on = how
+                    .replace_by
+                    .iter()
+                    .map(|c| {
+                        let c = quote_ident(c);
+                        format!("t.{c} = s.{c}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                format!("{target} t WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {on})")
+            };
+            let actual = session
+                .query_i64(&format!("SELECT COUNT(*) FROM {scope}"))
+                .await
+                .map_err(|e| e.to_string())?;
+            if u64::try_from(actual).ok() != Some(count) {
+                return Err(format!(
+                    "published row count differs: expected {count}, got {actual}; output withheld"
+                ));
+            }
+            totals
+                .verify(&mut session, &scope)
+                .await
+                .map_err(|e| format!("published total check: {e}"))?;
         }
         if how.work_table.is_some() {
             session

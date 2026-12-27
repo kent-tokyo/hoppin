@@ -146,7 +146,7 @@ file = "out/売上_${YM}.csv"
 | `dynamodb-output` | `url`。`table`(既存の表。行にはキーの列が必要)。実行が成功してから書く。同じキーの項目は丸ごと置き換わる。数値の列は数値(38 桁まで)、`boolean` は BOOL、ほかは文字列(JSON の文字列も文字列のまま)で書き、空の値は省く。トランザクションはないので、途中で失敗したら書けた行数を表示する(再実行すれば書き直す) |
 | `clickhouse-output` | `url`。`table`（既存の表。列は名前で対応させる）。追加のみ。行は一時ファイルにためて、実行が成功してから 1 回のリクエストで送るので、失敗した実行は何も送らない。ClickHouse にはトランザクションがないため、そのリクエスト自体が途中で失敗した場合は表を確認する。値は列の型に合わせて先に変換し、ClickHouse が切り捨てや変更をする値（小数桁の超過、範囲外の日付、`Nullable` でない列の欠損）はエラーにする |
 | `elasticsearch-output` | `url` は入力と同じ。`index`（存在している必要があります）、`id-column`（既定は、行に `_id` があればそれ）。ID があれば文書を置き換えるので、再実行しても重複しません。行は一時ファイルに保持し、実行の成功後に送ります。トランザクションはないため、拒否された文書があれば、登録済みの件数を示して止まります |
-| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)） |
+| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)）。`sum-columns`（[ステージング合計の検証](generic-reliability.ja.md#db出力のステージング検証)） |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
 **LDAP と MongoDB。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが含まれる。`cargo install` では `--features ldap,mongodb` を付けた場合だけ使える。

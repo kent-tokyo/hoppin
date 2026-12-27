@@ -42,6 +42,8 @@ export const SETTING_LABELS: Record<string, Names> = {
   'reconcile.tolerance': ["Absolute tolerances", "許容する絶対差", "绝对容差", "絕對容差", "절대 허용 오차"],
   'reconcile.relative-tolerance': ["Relative tolerances (ratios)", "許容する相対差（比率）", "相对容差（比率）", "相對容差（比率）", "상대 허용 오차(비율)"],
   'reconcile.action': ["Action on mismatch", "不一致時の動作", "不一致时的操作", "不一致時的操作", "불일치 시 동작"],
+  'db-output.sum-columns': ["Columns to reconcile against staged totals","ステージング合計を検証する列","核对暂存合计的列","核對暫存合計的欄","스테이징 합계를 검증할 열"],
+  'reconcile.excluded': ["Explained exclusions by aggregate metric","理由を記録する指標別の除外分","已说明的各汇总指标排除量","已說明的各彙總指標排除量","사유를 기록할 집계 지표별 제외량"],
   'reconcile.excluded-rows': ["Explained excluded row count", "理由を記録する除外行数", "已说明的排除行数", "已說明的排除列數", "사유를 기록할 제외 행 수"],
   'reconcile.exclusion-reason': ["Reason for excluded rows", "行を除外した理由", "排除行的原因", "排除列的原因", "행 제외 사유"],
   'unit-convert.factor': ["Custom conversion factor", "独自の換算係数", "自定义换算系数", "自訂換算係數", "사용자 정의 변환 계수"],

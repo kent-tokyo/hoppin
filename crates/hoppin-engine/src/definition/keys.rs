@@ -34,6 +34,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "relative-tolerance",
             "action",
             "excluded-rows",
+            "excluded",
             "exclusion-reason",
             "memory",
         ],
@@ -158,6 +159,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "incremental-nulls",
         ],
         "db-output" => &[
+            "sum-columns",
             "url",
             "table",
             "truncate",
