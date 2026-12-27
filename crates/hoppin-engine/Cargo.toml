@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-engine"
-description = "Execute Hoppin ETL pipelines and workflows with row transformations, rejected-row reporting, and run metrics"
+description = "Rust ETL engine behind Hoppin: streaming data pipelines defined in TOML with joins, aggregates, pivots, and row transformations, plus workflows with retries, rejected-row capture, and run metrics."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

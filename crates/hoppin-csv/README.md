@@ -1,8 +1,8 @@
 # hoppin-csv
 
-Stream CSV and TSV business files through Hoppin without loading the whole file into memory.
+A streaming CSV and TSV reader and writer for business files, part of the [Hoppin](https://crates.io/crates/hoppin) ETL tool. Files are read without loading them whole into memory.
 
-- Detect the text encoding, delimiter, and header or supply them explicitly.
+- Detect the text encoding (UTF-8, Shift_JIS, GB18030, Big5, and more), delimiter, and header, or supply them explicitly.
 - Inspect samples and infer column types. Malformed rows carry a line number and a reason.
 - Write delimited output with the required text encoding.
 

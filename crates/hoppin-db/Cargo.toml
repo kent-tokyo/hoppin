@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-db"
-description = "Stream database queries and load ETL rows into PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, and Oracle"
+description = "Database connector for the Hoppin ETL tool: streaming queries, bulk loads, and transactional period replacement for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, and SQLite."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

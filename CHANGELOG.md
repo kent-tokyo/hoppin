@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `hoppin` crate is now also a library: `hoppin::pipeline` and `hoppin::workflow` run definition files (or collect a step's rows in memory), `hoppin::hop` analyzes and imports Apache Hop files, and `hoppin::csv`, `hoppin::excel` and `hoppin::db` read files and databases. Add it with `default-features = false` and the features you need; `cargo install hoppin` is unchanged. [Using Hoppin from Rust](docs/rust.md)
 
+### Changed
+
+- The crates.io descriptions of `hoppin` and the `hoppin-*` crates say what each crate does and what it supports.
+- The crates.io page of `hoppin` starts with a pipeline to copy and run and an example of loading a file into Snowflake.
+
 ## [0.8.23] - 2026-12-27
 
 ### Added
