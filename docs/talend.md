@@ -26,6 +26,7 @@ A job with one subjob becomes a pipeline; a job with several becomes a workflow 
 | `tJoin`, `tFilterRow`, `tSortRow`, `tAggregateRow`, `tUniqRow` | `lookup`, `filter`, `sort`, `group-by`, `unique` |
 | `tFilterColumns`, `tReplicate`, `tUnite`, `tLogRow`, `tMsgBox` | `select`, `pass`, `log` |
 | `tRunJob`, `tDie`, `tWarn`, `t*Row`, `tFileDelete`, `tFileCopy` | workflow actions |
+| `tJava` that only prints fixed text | `log` action |
 
 Java in expressions converts only for column values, text, numbers, `+ - *`, comparisons, `&& || !`, `? :`, `equals`, `toUpperCase`, `toLowerCase`, `trim`, `startsWith`, `true`, `false`, `StringHandling.UPCASE/DOWNCASE/TRIM`, `Relational.ISNULL` and `TalendDate.getPartOfDate` for the year and the day of month. Division is refused because Java's integer and decimal division differ. `tJava`, `tJavaRow`, custom routines, XML, FTP and iteration components are not converted.
 

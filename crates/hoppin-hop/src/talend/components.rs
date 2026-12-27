@@ -98,7 +98,7 @@ pub(super) fn is_session(component: &str) -> bool {
 pub(super) fn is_action(component: &str) -> bool {
     matches!(
         component,
-        "tRunJob" | "tDie" | "tWarn" | "tMsgBox" | "tFileDelete" | "tFileCopy"
+        "tRunJob" | "tDie" | "tWarn" | "tMsgBox" | "tFileDelete" | "tFileCopy" | "tJava"
     ) || database_kind(component, "Row").is_some()
 }
 
@@ -109,6 +109,25 @@ fn database_kind<'a>(component: &'a str, suffix: &str) -> Option<&'a str> {
         "Mysql" | "Postgresql" | "Oracle" | "MSSql" | "MariaDB" | "SQLite" | "Snowflake"
     )
     .then_some(kind)
+}
+
+/// What Java code prints, when all it does is print fixed text.
+fn printed_text(code: &str) -> Option<String> {
+    let mut printed = Vec::new();
+    for line in code.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let text = line
+            .strip_prefix("System.out.println(\"")?
+            .strip_suffix("\");")?;
+        // An escape or a second string is more than fixed text.
+        if text.contains(['\\', '"']) {
+            return None;
+        }
+        printed.push(text);
+    }
+    (!printed.is_empty()).then(|| printed.join("\n"))
 }
 
 /// The workflow action keys for a component that stands alone.
@@ -159,6 +178,12 @@ pub(super) fn action(node: &Node, build: &mut Build) -> Result<String, Vec<Strin
                 .notes
                 .push(format!("{}: the message box becomes a log line", node.name));
             Ok(format!("type = \"log\"\ntext = {}\n", quote(&message)))
+        }
+        "tJava" => {
+            let code = node.value("CODE").unwrap_or_default();
+            let text = printed_text(code)
+                .ok_or_else(|| fail("only Java code that prints fixed text is converted".into()))?;
+            Ok(format!("type = \"log\"\ntext = {}\n", quote(&text)))
         }
         "tFileDelete" => {
             if node.flag("FOLDER") || node.flag("FOLDER_FILE") {
@@ -1521,5 +1546,24 @@ fn component(
             Ok(one_out(&node.name))
         }
         _ => Err("this component is not supported yet".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::printed_text;
+
+    #[test]
+    fn only_fixed_text_is_read_from_java_code() {
+        let code = "// note\nSystem.out.println(\"a\");\n\nSystem.out.println(\"b\");";
+        assert_eq!(printed_text(code).as_deref(), Some("a\nb"));
+        for code in [
+            "",
+            "System.out.println(\"a\" + jobName);",
+            "System.out.println(\"a\" + \"b\");",
+            "System.exit(1);",
+        ] {
+            assert_eq!(printed_text(code), None, "{code}");
+        }
     }
 }

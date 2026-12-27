@@ -35,7 +35,7 @@ hoppin knime import --draft ./MyWorkflow      # MyWorkflow/workflow.draft.toml �
 |---|---|---|
 | Apache Hop | [Apache Hop からの移行](hop-migration.ja.md) | [互換性レポート](hop-compat-report.ja.md)を参照 |
 | Pentaho Data Integration | [Pentaho](pentaho.ja.md) | Pentaho ソースのサンプル 406 本中 149 本 |
-| Talend Studio | [Talend](talend.ja.md) | 公開書籍 2 冊のサンプルジョブ 128 本中 44 本 |
+| Talend Studio | [Talend](talend.ja.md) | 公開書籍 2 冊のサンプルジョブ 128 本中 45 本 |
 | KNIME | [KNIME](knime.ja.md) | 公開ワークフロー例 183 本中 3 本（分析系が中心） |
 
 「変換できる」は定義ファイルを書けるという意味で、結果が一致する保証ではありません。

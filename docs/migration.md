@@ -35,7 +35,7 @@ hoppin knime import --draft ./MyWorkflow      # writes MyWorkflow/workflow.draft
 |---|---|---|
 | Apache Hop | [Moving from Apache Hop](hop-migration.md) | see the [compatibility report](hop-compat-report.md) |
 | Pentaho Data Integration | [Pentaho](pentaho.md) | 149 of the 406 sample files in Pentaho's source |
-| Talend Studio | [Talend](talend.md) | 44 of 128 sample jobs from two published books |
+| Talend Studio | [Talend](talend.md) | 45 of 128 sample jobs from two published books |
 | KNIME | [KNIME](knime.md) | 3 of 183 public example workflows, mostly analytics |
 
 "Converts" means Hoppin can write a definition. It does not mean the results match.
