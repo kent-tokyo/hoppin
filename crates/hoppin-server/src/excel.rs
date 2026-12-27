@@ -51,6 +51,7 @@ pub struct ExcelPreview {
     /// First data rows; `line` is the row in the sheet.
     pub sample: Vec<crate::SampleRow>,
     pub profile: hoppin_engine::reliability::ProfileReport,
+    pub schema: hoppin_engine::reliability::schema_drift::InputSchema,
     pub grid: Grid,
     pub issues: Vec<Issue>,
 }
@@ -242,6 +243,16 @@ pub fn preview_excel(
     let grid = read_grid(path, &options, &inspection.sheet)?;
     let profile = crate::data_api::sample_profile(&headers, &sample, inspection.rows);
     Ok(ExcelPreview {
+        schema: hoppin_engine::reliability::schema_drift::InputSchema {
+            version: 1,
+            source: display_name.into(),
+            format: format_code(inspection.format),
+            sheet: Some(inspection.sheet.clone()),
+            sheets: inspection.sheets.clone(),
+            header_row: inspection.header_row.map(u64::from),
+            header_rows: options.header_rows.max(1),
+            columns: crate::schema_contracts::columns(&inspection.columns),
+        },
         profile,
         issues: issues(&inspection),
         range: options.range.map(|r| r.to_string()),

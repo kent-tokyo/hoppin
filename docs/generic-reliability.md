@@ -113,8 +113,53 @@ Type changes fail unless `cast = true`; row conversion failures are rejected.
 The `report-column` JSON lists reordered, converted, missing-optional and added
 columns. Rename suggestions do not automatically rename data. This checks the
 stream schema after a reader; it does not change the existing Excel sheet/header
-detector. Automatic sheet-rename suggestions and cross-run structural snapshots
-remain separate roadmap items.
+detector.
+
+The CSV and Excel file-check pages can save **input schema contracts** in the
+server's persistent history database. A contract contains structure metadata
+(names, inferred types, numeric/length bounds, format, sheet names and header
+position), not cell values. The source name is a label; it is never opened by the
+contract API. Choose another saved contract explicitly when next month's filename
+changes. Baselines are never automatically replaced.
+
+Saving creates an immutable numbered version. An update supplies the version it
+was based on; concurrent/stale updates return HTTP 409. Previous versions remain
+readable through `GET /api/schema-contracts/{name}?revision=1`. List, read, save
+and compare require administrator access (or the existing local/token access
+mode without named users). History retention of run records does not prune
+contract versions. Back up the history database to retain them.
+
+Comparison reports reordered, added, missing, renamed-candidate, type, numeric
+precision/scale and length changes, along with format, sheet and header movement.
+A required missing column or explicit length-limit violation is an error; optional
+missing columns and allowed additions are warnings. A name candidate is advisory,
+not a declared rename. A type change with conversion enabled is a warning until
+all-row runtime conversion validates the values. Sheet suggestions and header
+candidates require confirmation before rereading Excel. Header candidates match
+at least 60% of baseline names, combine up to 20 header rows, and inspect only the
+existing top-left preview grid. No candidate means manual selection is needed;
+it does not prove that a sheet/header is absent elsewhere.
+
+“Compare and use contract” attaches the selected **version's embedded settings**
+to “Make a pipeline”. It inserts `schema-contract` and enables `fail-on-rejected`.
+The pipeline therefore runs independently of future catalog changes or server
+availability. CSV text is converted to the whole-file inferred target types by
+default; IDs inferred as text retain leading zeros. Decimal declarations use a
+conservative precision that accommodates the observed integral and fractional
+extremes; values beyond 38-digit declarations stay text. Maximum observed length
+is a warning, not a business limit, unless explicitly selected as a limit when
+saving. Use the normal error route to isolate invalid rows, or retain the generated
+fail-on-rejected policy to fail publication on transactional/atomic outputs.
+Known immediate side effects are rejected before execution when fail-on-rejected is enabled.
+
+API: `GET/POST /api/schema-contracts`, `GET /api/schema-contracts/{name}` and
+`POST /api/schema-contracts/{name}/check` (revision, current snapshot, optional
+raw header grid). List returns the 200 latest contract heads; direct reads can
+retrieve other names/versions. Snapshots accept 1–2048 unique bounded column
+names; stored metadata is limited to 1 MiB. Candidate grids are limited to 256
+rows, 16,384 cells and 1 MiB of cell text, and rename suggestions share a bounded
+edit-distance work budget. Exhausting the advisory budget never skips required
+column/type/length checks.
 
 ## Profiling
 

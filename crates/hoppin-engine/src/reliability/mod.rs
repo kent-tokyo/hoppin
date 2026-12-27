@@ -6,6 +6,7 @@ mod gate;
 mod profile;
 mod reconcile;
 mod review;
+pub mod schema_drift;
 pub use review::{QualityReview, ReviewProof, ReviewRequest, ReviewRule};
 mod udf;
 use crate::spill::{DEFAULT_MEMORY, Run, row_size};

@@ -22,6 +22,7 @@ pub struct Preview {
     /// First rows with the expected number of fields.
     pub sample: Vec<SampleRow>,
     pub profile: hoppin_engine::reliability::ProfileReport,
+    pub schema: hoppin_engine::reliability::schema_drift::InputSchema,
     /// Warnings, isolated rows and suspected mojibake as codes for the UI.
     pub issues: Vec<messages::Issue>,
 }
@@ -169,6 +170,16 @@ pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io:
     let mut reader = CsvReader::open(path, options)?;
     let headers = reader.headers().to_vec();
     let delimiter_char = (reader.delimiter() as char).to_string();
+    let schema = hoppin_engine::reliability::schema_drift::InputSchema {
+        version: 1,
+        source: display_name.into(),
+        format: "csv".into(),
+        sheet: None,
+        sheets: Vec::new(),
+        header_row: reader.header_line(),
+        header_rows: 1,
+        columns: crate::schema_contracts::columns(&inspection.columns),
+    };
     let mut sample = Vec::new();
     for row in reader.by_ref() {
         if let Row::Good(rec) = row? {
@@ -183,6 +194,7 @@ pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io:
     }
     let profile = sample_profile(&headers, &sample, inspection.rows);
     Ok(Preview {
+        schema,
         profile,
         issues: messages::issues(&inspection),
         inspection,

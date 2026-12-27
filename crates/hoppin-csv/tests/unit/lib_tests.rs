@@ -192,3 +192,22 @@ fn dropping_a_threaded_reader_early_stops_it() {
     assert!(r.next().is_some());
     drop(r);
 }
+
+#[test]
+fn skipped_records_preserve_physical_header_position() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "\"report\ncontinued\"\nid,name\n1,a\n").unwrap();
+    let r = CsvReader::open_window(
+        file.path(),
+        CsvOptions {
+            header: HeaderMode::Yes,
+            ..Default::default()
+        },
+        RecordWindow {
+            skip_leading: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.header_line(), Some(3));
+}

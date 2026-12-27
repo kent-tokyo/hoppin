@@ -24,6 +24,7 @@ export interface ProfileReport {
 }
 
 export interface Preview {
+  schema?: import("./schemaDrift").InputSchema;
   profile?: ProfileReport;
   file: string;
   bytes: number;

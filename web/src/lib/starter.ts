@@ -1,6 +1,7 @@
 // "Make a pipeline" from a file that was checked: the editor opens with an
 // input step that reads it the way the check did.
 
+import { inlineToml } from './schemaDrift';
 import { emptyPipeline, freeName, tomlString } from './pipeline';
 
 const KEY = 'hoppin.pipeline';
@@ -11,6 +12,7 @@ export function startPipeline(
   stepName: string,
   settings: Record<string, string | number | boolean | null | undefined>,
   confirmReplace: () => boolean,
+  contract?: Record<string, unknown> | null,
 ): boolean {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null');
@@ -25,6 +27,12 @@ export function startPipeline(
   const name = freeName(p, stepName);
   p.steps = [{ name, type, fields }];
   p.layout = { [name]: [48, 48] };
+  if (contract) {
+    const check = freeName(p, 'Schema contract');
+    p.steps.push({name:check,type:'schema-contract',fields:Object.entries(contract).map(([key,v])=>({key,value:inlineToml(v)}))});
+    p.hops.push({from:name,to:check,when:'rows'});
+    p.layout[check]=[320,48]; p.fail_on_rejected=true;
+  }
   localStorage.setItem(KEY, JSON.stringify(p));
   location.hash = '#pipeline';
   return true;

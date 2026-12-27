@@ -137,6 +137,7 @@ mod allowed;
 mod approval;
 mod audit;
 mod quality;
+mod schema_contracts;
 pub use audit::{forward::start as start_audit_forwarding, from_cli as audit_command};
 pub mod auth;
 mod column_lineage;
@@ -303,6 +304,15 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route(
             "/api/pipeline/debug/{id}/cancel",
             post(pipeline_debug_cancel),
+        )
+        .route(
+            "/api/schema-contracts",
+            get(schema_contracts::list).post(schema_contracts::save),
+        )
+        .route("/api/schema-contracts/{name}", get(schema_contracts::get))
+        .route(
+            "/api/schema-contracts/{name}/check",
+            post(schema_contracts::check),
         )
         .route("/api/quality-reviews", get(quality::list))
         .route("/api/quality-reviews/{id}", post(quality::decide))

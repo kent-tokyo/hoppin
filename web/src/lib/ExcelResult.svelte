@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SchemaDrift from './SchemaDrift.svelte';
   import DataProfile from './DataProfile.svelte';
   import PreviewTable from './PreviewTable.svelte';
   import { Workflow } from '@lucide/svelte';
@@ -42,6 +43,7 @@
 
   // Whether the preview shows its filter boxes; kept from one preview to the next.
   let filtering = $state(false);
+  let contract = $state<Record<string, unknown>|null>(null);
   const headerFrom = $derived(p?.header_row ?? 0);
   const headerTo = $derived(p?.header_row ? p.header_row + p.header_rows - 1 : 0);
 
@@ -144,7 +146,7 @@
         class="btn primary"
         title={t('result.makeHint')}
         onclick={() =>
-          startPipeline('excel-input', t('st.excel-input'), { file: file.name, sheet: preview.sheet, 'header-row': options.header ? (preview.header_row ?? 0) : null, range: options.range }, () => confirm(t('pe.newConfirm')))}
+          startPipeline('excel-input', t('st.excel-input'), { file: file.name, sheet: preview.sheet, 'header-row': preview.header_row ?? 0, 'header-rows': preview.header_rows, range: options.range }, () => confirm(t('pe.newConfirm')), contract)}
       >
         <Workflow size={16} strokeWidth={1.5} />{t('result.make')}
       </button>
@@ -258,6 +260,7 @@
           {/if}
         </section>
 
+        {#if p.schema}<SchemaDrift schema={p.schema} grid={p.grid.rows} oncontract={v=>contract=v} onheader={row=>onreread({...options,header:String(row)})} onsheet={sheet=>onreread({...options,sheet})} />{/if}
         {#if p.profile}<DataProfile report={p.profile} />{/if}
 <PreviewTable
           title={t('xl.read.title')}

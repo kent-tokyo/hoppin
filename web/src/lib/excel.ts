@@ -21,6 +21,7 @@ export interface GridRow {
 }
 
 export interface ExcelPreview {
+  schema?: import("./schemaDrift").InputSchema;
   profile?: import("./api").ProfileReport;
   file: string;
   bytes: number;
