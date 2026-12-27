@@ -336,9 +336,16 @@ pub fn inventory(read: &ReadFile) -> Result<Vec<String>, String> {
 /// with the Hoppin parser before it is returned.
 pub fn convert(read: &ReadFile, name: &str) -> Result<KnimeWorkflow, String> {
     let workflow = parse(read)?;
-    let converted = nodes::convert(&workflow, name)?;
+    let converted = nodes::convert(&workflow, name, false)?;
     hoppin_engine::definition::parse(&converted.pipeline)
         .and_then(|d| d.order().map(drop))
         .map_err(|e| format!("the converted pipeline is not valid: {e}"))?;
     Ok(converted)
+}
+
+/// A draft of a workflow that does not convert: a node that cannot be
+/// converted is a `todo` step, so the file does not run until those are
+/// replaced by hand.
+pub fn convert_draft(read: &ReadFile, name: &str) -> Result<KnimeWorkflow, String> {
+    nodes::convert(&parse(read)?, name, true)
 }

@@ -581,6 +581,16 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             return Err(format!("{what} needs a `type` ({})", STEP_TYPES.join(", ")));
         }
     };
+    if ty == "todo" {
+        let why = t
+            .get("note")
+            .and_then(|v| v.as_str())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        return Err(format!(
+            "{what}: this is a draft. Replace the `todo` step with Hoppin steps{why}"
+        ));
+    }
     let Some(allowed) = step_keys(&ty) else {
         let hint = closest(&ty, STEP_TYPES.iter().copied())
             .map(|c| format!("did you mean `{c}`? "))

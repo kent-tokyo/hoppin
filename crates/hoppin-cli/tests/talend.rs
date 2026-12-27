@@ -368,3 +368,35 @@ fn migrate_converts_a_folder_into_a_new_one() {
     assert!(!ok, "{text}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_draft_keeps_what_converts_and_does_not_run() {
+    let dir = folder("draft");
+    let columns = [("name", "String")];
+    let body = [
+        input("in", "in.csv", &columns),
+        node("tJavaRow", "code", "", &columns),
+        output("out", "out.csv", &columns),
+        flow("row1", "in", "code", ""),
+        flow("row2", "code", "out", ""),
+    ]
+    .concat();
+    std::fs::write(dir.join("in.csv"), "name\na\n").unwrap();
+    std::fs::write(
+        dir.join("Job_0.1.item"),
+        format!(r#"<?xml version="1.0" encoding="UTF-8"?><talendfile:ProcessType xmlns:talendfile="x">{body}</talendfile:ProcessType>"#),
+    )
+    .unwrap();
+    let (ok, text) = hoppin(&dir, &["talend", "import", "Job_0.1.item"]);
+    assert!(!ok, "{text}");
+    let (ok, text) = hoppin(&dir, &["talend", "import", "--draft", "Job_0.1.item"]);
+    assert!(ok, "{text}");
+    let draft = read(&dir, "Job.draft.toml");
+    assert!(draft.contains("type = \"csv-input\""), "{draft}");
+    assert!(draft.contains("type = \"todo\""), "{draft}");
+    assert!(draft.contains("type = \"csv-output\""), "{draft}");
+    let (ok, text) = hoppin(&dir, &["run", "Job.draft.toml"]);
+    assert!(!ok && text.contains("this is a draft"), "{text}");
+    assert!(!dir.join("out.csv").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

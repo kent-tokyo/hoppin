@@ -26,6 +26,7 @@ hoppin run MyJob.hoppin.toml
 | `tJoin`、`tFilterRow`、`tSortRow`、`tAggregateRow`、`tUniqRow` | `lookup`、`filter`、`sort`、`group-by`、`unique` |
 | `tFilterColumns`、`tReplicate`、`tUnite`、`tLogRow`、`tMsgBox` | `select`、`pass`、`log` |
 | `tRunJob`、`tDie`、`tWarn`、`t*Row`、`tFileDelete`、`tFileCopy` | ワークフローのアクション |
+| 固定の文字列を表示するだけの `tJava` | `log` アクション |
 
 式の Java で変換できるのは、列の値、文字列、数値、`+ - *`、比較、`&& || !`、`? :`、`equals`、`toUpperCase`、`toLowerCase`、`trim`、`startsWith`、`true`、`false`、`StringHandling.UPCASE/DOWNCASE/TRIM`、`Relational.ISNULL`、`TalendDate.getPartOfDate`（年と日）だけです。割り算は、Java の整数除算と小数除算が異なるため変換しません。`tJava`、`tJavaRow`、独自ルーチン、XML、FTP、繰り返しのコンポーネントは未対応です。
 

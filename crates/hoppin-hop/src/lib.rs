@@ -6,6 +6,7 @@
 
 pub mod analyze;
 pub mod catalog;
+pub mod draft;
 mod formula;
 mod hop_flatten;
 #[cfg(test)]

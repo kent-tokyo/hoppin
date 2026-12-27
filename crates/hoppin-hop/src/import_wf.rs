@@ -118,7 +118,17 @@ pub fn convert(
             }
             continue;
         }
-        match action(s, &mut notes, &mut db) {
+        // In a draft, a placeholder stands for what cannot be converted.
+        let mut unconverted = None;
+        let converted = action(s, &mut notes, &mut db).or_else(|e| {
+            if !file.draft {
+                return Err(e);
+            }
+            notes.push(format!("{} ({}): not converted: {e}", s.name, s.type_id));
+            unconverted = Some(format!("{}{e}", crate::draft::UNCONVERTED));
+            Ok(vec![ActionKind::Success])
+        });
+        match converted {
             Ok(kinds) => {
                 let n = kinds.len();
                 let mut names = Vec::new();
@@ -144,7 +154,9 @@ pub fn convert(
                     actions.push(ActionDef {
                         name,
                         kind,
-                        note: if i == 0 {
+                        note: if unconverted.is_some() {
+                            unconverted.clone()
+                        } else if i == 0 {
                             s.element
                                 .raw_text_of("description")
                                 .filter(|text| !text.trim().is_empty())

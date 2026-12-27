@@ -11,6 +11,7 @@ use crate::xml::{self, Element};
 mod components;
 mod expr;
 mod job;
+pub(crate) use job::quote;
 mod tmap;
 
 /// The files a job becomes and what to check in them.
@@ -275,7 +276,7 @@ pub fn inventory(bytes: &[u8]) -> Result<Option<Vec<String>>, String> {
 /// with the Hoppin parsers before it is returned.
 pub fn convert(bytes: &[u8], stem: &str) -> Result<TalendJob, String> {
     let parsed = parse(bytes)?.ok_or("this is not a Talend job")?;
-    let job = job::convert(&parsed, stem)?;
+    let job = job::convert(&parsed, stem, false)?;
     for (name, text) in &job.files {
         let checked = if text.contains("\n[[actions]]") {
             hoppin_engine::workflow::parse(text).map(drop)
@@ -285,6 +286,13 @@ pub fn convert(bytes: &[u8], stem: &str) -> Result<TalendJob, String> {
         checked.map_err(|e| format!("the converted {name} is not valid: {e}"))?;
     }
     Ok(job)
+}
+
+/// A draft of a job that does not convert: what cannot be converted is a
+/// `todo` step, so the files do not run until those are replaced by hand.
+pub fn convert_draft(bytes: &[u8], stem: &str) -> Result<TalendJob, String> {
+    let parsed = parse(bytes)?.ok_or("this is not a Talend job")?;
+    job::convert(&parsed, stem, true)
 }
 
 /// The file stem for a job file: Talend adds the version (`Name_0.1.item`).

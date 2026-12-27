@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use hoppin_hop::knime;
 
-const USAGE: &str = "Usage: hoppin knime analyze [--json] <workflow folder | file.knwf | directory>\n       hoppin knime import [-o FILE] <workflow folder | file.knwf>";
+const USAGE: &str = "Usage: hoppin knime analyze [--json] <workflow folder | file.knwf | directory>\n       hoppin knime import [--draft | -o FILE] <workflow folder | file.knwf>";
 
 /// The largest settings file read from an export.
 const LIMIT: u64 = 16 * 1024 * 1024;
@@ -218,10 +218,12 @@ fn analyze(args: &[String]) -> Result<u8, String> {
 fn import(args: &[String]) -> Result<u8, String> {
     let mut input = None;
     let mut output = None;
+    let mut draft = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-o" => output = Some(PathBuf::from(iter.next().ok_or("-o needs a file")?)),
+            "--draft" => draft = true,
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             a if input.is_none() => input = Some(PathBuf::from(a)),
             _ => return Err("give one workflow".into()),
@@ -240,12 +242,25 @@ fn import(args: &[String]) -> Result<u8, String> {
             sources.len()
         ));
     };
-    let converted = knime::convert(&|name| source.read(name), &source.name())?;
+    if draft && output.is_some() {
+        return Err("a draft is named after its input; leave out -o".into());
+    }
+    let read = |name: &str| source.read(name);
+    let converted = if draft {
+        knime::convert_draft(&read, &source.name())?
+    } else {
+        knime::convert(&read, &source.name())?
+    };
     // Paths relative to a workflow folder stay valid inside it.
     let output = output.unwrap_or_else(|| match source {
         Source::Folder(folder) => folder.join("workflow.hoppin.toml"),
         Source::Export(path, _) | Source::Broken(path, _) => path.with_extension("hoppin.toml"),
     });
+    let output = if draft {
+        crate::draft_name(&output)
+    } else {
+        output
+    };
     if matches!(source, Source::Export(..)) && converted.pipeline.contains("${HOPPIN_DIR}") {
         return Err(
             "the workflow reads files stored inside the export; unzip it and import the folder"
@@ -260,6 +275,9 @@ fn import(args: &[String]) -> Result<u8, String> {
         .map(|line| format!("# {line}\n"))
         .collect();
     text.push_str(&converted.pipeline);
+    if draft {
+        hoppin_hop::draft::guard(&mut text);
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
