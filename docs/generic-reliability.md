@@ -422,21 +422,77 @@ Explicit environment and argument values are masked from AI/non-admin views.
 
 ## Hierarchies and units
 
-`hierarchy` takes `id` and `parent`, walks each parent chain and appends JSON
-`hierarchy_path` and integer `hierarchy_depth` (root = 0), preserving row order.
-It validates the full bounded index before releasing any row. NULL parents are
-roots; missing parents, duplicate/NULL IDs, cycles, `max-depth` (default 100 nodes)
-and memory overruns fail. It does not recursively run a pipeline or create a
-row for every ancestor.
+`hierarchy` takes `id` and `parent`. The default `mode = "paths"` appends JSON
+`hierarchy_path` and integer `hierarchy_depth` (root = 0), one row per input in
+input order. NULL parents are roots. Missing parents, NULL/duplicate IDs,
+nonfinite keys, cycles and `max-depth` violations fail the dataset. Depth is a
+node-count limit (default 100, at most 10,000), so a root fits `max-depth = 1`.
+ID and parent columns must have the same declared type.
 
-`unit-convert` takes `column`, `into`, `from` and `to`. Built-ins cover length
-(m/cm/mm/km/in/ft), mass (kg/g/mg/lb), time (s/min/h), volume (L/mL/m3) and
-temperature (C/K); incompatible dimensions fail. NULL stays NULL. Custom affine
-conversions set decimal-text `factor` and optional `offset`:
-`output = input * factor + offset`. These are explicitly user-defined units;
-Hoppin cannot check their dimensions. Exact addition/multiplication refuse
-precision loss; division may round to the decimal representation's capacity.
-Currency rates are reference/temporal data, not hard-coded unit conversions.
+`mode = "ancestors"` emits one copy of each input row per ancestor, nearest parent
+first, with the original full path/depth plus a typed `hierarchy_ancestor` and
+integer `hierarchy_distance`. A direct parent is distance 1. `include-self = true`
+adds the node first at distance 0; otherwise roots emit no rows. Set
+`ancestor-column` and `distance-column` to rename the two new columns. Input order
+and original row positions are retained. `max-rows` (default 1,000,000) bounds the
+**total expanded ancestor rows**, including self rows. All parent links, cycles,
+depths, memory and expansion counts are checked before releasing the first row.
+After any input error, finishing cannot publish a preceding subset. The
+[ancestor example](../fixtures/reliability/ancestors.hoppin.toml) emits six rows.
+
+The node/index state remains in memory under `memory`; exceeding it fails, with
+no disk-backed index fallback. Serialized ID/parent keys are capped at 64 KiB.
+Validation uses linear state and output paths are
+constructed lazily, rather than retaining every node's full path. The budget also
+accounts for traversal/path and one-output-row scratch estimates. Producing all
+ancestor rows still costs time proportional to the requested expansion and full
+path text. This expands data, not recursively executing pipelines/workflows.
+
+`unit-convert` takes `column`, `into`, `from` and `to`. Symbols are case-sensitive;
+only matching dimensions can convert. NULL remains NULL. The editor's built-in
+catalog picker shows compatible pairs and exact definitions; applying a pair
+clears custom `factor`/`offset` overrides. The same metadata is available through
+`GET /api/unit-catalog` and Rust `reliability::units::CATALOG`.
+
+| Dimension | Built-in symbols |
+|---|---|
+| Length | nm, um, µm, mm, cm, m, km, in, ft, yd, mi, nmi |
+| Mass | ug, µg, mg, g, kg, t, oz, lb |
+| Time | ns, us, ms, s, min, h, d, week |
+| Area | mm2, cm2, m2, km2, ha, in2, ft2, acre |
+| Volume | uL, µL, mL, L, m3, cm3, in3, ft3, US-gal, US-fl-oz, Imp-gal |
+| Temperature | K, C, °C, F, °F (absolute temperatures) |
+| Pressure | Pa, kPa, MPa, bar, atm, psi |
+| Energy | J, kJ, MJ, Wh, kWh |
+| Power | W, kW, MW |
+| Speed | m/s, km/h, mph, kn |
+
+Definitions follow [NIST SP 811 Appendix B.8](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8)
+and [B.9](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b9).
+Exact derived constants retain their defining digits instead of copying rounded
+table displays (US gallon = 231 cubic inches; pound = 16 ounces; psi uses standard
+gravity). See also [NASA's unit table](https://caps.gsfc.nasa.gov/simpson/ref/unittbl.pdf).
+Length/area customary units use the international foot; oz/lb are avoirdupois
+mass, and US volume symbols mean liquid measures. U.S. survey and dry-volume
+definitions are not selected implicitly. Bare `gal`, calendar months/years, gauge-pressure offsets and temperature
+*differences* are not inferred. C/F mean absolute temperatures, not intervals.
+Currency still belongs in dated reference lookups.
+
+Conversions use bounded plain decimal inputs (at most 128 text bytes, 38 digits
+and 28 decimal places) and exact integer rational arithmetic, with **one final rounding**.
+`scale` chooses output places (0–28, default 18), and the output schema is
+`decimal(38, scale)`. `rounding = "half-even"` is the default; `rounding = "error"`
+fails if the exact result does not fit the chosen scale. Overflow of the declared
+precision fails. NULL and signed values are supported; zero is normalized.
+This corrects the former mismatch where a repeating division could produce more
+fraction digits than the declared output schema allowed. The
+[temperature example](../fixtures/reliability/units.hoppin.toml) converts F to C
+without rounding the 5/9 coefficient first. Inputs that are already binary floats
+retain their original approximation; this does not recover lost precision.
+
+Custom `factor` and optional `offset` remain available as decimal strings with
+`output = input * factor + offset`, using the same final scale/rounding rule.
+Their dimensional correctness is the caller's responsibility.
 
 ## Quality-review lifecycle
 

@@ -51,8 +51,20 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "exclusion-reason",
             "memory",
         ],
-        "unit-convert" => &["column", "into", "from", "to", "factor", "offset"],
-        "hierarchy" => &["id", "parent", "max-depth", "memory"],
+        "unit-convert" => &[
+            "column", "into", "from", "to", "factor", "offset", "scale", "rounding",
+        ],
+        "hierarchy" => &[
+            "id",
+            "parent",
+            "max-depth",
+            "memory",
+            "mode",
+            "include-self",
+            "max-rows",
+            "ancestor-column",
+            "distance-column",
+        ],
         "csv-input" => &[
             "file",
             "encoding",

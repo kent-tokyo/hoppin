@@ -291,9 +291,12 @@ fn known_schema(
                     c.size_column.clone(),
                     c.key_column.clone(),
                 ]),
-                R::Hierarchy(_) => {
+                R::Hierarchy(c) => {
                     schema.push("hierarchy_path".into());
                     schema.push("hierarchy_depth".into());
+                    if c.mode == hoppin_engine::reliability::HierarchyMode::Ancestors {
+                        schema.extend([c.ancestor_column.clone(), c.distance_column.clone()]);
+                    }
                 }
                 R::ExternalUdf(c) => schema.extend(c.outputs.keys().cloned()),
             }
@@ -632,7 +635,14 @@ fn visit_one(
                             input_columns.extend(c.block_by.clone());
                         }
                         R::Hierarchy(c)
-                            if ["hierarchy_path", "hierarchy_depth"].contains(&column.as_str()) =>
+                            if ["hierarchy_path", "hierarchy_depth"].contains(&column.as_str())
+                                || (c.mode
+                                    == hoppin_engine::reliability::HierarchyMode::Ancestors
+                                    && [
+                                        c.ancestor_column.as_str(),
+                                        c.distance_column.as_str(),
+                                    ]
+                                    .contains(&column.as_str())) =>
                         {
                             status = "computed";
                             input_columns.extend([c.id.clone(), c.parent.clone()]);

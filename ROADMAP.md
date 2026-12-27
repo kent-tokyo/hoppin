@@ -40,7 +40,7 @@ they are not a claim that all ten phases are complete.
 | R7 | Matching | Exact blocked fuzzy indices with compact duplicate counts, optional normalization, and spillable connected-component candidate clusters | Implemented; explicit per-block work/memory bounds and preview scope |
 | R8 | Traceability | Column dependencies, immutable reference catalog, typed pinned snapshots and scoped runtime provenance | Implemented; full-read/checksum flags, bounded metadata and old-version retention are explicit |
 | R9 | Extensions | Typed REST/process batches; Python and user-selected WASM runtime protocol | Embedded WASM sandbox and native plugin lifecycle |
-| R10 | Advanced transforms | Bounded parent traversal and generic unit conversion | Ancestor row expansion and broader unit catalog |
+| R10 | Advanced transforms | Validated lazy ancestor expansion with cardinality limits; dimensioned unit catalog, exact rational arithmetic and explicit output rounding | Implemented; forest/index memory remains bounded and in-memory; recursive workflow execution is outside this step |
 
 ## Status
 

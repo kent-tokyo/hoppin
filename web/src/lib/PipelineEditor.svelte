@@ -46,6 +46,7 @@
   import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
+  import UnitCatalog from './UnitCatalog.svelte';
   import ReferenceUses from './ReferenceUses.svelte';
   import HistoryPanel from './editor/HistoryPanel.svelte';
   import SchedulesPanel from './editor/SchedulesPanel.svelte';
@@ -2713,6 +2714,7 @@
             {#if incomingError[s.name]}<p class="err small">{incomingError[s.name]}</p>{/if}
           </div>
         {/if}
+        {#if s.type === 'unit-convert'}{#key s.name}<UnitCatalog from={fieldValue(s.name,'from')} to={fieldValue(s.name,'to')} onapply={fields=>setFields(s.name,fields)}/>{/key}{/if}
         {#if s.type === 'calc'}
           {@const upstream = p.steps.find((step) => step.name === inputOf(p, s.name))}
           {#if upstream && (upstream.type === 'join' || upstream.type === 'lookup')}
@@ -2824,7 +2826,7 @@
               >
                 <option value="">{t('pe.unset')}</option>
                 {#each plain && !options.includes(plain) ? [plain, ...options] : options as o (o)}
-                  <option value={o}>{o}</option>
+                  <option value={o}>{i18n.has(`choice.${s.type}.${k}.${o}`)?t(`choice.${s.type}.${k}.${o}`):o}</option>
                 {/each}
               </select>
             {:else if SUGGESTIONS[k] && (plain !== null || !v.trim())}

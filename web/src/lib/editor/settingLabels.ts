@@ -8,6 +8,17 @@ import type { Locale } from '../i18n.svelte';
 type Names = [string, string, string, string, string];
 
 export const SETTING_LABELS: Record<string, Names> = {
+  'unit-convert.into': ["Converted output column", "換算結果の出力列", "换算结果输出列", "換算結果輸出欄", "변환 결과 출력 열"],
+  'unit-convert.column': ["Column to convert", "換算する列", "要换算的列", "要換算的欄", "변환할 열"],
+
+  'hierarchy.mode': ["Hierarchy output mode", "階層の出力方式", "层次输出模式", "階層輸出模式", "계층 출력 모드"],
+  'hierarchy.include-self': ["Include the node itself at distance zero", "距離0の自己行を含める", "包含距离为零的自身节点", "包含距離為零的自身節點", "거리 0의 자기 자신 포함"],
+  'hierarchy.max-rows': ["Maximum expanded ancestor rows", "祖先展開の最大行数", "展开祖先的最大行数", "展開祖先的最大列數", "확장된 조상 행 수 상한"],
+  'hierarchy.ancestor-column': ["Typed ancestor ID output column", "型を保持する祖先IDの出力列", "保留类型的祖先ID输出列", "保留型別的祖先ID輸出欄", "형식을 유지할 조상 ID 출력 열"],
+  'hierarchy.distance-column': ["Ancestor distance output column", "祖先までの距離の出力列", "祖先距离输出列", "祖先距離輸出欄", "조상까지 거리 출력 열"],
+  'unit-convert.scale': ["Output decimal places (0–28)", "出力の小数桁数（0〜28）", "输出小数位数（0–28）", "輸出小數位數（0–28）", "출력 소수 자릿수 (0–28)"],
+  'unit-convert.rounding': ["Rounding: half-even or error", "丸め：half-evenまたはerror", "舍入：half-even或error", "捨入：half-even或error", "반올림: half-even 또는 error"],
+
   'reference-input.reference': ["Reference name", "参照データ名", "参照数据名称", "參照資料名稱", "참조 데이터 이름"],
   'reference-input.version': ["Version", "版", "版本", "版本", "버전"],
   'reference-output.reference': ["Reference name", "参照データ名", "参照数据名称", "參照資料名稱", "참조 데이터 이름"],

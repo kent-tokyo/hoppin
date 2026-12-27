@@ -251,3 +251,8 @@ describe('child workflow wait settings', () => {
     expect(fieldKind('shell', 'arguments')).toBe('raw');
   });
 });
+describe('hierarchy and unit setting input types',()=>{
+ it('keeps unit scale numeric and self inclusion boolean without changing other scale/into fields',()=>{
+  expect(fieldKind('unit-convert','scale')).toBe('int');expect(fieldKind('unit-convert','into')).toBe('text');expect(fieldKind('hierarchy','max-depth')).toBe('int');expect(fieldKind('hierarchy','include-self')).toBe('bool');expect(fieldKind('split','into')).toBe('raw');expect(fieldKind('file-metrics','scale')).toBe('text');
+ });
+});

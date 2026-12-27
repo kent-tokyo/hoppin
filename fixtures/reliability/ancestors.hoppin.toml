@@ -1,0 +1,24 @@
+format = 1
+name = "Ancestor rows with explicit bounds"
+fail-on-rejected = true
+
+[[steps]]
+name = "nodes"
+type = "data-grid"
+columns = ["id", "parent"]
+rows = [["leaf", "branch"], ["root", ""], ["branch", "root"]]
+
+[[steps]]
+name = "ancestors"
+type = "hierarchy"
+id = "id"
+parent = "parent"
+mode = "ancestors"
+include-self = true
+max-depth = 100
+max-rows = 6
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "ancestors-output.csv"

@@ -1,0 +1,24 @@
+format = 1
+name = "Explicit temperature conversion scale"
+fail-on-rejected = true
+
+[[steps]]
+name = "readings"
+type = "data-grid"
+columns = ["fahrenheit"]
+rows = [["32"], ["212"], ["-40"], ["1"]]
+
+[[steps]]
+name = "celsius"
+type = "unit-convert"
+column = "fahrenheit"
+into = "celsius"
+from = "F"
+to = "C"
+scale = 4
+rounding = "half-even"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "units-output.csv"

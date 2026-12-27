@@ -1,6 +1,31 @@
 // English UI strings. This is the key set the other locales must cover.
 
 const en = {
+  "choice.hierarchy.mode.paths": "One row per node",
+  "choice.hierarchy.mode.ancestors": "One row per ancestor",
+  "choice.unit-convert.rounding.half-even": "Round once; ties to even",
+  "choice.unit-convert.rounding.error": "Fail if rounding is needed",
+
+  "units.catalog": "Built-in unit catalog",
+  "units.hint": "Select a compatible pair. Applying it clears custom factor/offset settings. Unit symbols are case-sensitive.",
+  "units.source": "Catalog source unit",
+  "units.target": "Catalog destination unit",
+  "units.apply": "Apply unit pair",
+  "units.definition": "Canonical value = (input + shift) × numerator / denominator. Volume is based on liters; other dimensions use SI units.",
+  "units.symbol": "Symbol",
+  "units.ratio": "Numerator / denominator",
+  "units.shift": "Shift",
+  "units.length": "Length",
+  "units.mass": "Mass",
+  "units.time": "Time",
+  "units.area": "Area",
+  "units.volume": "Volume",
+  "units.temperature": "Temperature",
+  "units.pressure": "Pressure",
+  "units.energy": "Energy",
+  "units.power": "Power",
+  "units.speed": "Speed",
+
   "ref.title": "Reference data",
   "ref.hint": "Save immutable versions and pin each pipeline to a version and SHA-256. Old versions remain available.",
   "ref.import": "Import a version",

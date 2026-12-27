@@ -593,6 +593,9 @@ const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 
 
 /** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
 export function fieldKind(type: string, key: string): FieldKind {
+  if(type==='unit-convert'&&key==='into') return 'text';
+  if((type==='unit-convert'&&key==='scale')||(type==='hierarchy'&&key==='max-depth')) return 'int';
+  if(type==='hierarchy'&&key==='include-self') return 'bool';
   if ((key === 'wait' && (type === 'pipeline' || type === 'workflow')) || BOOL_KEYS.has(key) || (key === 'keep' && (type === 'split' || type === 'json-explode'))) return 'bool';
   if ((key === 'required' && type === 'properties-input') || (key === 'content' && type === 'file-list')) return 'bool';
   if (INT_KEYS.has(key)) return 'int';

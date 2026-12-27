@@ -577,3 +577,23 @@ fn an_exact_budget_graph_is_not_truncated_by_a_repeated_dependency() {
     assert_eq!(a.nodes.len(), 256);
     assert!(!a.truncated);
 }
+#[test]
+fn ancestor_metadata_traces_id_and_parent_with_custom_names() {
+    let src = "[[steps]]\nname='nodes'\ntype='data-grid'\ncolumns=['id','parent']\nrows=[]\n[[steps]]\nname='h'\ntype='hierarchy'\nid='id'\nparent='parent'\nmode='ancestors'\nancestor-column='ancestor'\ndistance-column='distance'\n[[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'";
+    for column in ["ancestor", "distance"] {
+        let a = run(src, "out", column);
+        assert!(a.error.is_none());
+        for source in ["id", "parent"] {
+            assert!(
+                a.nodes
+                    .iter()
+                    .any(|n| n.step == "nodes" && n.column == source)
+            );
+        }
+        assert!(
+            a.nodes
+                .iter()
+                .any(|n| n.step == "h" && n.status == "computed")
+        );
+    }
+}

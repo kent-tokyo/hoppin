@@ -3,6 +3,31 @@
 import type { Dict } from './en';
 
 const zhHant: Dict = {
+  "choice.hierarchy.mode.paths": "每個節點一列",
+  "choice.hierarchy.mode.ancestors": "每個祖先一列",
+  "choice.unit-convert.rounding.half-even": "僅在最後捨入，平分時取偶數",
+  "choice.unit-convert.rounding.error": "需要捨入時停止",
+
+  "units.catalog": "內建單位目錄",
+  "units.hint": "選擇相同量綱的單位。套用後清除自訂係數與位移。單位符號區分大小寫。",
+  "units.source": "目錄來源單位",
+  "units.target": "目錄目標單位",
+  "units.apply": "套用單位配對",
+  "units.definition": "基準值＝（輸入＋位移）×分子÷分母。體積以L為基準，其餘使用SI單位。",
+  "units.symbol": "符號",
+  "units.ratio": "分子/分母",
+  "units.shift": "位移",
+  "units.length": "長度",
+  "units.mass": "質量",
+  "units.time": "時間",
+  "units.area": "面積",
+  "units.volume": "體積",
+  "units.temperature": "溫度",
+  "units.pressure": "壓力",
+  "units.energy": "能量",
+  "units.power": "功率",
+  "units.speed": "速度",
+
   "ref.title": "參照資料",
   "ref.hint": "儲存不可變版本，並為管道固定版本與SHA-256。舊版本仍可使用。",
   "ref.import": "匯入版本",

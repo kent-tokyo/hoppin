@@ -3,6 +3,31 @@
 import type { Dict } from './en';
 
 const ja: Dict = {
+  "choice.hierarchy.mode.paths": "ノードごとに1行",
+  "choice.hierarchy.mode.ancestors": "祖先ごとに1行",
+  "choice.unit-convert.rounding.half-even": "最後に丸める（同点は偶数へ）",
+  "choice.unit-convert.rounding.error": "丸めが必要なら停止",
+
+  "units.catalog": "内蔵の単位一覧",
+  "units.hint": "同じ次元の単位を選びます。適用すると独自の係数・加算値を解除します。単位記号の大小文字は区別します。",
+  "units.source": "一覧の変換元単位",
+  "units.target": "一覧の変換先単位",
+  "units.apply": "単位の組を適用",
+  "units.definition": "基準値＝（入力＋加算値）×分子÷分母。体積の基準はL、それ以外はSI単位です。",
+  "units.symbol": "記号",
+  "units.ratio": "分子÷分母",
+  "units.shift": "加算値",
+  "units.length": "長さ",
+  "units.mass": "質量",
+  "units.time": "時間",
+  "units.area": "面積",
+  "units.volume": "体積",
+  "units.temperature": "温度",
+  "units.pressure": "圧力",
+  "units.energy": "エネルギー",
+  "units.power": "仕事率",
+  "units.speed": "速度",
+
   "ref.title": "参照データ",
   "ref.hint": "参照データを版ごとに保存し、パイプラインの版とSHA-256を固定します。旧版も利用できます。",
   "ref.import": "版を取り込む",

@@ -3,6 +3,31 @@
 import type { Dict } from './en';
 
 const zhHans: Dict = {
+  "choice.hierarchy.mode.paths": "每个节点一行",
+  "choice.hierarchy.mode.ancestors": "每个祖先一行",
+  "choice.unit-convert.rounding.half-even": "仅在最后舍入，平分时取偶数",
+  "choice.unit-convert.rounding.error": "需要舍入时停止",
+
+  "units.catalog": "内置单位目录",
+  "units.hint": "选择相同量纲的单位。应用后清除自定义系数和偏移。单位符号区分大小写。",
+  "units.source": "目录源单位",
+  "units.target": "目录目标单位",
+  "units.apply": "应用单位对",
+  "units.definition": "基准值＝（输入＋偏移）×分子÷分母。体积以L为基准，其余使用SI单位。",
+  "units.symbol": "符号",
+  "units.ratio": "分子/分母",
+  "units.shift": "偏移",
+  "units.length": "长度",
+  "units.mass": "质量",
+  "units.time": "时间",
+  "units.area": "面积",
+  "units.volume": "体积",
+  "units.temperature": "温度",
+  "units.pressure": "压力",
+  "units.energy": "能量",
+  "units.power": "功率",
+  "units.speed": "速度",
+
   "ref.title": "参照数据",
   "ref.hint": "保存不可变版本，并为管道固定版本和SHA-256。旧版本仍可使用。",
   "ref.import": "导入版本",

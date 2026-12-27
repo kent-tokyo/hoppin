@@ -3,6 +3,31 @@
 import type { Dict } from './en';
 
 const ko: Dict = {
+  "choice.hierarchy.mode.paths": "노드마다 한 행",
+  "choice.hierarchy.mode.ancestors": "조상마다 한 행",
+  "choice.unit-convert.rounding.half-even": "마지막에만 반올림, 동점은 짝수",
+  "choice.unit-convert.rounding.error": "반올림이 필요하면 중지",
+
+  "units.catalog": "내장 단위 목록",
+  "units.hint": "같은 차원의 단위를 선택합니다. 적용하면 사용자 지정 계수와 오프셋이 해제됩니다. 단위 기호는 대소문자를 구분합니다.",
+  "units.source": "목록 원본 단위",
+  "units.target": "목록 대상 단위",
+  "units.apply": "단위 쌍 적용",
+  "units.definition": "기준값 = (입력 + 오프셋) × 분자 / 분모. 부피는 L, 나머지는 SI 단위를 기준으로 합니다.",
+  "units.symbol": "기호",
+  "units.ratio": "분자 / 분모",
+  "units.shift": "오프셋",
+  "units.length": "길이",
+  "units.mass": "질량",
+  "units.time": "시간",
+  "units.area": "면적",
+  "units.volume": "부피",
+  "units.temperature": "온도",
+  "units.pressure": "압력",
+  "units.energy": "에너지",
+  "units.power": "일률",
+  "units.speed": "속도",
+
   "ref.title": "참조 데이터",
   "ref.hint": "변경할 수 없는 버전을 저장하고 파이프라인에 버전과 SHA-256을 고정합니다. 이전 버전도 유지됩니다.",
   "ref.import": "버전 가져오기",

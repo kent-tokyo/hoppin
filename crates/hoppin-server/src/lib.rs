@@ -315,6 +315,10 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
             "/api/schema-contracts/{name}/check",
             post(schema_contracts::check),
         )
+        .route(
+            "/api/unit-catalog",
+            get(|| async { Json(hoppin_engine::reliability::units::CATALOG) }),
+        )
         .route("/api/reference-data", get(reference_data::list))
         .route(
             "/api/reference-data/import",

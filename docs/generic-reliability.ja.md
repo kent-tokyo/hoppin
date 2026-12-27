@@ -251,10 +251,32 @@ RESTは`transport = "rest"`、HTTP(S)のurl、必要なheadersを指定します
 
 ## 階層処理と単位変換
 
-`hierarchy`はidとparentで親子関係を指定し、各行にJSONのhierarchy_pathと階層数hierarchy_depth（ルートは0）を追加します。全件の検証後に入力順で出力します。NULLの親はルートです。親の欠落、IDのNULL・重複、循環、max-depth（既定100ノード）、メモリ上限超過は停止します。祖先ごとの行展開やパイプラインの再帰実行は含みません。
+`hierarchy`は`id`と`parent`で親子関係を指定します。既定の`mode = "paths"`は各入力行にJSONの`hierarchy_path`と深さ`hierarchy_depth`（ルートは0）を追加し、入力順に1行ずつ出力します。NULLの親はルートです。親の欠落、IDのNULL・重複、非有限値、循環、`max-depth`超過は全体を停止します。深さの上限はノード数で数え、既定100・最大1万です。ルートだけなら`max-depth = 1`に収まります。IDと親の型は一致が必要です。
 
-`unit-convert`はcolumn・into・from・toを指定します。長さm/cm/mm/km/in/ft、質量kg/g/mg/lb、時間s/min/h、体積L/mL/m3、温度C/Kを内蔵し、異なる次元の変換を拒否します。NULLはNULLのままです。独自単位は十進文字列のfactorと任意のoffsetで「出力＝入力×factor＋offset」と定義します。独自の係数は利用者が次元も確認してください。加算・乗算の桁落ちは拒否し、除算は十進表現の上限までで丸められる場合があります。通貨は固定の単位変換ではなく、参照データ・時点照合で扱います。
+`mode = "ancestors"`は祖先ごとに元の入力行を複製し、型を保持した`hierarchy_ancestor`と整数の距離`hierarchy_distance`を追加します。元の全経路と深さも保持します。直近の親からルートへ出力し、直近の親は距離1です。`include-self = true`では距離0の自己行を先頭に追加し、falseではルートの出力はありません。新しい列名は`ancestor-column`・`distance-column`で変更できます。元の入力順と行位置を保持し、自己行を含む**展開後の総行数**を`max-rows`（既定100万）で制限します。親・循環・深さ・メモリ・展開件数を全て検証してから最初の行を渡します。入力で一度でも失敗した場合は、それまでの部分集合を公開できません。[祖先の実行例](../fixtures/reliability/ancestors.hoppin.toml)は6行になります。
 
+ノードと索引は`memory`の上限内でメモリに保持し、超過時は停止します。索引のディスク退避は含みません。シリアライズしたID・親キーは64 KiBまでです。検証状態はノード数に比例し、全ノードの経路を同時に保存せず、出力時に経路を作ります。予算には探索・経路・出力1行分の一時領域の推定も含めます。全祖先の出力時間は展開件数と経路文字列の量に比例します。パイプラインやワークフローの再帰実行とは別の機能です。
+
+`unit-convert`は`column`・`into`・`from`・`to`を指定し、異なる次元を拒否します。記号の大小文字は区別し、NULLはNULLのままです。エディターの内蔵一覧で同じ次元の組と定義を選べます。適用すると独自の係数・加算値を解除します。`GET /api/unit-catalog`とRustの`reliability::units::CATALOG`でも同じ定義を取得できます。
+
+| 次元 | 内蔵する単位記号 |
+|---|---|
+| 長さ | nm, um, µm, mm, cm, m, km, in, ft, yd, mi, nmi |
+| 質量 | ug, µg, mg, g, kg, t, oz, lb |
+| 時間 | ns, us, ms, s, min, h, d, week |
+| 面積 | mm2, cm2, m2, km2, ha, in2, ft2, acre |
+| 体積 | uL, µL, mL, L, m3, cm3, in3, ft3, US-gal, US-fl-oz, Imp-gal |
+| 温度 | K, C, °C, F, °F（絶対的な温度） |
+| 圧力 | Pa, kPa, MPa, bar, atm, psi |
+| エネルギー | J, kJ, MJ, Wh, kWh |
+| 仕事率 | W, kW, MW |
+| 速度 | m/s, km/h, mph, kn |
+
+定義は[NIST SP 811 Appendix B.8](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8)と[B.9](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b9)を参照しています。USガロンは231立方インチ、ポンドは16オンス、psiは標準重力を使い、丸め済みの表の表示値をそのまま使わず定義の桁を保持します。[NASAの単位表](https://caps.gsfc.nasa.gov/simpson/ref/unittbl.pdf)も参照できます。慣用の長さ・面積は国際フィート、oz/lbは常衡質量、USの体積は液量です。米国測量単位や乾量は暗黙に選びません。曖昧な`gal`、月・年、ゲージ圧のオフセット、温度差の単位は自動解釈しません。C/Fは温度そのものを表し、温度差には使わないでください。通貨は時点付きの参照照合で扱います。
+
+入力は文字列128バイト・38桁・小数28桁までの通常の十進文字列です。整数の有理数演算を使い、**最後に1回だけ**丸めます。`scale`は出力の小数桁数（0〜28、既定18）で、列の型は`decimal(38, scale)`になります。既定の`rounding = "half-even"`は同点を偶数へ丸め、`rounding = "error"`は指定桁に正確に収まらないと停止します。宣言した精度の超過も停止します。符号付きの値に対応し、ゼロは正規化します。従来の割り算で宣言した小数桁数を超える値が出る不整合も修正しています。[温度の実行例](../fixtures/reliability/units.hoppin.toml)では5/9の係数を途中で丸めずFからCへ変換します。入力が既にFloatの場合、失われた精度を取り戻すものではありません。
+
+独自の`factor`と任意の`offset`は引き続き十進文字列で指定でき、「出力＝入力×factor＋offset」として同じ最後の丸め規則を使います。独自係数の次元は利用者が確認してください。
 
 ## 品質確認待ちの保存と再開
 

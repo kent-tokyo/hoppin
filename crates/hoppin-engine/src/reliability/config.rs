@@ -149,6 +149,10 @@ pub struct UnitOptions {
     /// Optional user-defined affine conversion: output = input * factor + offset.
     pub factor: Option<String>,
     pub offset: Option<String>,
+    #[serde(default = "unit_scale")]
+    pub scale: u8,
+    #[serde(default)]
+    pub rounding: UnitRounding,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -158,6 +162,42 @@ pub struct HierarchyOptions {
     #[serde(default = "depth")]
     pub max_depth: usize,
     pub memory: Option<String>,
+    #[serde(default)]
+    pub mode: HierarchyMode,
+    #[serde(default)]
+    pub include_self: bool,
+    #[serde(default = "hierarchy_rows")]
+    pub max_rows: u64,
+    #[serde(default = "ancestor_column")]
+    pub ancestor_column: String,
+    #[serde(default = "distance_column")]
+    pub distance_column: String,
+}
+fn unit_scale() -> u8 {
+    18
+}
+fn hierarchy_rows() -> u64 {
+    1_000_000
+}
+fn ancestor_column() -> String {
+    "hierarchy_ancestor".into()
+}
+fn distance_column() -> String {
+    "hierarchy_distance".into()
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HierarchyMode {
+    #[default]
+    Paths,
+    Ancestors,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnitRounding {
+    #[default]
+    HalfEven,
+    Error,
 }
 fn threshold() -> f64 {
     0.8
@@ -373,8 +413,28 @@ impl Definition {
                     return Err("fuzzy-cluster threshold must be 0..1".into());
                 }
             }
-            Self::Hierarchy(c) if c.max_depth == 0 || c.max_depth > 10000 => {
-                return Err("max-depth must be 1..10000".into());
+            Self::UnitConvert(c) if c.scale > 28 => {
+                return Err("unit-convert scale must be 0..28".into());
+            }
+            Self::Hierarchy(c) => {
+                if c.max_depth == 0 || c.max_depth > 10000 {
+                    return Err("max-depth must be 1..10000".into());
+                }
+                if c.max_rows == 0 {
+                    return Err("hierarchy max-rows must be positive".into());
+                }
+                if c.mode == HierarchyMode::Ancestors
+                    && (c.ancestor_column.is_empty()
+                        || c.distance_column.is_empty()
+                        || c.ancestor_column == c.distance_column)
+                {
+                    return Err(
+                        "ancestor and distance columns must be nonempty and distinct".into(),
+                    );
+                }
+                if c.mode == HierarchyMode::Paths && c.include_self {
+                    return Err("include-self requires hierarchy mode=ancestors".into());
+                }
             }
             _ => {}
         }
