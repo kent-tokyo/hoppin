@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The crates.io descriptions of `hoppin` and the `hoppin-*` crates say what each crate does and what it supports.
+- The crates.io page of `hoppin` starts with a pipeline to copy and run and an example of loading a file into Snowflake.
 
 ## [0.8.23] - 2026-12-27
 

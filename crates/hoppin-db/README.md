@@ -1,6 +1,6 @@
 # hoppin-db
 
-Read and write database rows through Hoppin's ETL interfaces.
+The database connector of the [Hoppin](https://crates.io/crates/hoppin) ETL tool, for PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, and SQLite.
 
 - Stream query results into a Hoppin output such as a CSV file or another database.
 - Run append and period-replacement loads against supported targets.

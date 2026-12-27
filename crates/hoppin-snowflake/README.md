@@ -1,6 +1,6 @@
 # hoppin-snowflake
 
-Connect Hoppin to Snowflake for ETL loads.
+The Snowflake connector and bulk loader of the [Hoppin](https://crates.io/crates/hoppin) ETL tool.
 
 - Load batches using Snowflake stages and `COPY INTO`.
 - Append rows or replace a selected business period.

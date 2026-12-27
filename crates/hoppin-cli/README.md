@@ -1,14 +1,17 @@
-# Hoppin — Lightweight, fast ETL in Rust
+# Hoppin: a lightweight, fast Rust ETL tool
 
-Run data pipelines and workflows from a single command-line binary without a
-JVM. Read from databases, REST APIs, and files such as CSV, Excel, JSON, and
-Parquet. Join, filter, or aggregate the data, then write files or load it into
-Snowflake, PostgreSQL, MySQL, SQL Server, Oracle, or SQLite.
+Hoppin is an ETL command-line tool written in Rust. One binary, with no JVM,
+runs data pipelines and workflows: it reads CSV, Excel, JSON, and Parquet files,
+databases, and REST APIs, transforms the rows, and loads them into Snowflake,
+PostgreSQL, MySQL, SQL Server, Oracle, SQLite, or files.
 
-Hoppin handles multilingual data and legacy encodings such as CP932. It can
-assess and import Apache Hop pipelines (`.hpl`) and workflows (`.hwf`).
+- **Data pipelines in TOML**: filter, join, aggregate, pivot, and validate rows, or build the same pipeline in the web editor.
+- **Snowflake and database loading**: bulk loads, upserts, incremental reads, and replacing only the chosen months or days in one transaction.
+- **Excel and CSV as businesses send them**: old `.xls` files, title rows above the table, and legacy encodings such as Shift_JIS (CP932), GB18030, and Big5.
+- **Apache Hop migration**: assess and import `.hpl` pipelines and `.hwf` workflows. Pentaho, Talend, and KNIME files can be imported too.
+
 See the [benchmarks](https://github.com/kent-tokyo/hoppin/blob/main/benchmarks/README.md)
-for runtime and peak memory on specific CSV workloads.
+for run time and peak memory compared with Apache Hop.
 
 [Website](https://hoppin-data.com/) ·
 [日本語の使い方](https://github.com/kent-tokyo/hoppin/blob/main/README_ja.md) ·
@@ -26,7 +29,79 @@ hoppin --version
 For the Web UI on Windows x64, download and extract the ZIP, then double-click `start-hoppin.bat` next to `hoppin.exe`. The default browser opens at `http://localhost:4580/`. Close the console window to stop Hoppin. [Latest Windows ZIP](https://github.com/kent-tokyo/hoppin/releases/latest).
 See `hoppin --help` for the command list and `hoppin convert --help` for conversion options.
 
-## Run pipelines and load data
+## Run your first ETL pipeline
+
+Save some sales data as `sales.csv`:
+
+```csv
+date,branch,amount
+2026-11-01,Tokyo,1200
+2026-11-01,Osaka,-50
+2026-11-02,Tokyo,800
+2026-11-02,Osaka,300
+```
+
+Describe the pipeline in `sales.toml`. Steps run in the order written:
+
+```toml
+format = 1
+name = "Sales by branch"
+
+[[steps]]
+name = "Read sales"
+type = "csv-input"
+file = "sales.csv"
+
+[[steps]]
+name = "Drop refunds"
+type = "filter"
+condition = "amount > 0"
+
+[[steps]]
+name = "Total by branch"
+type = "group-by"
+group = ["branch"]
+aggregates = { total = "sum(amount)", sales = "count()" }
+
+[[steps]]
+name = "Write totals"
+type = "csv-output"
+file = "totals.csv"
+```
+
+```sh
+hoppin run --check sales.toml   # check the columns of every step; write nothing
+hoppin run sales.toml
+```
+
+`totals.csv` now holds one row per branch:
+
+```csv
+branch,total,sales
+Osaka,300,1
+Tokyo,2000,2
+```
+
+To load a database instead, change the last step to `db-output` with a `url` and
+a `table`. `hoppin serve --open` opens the web editor for the pipelines in the current folder.
+
+## Load CSV or Excel files into Snowflake
+
+To replace only November 2026 in the target table with the rows of the file:
+
+```sh
+hoppin replace --table SALES.PUBLIC.SALES_DETAIL --date-column SALE_DATE \
+  --columns SALE_DATE,BRANCH,AMOUNT --sum-columns AMOUNT \
+  --period 202611 sales_202611.csv
+```
+
+Without `--execute` the command only prints the SQL. With it, Hoppin loads a
+temporary table, checks the rows, and swaps the month in one transaction. The
+[Snowflake guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/snowflake.md)
+covers connection settings and bulk loads through a stage. `hoppin db load` does
+the same for [PostgreSQL, MySQL, and other databases](https://github.com/kent-tokyo/hoppin/blob/main/docs/databases.md).
+
+## ETL guides
 
 | Task | Guide |
 | --- | --- |
