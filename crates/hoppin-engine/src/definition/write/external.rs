@@ -440,6 +440,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             for (key, pairs) in [
                 ("params", &c.params),
                 ("param-types", &c.param_types),
+                ("name-columns", &c.name_columns),
                 ("returns", &c.returns),
             ] {
                 if !pairs.is_empty() {

@@ -361,7 +361,11 @@ pub(super) fn get_file_names(
 }
 
 /// REST client as an `http` step.
-pub(super) fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+pub(super) fn rest(
+    s: &Step,
+    project: &crate::project::Project,
+    note: &mut dyn FnMut(String),
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let t = |e: &crate::xml::Element, k: &str| {
         e.text_of(k)
@@ -389,13 +393,27 @@ pub(super) fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef
     if !pairs("matrixParameters", "matrixParameter").is_empty() {
         return Err("matrix parameters are set; put them in the URL column instead".into());
     }
+    let base = match t(e, "connection_name") {
+        Some(name) => Some(rest_base(&name, project, note)?),
+        None => None,
+    };
     let (url, url_column) = if yes(e, "urlInField") {
+        if base.is_some() {
+            return Err(
+                "URLs from a column relative to a REST connection are not supported".into(),
+            );
+        }
         (
             None,
             Some(t(e, "urlField").ok_or("the URL comes from a field, but no field is set")?),
         )
     } else {
-        (Some(t(e, "url").ok_or("no URL is set")?), None)
+        let url = t(e, "url").ok_or("no URL is set")?;
+        let url = match base {
+            Some(base) if !url.contains("://") => format!("{base}{url}"),
+            _ => url,
+        };
+        (Some(url), None)
     };
     let (method, method_column) = if yes(e, "dynamicMethod") {
         (
@@ -483,6 +501,29 @@ pub(super) fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef
         })),
         note: None,
     }])
+}
+
+/// The address a REST connection of the project puts before a URL.
+fn rest_base(
+    name: &str,
+    project: &crate::project::Project,
+    note: &mut dyn FnMut(String),
+) -> Result<String, String> {
+    let json = std::fs::read_dir(project.metadata_folder.join("restconnection"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| crate::project::read_json(&p).ok())
+        .find(|j| j["name"].as_str() == Some(name))
+        .ok_or_else(|| format!("REST connection `{name}` is not in the project metadata"))?;
+    let set = |k: &str| json[k].as_str().is_some_and(|v| !v.trim().is_empty());
+    if set("auth_header_name") || set("auth_header_value") {
+        note(format!(
+            "the authorization of REST connection `{name}` is not carried over; send it in `headers`"
+        ));
+    }
+    Ok(json["base_url"].as_str().unwrap_or("").trim().to_string())
 }
 
 /// Set variables as `set-variables`: the values reach the actions after

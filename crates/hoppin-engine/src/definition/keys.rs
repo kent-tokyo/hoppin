@@ -255,6 +255,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "query-column",
             "params",
             "param-types",
+            "name-columns",
             "returns",
             "unwind",
             "batch-size",

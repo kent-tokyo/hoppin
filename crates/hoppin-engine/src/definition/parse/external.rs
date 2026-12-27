@@ -581,7 +581,14 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 None => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
             };
             let (param_types, returns) = (pairs("param-types")?, pairs("returns")?);
-            for (name, ty) in param_types.iter().chain(&returns) {
+            for (name, ty) in &param_types {
+                if !crate::neo4j::is_param_type(ty) {
+                    return Err(format!(
+                        "{what}: `{name}`: `{ty}` is not a type; write string, integer, number, boolean, list or vector"
+                    ));
+                }
+            }
+            for (name, ty) in &returns {
                 if crate::neo4j::value_type(ty).is_none() {
                     return Err(format!(
                         "{what}: `{name}`: `{ty}` is not a type; write string, integer, number or boolean"
@@ -619,6 +626,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 query_column,
                 params: pairs("params")?,
                 param_types,
+                name_columns: pairs("name-columns")?,
                 returns,
                 unwind,
                 batch_size,

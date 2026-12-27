@@ -968,11 +968,18 @@ fn trial_import(
     env_values: &[(String, String)],
     warnings: &[String],
 ) -> (Status, Vec<String>) {
+    // A file is importable only if what is written for it can be read again.
     let result = match f.kind {
-        Kind::Pipeline => crate::import::convert(f, project, folder, env_values).map(|i| i.notes),
-        Kind::Workflow => {
-            crate::import_wf::convert(f, project, folder, env_values).map(|i| i.notes)
-        }
+        Kind::Pipeline => crate::import::convert(f, project, folder, env_values).and_then(|i| {
+            hoppin_engine::definition::parse(&i.definition.to_toml())
+                .map_err(|e| format!("the converted definition cannot be read: {e}"))?;
+            Ok(i.notes)
+        }),
+        Kind::Workflow => crate::import_wf::convert(f, project, folder, env_values).and_then(|i| {
+            hoppin_engine::workflow::parse(&i.definition.to_toml())
+                .map_err(|e| format!("the converted definition cannot be read: {e}"))?;
+            Ok(i.notes)
+        }),
     };
     match result {
         Ok(notes) if notes.iter().any(|note| semantic_mismatch(note)) => (Status::Partial, notes),

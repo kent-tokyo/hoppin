@@ -189,9 +189,9 @@ fn a_server_without_the_query_api_gets_the_older_one_and_errors_show() {
 
 #[test]
 fn urls() {
-    assert!(Client::new("bolt://h:7687").is_err());
+    assert!(Client::new("redis://h:6379").is_err());
     assert!(Client::new("neo4j+http://").is_err());
-    let c = Client::new("neo4j+https://h:7473").unwrap();
+    let c = Http::new("neo4j+https://h:7473").unwrap();
     assert_eq!(c.base, "https://h:7473/db/neo4j");
     assert_eq!(split_script("RETURN 1;\n"), ["RETURN 1"]);
 }
