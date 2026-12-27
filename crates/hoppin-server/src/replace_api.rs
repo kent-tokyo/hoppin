@@ -80,3 +80,61 @@ pub(super) async fn replace_plan(
         Err(e) => server_error(e.to_string()),
     }
 }
+
+#[derive(Deserialize)]
+pub(super) struct RunRequest {
+    pub(super) form: replace::ReplaceForm,
+    /// [`replace::PlanView::digest`] of the reviewed plan.
+    pub(super) digest: String,
+}
+
+/// Loads into Snowflake what was reviewed. Only one load runs at a time.
+pub(super) async fn replace_run(
+    State(o): State<Options>,
+    Json(request): Json<RunRequest>,
+) -> Response {
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Some(runner) = o.runner.clone() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(ApiError::new(
+                "this server cannot run period replaces".into(),
+            )),
+        )
+            .into_response();
+    };
+    if request.digest.is_empty() {
+        return bad_request("review the plan first");
+    }
+    let Ok(running) = RUNNING.try_lock() else {
+        return conflict("busy", "a period replace is already running");
+    };
+    // The load finishes even if the page is closed; the lock goes with it.
+    let result = tokio::task::spawn_blocking(move || {
+        let _running = running;
+        let form = request.form;
+        let files = replace::find_files(&form.folder, &form.pattern).map_err(failed)?;
+        let args = replace::args(&form, &files).map_err(failed)?;
+        runner(&args, &request.digest)
+    })
+    .await;
+    match result {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(replace::RunError::Changed)) => conflict(
+            "changed",
+            "the files or the plan changed since the review; review again",
+        ),
+        Ok(Err(replace::RunError::Failed(e))) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+fn failed(e: String) -> replace::RunError {
+    replace::RunError::Failed(e)
+}
+
+fn conflict(code: &'static str, message: &str) -> Response {
+    let mut error = ApiError::new(message.into());
+    error.code = Some(code);
+    (StatusCode::CONFLICT, Json(error)).into_response()
+}

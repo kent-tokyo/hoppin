@@ -107,6 +107,9 @@ pub async fn test(req: DbRequest) -> DbAnswer {
         url: redact_url(&url),
         ..DbAnswer::default()
     };
+    if url.starts_with("snowflake://") {
+        return test_snowflake(&url, answer).await;
+    }
     let hide = |e: String| match url.split_once("://").and_then(|(_, r)| r.rsplit_once('@')) {
         // A driver message may echo the URL.
         Some((auth, _)) => match auth.split_once(':') {
@@ -146,6 +149,32 @@ pub async fn test(req: DbRequest) -> DbAnswer {
     answer
 }
 
+/// How long a Snowflake connection and its two queries may take: a suspended
+/// warehouse has to start first.
+const SNOWFLAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The same test for `snowflake://`, whose account and credentials come from
+/// environment variables.
+async fn test_snowflake(url: &str, mut answer: DbAnswer) -> DbAnswer {
+    let url = url.to_string();
+    let found = tokio::task::spawn_blocking(move || {
+        hoppin_engine::snowflake_probe::probe_blocking(&url, MAX_TABLES, SNOWFLAKE_TIMEOUT)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match found {
+        Ok(found) => {
+            answer.ok = true;
+            answer.dialect = Some("Snowflake".into());
+            answer.version = found.version;
+            answer.tables = found.tables;
+            answer.more = found.more;
+        }
+        Err(e) => answer.error = Some(e),
+    }
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +201,23 @@ mod tests {
             ..DbRequest::default()
         };
         assert_eq!(resolve(&req).unwrap_err(), ["NO_SUCH_PASSWORD_X"]);
+    }
+
+    #[tokio::test]
+    async fn snowflake_uses_the_named_connection() {
+        let a = test(DbRequest {
+            url: "snowflake://hoppintestunset".into(),
+            ..DbRequest::default()
+        })
+        .await;
+        assert!(!a.ok);
+        assert!(
+            a.error
+                .as_deref()
+                .is_some_and(|e| e.contains("HOPPIN_SNOWFLAKE_HOPPINTESTUNSET_")),
+            "{:?}",
+            a.error
+        );
     }
 
     #[tokio::test]

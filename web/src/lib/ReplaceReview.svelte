@@ -6,6 +6,8 @@
     findFiles,
     formatPeriod,
     planReplace,
+    runReplace,
+    type RunAnswer,
     type FoundFile,
     type PlanAnswer,
     type ReplaceForm,
@@ -36,6 +38,7 @@
       skip_unrecognized: false,
       period_from_name: 'strict',
       today: '',
+      connection: '',
     };
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
@@ -53,11 +56,16 @@
   let error = $state('');
   let busy = $state(false);
   let copied = $state('');
+  let running = $state(false);
+  let done = $state<RunAnswer | null>(null);
+  let runError = $state('');
 
   $effect(() => {
     const snapshot = JSON.stringify(form);
     localStorage.setItem(STORAGE_KEY, snapshot);
     answer = null;
+    done = null;
+    runError = '';
   });
 
   // Columns to pick from: the first file's header, plus anything already chosen.
@@ -110,6 +118,25 @@
       }
     } finally {
       busy = false;
+    }
+  }
+
+  // Loads what was reviewed; the server refuses when it changed since.
+  async function run() {
+    if (!answer || running) return;
+    const values = { table: form.table, replace: counts.replace, del: counts.del };
+    if (!confirm(t('rp.confirm', values))) return;
+    running = true;
+    done = null;
+    runError = '';
+    try {
+      done = await runReplace($state.snapshot(form), answer.plan.digest);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'changed') runError = t('rp.changed');
+      else if (e instanceof ApiError && e.code === 'busy') runError = t('rp.busy');
+      else runError = message(e);
+    } finally {
+      running = false;
     }
   }
 
@@ -189,6 +216,10 @@
         <label class="field">
           <span>{t('rp.table')}</span>
           <input class="input mono" bind:value={form.table} placeholder="SALES_DB.PUBLIC.MONTHLY_SALES" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span>{t('pe.db.snowflakeName')}</span>
+          <input class="input mono" bind:value={form.connection} autocomplete="off" spellcheck="false" />
         </label>
         <div class="row">
           <label class="field grow">
@@ -297,6 +328,17 @@
         <section class="panel" aria-labelledby="rp-run">
           <h2 id="rp-run">{t('rp.run')}</h2>
           <p class="muted small">{t('rp.runNote')}</p>
+          {#if plan.digest}
+            <button type="button" class="btn primary run" onclick={run} disabled={running || busy}>
+              {running ? t('rp.running') : t('rp.execute')}
+            </button>
+          {/if}
+          {#if done}
+            <p role="status">
+              {done.unchanged ? t('rp.done.unchanged') : t('rp.done', { rows: i18n.number(done.rows), id: done.load_id })}
+            </p>
+          {/if}
+          {#if runError}<p class="run-error mono" role="alert">{runError}</p>{/if}
           {#each [['dry', answer.command], ['execute', answer.command_execute]] as [which, cmd] (which)}
             <div class="cmd">
               <div class="cmd-head">
@@ -500,8 +542,14 @@
     font-size: 12px;
     box-shadow: none;
   }
-  .form .btn.primary {
+  .form .btn.primary,
+  .btn.run {
     align-self: flex-start;
+  }
+  .run-error {
+    color: var(--negative);
+    font-size: 13px;
+    overflow-wrap: anywhere;
   }
 
   .result {

@@ -6,7 +6,7 @@ use hoppin_snowflake::{Executor, SnowflakeConfig, columns_query};
 
 const HELP: &str = "\
 hoppin snowflake-check [--connection NAME] [--table DB.SCHEMA.TABLE]\n\
-                       [--stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder]\n\
+                       [--stage @DB.SCHEMA.STAGE --stage-url s3://|az://|gs://FOLDER]\n\
 Connect to Snowflake and report the account, user, role, warehouse, database\n\
 and schema of the session. Optionally check that a table and a stage can be\n\
 seen. Nothing is changed. Credentials come from HOPPIN_SNOWFLAKE_* variables\n\

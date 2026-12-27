@@ -169,6 +169,7 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
             manifest_sha256: opt("manifest-sha256")?
                 .map(|value| definition::parse_sha256(&value).map(|_| value))
                 .transpose()?,
+            connection: opt("connection")?,
         },
         "snowflake-warehouse" => {
             let operation = req("operation")?;
@@ -189,6 +190,7 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
                 warehouse,
                 operation,
                 size,
+                connection: opt("connection")?,
             }
         }
         "file-exists" => ActionKind::FileExists {

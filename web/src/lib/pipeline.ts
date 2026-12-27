@@ -474,15 +474,16 @@ export const runsExportUrl = (format: 'csv' | 'json') => `/api/pipeline/runs/exp
 
 // --- Database connections ------------------------------------------------
 
-export type DbKind = 'postgres' | 'mysql' | 'mariadb' | 'sqlite';
-export const DB_KINDS: DbKind[] = ['postgres', 'mysql', 'mariadb', 'sqlite'];
+export type DbKind = 'postgres' | 'mysql' | 'mariadb' | 'sqlite' | 'snowflake';
+export const DB_KINDS: DbKind[] = ['postgres', 'mysql', 'mariadb', 'sqlite', 'snowflake'];
 export const DB_LABEL: Record<DbKind, string> = {
   postgres: 'PostgreSQL',
   mysql: 'MySQL',
   mariadb: 'MariaDB',
   sqlite: 'SQLite',
+  snowflake: 'Snowflake',
 };
-export const DB_PORT: Record<DbKind, string> = { postgres: '5432', mysql: '3306', mariadb: '3306', sqlite: '' };
+export const DB_PORT: Record<DbKind, string> = { postgres: '5432', mysql: '3306', mariadb: '3306', sqlite: '', snowflake: '' };
 
 /** A connection is a parameter `NAME_URL` that holds a database URL. */
 export interface Connection {
@@ -494,6 +495,8 @@ export interface Connection {
   user: string;
   /** For SQLite: the database file. */
   file: string;
+  /** For Snowflake: the named connection (`HOPPIN_SNOWFLAKE_NAME_*`). */
+  connection?: string;
 }
 
 /** A connection saved for other pipelines (no password). */
@@ -544,6 +547,8 @@ export function parseConnection(param: string, url: string): Connection | null {
   const name = param.slice(0, -4);
   const lite = /^sqlite:(?:\/\/)?(.*)$/i.exec(url);
   if (lite) return { name, kind: 'sqlite', host: '', port: '', database: '', user: '', file: lite[1] };
+  const flake = /^snowflake:\/\/([A-Za-z0-9_]*)\/?$/i.exec(url);
+  if (flake) return { name, kind: 'snowflake', host: '', port: '', database: '', user: '', file: '', connection: flake[1] };
   const m = SERVER_URL.exec(url);
   if (!m) return null;
   const scheme = m[1].toLowerCase();
@@ -562,6 +567,8 @@ export function parseConnection(param: string, url: string): Connection | null {
 /** The URL, with the password as `${NAME_PASSWORD}` (never written into the file). */
 export function connectionUrl(c: Connection, withPassword: boolean): string {
   if (c.kind === 'sqlite') return `sqlite:${c.file}`;
+  // The account and the credentials come from the server's environment.
+  if (c.kind === 'snowflake') return `snowflake://${c.connection?.trim() ?? ''}`;
   const user = c.user ? encodeURIComponent(c.user) : '';
   const auth = user ? (withPassword ? `${user}:\${${passwordParam(c.name)}}@` : `${user}@`) : '';
   const portText = c.port.normalize('NFKC').trim();

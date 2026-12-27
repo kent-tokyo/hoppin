@@ -97,3 +97,36 @@ operation = "status"
         result.actions
     );
 }
+
+/// A connection that no `HOPPIN_SNOWFLAKE_HOPPINTESTUNSET_*` variable sets.
+#[test]
+fn named_connections_round_trip_and_are_the_ones_used() {
+    let def = parse(
+        r#"
+[parameters]
+CONN = "hoppintestunset"
+[[actions]]
+name = "status"
+type = "snowflake-warehouse"
+warehouse = "WH"
+operation = "status"
+connection = "${CONN}"
+[[actions]]
+name = "staged"
+type = "snowflake-replace-staged"
+file = "manifest.toml"
+connection = "hoppintestunset"
+"#,
+    )
+    .unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap(), def);
+    let result = run(&def, &RunOptions::default()).unwrap();
+    assert!(!result.ok);
+    assert!(
+        result.actions[0]
+            .message
+            .contains("HOPPIN_SNOWFLAKE_HOPPINTESTUNSET_"),
+        "{:?}",
+        result.actions
+    );
+}

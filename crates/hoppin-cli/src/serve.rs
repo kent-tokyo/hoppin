@@ -201,7 +201,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             verifier: Some(std::sync::Arc::new(|file: &std::path::Path| {
                 crate::verify_migration::verify(file).map(|(_, report)| report)
             })),
-            planner: Some(std::sync::Arc::new(plan_view)),
+            planner: Some(std::sync::Arc::new(crate::serve_replace::plan_view)),
+            runner: Some(std::sync::Arc::new(crate::serve_replace::run)),
             any_host: !a.host.is_loopback(),
             token,
             users: users.map(std::sync::Arc::new),
@@ -232,27 +233,6 @@ fn token(a: &Args, set: Option<String>) -> Result<Option<String>, String> {
         None if a.host.is_loopback() => Ok(None),
         None => hoppin_server::auth::new_token().map(Some),
     }
-}
-
-/// The replace dry run for the web UI's confirmation screen.
-fn plan_view(args: &[String]) -> Result<hoppin_server::replace::PlanView, String> {
-    let p = crate::replace_plan::prepare(args)?;
-    let r = &p.review;
-    let mut view = hoppin_server::replace::PlanView::new(
-        &r.months,
-        &r.picked,
-        &r.cleared,
-        r.run_month.clone(),
-    );
-    view.unknown_files = r.unknown.clone();
-    view.duplicate_files = r.duplicates.clone();
-    view.sql = p
-        .plan
-        .as_ref()
-        .map(|plan| plan.to_sql_script())
-        .unwrap_or_default();
-    view.text = p.text;
-    Ok(view)
 }
 
 fn open_browser(url: &str) {
@@ -306,7 +286,7 @@ mod tests {
 
     #[test]
     fn plan_view_from_replace_plan() {
-        let v = plan_view(&s(&[
+        let v = crate::serve_replace::plan_view(&s(&[
             "--table",
             "DB.S.T",
             "--month-column",

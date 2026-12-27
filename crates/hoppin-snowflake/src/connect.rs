@@ -124,6 +124,15 @@ impl SnowflakeConfig {
         Self::from_url(&format!("snowflake://{}", name.trim()))
     }
 
+    /// The connection `name`, or the default one ([`from_env`](Self::from_env))
+    /// when there is no name.
+    pub fn from_connection(name: Option<&str>) -> Result<SnowflakeConfig, ConfigError> {
+        match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => Self::from_url(&format!("snowflake://{name}")),
+            None => Self::from_env(),
+        }
+    }
+
     /// Read the settings of the connection a `snowflake://` URL names.
     pub fn from_url(url: &str) -> Result<SnowflakeConfig, ConfigError> {
         Self::from_named(

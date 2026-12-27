@@ -95,6 +95,8 @@ fn target_of(body: &[u8]) -> String {
         .iter()
         .find_map(|k| v.get(k)?.as_str())
         .or_else(|| v.get("pipeline")?.get("name")?.as_str())
+        // A period replace: the table.
+        .or_else(|| v.get("form")?.get("table")?.as_str())
         .map(|s| mask_urls(s).chars().take(200).collect())
         .unwrap_or_default()
 }

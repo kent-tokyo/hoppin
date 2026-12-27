@@ -90,7 +90,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `pipeline-each-row` | `file`, `params`, `row-params` (parameter = result column) | Runs a pipeline once for each result row, one after another, with that row as its `from-result` rows. With no rows it does not run. |
 | `workflow` | `file`, `params` | Runs a child workflow. |
 | `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
-| `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize | Shows status or manages a Snowflake warehouse. |
+| `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize; `connection` | Shows status or manages a Snowflake warehouse. |
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
 | `file-fresh` | `file`, `max-age`; `allow-missing` | Succeeds if the file was changed less than `max-age` ago: `"90s"`, `"30m"`, `"24h"`, `"2d"` or `"1d12h"`. With `*` or `?` in the file name, or a folder, the newest file counts. A missing file fails; with `allow-missing = true` it follows `when = "missing"` hops instead. Local files only. See [Notify when a file is old](#notify-when-a-file-is-old). |
 | `folder-empty` | `folder`, `regex` (optional), `subfolders` (default `false`) | Succeeds if no regular file matches the whole-name regex. Empty subfolders do not count; symbolic links and remote folders are unsupported. |
@@ -308,7 +308,9 @@ An action’s optional `note` is saved as a value and can be edited as multiline
 
 ## Snowflake warehouse actions
 
-A `snowflake-warehouse` action uses the `HOPPIN_SNOWFLAKE_*` connection settings.
+A `snowflake-warehouse` action uses the `HOPPIN_SNOWFLAKE_*` connection settings,
+or `HOPPIN_SNOWFLAKE_NAME_*` with `connection = "NAME"` (`snowflake-replace-staged`
+takes it too).
 Warehouse names are case-sensitive and can be parameters. Use `status` to
 report its type, state and size in the action result. Standard warehouses support
 `resume`, `suspend` and `resize`; Snowflake Adaptive warehouses use `enable`

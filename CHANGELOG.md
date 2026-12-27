@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: the period replace page can run the load after the review, on the server with its `HOPPIN_SNOWFLAKE_*` settings. It stops when the files or the plan changed since the review, one load runs at a time, only administrators can run it where users are set up, and the audit log records it. [Snowflake](docs/snowflake.md#running-from-the-web-ui)
+- `--stage` loads can go through external stages on Azure Blob Storage (`--stage-url az://…`) and Google Cloud Storage (`gs://…`), in `hoppin replace`, `snowflake-check` and pipelines.
+- The pipeline editor adds Snowflake connections (`snowflake://` or `snowflake://NAME`), and their connection test lists the tables.
+- `--connection NAME` for `hoppin replace`, `snowflake-schema` and `snowflake-copy`, and `connection = "NAME"` for the `snowflake-warehouse` and `snowflake-replace-staged` workflow actions.
+- The `row-count` workflow action and `hoppin db export` accept `snowflake://` URLs.
+
+These were tested with mocks, not against real Snowflake, Azure or Google Cloud accounts.
+
 ## [0.8.22] - 2026-12-27
 
 ### Added

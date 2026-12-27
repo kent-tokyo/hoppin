@@ -259,14 +259,14 @@ impl hoppin_core::data::RecordSink for Collected {
 }
 
 /// What the database answered.
-struct Measured {
-    rows: u64,
+pub(super) struct Measured {
+    pub(super) rows: u64,
     /// The newest value of the column (`None`: there is none).
     newest: Option<String>,
 }
 
 /// The row count, and the newest value of `column`.
-fn measure(
+pub(super) fn measure(
     url: &str,
     table: Option<&str>,
     query: Option<&str>,

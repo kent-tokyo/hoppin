@@ -463,6 +463,7 @@ impl Policy {
                 file: relative_path(folder, &spec.manifest)?,
                 retain_failure: true,
                 manifest_sha256: Some(spec.manifest_sha256.clone()),
+                connection: None,
             };
             notes.push(format!("{}: reviewed SQL child is replaced by staged multi-file transaction; confirm target, scope, source files and counts in the manifest", spec.action));
             notes.push(format!("{}: child execution statistics and result-row propagation are not reproduced; review downstream dependencies", spec.action));
