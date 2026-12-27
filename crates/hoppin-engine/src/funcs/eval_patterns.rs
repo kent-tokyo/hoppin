@@ -33,6 +33,12 @@ impl Func {
                 // Asking whether there is a match is far cheaper than
                 // looking for its groups.
                 if self.re().is_match(&t) {
+                    let to = if literal {
+                        to
+                    } else {
+                        group_references(self.re(), &to)
+                            .map_err(|e| format!("regex_replace(): {e}"))?
+                    };
                     Value::Text(replace_all(self.re(), &t, &to, literal))
                 } else {
                     Value::Text(t)

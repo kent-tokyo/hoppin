@@ -63,6 +63,9 @@ pub struct ParquetSource {
     schema: Schema,
     reader: ParquetRecordBatchReader,
     batch: Option<RecordBatch>,
+    /// Where each column of `schema` is in a batch (names can repeat in a
+    /// file, so they cannot be looked up by name).
+    index: Vec<usize>,
     /// Next row in `batch`.
     at: usize,
     /// Rows handed out so far.
@@ -111,26 +114,30 @@ impl ParquetSource {
             .iter()
             .map(|f| Field::new(f.name().clone(), hoppin_type(f.data_type())))
             .collect();
-        let schema = if columns.is_empty() {
-            Schema::new(fields)
+        let index: Vec<usize> = if columns.is_empty() {
+            (0..fields.len()).collect()
         } else {
-            Schema::new(
-                columns
-                    .iter()
-                    .map(|c| {
-                        fields
-                            .iter()
-                            .find(|f| &f.name == c)
-                            .expect("checked")
-                            .clone()
-                    })
-                    .collect(),
-            )
+            columns
+                .iter()
+                .map(|c| fields.iter().position(|f| &f.name == c).expect("checked"))
+                .collect()
         };
+        let mut taken: Vec<Field> = Vec::with_capacity(index.len());
+        for &i in &index {
+            let mut f = fields[i].clone();
+            let mut n = 1;
+            while taken.iter().any(|t| t.name == f.name) {
+                f.name = format!("{}_{n}", fields[i].name);
+                n += 1;
+            }
+            taken.push(f);
+        }
+        let schema = Schema::new(taken);
         Ok(ParquetSource {
             name,
             schema,
             reader,
+            index,
             batch: None,
             at: 0,
             n: 0,
@@ -191,8 +198,8 @@ impl RecordSource for ParquetSource {
         self.at += 1;
         self.n += 1;
         let mut values = Vec::with_capacity(self.schema.fields.len());
-        for f in &self.schema.fields {
-            let col = b.column_by_name(&f.name).expect("projected");
+        for (f, &at) in self.schema.fields.iter().zip(&self.index) {
+            let col = b.column(at);
             let v = value(col.as_ref(), i).map_err(|e| {
                 DataError::new(
                     Location::file(&self.name)
@@ -267,8 +274,8 @@ fn value(col: &dyn Array, i: usize) -> Result<Value, String> {
         A::UInt16 => Value::Int(col.as_primitive::<UInt16Type>().value(i).into()),
         A::UInt32 => Value::Int(col.as_primitive::<UInt32Type>().value(i).into()),
         A::UInt64 => Value::Decimal(col.as_primitive::<UInt64Type>().value(i).to_string()),
-        A::Float16 => Value::Float(col.as_primitive::<Float16Type>().value(i).to_f64()),
-        A::Float32 => Value::Float(col.as_primitive::<Float32Type>().value(i).into()),
+        A::Float16 => Value::Float(short(col.as_primitive::<Float16Type>().value(i).to_f32())),
+        A::Float32 => Value::Float(short(col.as_primitive::<Float32Type>().value(i))),
         A::Float64 => Value::Float(col.as_primitive::<Float64Type>().value(i)),
         A::Decimal128(_, s) if *s >= 0 => Value::Decimal(decimal_text(
             col.as_primitive::<Decimal128Type>().value(i),
@@ -308,14 +315,87 @@ fn value(col: &dyn Array, i: usize) -> Result<Value, String> {
         A::Utf8 => Value::Text(col.as_string::<i32>().value(i).to_string()),
         A::LargeUtf8 => Value::Text(col.as_string::<i64>().value(i).to_string()),
         A::Utf8View => Value::Text(col.as_string_view().value(i).to_string()),
+        // Binary columns as databases give them.
+        A::Binary => hex(col.as_binary::<i32>().value(i)),
+        A::LargeBinary => hex(col.as_binary::<i64>().value(i)),
+        A::BinaryView => hex(col.as_binary_view().value(i)),
+        A::FixedSizeBinary(_) => hex(col.as_fixed_size_binary().value(i)),
+        A::List(_) | A::LargeList(_) | A::FixedSizeList(..) | A::Struct(_) | A::Map(..) => {
+            Value::Text(json(col, i)?.to_string())
+        }
         _ => {
-            // Decimal256, binary, lists, structs, times: their text form.
+            // Decimal256 and times: their text form.
             let options = arrow_cast::display::FormatOptions::default();
             let f = arrow_cast::display::ArrayFormatter::try_new(col, &options)
                 .map_err(|e| e.to_string())?;
             Value::Text(f.value(i).to_string())
         }
     })
+}
+
+/// A 32-bit float with the digits it has, not those of the nearest 64-bit
+/// one (`0.1`, not `0.10000000149011612`).
+fn short(x: f32) -> f64 {
+    x.to_string().parse().unwrap_or_else(|_| x.into())
+}
+
+fn hex(bytes: &[u8]) -> Value {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(2 + bytes.len() * 2);
+    s.push_str("0x");
+    for b in bytes {
+        let _ = write!(s, "{b:02X}");
+    }
+    Value::Text(s)
+}
+
+/// A list, structure or map value as JSON.
+fn json(col: &dyn Array, i: usize) -> Result<serde_json::Value, String> {
+    use serde_json::Value as J;
+    if col.is_null(i) {
+        return Ok(J::Null);
+    }
+    let items = |values: ArrayRef| {
+        (0..values.len())
+            .map(|k| json(values.as_ref(), k))
+            .collect::<Result<Vec<J>, String>>()
+            .map(J::Array)
+    };
+    let object = |s: &arrow_array::StructArray, at: usize| {
+        s.fields()
+            .iter()
+            .zip(s.columns())
+            .map(|(f, c)| Ok((f.name().clone(), json(c.as_ref(), at)?)))
+            .collect::<Result<serde_json::Map<String, J>, String>>()
+            .map(J::Object)
+    };
+    match col.data_type() {
+        A::List(_) => items(col.as_list::<i32>().value(i)),
+        A::LargeList(_) => items(col.as_list::<i64>().value(i)),
+        A::FixedSizeList(..) => items(col.as_fixed_size_list().value(i)),
+        A::Struct(_) => object(col.as_struct(), i),
+        // Entries of a key and a value.
+        A::Map(..) => {
+            let entries = col.as_map().value(i);
+            let (keys, values) = (entries.column(0), entries.column(1));
+            (0..entries.len())
+                .map(|k| {
+                    let key = value(keys.as_ref(), k)?.to_string();
+                    Ok((key, json(values.as_ref(), k)?))
+                })
+                .collect::<Result<serde_json::Map<String, J>, String>>()
+                .map(J::Object)
+        }
+        _ => Ok(match value(col, i)? {
+            Value::Null => J::Null,
+            Value::Bool(b) => J::Bool(b),
+            Value::Int(n) => J::from(n),
+            Value::Float(x) => serde_json::Number::from_f64(x).map_or(J::Null, J::Number),
+            // Digit for digit.
+            Value::Decimal(d) => d.parse().map_or_else(|_| J::String(d), J::Number),
+            other => J::String(other.to_string()),
+        }),
+    }
 }
 
 /// Writes rows to a Parquet file, one row group per 8192 rows at most

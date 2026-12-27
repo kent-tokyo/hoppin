@@ -391,9 +391,19 @@ impl Template {
     }
 }
 
-fn escape(s: &str, attr: bool, out: &mut String) {
+/// Appends `s` as XML text or an attribute value. Returns a character that
+/// XML 1.0 cannot carry, if `s` has one.
+fn escape(s: &str, attr: bool, out: &mut String) -> Option<char> {
+    let mut bad = None;
     for c in s.chars() {
         match c {
+            '\t' | '\n' if !attr => out.push(c),
+            // A reader turns these into a space in an attribute, and a CR
+            // into a line feed anywhere.
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => bad = bad.or(Some(c)),
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -401,6 +411,7 @@ fn escape(s: &str, attr: bool, out: &mut String) {
             c => out.push(c),
         }
     }
+    bad
 }
 
 /// The value of `parts` for `row`; `None` when it is one column that is
@@ -438,6 +449,8 @@ pub struct XmlWriter {
     open: Vec<(Vec<usize>, Vec<Value>)>,
     prev: Option<Vec<Value>>,
     buf: String,
+    /// A character of a value that XML cannot carry.
+    invalid: Option<char>,
 }
 
 impl XmlWriter {
@@ -478,6 +491,7 @@ impl XmlWriter {
             open: Vec::new(),
             prev: None,
             buf: String::new(),
+            invalid: None,
         }
     }
 
@@ -514,7 +528,7 @@ impl XmlWriter {
                 self.buf.push(' ');
                 self.buf.push_str(k);
                 self.buf.push_str("=\"");
-                escape(&v, true, &mut self.buf);
+                self.invalid = self.invalid.or(escape(&v, true, &mut self.buf));
                 self.buf.push('"');
             }
         }
@@ -526,7 +540,7 @@ impl XmlWriter {
             Node::Text(p) => {
                 if let Some(v) = eval(p, row) {
                     self.indent(depth);
-                    escape(&v, false, &mut self.buf);
+                    self.invalid = self.invalid.or(escape(&v, false, &mut self.buf));
                     self.newline();
                 }
             }
@@ -560,7 +574,7 @@ impl XmlWriter {
                         None => self.buf.push_str("/>"),
                         Some(v) => {
                             self.buf.push('>');
-                            escape(&v, false, &mut self.buf);
+                            self.invalid = self.invalid.or(escape(&v, false, &mut self.buf));
                             self.buf.push_str("</");
                             self.buf.push_str(&e.name);
                             self.buf.push('>');
@@ -741,6 +755,13 @@ impl XmlWriter {
                 let path = self.repeats[k].clone();
                 self.open_from(path, values);
             }
+        }
+        if let Some(c) = self.invalid {
+            return Err(std::io::Error::other(format!(
+                "a value holds the control character U+{:04X}, which XML cannot carry; remove it \
+                 first, for example with a calc step and regex_replace",
+                u32::from(c)
+            )));
         }
         self.prev = Some(values.clone());
         self.flush()
