@@ -201,8 +201,8 @@ impl Server {
             let refs = crate::mcp_refs::walk(d, given, &env_file);
             if let Some(s) = refs.shell.first() {
                 return Err(format!(
-                    "{s} runs a shell command; Hoppin's MCP server does not run shell \
-                     actions (run this workflow from the command line)"
+                    "{s} runs a program; Hoppin's MCP server does not run shell \
+                     actions or external programs (run this file from the command line)"
                 ));
             }
             if self.config.roots.is_empty() {
