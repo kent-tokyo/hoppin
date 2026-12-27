@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.26] - 2026-12-28
+
 ### Added
 
 - Quality gates of a server run can wait for review: another administrator approves or rejects with a reason, and the approved run checks its inputs again before publishing.
@@ -1468,7 +1470,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.25...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.26...HEAD
+[0.8.26]: https://github.com/kent-tokyo/hoppin/compare/v0.8.25...v0.8.26
 [0.8.25]: https://github.com/kent-tokyo/hoppin/compare/v0.8.24...v0.8.25
 [0.8.24]: https://github.com/kent-tokyo/hoppin/compare/v0.8.23...v0.8.24
 [0.8.23]: https://github.com/kent-tokyo/hoppin/compare/v0.8.22...v0.8.23
