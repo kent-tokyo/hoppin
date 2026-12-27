@@ -233,7 +233,7 @@ fn needs_care(before: &str, after: &str) -> bool {
                 .iter()
                 .any(|w| l.starts_with(w))
                 || (l.starts_with("type")
-                    && ["shell", "delete", "move-files", "sftp"]
+                    && ["shell", "external-udf", "delete", "move-files", "sftp"]
                         .iter()
                         .any(|w| l.contains(w))))
     })

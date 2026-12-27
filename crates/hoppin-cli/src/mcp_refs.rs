@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use hoppin_engine::definition::{self, StepKind, resolve_path, substitute};
+use hoppin_engine::reliability::Definition as Reliability;
 use hoppin_engine::workflow::{self, ActionKind};
 use hoppin_engine::{remote, unit_test};
 
@@ -22,7 +23,8 @@ pub struct Refs {
     pub paths: Vec<PathBuf>,
     /// Paths whose value is not known before the run.
     pub unresolved: Vec<String>,
-    /// `shell` actions ("file: action `name`").
+    /// What runs a program: `shell` actions and `external-udf` steps
+    /// ("file: action `name`").
     pub shell: Vec<String>,
     seen: Vec<(PathBuf, Vec<(String, String)>)>,
 }
@@ -262,6 +264,14 @@ impl Refs {
                 self.database(&q.url, Some(&q.query), scope, file);
             }
             StepKind::Dimension(d) => self.database(&d.url, None, scope, file),
+            StepKind::Reliability(c) => {
+                if let Reliability::ExternalUdf(u) = &**c
+                    && u.transport != "rest"
+                {
+                    self.shell
+                        .push(format!("{}: step `{name}`", file.display()));
+                }
+            }
             // No local files: the network, or rows already read.
             StepKind::RestInput { .. }
             | StepKind::Http(_)
@@ -292,7 +302,6 @@ impl Refs {
             | StepKind::Unique { .. }
             | StepKind::UniqueConsecutive { .. }
             | StepKind::Join { .. }
-            | StepKind::Reliability(_)
             | StepKind::Lookup { .. }
             | StepKind::Switch { .. }
             | StepKind::Append { .. }
