@@ -6,9 +6,9 @@
 //! the table's column types first, because ClickHouse cuts decimals, clamps
 //! dates and drops unknown columns without saying so.
 
+use crate::http_service::agent;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
-use std::time::Duration;
 
 use hoppin_core::data::{
     DataError, DataType, Field, Item, Location, RecordSource, Row, Schema, Value,
@@ -136,15 +136,6 @@ pub(crate) fn check_url(url: &str) -> Result<(), String> {
         return Ok(());
     }
     server(url).map(|_| ())
-}
-
-fn agent() -> ureq::Agent {
-    crate::redirect::manual(ureq::Agent::config_builder())
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(600)))
-        .http_status_as_error(false)
-        .build()
-        .into()
 }
 
 /// Sends one request: `params` go in the query string, `body` is the SQL or
