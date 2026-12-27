@@ -726,6 +726,9 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             }
             StepKind::Reliability(c) if matches!(&**c, crate::reliability::Definition::ExternalUdf(u) if u.transport!="wasm") =>
             {
+                if let Some(file) = input_file(&s.kind) {
+                    e.push(Act::Read, env.files(file), file, step);
+                }
                 e.unknown(&format!(
                     "{}: external UDF may have immediate side effects",
                     s.name
@@ -817,7 +820,9 @@ fn input_file(k: &StepKind) -> Option<&str> {
     match k {
         StepKind::ReferenceInput(c) => Some(&c.file),
         StepKind::Reliability(c) => match &**c {
-            crate::reliability::Definition::ExternalUdf(c) if c.transport == "wasm" => {
+            crate::reliability::Definition::ExternalUdf(c)
+                if ["wasm", "native"].contains(&c.transport.as_str()) =>
+            {
                 c.module.as_deref()
             }
             _ => None,

@@ -415,8 +415,8 @@ Process execution is trusted code, not an OS sandbox. It remains excluded from
 local previews, untrusted editor changes and `fail-on-rejected` atomic runs.
 Explicit environment and argument values are masked from AI/non-admin views.
 Hoppin does not embed Python; user libraries run in the specified environment.
-Rust users can also implement the public `Transform` trait. Native plugin
-lifecycle support remains a separate follow-up.
+Rust users can also implement the public `Transform` trait or use the
+trusted native plugin lifecycle below.
 
 ### Embedded WASM batches
 
@@ -677,3 +677,75 @@ to 512 MiB; snapshots produced by pipelines can be larger. Preview returns at mo
 Concurrent registration is guarded by the database unique key. A crash or a
 conflicting registration after blob publication may leave an unreferenced blob;
 there is no automatic blob deletion or master-data editing/distribution service.
+
+### Trusted native plugin lifecycle
+
+`transport = "native"` loads a local shared library into a **dedicated Hoppin
+child process**, never the engine process. Specify `module`, mandatory
+`module-sha256`, exact `plugin-id` and `plugin-version`. The CLI defaults the host
+`program` to itself; library/Python embeddings must set an absolute Hoppin CLI
+path. Use self-contained libraries or OS-installed dependencies: adjacent
+`$ORIGIN`/loader-relative companion libraries are not copied or pinned.
+
+The artifact is bounded to 64 MiB and copied once to a private temporary file
+(read-only on Unix). The host verifies that copy's SHA-256, validates ABI v1 and
+metadata before initialization, initializes one context on the first nonempty
+batch, processes all ordered batches, releases every returned buffer with the
+plugin's allocator, and shuts down before file/database outputs can commit.
+No guest code runs while planning; an empty run does not initialize a plugin.
+A fresh run gets a new worker and context. There are no automatic retries.
+
+The C-layout definitions are [the C header](native-udf-v1.h) and
+[the matching Rust types](../crates/hoppin-cli/src/native_udf/abi.rs).
+Export `hoppin_udf_plugin_v1() -> const ApiV1*` using the C calling convention.
+The header must report ABI 1 and exactly `sizeof(ApiV1)` for the host's OS,
+architecture and pointer size. Every callback is mandatory. `metadata` borrows
+UTF-8 JSON (`id`, `version`, at most 4096 bytes); `init` borrows UTF-8 JSON
+containing `protocol`, `config`, input `columns` and output name/type `outputs`,
+returning a non-null context. `process` borrows the usual JSON batch and returns
+`Response {status, data}`. Status zero means success. Each response, including
+an error/invalid/oversized response, receives exactly one `release` callback.
+`shutdown` destroys the context and returns zero on success. Callbacks must not
+unwind across the C ABI and must honor pointer lifetimes. Metadata stays valid
+until unload; response bytes stay valid until release. Host code never frees
+memory allocated by the plugin. See the dependency-free
+[Rust cdylib example](../fixtures/reliability/native-echo.rs).
+
+`plugin-config` is a string containing a JSON object, at most 64 KiB. It and
+explicit `environment` values are passed privately and masked from AI/non-admin
+views; use parameter references for credentials. The worker inherits no process
+environment. Its stdout is reserved for framing; plugin stdout breaks the
+protocol, and stderr is discarded. Row payloads never become command arguments.
+Initialization framing is limited to 1 MiB; request and response packets obey
+`max-bytes`. The first batch's `timeout-ms` includes worker startup and init;
+each later batch and normal shutdown has its own deadline. Cancellation or
+protocol errors stop the process group/job and discard staged outputs. Normal
+host-side failures release owned responses and shut down; engine-side JSON/type
+failures attempt graceful cleanup for at most 250 ms. Forced termination, crashes
+and hostile callbacks cannot guarantee shutdown. A nonzero or hanging shutdown
+also prevents publishing all earlier batches.
+
+Native code remains **trusted code, not an OS sandbox**. It can allocate memory,
+access files/network, start detached processes or perform irreversible work;
+WASM fuel/memory settings are rejected for native transport. Process isolation
+contains ordinary crashes and supports bounded calls, but does not authorize
+untrusted libraries. Native UDFs retain immediate-side-effect restrictions in
+previews, untrusted editing, quality holds and `fail-on-rejected` runs. The engine
+contains no foreign pointer operations; only the small CLI host module opts into
+unsafe FFI, with explicit ownership boundaries.
+
+```toml
+[[steps]]
+name = "custom"
+type = "external-udf"
+transport = "native"
+module = "/opt/etl/echo.dylib" # .so on Linux, .dll on Windows
+module-sha256 = "${PLUGIN_SHA256}"
+plugin-id = "hoppin.echo"
+plugin-version = "1.0.0"
+plugin-config = '{}'
+columns = ["id"]
+outputs = { copied_id = "string" }
+batch-size = 256
+timeout-ms = 30000
+```

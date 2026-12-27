@@ -39,7 +39,7 @@ they are not a claim that all ten phases are complete.
 | R6 | Reconciliation | Aggregate adjustments with reasons and expected/excluded reports; opt-in staged DB totals; before-COMMIT target checks for full/scoped replacement | Local acceptance implemented; live Snowflake acceptance deferred by user request |
 | R7 | Matching | Exact blocked fuzzy indices with compact duplicate counts, optional normalization, and spillable connected-component candidate clusters | Implemented; explicit per-block work/memory bounds and preview scope |
 | R8 | Traceability | Column dependencies, immutable reference catalog, typed pinned snapshots and scoped runtime provenance | Implemented; full-read/checksum flags, bounded metadata and old-version retention are explicit |
-| R9 | Extensions | Typed REST/process/Python batches and checksum-pinned, import-free embedded WASM with fuel/memory/deadline limits | Native plugin lifecycle remains |
+| R9 | Extensions | Typed REST/process/Python batches and checksum-pinned, import-free embedded WASM with fuel/memory/deadline limits | Implemented: persistent native C ABI worker, pinned identity, owned-buffer release and pre-commit shutdown; native code remains trusted |
 | R10 | Advanced transforms | Validated lazy ancestor expansion with cardinality limits; dimensioned unit catalog, exact rational arithmetic and explicit output rounding | Implemented; forest/index memory remains bounded and in-memory; recursive workflow execution is outside this step |
 
 ## Status

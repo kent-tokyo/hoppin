@@ -32,7 +32,7 @@ pub(crate) struct Finished {
 /// A program left running in the background on purpose can keep the output
 /// open after `cmd` has ended. It is waited for until the time limit and then
 /// left alone; the exit status is that of `cmd`.
-pub(super) fn run(
+pub(crate) fn run(
     cmd: Command,
     timeout: Option<Duration>,
     cancel: Option<&AtomicBool>,
@@ -163,7 +163,7 @@ fn collect(
 /// The text of a program's output. Without `encoding`, UTF-8 lines are read as
 /// UTF-8 and the others in the console's code page (Windows) or the encoding
 /// they look like: a batch file's `echo` and the tools it calls often differ.
-pub(super) fn text(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
+pub(crate) fn text(bytes: &[u8], encoding: Option<TextEncoding>) -> String {
     text_with(bytes, encoding, console_code_page)
 }
 
@@ -230,22 +230,28 @@ fn last_number(text: &[u8]) -> Option<u32> {
 
 /// A program that can be stopped together with everything it started.
 #[cfg(windows)]
-mod tree {
+pub(crate) mod tree {
     use process_wrap::std::{ChildWrapper, CommandWrap, JobObject};
     use std::io;
     use std::process::{ChildStderr, ChildStdout, Command, ExitStatus};
 
     /// In a job object, which programs it starts belong to as well.
-    pub(super) struct Child(Box<dyn ChildWrapper>);
+    pub(crate) struct Child(Box<dyn ChildWrapper>);
 
     impl Child {
-        pub(super) fn spawn(cmd: Command) -> io::Result<Self> {
+        pub(crate) fn stdin(&mut self) -> std::process::ChildStdin {
+            self.0.stdin().take().expect("stdin is piped")
+        }
+        pub(crate) fn stdout(&mut self) -> std::process::ChildStdout {
+            self.0.stdout().take().expect("stdout is piped")
+        }
+        pub(crate) fn spawn(cmd: Command) -> io::Result<Self> {
             let mut cmd = CommandWrap::from(cmd);
             cmd.wrap(JobObject);
             cmd.spawn().map(Self)
         }
 
-        pub(super) fn pipes(&mut self) -> (ChildStdout, ChildStderr) {
+        pub(crate) fn pipes(&mut self) -> (ChildStdout, ChildStderr) {
             (
                 self.0.stdout().take().expect("stdout is piped"),
                 self.0.stderr().take().expect("stderr is piped"),
@@ -253,11 +259,11 @@ mod tree {
         }
 
         /// Of the program alone, not of the whole job.
-        pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
             self.0.inner_mut().try_wait()
         }
 
-        pub(super) fn kill_all(&mut self) -> io::Result<()> {
+        pub(crate) fn kill_all(&mut self) -> io::Result<()> {
             self.0.start_kill()?;
             self.0.inner_mut().wait().map(drop)
         }
@@ -266,7 +272,7 @@ mod tree {
 
 /// A program that can be stopped together with everything it started.
 #[cfg(unix)]
-mod tree {
+pub(crate) mod tree {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
     use std::collections::BTreeSet;
@@ -275,29 +281,35 @@ mod tree {
 
     /// Not in a process group of its own: Ctrl+C on `hoppin run` has to reach
     /// it. Its descendants are looked up when it must be stopped.
-    pub(super) struct Child(std::process::Child);
+    pub(crate) struct Child(std::process::Child);
 
     impl Child {
-        pub(super) fn stop_udf_group(&mut self) {
+        pub(crate) fn stdin(&mut self) -> std::process::ChildStdin {
+            self.0.stdin.take().expect("stdin is piped")
+        }
+        pub(crate) fn stdout(&mut self) -> std::process::ChildStdout {
+            self.0.stdout.take().expect("stdout is piped")
+        }
+        pub(crate) fn stop_udf_group(&mut self) {
             let _ = kill(Pid::from_raw(-(self.0.id() as i32)), Signal::SIGKILL);
         }
 
-        pub(super) fn spawn(mut cmd: Command) -> io::Result<Self> {
+        pub(crate) fn spawn(mut cmd: Command) -> io::Result<Self> {
             cmd.spawn().map(Self)
         }
 
-        pub(super) fn pipes(&mut self) -> (ChildStdout, ChildStderr) {
+        pub(crate) fn pipes(&mut self) -> (ChildStdout, ChildStderr) {
             (
                 self.0.stdout.take().expect("stdout is piped"),
                 self.0.stderr.take().expect("stderr is piped"),
             )
         }
 
-        pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
             self.0.try_wait()
         }
 
-        pub(super) fn kill_all(&mut self) -> io::Result<()> {
+        pub(crate) fn kill_all(&mut self) -> io::Result<()> {
             let root = self.0.id() as i32;
             // Pause first, so that nothing new is started while looking.
             let mut paused = BTreeSet::from([root]);

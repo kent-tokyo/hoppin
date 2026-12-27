@@ -281,7 +281,7 @@ pub(super) fn prepare(
             s.kind = map_text(&s.kind, &mut sub);
             if let StepKind::Reliability(c) = &mut s.kind
                 && let crate::reliability::Definition::ExternalUdf(c) = &mut **c
-                && c.transport == "wasm"
+                && ["wasm", "native"].contains(&c.transport.as_str())
                 && let Some(module) = &mut c.module
             {
                 *module = resolve_path(module, &opts.base_dir)

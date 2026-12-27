@@ -5,6 +5,7 @@ import type { Dict } from './en';
 const ko: Dict = {
   "choice.external-udf.transport.rest": "REST API",
   "choice.external-udf.transport.process": "신뢰하는 외부 프로그램",
+  'choice.external-udf.transport.native': '신뢰할 수 있는 네이티브 플러그인',
   "choice.external-udf.transport.wasm": "WASM 샌드박스",
 
   "choice.hierarchy.mode.paths": "노드마다 한 행",

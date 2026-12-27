@@ -5,6 +5,7 @@ import type { Dict } from './en';
 const ja: Dict = {
   "choice.external-udf.transport.rest": "REST API",
   "choice.external-udf.transport.process": "信頼済みの外部プログラム",
+  'choice.external-udf.transport.native': '信頼済みネイティブプラグイン',
   "choice.external-udf.transport.wasm": "WASMサンドボックス",
 
   "choice.hierarchy.mode.paths": "ノードごとに1行",

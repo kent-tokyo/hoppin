@@ -199,11 +199,12 @@ impl Refs {
             }
             StepKind::Reliability(c) => {
                 if let hoppin_engine::reliability::Definition::ExternalUdf(c) = &**c {
-                    if c.transport == "wasm" {
-                        if let Some(module) = &c.module {
-                            self.path(module, base, scope, file);
-                        }
-                    } else {
+                    if ["wasm", "native"].contains(&c.transport.as_str())
+                        && let Some(module) = &c.module
+                    {
+                        self.path(module, base, scope, file);
+                    }
+                    if c.transport != "wasm" {
                         self.unknown(file, name, "external UDF may have immediate side effects");
                     }
                 }

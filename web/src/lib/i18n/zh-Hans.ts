@@ -5,6 +5,7 @@ import type { Dict } from './en';
 const zhHans: Dict = {
   "choice.external-udf.transport.rest": "REST API",
   "choice.external-udf.transport.process": "可信外部程序",
+  'choice.external-udf.transport.native': '受信任的原生插件',
   "choice.external-udf.transport.wasm": "WASM沙箱",
 
   "choice.hierarchy.mode.paths": "每个节点一行",

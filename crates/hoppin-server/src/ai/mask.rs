@@ -156,7 +156,7 @@ pub(crate) fn secrets(p: &Pipeline) -> Vec<String> {
     {
         // A `notify` action posts to a webhook, whatever the host.
         let name = if step.ty == "external-udf"
-            && ["environment", "arguments"].contains(&f.key.as_str())
+            && ["environment", "arguments", "plugin-config"].contains(&f.key.as_str())
         {
             "secret"
         } else if step.ty == "notify" && f.key == "url" {

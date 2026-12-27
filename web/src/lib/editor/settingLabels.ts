@@ -8,7 +8,10 @@ import type { Locale } from '../i18n.svelte';
 type Names = [string, string, string, string, string];
 
 export const SETTING_LABELS: Record<string, Names> = {
-  'external-udf.module': ["Local WASM module file", "ローカルのWASMモジュール", "本地WASM模块文件", "本機WASM模組檔案", "로컬 WASM 모듈 파일"],
+  'external-udf.plugin-id': ["Native plugin ID", "ネイティブプラグインID", "原生插件ID", "原生外掛ID", "네이티브 플러그인 ID"],
+  'external-udf.plugin-version': ["Native plugin version", "ネイティブプラグインの版", "原生插件版本", "原生外掛版本", "네이티브 플러그인 버전"],
+  'external-udf.plugin-config': ["Native init configuration (JSON object)", "ネイティブの初期設定（JSONオブジェクト）", "原生初始化配置（JSON对象）", "原生初始化設定（JSON物件）", "네이티브 초기 설정 (JSON 객체)"],
+  'external-udf.module': ["Local module file", "ローカルのモジュール", "本地模块文件", "本機模組檔案", "로컬 모듈 파일"],
   'external-udf.module-sha256': ["Pinned module SHA-256", "固定するモジュールのSHA-256", "固定模块SHA-256", "固定模組SHA-256", "고정 모듈 SHA-256"],
   'external-udf.fuel': ["WASM execution fuel budget", "WASMの実行量上限（fuel）", "WASM执行量上限（fuel）", "WASM執行量上限（fuel）", "WASM 실행량 한도 (fuel)"],
   'external-udf.memory': ["WASM linear memory limit", "WASMのリニアメモリ上限", "WASM线性内存上限", "WASM線性記憶體上限", "WASM 선형 메모리 한도"],

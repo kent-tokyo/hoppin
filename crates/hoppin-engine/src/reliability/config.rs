@@ -42,12 +42,25 @@ pub struct UdfOptions {
     pub timeout_ms: u64,
     #[serde(default = "max_bytes")]
     pub max_bytes: usize,
+    pub plugin_id: Option<String>,
+    pub plugin_version: Option<String>,
+    #[serde(
+        default = "plugin_config",
+        skip_serializing_if = "default_plugin_config"
+    )]
+    pub plugin_config: String,
     pub module: Option<String>,
     pub module_sha256: Option<String>,
     #[serde(default = "wasm_fuel", skip_serializing_if = "default_wasm_fuel")]
     pub fuel: u64,
     #[serde(default = "wasm_memory", skip_serializing_if = "default_wasm_memory")]
     pub memory: String,
+}
+fn plugin_config() -> String {
+    "{}".into()
+}
+fn default_plugin_config(s: &str) -> bool {
+    s == "{}"
 }
 fn wasm_fuel() -> u64 {
     10_000_000
@@ -284,8 +297,8 @@ impl Definition {
         }
         match self {
             Self::ExternalUdf(c) => {
-                if !["rest", "process", "wasm"].contains(&c.transport.as_str()) {
-                    return Err("UDF transport must be rest, process or wasm".into());
+                if !["rest", "process", "wasm", "native"].contains(&c.transport.as_str()) {
+                    return Err("UDF transport must be rest, process, wasm or native".into());
                 }
                 if c.batch_size == 0
                     || c.batch_size > 10000
@@ -315,24 +328,37 @@ impl Definition {
                 {
                     return Err("UDF needs 1..2048 distinct input columns and typed outputs with names up to 4096 bytes".into());
                 }
-                if c.transport == "wasm" {
+                if c.transport != "native"
+                    && (c.plugin_id.is_some()
+                        || c.plugin_version.is_some()
+                        || c.plugin_config != "{}")
+                {
+                    return Err(
+                        "plugin-id, plugin-version and plugin-config require native transport"
+                            .into(),
+                    );
+                }
+                if ["wasm", "native"].contains(&c.transport.as_str()) {
                     if c.url.is_some()
-                        || c.program.is_some()
+                        || (c.transport == "wasm" && c.program.is_some())
                         || !c.arguments.is_empty()
                         || !c.headers.is_empty()
-                        || !c.environment.is_empty()
+                        || (c.transport == "wasm" && !c.environment.is_empty())
                     {
-                        return Err("WASM UDF does not accept REST/process settings".into());
+                        return Err(
+                            "WASM/native UDF does not accept REST or custom argument settings"
+                                .into(),
+                        );
                     }
                     if c.module.as_ref().is_none_or(|v| {
                         v.trim().is_empty() || crate::remote::Remote::parse(v).is_some()
                     }) {
-                        return Err("WASM UDF needs a local module file".into());
+                        return Err("WASM/native UDF needs a local module file".into());
                     }
                     let digest = c
                         .module_sha256
                         .as_deref()
-                        .ok_or("WASM UDF needs module-sha256")?;
+                        .ok_or("WASM/native UDF needs module-sha256")?;
                     if !digest.contains("${") {
                         crate::reference::digest_bytes(digest)?;
                     }
@@ -346,7 +372,37 @@ impl Definition {
                         }
                     }
                 } else if c.module.is_some() || c.module_sha256.is_some() {
-                    return Err("module and module-sha256 require WASM transport".into());
+                    return Err("module and module-sha256 require wasm or native transport".into());
+                }
+                if c.transport == "native" {
+                    for value in [&c.plugin_id, &c.plugin_version] {
+                        if value.as_ref().is_none_or(|s| {
+                            s.is_empty()
+                                || s.len() > 128
+                                || !s
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
+                        }) {
+                            return Err("native UDF needs plugin-id and plugin-version (1..128 ASCII identifier characters)".into());
+                        }
+                    }
+                    if c.program.as_ref().is_some_and(|p| {
+                        !p.contains("${") && !std::path::Path::new(p).is_absolute()
+                    }) {
+                        return Err("native UDF program must be an absolute Hoppin CLI path".into());
+                    }
+                    if c.fuel != wasm_fuel() || c.memory != wasm_memory() {
+                        return Err("native code does not support WASM fuel/memory limits".into());
+                    }
+                    if c.plugin_config.len() > 65536 {
+                        return Err("native plugin-config exceeds 64 KiB".into());
+                    }
+                    if !c.plugin_config.contains("${")
+                        && !serde_json::from_str::<serde_json::Value>(&c.plugin_config)
+                            .is_ok_and(|v| v.is_object())
+                    {
+                        return Err("plugin-config must be a JSON object".into());
+                    }
                 }
                 if c.transport == "rest" {
                     if c.program.is_some() || !c.arguments.is_empty() || !c.environment.is_empty() {

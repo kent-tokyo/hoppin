@@ -19,6 +19,7 @@ pub struct Udf {
     stop: Option<Arc<AtomicBool>>,
     cancel: Option<Arc<AtomicBool>>,
     wasm: Option<super::wasm::Wasm>,
+    native: Option<super::native::Native>,
     width: usize,
     failed: Option<String>,
 }
@@ -33,6 +34,7 @@ impl Udf {
             stop: None,
             cancel: None,
             wasm: None,
+            native: None,
             width: 0,
             failed: None,
         }
@@ -95,6 +97,11 @@ impl Udf {
                     self.stop.as_deref(),
                     self.cancel.as_deref(),
                 )?
+        } else if self.config.transport == "native" {
+            self.native
+                .as_mut()
+                .ok_or_else(|| err("native UDF has no frozen module"))?
+                .call(request, self.stop.as_deref(), self.cancel.as_deref())?
         } else if self.config.transport == "rest" {
             let agent: ureq::Agent = crate::redirect::manual(ureq::Agent::config_builder())
                 .timeout_global(Some(Duration::from_millis(self.config.timeout_ms)))
@@ -212,6 +219,9 @@ impl Transform for Udf {
         if self.config.transport == "wasm" {
             self.wasm = Some(super::wasm::Wasm::open(&self.config)?);
         }
+        if self.config.transport == "native" {
+            self.native = Some(super::native::Native::open(&self.config)?);
+        }
         self.columns = self
             .config
             .columns
@@ -257,7 +267,15 @@ impl Transform for Udf {
             return Err(err(e.clone()));
         }
         match self.flush() {
-            Ok(rows) => Ok(Box::new(rows.into_iter().map(Ok))),
+            Ok(rows) => {
+                if let Some(native) = &mut self.native
+                    && let Err(e) = native.close(self.stop.as_deref(), self.cancel.as_deref())
+                {
+                    self.failed = Some(e.to_string());
+                    return Err(e);
+                }
+                Ok(Box::new(rows.into_iter().map(Ok)))
+            }
             Err(e) => {
                 self.failed = Some(e.to_string());
                 Err(e)

@@ -3,6 +3,7 @@
 const en = {
   "choice.external-udf.transport.rest": "REST API",
   "choice.external-udf.transport.process": "Trusted external program",
+  'choice.external-udf.transport.native': 'Trusted native plugin',
   "choice.external-udf.transport.wasm": "WASM sandbox",
 
   "choice.hierarchy.mode.paths": "One row per node",
