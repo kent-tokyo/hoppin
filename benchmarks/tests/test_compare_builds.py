@@ -29,11 +29,11 @@ class CompareBuildsTest(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def run_benchmark(self, root, contents):
+    def run_benchmark(self, root, contents, only=None):
         generator = self.script(root / 'gen', f'#!{sys.executable}\nimport sys\nopen(sys.argv[3], "w").write("x")\n')
         builds = {name: self.script(root / name, FAKE.format(python=sys.executable, content=content))
                   for name, content in contents.items()}
-        return benchmark.execute(builds, generator, 5, 3, 2, 1, root)
+        return benchmark.execute(builds, generator, 5, 3, 2, 1, root, only)
 
     def test_names_only_tasks_that_are_clearly_slower(self):
         def task(name, before, after):
@@ -42,8 +42,8 @@ class CompareBuildsTest(unittest.TestCase):
         report = {'builds': {'base': {}, 'head': {}},
                   'results': [task('slow', 1.0, 1.3), task('tiny', 0.01, 0.02), task('same', 1.0, 1.1)]}
         found = benchmark.slowdowns(report, 15)
-        self.assertEqual(len(found), 1)
-        self.assertTrue(found[0].startswith('slow:'))
+        self.assertEqual(list(found), ['slow'])
+        self.assertTrue(found['slow'].startswith('slow:'))
 
     def test_reports_every_build_and_cleans_scratch(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -56,6 +56,12 @@ class CompareBuildsTest(unittest.TestCase):
             self.assertEqual(list(root.glob('hoppin-builds-*')), [])
             json.dumps(report)
             self.assertIn('| old / new |', benchmark.markdown(report))
+
+    def test_measures_only_the_named_tasks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            report = self.run_benchmark(root, {'old': 'same', 'new': 'same'}, only={'inspect utf-8'})
+            self.assertEqual([r['task'] for r in report['results']], ['inspect utf-8'])
 
     def test_stops_when_outputs_differ(self):
         with tempfile.TemporaryDirectory() as temp:

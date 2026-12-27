@@ -9,7 +9,9 @@ on:
     - cron: "0 18 * * *" # nightly macOS / Windows run (03:00 JST)
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # The nightly run on main must not cut off the run of a merge, or the other
+  # way round, so each event has its own group.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:

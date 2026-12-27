@@ -147,7 +147,7 @@ def tasks(rows, excel_rows):
         yield f'run: {name}', rows, ['run', f'pipeline{index}.toml'], f'pipeline{index}.csv'
 
 
-def execute(builds, generator, rows, excel_rows, runs, warmup, work_dir):
+def execute(builds, generator, rows, excel_rows, runs, warmup, work_dir, only=None):
     with tempfile.TemporaryDirectory(prefix='hoppin-builds-', dir=work_dir) as temp:
         root = Path(temp)
         for encoding in ('utf-8', 'cp932'):
@@ -167,6 +167,8 @@ def execute(builds, generator, rows, excel_rows, runs, warmup, work_dir):
         results = []
         names = list(builds)
         for label, count, arguments, produced in tasks(rows, excel_rows):
+            if only is not None and label not in only:
+                continue
             samples = {name: [] for name in names}
             expected = None
             for turn in range(warmup + runs):
@@ -210,13 +212,14 @@ def markdown(report):
 
 def slowdowns(report, percent):
     """Tasks where the last build is more than `percent` slower than the
-    first. Differences under 20 ms are timer noise and are left out."""
+    first, as {task: description}. Differences under 20 ms are timer noise and
+    are left out."""
     names = list(report['builds'])
-    found = []
+    found = {}
     for result in report['results']:
         before, after = (result['builds'][n]['median_seconds'] for n in (names[0], names[-1]))
         if after - before > 0.02 and after > before * (1 + percent / 100):
-            found.append(f'{result["task"]}: {before:.2f} s -> {after:.2f} s (+{(after / before - 1) * 100:.0f}%)')
+            found[result['task']] = f'{result["task"]}: {before:.2f} s -> {after:.2f} s (+{(after / before - 1) * 100:.0f}%)'
     return found
 
 
@@ -251,7 +254,16 @@ def main():
     if args.max_slowdown is not None:
         slower = slowdowns(report, args.max_slowdown)
         if slower:
-            sys.exit('slower than allowed:\n' + '\n'.join(slower))
+            # A shared runner can slow one task for a while, so a task fails
+            # only when it is slow again, measured twice as long.
+            print('measuring again:\n' + '\n'.join(slower.values()), file=sys.stderr)
+            again = execute(builds, str(Path(args.generator).resolve()), args.rows, args.excel_rows,
+                            args.runs * 2, args.warmup, args.work_dir, only=set(slower))
+            report['remeasured'] = again['results']
+            args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+            confirmed = slowdowns(again, args.max_slowdown)
+            if confirmed:
+                sys.exit('slower than allowed:\n' + '\n'.join(confirmed.values()))
 
 
 if __name__ == '__main__':

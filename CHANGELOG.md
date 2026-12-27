@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CI: the nightly macOS and Windows run no longer cancels the run of a merge into main, and the weekly benchmark neither compares a release with itself nor fails on a single noisy measurement.
+
 ## [0.8.25] - 2026-12-27
 
 ### Added
