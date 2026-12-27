@@ -115,6 +115,27 @@ Give the same options as for the original import (`--env`, policies, `-o` for a 
 
 Versions up to 0.8.16 dropped the brackets of JavaScript arithmetic, so `(a + b) * 2` was converted as `a + b * 2`. `--diff` names these lines, and `hoppin run` warns when it runs such a definition that still has its `.hpl` beside it, also from a workflow. With `--strict` it does not run it (exit status 3). Without the `.hpl`, or for a file named only through `${...}`, this cannot be told.
 
+### Find and convert again
+
+```sh
+hoppin hop audit ./pipelines              # which definitions a new import would write differently, and why
+hoppin hop reimport ./pipelines --dry-run --backup
+hoppin hop reimport ./pipelines --backup  # convert them again, keeping the old files as *.bak
+```
+
+`audit` writes nothing and exits with status 2 when something needs a look. `hoppin hop import` records on the first line of a definition the version that converted it and a mark of what it wrote, which tells the cases apart:
+
+| Status | Meaning | `reimport` |
+|---|---|---|
+| `current` | A new import writes the same. | Leaves it. |
+| `outdated` | Differs, and it was not changed by hand. | Rewrites it. |
+| `unverified` | Differs and has no mark: converted by an earlier Hoppin, by the web UI or Python, or saved again in the web editor. Edits by hand cannot be ruled out. | Only with `--backup`. |
+| `edited` | Changed by hand since the import, or it looks converted with `--guard-csv`. | Only with `--force`; the old file is kept. |
+| `needs_options` | Converted with a policy file, or with `--env` and none given now. | Leaves it. |
+| `no_source`, `cannot_import` | The Hop file is not beside it, or cannot be converted. | Leaves it. |
+
+Description, tags, `accept-findings` and step positions are carried over. Other edits are not merged: copy them from the `.bak` file. Definitions saved under another folder than their Hop file are not found.
+
 ## SFTP workflow actions
 
 Hop's SFTP get and put actions, including named `sftp-connection` metadata, become `sftp-get` and `sftp-put`. Host verification is required; file names are not added to workflow results. Per-action key files, proxies, source deletion or moving and previous-result inputs stop the import. Patterns are interpreted as Rust regular expressions, so patterns using unsupported Java-only syntax must be rewritten. See [SFTP folders](workflows.md#sftp-folders).
