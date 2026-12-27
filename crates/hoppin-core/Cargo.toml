@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-core"
-description = "Shared types for Hoppin ETL rows, schemas, and values, with date and number parsing and SQL load planning"
+description = "Core types for the Hoppin ETL tool: schemas, typed rows, multilingual date and number parsing, and SQL plans that append rows or replace a chosen period in one transaction."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

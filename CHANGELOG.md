@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The crates.io descriptions of `hoppin` and the `hoppin-*` crates say what each crate does and what it supports.
+
 ## [0.8.23] - 2026-12-27
 
 ### Added

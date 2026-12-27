@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-csv"
-description = "Streaming CSV and TSV reader and writer with legacy encoding detection, type inference, and row-level diagnostics"
+description = "Streaming CSV and TSV reader and writer for messy business files: detects the encoding (Shift_JIS, GB18030, Big5, ...), delimiter, and header, infers column types, and reports bad rows by line number."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
