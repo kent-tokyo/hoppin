@@ -59,9 +59,15 @@ jobs:
           git worktree add --detach ../base "$base"
           echo "BASE_COMMIT=$(git -C ../base rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "base: $base"
+          # Nothing to compare when main is still at the release.
+          if [ "$(git -C ../base rev-parse HEAD)" = "$(git rev-parse HEAD)" ]; then
+            echo "SAME=true" >> "$GITHUB_ENV"
+            echo "Head is the base ($base): nothing to compare." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           # The same training run for both.
           cp scripts/pgo_build.py ../base/scripts/pgo_build.py
       - name: Build both the same way
+        if: env.SAME != 'true'
         run: |
           for dir in ../base .; do
             if [ "$PGO" = true ]; then
@@ -72,6 +78,7 @@ jobs:
           done
           cargo build --release --locked -p hoppin-csv --example gen_sales
       - name: Compare
+        if: env.SAME != 'true'
         run: |
           echo "base $BASE_COMMIT, head $(git rev-parse HEAD), PGO $PGO" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 benchmarks/compare_builds.py \
@@ -79,7 +86,7 @@ jobs:
             --build base=../base/target/release/hoppin --build head=target/release/hoppin \
             --max-slowdown "$MAX_SLOWDOWN" --output "$RUNNER_TEMP/bench.json" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-      - if: always()
+      - if: always() && env.SAME != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: benchmark
