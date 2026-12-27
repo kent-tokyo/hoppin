@@ -17,6 +17,34 @@ const SERVICE: &str = "hoppin";
 /// reach them through [`get`].
 const AI_SERVICE: &str = "hoppin-ai";
 
+/// Preserve the previous platform stores and service/account identity while
+/// selecting the stable Linux backend with the patched D-Bus dependency.
+fn initialize_store() -> keyring::Result<()> {
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new()?;
+    #[cfg(target_os = "windows")]
+    let store = windows_native_keyring_store::Store::new()?;
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    let store = zbus_secret_service_keyring_store::Store::new()?;
+    #[cfg(all(any(unix, windows), not(any(target_os = "ios", target_os = "android"))))]
+    {
+        keyring::set_default_store(store);
+        Ok(())
+    }
+    #[cfg(not(all(any(unix, windows), not(any(target_os = "ios", target_os = "android")))))]
+    Err(keyring::Error::NoDefaultStore)
+}
+fn entry(service: &str, name: &str) -> keyring::Result<keyring::Entry> {
+    static STORE: OnceLock<keyring::Result<()>> = OnceLock::new();
+    if STORE.get_or_init(initialize_store).is_err() {
+        return Err(keyring::Error::NoDefaultStore);
+    }
+    keyring::Entry::new(service, name)
+}
+
 enum Backend {
     /// The operating system's store.
     Os,
@@ -47,7 +75,7 @@ pub fn turn_off() {
 pub fn available() -> bool {
     match backend() {
         Backend::Os => *OS_WORKS.get_or_init(|| {
-            keyring::Entry::new(SERVICE, "hoppin-probe")
+            entry(SERVICE, "hoppin-probe")
                 .is_ok_and(|e| matches!(e.get_password(), Ok(_) | Err(keyring::Error::NoEntry)))
         }),
         Backend::Memory(_) => true,
@@ -62,7 +90,7 @@ pub fn get(name: &str) -> Option<String> {
             if !available() {
                 return None;
             }
-            keyring::Entry::new(SERVICE, name).ok()?.get_password().ok()
+            entry(SERVICE, name).ok()?.get_password().ok()
         }
         Backend::Memory(m) => m.lock().ok()?.get(name).cloned(),
         Backend::Off => None,
@@ -76,10 +104,7 @@ pub(crate) fn ai_get(provider: &str) -> Option<String> {
             if !available() {
                 return None;
             }
-            keyring::Entry::new(AI_SERVICE, provider)
-                .ok()?
-                .get_password()
-                .ok()
+            entry(AI_SERVICE, provider).ok()?.get_password().ok()
         }
         Backend::Memory(m) => m.lock().ok()?.get(&ai_slot(provider)).cloned(),
         Backend::Off => None,
@@ -93,7 +118,7 @@ pub(crate) fn ai_set(provider: &str, key: &str) -> Result<bool, String> {
             if !available() {
                 return Ok(false);
             }
-            keyring::Entry::new(AI_SERVICE, provider)
+            entry(AI_SERVICE, provider)
                 .and_then(|e| e.set_password(key))
                 .map_err(|e| format!("could not keep the API key: {e}"))?;
             Ok(true)
@@ -115,7 +140,7 @@ pub(crate) fn ai_delete(provider: &str) -> Result<(), String> {
             if !available() {
                 return Ok(());
             }
-            match keyring::Entry::new(AI_SERVICE, provider).and_then(|e| e.delete_credential()) {
+            match entry(AI_SERVICE, provider).and_then(|e| e.delete_credential()) {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(e) => Err(format!("could not remove the API key: {e}")),
             }
@@ -142,7 +167,7 @@ pub fn set(name: &str, password: &str) -> Result<(), String> {
             if !available() {
                 return Err(unavailable());
             }
-            keyring::Entry::new(SERVICE, name)
+            entry(SERVICE, name)
                 .and_then(|e| e.set_password(password))
                 .map_err(|e| format!("could not keep the password of {name}: {e}"))
         }
@@ -163,7 +188,7 @@ pub fn delete(name: &str) -> Result<(), String> {
             if !available() {
                 return Ok(());
             }
-            match keyring::Entry::new(SERVICE, name).and_then(|e| e.delete_credential()) {
+            match entry(SERVICE, name).and_then(|e| e.delete_credential()) {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(e) => Err(format!("could not remove the password of {name}: {e}")),
             }

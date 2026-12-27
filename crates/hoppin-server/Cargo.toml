@@ -34,7 +34,7 @@ hoppin-engine.workspace = true
 hoppin-excel.workspace = true
 hoppin-hop.workspace = true
 http-body-util = "0.1"
-keyring = "4"
+keyring = { package = "keyring-core", version = "1.1" }
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"] }
@@ -50,3 +50,15 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time"]
 [dev-dependencies]
 encoding_rs.workspace = true
 tower = { version = "0.5", features = ["util"] }
+
+# Pick the stable stores directly so Linux is not pinned to keyring 4's zbus 5.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "1"
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
+# Enforce the RustSec patched floor, including when regenerating the lockfile.
+zbus = { version = "6.9", default-features = false }
