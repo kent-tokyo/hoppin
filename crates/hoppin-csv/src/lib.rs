@@ -11,6 +11,7 @@
 pub mod infer;
 pub mod inspect;
 mod lines;
+mod parse;
 pub mod record;
 pub mod sniff;
 mod verified;
@@ -442,25 +443,19 @@ fn prepare<R: Read, S: TextSource>(
     };
     let stream = Cursor::new(sample).chain(input);
     let decoder = DecodeReader::new(stream, encoding, ErrorMode::Replace);
-    let mut inner = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .quote(quote)
-        .quoting(quote != 0)
-        .has_headers(false)
-        .flexible(true)
-        .buffer_capacity(READ_BUF)
-        .from_reader(rewrite(source(decoder)?));
-    let mut record = csv::StringRecord::new();
+    let mut inner = parse::Parser::new(
+        rewrite(source(decoder)?),
+        delimiter,
+        (quote != 0).then_some(quote),
+    );
+    let mut record = ParsedRecord::default();
     let mut ended = false;
-    let mut next = |inner: &mut csv::Reader<_>, record: &mut csv::StringRecord| {
-        if ended || !inner.read_record(record).map_err(csv_err)? {
+    let mut next = |inner: &mut parse::Parser<_>, record: &mut ParsedRecord| {
+        if ended || !record.read(inner)? {
             return Ok::<_, io::Error>(false);
         }
-        ended = end_of_input(
-            record.len(),
-            record.get(record.len().wrapping_sub(1)),
-            || record.position().map_or(0, |p| p.line()),
-        )?;
+        let last = record.fields().last().map(utf8).transpose()?;
+        ended = end_of_input(record.ends.len(), last, || record.line)?;
         Ok(!ended)
     };
     for _ in 0..window.skip_leading {
@@ -472,7 +467,10 @@ fn prepare<R: Read, S: TextSource>(
     let width = sample_rows.first().map_or(0, Vec::len);
     let (headers, renamed) = if has_header {
         if next(&mut inner, &mut record)? {
-            let raw: Vec<String> = record.iter().map(str::to_string).collect();
+            let raw = record
+                .fields()
+                .map(|f| utf8(f).map(str::to_string))
+                .collect::<io::Result<Vec<String>>>()?;
             let names = unique_names(raw.clone());
             let renamed = raw
                 .into_iter()
@@ -492,7 +490,7 @@ fn prepare<R: Read, S: TextSource>(
     };
     let parser = Parser {
         inner,
-        record: csv::ByteRecord::new(),
+        record: ParsedRecord::default(),
         expected: (!headers.is_empty()).then_some(headers.len()),
         encoding,
         normalize_width: options.normalize_width,
@@ -521,7 +519,7 @@ fn excel_delimiter(text: &str) -> Option<u8> {
 /// Size of the read and parse buffers.
 const READ_BUF: usize = 64 * 1024;
 /// Rows handed from the reader thread to the caller at a time...
-const BATCH_ROWS: usize = 256;
+const BATCH_ROWS: usize = 1024;
 /// ...or fewer, once they hold this many bytes of text (wide rows).
 const BATCH_BYTES: usize = 128 * 1024;
 /// Batches the reader thread may be ahead of the caller. Together with the
@@ -530,15 +528,42 @@ const BATCHES_AHEAD: usize = 4;
 
 /// Turns the decoded text into rows.
 struct Parser<S: TextSource> {
-    inner: csv::Reader<S>,
-    record: csv::ByteRecord,
+    inner: parse::Parser<S>,
+    record: ParsedRecord,
     /// Fields per row: from the header, or from the first row of a
     /// headerless file whose sample was empty.
     expected: Option<usize>,
     encoding: TextEncoding,
     normalize_width: bool,
     skip_trailing: usize,
-    trailing: VecDeque<csv::ByteRecord>,
+    trailing: VecDeque<ParsedRecord>,
+}
+
+/// A record on its own, where it can't go straight into a [`RawBatch`].
+#[derive(Default)]
+struct ParsedRecord {
+    text: Vec<u8>,
+    ends: Vec<usize>,
+    line: u64,
+}
+
+impl ParsedRecord {
+    fn read<R: Read>(&mut self, parser: &mut parse::Parser<R>) -> io::Result<bool> {
+        self.text.clear();
+        self.ends.clear();
+        let line = parser.read(&mut self.text, &mut self.ends)?;
+        self.line = line.unwrap_or(self.line);
+        Ok(line.is_some())
+    }
+
+    fn fields(&self) -> impl Iterator<Item = &[u8]> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let field = &self.text[start..end];
+            start = end;
+            field
+        })
+    }
 }
 
 /// What kind of row a [`RawRow`] is.
@@ -678,55 +703,64 @@ impl<S: TextSource> Parser<S> {
     }
 
     fn fill_rows(&mut self, batch: &mut RawBatch) -> bool {
+        // Nothing to change or hold back: parse straight into the batch.
+        let direct = !self.normalize_width && self.skip_trailing == 0;
         while !batch.is_full() {
-            // Bytes, not `StringRecord`: the decoder's output is UTF-8
-            // already, and the reader checks it once per batch (SIMD).
-            match self.inner.read_byte_record(&mut self.record) {
-                Ok(false) => return false,
-                Err(e) => {
-                    batch.error = Some(csv_err(e));
-                    return false;
-                }
-                Ok(true) => {}
-            }
-            let fields = self.record.len();
-            let last = self.record.get(fields.wrapping_sub(1));
-            match end_of_input(fields, last.and_then(|f| utf8(f).ok()), || {
-                self.record.position().map_or(0, |p| p.line())
-            }) {
-                Ok(false) => {}
-                Ok(true) => return false,
-                Err(e) => {
-                    batch.error = Some(e);
-                    return false;
-                }
-            }
-            if self.skip_trailing > 0 {
-                if self.trailing.len() < self.skip_trailing {
-                    self.trailing.push_back(std::mem::take(&mut self.record));
-                    continue;
-                }
-                // Reuse the oldest record's buffer on the next read.
-                let oldest = self.trailing.pop_front().unwrap();
-                self.trailing
-                    .push_back(std::mem::replace(&mut self.record, oldest));
-            }
-            let line = self.record.position().map_or(0, |p| p.line());
             let first_field = batch.ends.len();
-            for f in self.record.iter() {
-                if self.normalize_width {
-                    match utf8(f) {
-                        Ok(f) => batch.text.extend_from_slice(normalize_width(f).as_bytes()),
-                        Err(e) => {
-                            batch.error = Some(e);
-                            return false;
+            let start = batch.text.len();
+            let line = if direct {
+                match self.inner.read(&mut batch.text, &mut batch.ends) {
+                    Ok(None) => return false,
+                    Ok(Some(line)) => {
+                        let fields = batch.ends.len() - first_field;
+                        let last_start = match fields {
+                            1 => start,
+                            _ => batch.ends[batch.ends.len() - 2],
+                        };
+                        let last = utf8(&batch.text[last_start..]).ok();
+                        match end_of_input(fields, last, || line) {
+                            Ok(false) => line,
+                            end => {
+                                batch.text.truncate(start);
+                                batch.ends.truncate(first_field);
+                                batch.error = end.err();
+                                return false;
+                            }
                         }
                     }
-                } else {
-                    batch.text.extend_from_slice(f);
+                    Err(e) => {
+                        batch.text.truncate(start);
+                        batch.ends.truncate(first_field);
+                        batch.error = Some(e);
+                        return false;
+                    }
                 }
-                batch.ends.push(batch.text.len());
-            }
+            } else {
+                match self.next_held() {
+                    Ok(None) => return false,
+                    Ok(Some(false)) => continue,
+                    Ok(Some(true)) => {}
+                    Err(e) => {
+                        batch.error = Some(e);
+                        return false;
+                    }
+                }
+                for f in self.record.fields() {
+                    if self.normalize_width {
+                        match utf8(f) {
+                            Ok(f) => batch.text.extend_from_slice(normalize_width(f).as_bytes()),
+                            Err(e) => {
+                                batch.error = Some(e);
+                                return false;
+                            }
+                        }
+                    } else {
+                        batch.text.extend_from_slice(f);
+                    }
+                    batch.ends.push(batch.text.len());
+                }
+                self.record.line
+            };
             let fields = batch.ends.len() - first_field;
             let expected = *self.expected.get_or_insert(fields);
             let kind = if fields != expected {
@@ -742,6 +776,29 @@ impl<S: TextSource> Parser<S> {
             });
         }
         true
+    }
+
+    /// Reads into `self.record`. `Some(false)`: the record is held back as
+    /// one of the last `skip_trailing`; `None` at the end of the input.
+    fn next_held(&mut self) -> io::Result<Option<bool>> {
+        if !self.record.read(&mut self.inner)? {
+            return Ok(None);
+        }
+        let last = self.record.fields().last().and_then(|f| utf8(f).ok());
+        if end_of_input(self.record.ends.len(), last, || self.record.line)? {
+            return Ok(None);
+        }
+        if self.skip_trailing > 0 {
+            if self.trailing.len() < self.skip_trailing {
+                self.trailing.push_back(std::mem::take(&mut self.record));
+                return Ok(Some(false));
+            }
+            // Reuse the oldest record's buffer on the next read.
+            let oldest = self.trailing.pop_front().expect("not empty");
+            self.trailing
+                .push_back(std::mem::replace(&mut self.record, oldest));
+        }
+        Ok(Some(true))
     }
 
     fn bytes_read(&self) -> u64 {
@@ -1297,13 +1354,6 @@ fn mark_invalid(batch: &mut RawBatch) {
 
 /// U+FFFD in UTF-8.
 const REPLACEMENT: &[u8] = "\u{FFFD}".as_bytes();
-
-fn csv_err(e: csv::Error) -> io::Error {
-    match e.into_kind() {
-        csv::ErrorKind::Io(e) => e,
-        other => io::Error::new(io::ErrorKind::InvalidData, format!("{other:?}")),
-    }
-}
 
 fn unique_names(raw: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
