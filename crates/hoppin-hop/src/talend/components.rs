@@ -7,6 +7,8 @@ use super::{Column, Connection, Node, Parsed};
 
 pub(super) struct Build<'a> {
     pub job: &'a Parsed,
+    /// The job's file name, without its extension.
+    pub stem: &'a str,
     pub connections: &'a [Connection],
     pub notes: &'a mut Vec<String>,
     pub parameters: &'a mut Parameters,
@@ -558,18 +560,50 @@ fn delimited_input(node: &Node, flow: &mut Flow, build: &mut Build) -> Result<Ou
     // conversion step, its error route carries the same lines.
     let types = columns.iter().any(|c| !c.is_text() && c.ty != "id_Date");
     let dates = columns.iter().any(|c| c.ty == "id_Date");
-    if types != dates && last != names {
-        if build
-            .connections
+    let rejects = build
+        .connections
+        .iter()
+        .any(|c| c.source == node.name && c.kind == "REJECT");
+    if types && dates && rejects && last != names {
+        // Lines rejected by either conversion. Those of the second are
+        // turned back into text, so that both look the same.
+        let cast = format!("{names} (types)");
+        let back = format!("{} (rejected dates)", node.name);
+        let text: Vec<(String, String)> = columns
             .iter()
-            .any(|c| c.source == node.name && c.kind == "REJECT")
-        {
+            .filter(|c| !c.is_text() && c.ty != "id_Date")
+            .map(|c| (c.name.clone(), "string".to_string()))
+            .collect();
+        flow.step(&back, "cast", &[format!("columns = {}", table(&text))]);
+        flow.hop(&last, &back, "error");
+        let both = format!("{} (rejected)", node.name);
+        flow.step(&both, "pass", &[]);
+        flow.hop(&cast, &both, "error");
+        flow.hop(&back, &both, "");
+        build.notes.push(format!(
+            "{}: rejected rows carry error_step, error_column and error_reason instead of Talend's errorCode and errorMessage",
+            node.name
+        ));
+        out.insert("REJECT".to_string(), (both, ""));
+    } else if types != dates && last != names {
+        if rejects {
             build.notes.push(format!(
                 "{}: rejected rows carry error_step, error_column and error_reason instead of Talend's errorCode and errorMessage",
                 node.name
             ));
         }
         out.insert("REJECT".to_string(), (last, "error"));
+    } else if rejects && !types && !dates {
+        // Text columns cannot fail to convert: no line is rejected. A line
+        // that cannot be read stops the run instead.
+        let none = format!("{} (no rejects)", node.name);
+        flow.step(
+            &none,
+            "filter",
+            &[format!("condition = {}", quote("1 = 0"))],
+        );
+        flow.hop(&last, &none, "");
+        out.insert("REJECT".to_string(), (none, ""));
     }
     Ok(out)
 }
@@ -778,6 +812,17 @@ fn database_output(
     match node.value("TABLE_ACTION") {
         None | Some("NONE") => {}
         Some("CLEAR" | "TRUNCATE") => settings.push("truncate = true".to_string()),
+        Some("CREATE_IF_NOT_EXISTS") => build.notes.push(format!(
+            "{}: Hoppin does not create the table; create it before the first run",
+            node.name
+        )),
+        Some("DROP_IF_EXISTS_AND_CREATE") => {
+            settings.push("truncate = true".to_string());
+            build.notes.push(format!(
+                "{}: Talend drops and creates the table; Hoppin empties it and keeps its definition, so create it before the first run",
+                node.name
+            ));
+        }
         Some(other) => return Err(format!("the table action {other} is not supported")),
     }
     let keys: Vec<String> = node
@@ -1034,11 +1079,13 @@ fn join_row(
     let inner = node.flag("USE_INNER_JOIN");
     let marker = format!("{} matched", node.name);
     if inner {
+        // A lookup key already copied cannot be copied twice.
         let key = lookup
             .columns()
-            .first()
+            .iter()
             .map(|c| c.name.clone())
-            .unwrap_or_else(|| keys[0].1.clone());
+            .find(|c| values.iter().all(|v| v.0 != *c))
+            .ok_or("an inner join that copies every lookup column is not converted")?;
         values.push((key, marker.clone()));
     }
     flow.step(
@@ -1080,6 +1127,291 @@ fn join_row(
     Ok(BTreeMap::from([("FLOW".to_string(), (last, ""))]))
 }
 
+fn denormalize(
+    node: &Node,
+    inputs: &[Input],
+    flow: &mut Flow,
+    build: &mut Build,
+) -> Result<Outputs, String> {
+    let input = main_input(inputs)?;
+    let mut joined = BTreeMap::new();
+    let mut merge = false;
+    for row in node.rows("DENORMALIZE_COLUMNS") {
+        let name = row.get("INPUT_COLUMN").copied().unwrap_or_default();
+        let delimiter = super::expr::setting(row.get("DELIMITER").copied().unwrap_or_default())?;
+        merge |= row.get("MERGE").copied() == Some("true");
+        joined.insert(name.to_string(), delimiter);
+    }
+    if joined.is_empty() {
+        return Err("no column is chosen".into());
+    }
+    let columns: Vec<String> = input.columns().iter().map(|c| c.name.clone()).collect();
+    let group: Vec<String> = columns
+        .iter()
+        .filter(|c| !joined.contains_key(*c))
+        .cloned()
+        .collect();
+    let mut from = (input.step.clone(), input.when);
+    if merge {
+        let step = format!("{} (merge)", node.name);
+        flow.step(
+            &step,
+            "unique",
+            &[format!("columns = {}", list(columns.clone()))],
+        );
+        flow.hop(&from.0, &step, from.1);
+        from = (step, "");
+    }
+    let mut aggregates = Vec::new();
+    for (name, delimiter) in &joined {
+        aggregates.push((
+            name.clone(),
+            format!(
+                "concat({}, '{}')",
+                backtick(name)?,
+                delimiter.replace('\'', "''")
+            ),
+        ));
+    }
+    let mut settings = vec![format!("aggregates = {}", table(&aggregates))];
+    if !group.is_empty() {
+        settings.push(format!("group = {}", list(group)));
+    }
+    flow.step(&node.name, "group-by", &settings);
+    flow.hop(&from.0, &node.name, from.1);
+    let pick = format!("{} (columns)", node.name);
+    flow.step(&pick, "select", &[format!("columns = {}", list(columns))]);
+    flow.hop(&node.name, &pick, "");
+    build.notes.push(format!(
+        "{}: the rows come out sorted by the other columns, not in the order they arrived",
+        node.name
+    ));
+    Ok(one_out(&pick))
+}
+
+fn normalize(node: &Node, inputs: &[Input], flow: &mut Flow) -> Result<Outputs, String> {
+    let input = main_input(inputs)?;
+    refuse(
+        node,
+        &["CSV_OPTION", "DEDUPLICATE", "DISCARD_TRAILING_EMPTY_STR"],
+    )?;
+    let column = node
+        .value("NORMALIZE_COLUMN")
+        .ok_or("no column is chosen")?
+        .to_string();
+    let separator = node.text("ITEMSEPARATOR")?;
+    literal_separator(&separator)?;
+    flow.step(
+        &node.name,
+        "split-rows",
+        &[
+            format!("column = {}", quote(&column)),
+            format!("separator = {}", quote(&separator)),
+        ],
+    );
+    flow.hop(&input.step, &node.name, input.when);
+    let mut last = node.name.clone();
+    if node.flag("TRIM") {
+        let name = format!("{} (trim)", node.name);
+        let code = format!("trim({})", backtick(&column)?);
+        flow.step(
+            &name,
+            "calc",
+            &[format!("columns = {}", table(&[(column, code)]))],
+        );
+        flow.hop(&last, &name, "");
+        last = name;
+    }
+    Ok(one_out(&last))
+}
+
+/// Talend reads a separator as a regular expression.
+fn literal_separator(separator: &str) -> Result<(), String> {
+    if separator.is_empty() || separator.chars().any(|c| "\\[](){}*+?^$.|".contains(c)) {
+        return Err(format!(
+            "the separator `{separator}` is a regular expression, which is not converted"
+        ));
+    }
+    Ok(())
+}
+
+/// One column of text split into the columns the output adds.
+fn extract_fields(
+    node: &Node,
+    inputs: &[Input],
+    flow: &mut Flow,
+    build: &mut Build,
+) -> Result<Outputs, String> {
+    let input = main_input(inputs)?;
+    refuse(node, &["CHECK_DATE", "CHECK_FIELDS_NUM"])?;
+    let column = node
+        .value("FIELD")
+        .ok_or("no column is chosen")?
+        .to_string();
+    let separator = node.text("FIELDSEPARATOR")?;
+    literal_separator(&separator)?;
+    if build
+        .connections
+        .iter()
+        .any(|c| c.source == node.name && c.kind == "REJECT")
+    {
+        return Err("rows it rejects are not converted".into());
+    }
+    let before: Vec<&str> = input.columns().iter().map(|c| c.name.as_str()).collect();
+    let output = node.flow_schema();
+    let added: Vec<Column> = output
+        .iter()
+        .filter(|c| !before.contains(&c.name.as_str()))
+        .cloned()
+        .collect();
+    if added.is_empty() {
+        return Err("it adds no column".into());
+    }
+    if node.flag("ADVANCED_SEPARATOR") && added.iter().any(|c| !c.is_text()) {
+        return Err("numbers with their own separators are not converted".into());
+    }
+    let names: Vec<String> = added.iter().map(|c| c.name.clone()).collect();
+    flow.step(
+        &node.name,
+        "split",
+        &[
+            format!("column = {}", quote(&column)),
+            format!("separator = {}", quote(&separator)),
+            format!("into = {}", list(names.clone())),
+            "keep = true".to_string(),
+        ],
+    );
+    flow.hop(&input.step, &node.name, input.when);
+    let mut last = node.name.clone();
+    if node.flag("TRIM") {
+        let name = format!("{} (trim)", node.name);
+        let trimmed: Vec<(String, String)> = names
+            .iter()
+            .map(|n| Ok((n.clone(), format!("trim({})", backtick(n)?))))
+            .collect::<Result<_, String>>()?;
+        flow.step(&name, "calc", &[format!("columns = {}", table(&trimmed))]);
+        flow.hop(&last, &name, "");
+        last = name;
+    }
+    let pick = format!("{} (columns)", node.name);
+    flow.step(
+        &pick,
+        "select",
+        &[format!(
+            "columns = {}",
+            list(output.iter().map(|c| c.name.clone()))
+        )],
+    );
+    flow.hop(&last, &pick, "");
+    let last = typed(flow, &pick, &added, build.notes)?;
+    Ok(one_out(&last))
+}
+
+/// Each line of a file as one column.
+fn full_row_input(node: &Node, flow: &mut Flow, build: &mut Build) -> Result<Outputs, String> {
+    refuse(node, &["UNCOMPRESS", "RANDOM"])?;
+    if rows_setting(node, "FOOTER")? != 0
+        || node
+            .value("LIMIT")
+            .is_some_and(|v| !v.trim_matches('"').is_empty())
+    {
+        return Err("a footer or row limit is not supported".into());
+    }
+    let [column] = node.flow_schema() else {
+        return Err("it needs one column".into());
+    };
+    let header = rows_setting(node, "HEADER")?;
+    // A delimiter that text files do not hold.
+    let mut settings = vec![
+        format!("file = {}", quote(&file_name(node, "FILENAME", build)?)),
+        format!("delimiter = {}", quote("\u{1}")),
+        "enclosure = \"\"".to_string(),
+        "header = false".to_string(),
+    ];
+    if header > 0 {
+        settings.push(format!("skip-leading = {header}"));
+    }
+    if let Some(e) = encoding(node) {
+        settings.push(format!("encoding = {}", quote(&e)));
+    }
+    flow.step(&node.name, "csv-input", &settings);
+    let pick = format!("{} (columns)", node.name);
+    flow.step(
+        &pick,
+        "rename",
+        &[format!(
+            "columns = {}",
+            table(&[("column_1".to_string(), column.name.clone())])
+        )],
+    );
+    flow.hop(&node.name, &pick, "");
+    Ok(one_out(&pick))
+}
+
+/// The file that stands for the memory shared by `tHashOutput` and
+/// `tHashInput`.
+fn hash_file(build: &Build, name: &str) -> String {
+    format!("${{HOPPIN_DIR}}/{}_{name}.csv", build.stem)
+}
+
+fn hash_output(
+    node: &Node,
+    inputs: &[Input],
+    flow: &mut Flow,
+    build: &mut Build,
+) -> Result<Outputs, String> {
+    if node.flag("LINK_WITH") {
+        return Err("several outputs writing one hash are not converted".into());
+    }
+    let file = hash_file(build, &node.name);
+    after(
+        flow,
+        inputs,
+        &node.name,
+        "csv-output",
+        &[format!("file = {}", quote(&file))],
+    )?;
+    build.notes.push(format!(
+        "{}: the rows Talend keeps in memory are written to {file}",
+        node.name
+    ));
+    let mut out = one_out(&node.name);
+    out.clear();
+    Ok(out)
+}
+
+fn hash_input(node: &Node, flow: &mut Flow, build: &mut Build) -> Result<Outputs, String> {
+    let source = node.value("LIST").ok_or("it names no tHashOutput")?;
+    if !build
+        .job
+        .nodes
+        .iter()
+        .any(|n| n.name == source && n.component == "tHashOutput")
+    {
+        return Err(format!("`{source}` is not a tHashOutput of this job"));
+    }
+    // The file holds dates written the ISO way.
+    let columns: Vec<Column> = node
+        .flow_schema()
+        .iter()
+        .map(|c| Column {
+            pattern: "yyyy-MM-dd".into(),
+            ..c.clone()
+        })
+        .collect();
+    let file = hash_file(build, source);
+    flow.step(
+        &node.name,
+        "csv-input",
+        &[
+            format!("file = {}", quote(&file)),
+            "header = true".to_string(),
+        ],
+    );
+    let last = typed(flow, &node.name, &columns, build.notes)?;
+    Ok(one_out(&last))
+}
+
 fn component(
     node: &Node,
     inputs: &[Input],
@@ -1116,6 +1448,12 @@ fn component(
             )?;
             Ok(one_out(&node.name))
         }
+        "tDenormalize" => denormalize(node, inputs, flow, build),
+        "tNormalize" => normalize(node, inputs, flow),
+        "tExtractDelimitedFields" => extract_fields(node, inputs, flow, build),
+        "tFileInputFullRow" => full_row_input(node, flow, build),
+        "tHashOutput" => hash_output(node, inputs, flow, build),
+        "tHashInput" => hash_input(node, flow, build),
         "tMsgBox" => {
             after(flow, inputs, &node.name, "log", &[])?;
             Ok(one_out(&node.name))

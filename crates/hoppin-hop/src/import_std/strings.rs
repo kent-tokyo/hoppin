@@ -252,23 +252,26 @@ pub(super) fn replace_string(f: &Element) -> Result<(String, String), String> {
                 ),
             ));
         }
-        text(&if regex {
-            // Java's `$1` is `${1}` here (so `$1a` stays group 1 then `a`).
-            let mut out = String::new();
-            let mut chars = by.chars().peekable();
-            while let Some(c) = chars.next() {
-                if c == '$' && chars.peek().is_some_and(char::is_ascii_digit) {
-                    out.push_str("${");
-                    out.push(chars.next().unwrap_or('0'));
-                    out.push('}');
-                } else {
-                    out.push(c);
+        // Java's `$1` is `${1}` here (so `$1a` stays group 1 then `a`), and
+        // Java's `\x` is the character `x` itself.
+        let mut out = String::new();
+        let mut chars = by.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '$' && chars.peek().is_some_and(char::is_ascii_digit) {
+                out.push_str("${");
+                out.push(chars.next().unwrap_or('0'));
+                out.push('}');
+            } else if c == '\\' {
+                match chars.next() {
+                    Some('$') => out.push_str("$$"),
+                    Some(next) => out.push(next),
+                    None => return Err(format!("`{input}`: the replacement ends with `\\`")),
                 }
+            } else {
+                out.push(c);
             }
-            out
-        } else {
-            by.replace('$', "$$")
-        })
+        }
+        text(&out)
     };
     let output = txt(f, "out_stream_name").unwrap_or(input);
     Ok((

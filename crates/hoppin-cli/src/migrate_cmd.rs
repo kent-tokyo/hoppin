@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-const USAGE: &str = "Usage: hoppin migrate [--json] <folder>";
+const USAGE: &str =
+    "Usage: hoppin migrate [--json] <folder>\n       hoppin migrate --out <new folder> <folder>";
 
 #[derive(Default)]
 struct Found {
@@ -115,6 +116,130 @@ fn report(folder: &Path) -> Result<Value, String> {
     Ok(json!({"files": files, "unreadable": unreadable}))
 }
 
+/// Copies the folder, so that files converted in the copy keep their
+/// relative paths and the originals are not touched.
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    let error = |e: std::io::Error| format!("cannot copy {}: {e}", from.display());
+    std::fs::create_dir(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let ty = entry.file_type().map_err(error)?;
+        let target = to.join(entry.file_name());
+        if ty.is_dir() {
+            copy(&entry.path(), &target)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), &target).map_err(error)?;
+        }
+        // Links are left out: they can lead outside the folder.
+    }
+    Ok(())
+}
+
+/// Imports one file of the copy with the tool's own `import` command.
+fn import(tool: &str, path: &Path) -> Result<(), String> {
+    let args = ["import".to_string(), path.to_string_lossy().into_owned()];
+    let code = match tool {
+        "Hop" => crate::hop_cmd::run(&args),
+        "Pentaho" => crate::kettle_cmd::run(&args),
+        "Talend" => crate::talend_cmd::run(&args),
+        _ => crate::knime_cmd::run(&args),
+    }?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err("the import failed".into())
+    }
+}
+
+fn convert_all(folder: &Path, out: &Path) -> Result<u8, String> {
+    if out.exists() {
+        return Err(format!(
+            "{} already exists; give a folder that does not",
+            out.display()
+        ));
+    }
+    let source = hoppin_core::paths::canonicalize(folder).map_err(|e| e.to_string())?;
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = hoppin_core::paths::canonicalize(parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?;
+    if parent.starts_with(&source) {
+        return Err("the new folder must be outside the one converted".into());
+    }
+    // Checked before anything is written.
+    let found = report(folder)?;
+    copy(folder, out)?;
+    let records = found["files"].as_array().cloned().unwrap_or_default();
+    let mut manual = Vec::new();
+    let mut converted = 0;
+    // Pentaho jobs first: they convert what they call, too.
+    let mut ordered: Vec<&Value> = records.iter().collect();
+    ordered.sort_by_key(|r| {
+        !r["path"]
+            .as_str()
+            .is_some_and(|p| p.to_ascii_lowercase().ends_with(".kjb"))
+    });
+    for r in ordered {
+        let label = r["path"].as_str().unwrap_or("");
+        let (tool, relative) = label.split_once(": ").unwrap_or(("", label));
+        if !r["status"].as_str().is_some_and(|s| s.starts_with("ready")) {
+            let reasons: Vec<&str> = r["status_notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            manual.push((label.to_string(), reasons.join("; ")));
+            continue;
+        }
+        let mut path = out.join(relative);
+        // A folder that is itself one KNIME workflow is listed by name.
+        if !path.exists() {
+            path = out.to_path_buf();
+        }
+        // Already converted as part of the job that calls it.
+        if tool == "Pentaho" && crate::hop_cmd::default_output(&path).exists() {
+            converted += 1;
+            continue;
+        }
+        match import(tool, &path) {
+            Ok(()) => converted += 1,
+            Err(e) => manual.push((label.to_string(), e.replace('\n', " "))),
+        }
+    }
+    for r in found["unreadable"].as_array().into_iter().flatten() {
+        manual.push((
+            r["path"].as_str().unwrap_or("").to_string(),
+            r["error"].as_str().unwrap_or("unreadable").to_string(),
+        ));
+    }
+    manual.sort();
+    let mut list = format!(
+        "Converted {converted} files; {} are left to do by hand.\n\
+         Compare the results with the old tool's before relying on them.\n",
+        manual.len()
+    );
+    for (path, reason) in &manual {
+        list.push_str(&format!("\n{path}\n    {reason}\n"));
+    }
+    let report_path = out.join("migration-report.txt");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&report_path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, list.as_bytes()))
+        .map_err(|e| format!("{}: {e}", report_path.display()))?;
+    println!(
+        "Converted {converted} files into {}; {} are left to do by hand, listed in {}",
+        out.display(),
+        manual.len(),
+        report_path.display()
+    );
+    Ok(0)
+}
+
 pub fn run(args: &[String]) -> Result<u8, String> {
     if args.is_empty() || args.iter().any(|a| a == "--help") {
         println!("{USAGE}");
@@ -122,9 +247,12 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     }
     let mut json = false;
     let mut folder = None;
-    for arg in args {
+    let mut out = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "--out" => out = Some(PathBuf::from(iter.next().ok_or("--out needs a folder")?)),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             a if folder.is_none() => folder = Some(PathBuf::from(a)),
             _ => return Err("give one folder".into()),
@@ -133,6 +261,12 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let folder = folder.ok_or("give a folder")?;
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
+    }
+    if let Some(out) = out {
+        if json {
+            return Err("--json and --out cannot be used together".into());
+        }
+        return convert_all(&folder, &out);
     }
     let report = report(&folder)?;
     if json {

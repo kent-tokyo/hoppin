@@ -11,6 +11,8 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
     let mut fixed: Vec<(usize, usize, usize)> = Vec::new();
     // Whole numbers written with leading zeros (format `000000`).
     let mut padded: Vec<usize> = Vec::new();
+    // Numbers written with their own decimal symbol (`1.234,50`).
+    let mut localized: Vec<(usize, String, String)> = Vec::new();
     for f in &fields {
         let name = txt(f, "name").ok_or("a field without a name")?;
         // A date with a format mask: read with that pattern (a time in the
@@ -60,9 +62,15 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                 name.to_string(),
                 hoppin_engine::definition::parse_type(&ty)?,
             ));
-            let zeros = txt(f, "format").is_some_and(|m| {
-                t == "Integer" && !m.is_empty() && m.chars().all(|c| "#0".contains(c))
-            });
+            // Hop reads `02` as 2, with a `000000` mask or without one.
+            let zeros = t == "Integer"
+                && txt(f, "format").is_none_or(|m| m.chars().all(|c| "#0".contains(c)));
+            if matches!(t, "Number" | "BigNumber")
+                && let Some(decimal) = txt(f, "decimal").filter(|d| *d != ".")
+            {
+                let group = txt(f, "group").filter(|g| *g != decimal).unwrap_or("");
+                localized.push((columns.len(), decimal.to_string(), group.to_string()));
+            }
             if zeros {
                 padded.push(columns.len());
             }
@@ -92,6 +100,18 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
         columns.push(name.to_string());
     }
     let mut limit_variable = None;
+    // Numbers as written in the file, made into the plain form.
+    let normalize = |items: &mut [String]| {
+        for &i in &padded {
+            items[i] = without_leading_zeros(&items[i]);
+        }
+        for (i, decimal, group) in &localized {
+            if !group.is_empty() {
+                items[*i] = items[*i].replace(group.as_str(), "");
+            }
+            items[*i] = items[*i].replace(decimal.as_str(), ".");
+        }
+    };
     let (rows, repeat) = if s.type_id == "DataGrid" {
         let rows: Vec<Vec<String>> = e
             .child("data")
@@ -101,9 +121,7 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                         let mut items: Vec<String> =
                             l.children_named("item").map(|i| i.text.clone()).collect();
                         items.resize(columns.len(), String::new());
-                        for &i in &padded {
-                            items[i] = without_leading_zeros(&items[i]);
-                        }
+                        normalize(&mut items);
                         items
                     })
                     .collect()
@@ -125,7 +143,7 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                 .parse()
                 .map_err(|_| format!("the row limit `{limit}` is not a whole number"))?
         };
-        let row = fields
+        let mut row: Vec<String> = fields
             .iter()
             .map(|f| {
                 if flag(f, "set_empty_string") {
@@ -137,6 +155,7 @@ pub(super) fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
                 }
             })
             .collect();
+        normalize(&mut row);
         (vec![row], repeat)
     };
     if columns.is_empty() {

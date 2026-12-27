@@ -125,6 +125,16 @@ fn workflow(dir: &Path, grouping: &str) {
         ("GroupBy (#3)", "GroupByNodeFactory", group),
         ("CSV Writer (#4)", "CSVWriter2NodeFactory", writer),
     ];
+    write_workflow(dir, &nodes);
+    std::fs::write(
+        dir.join("sales.csv"),
+        "region,qty\neast,1\neast,3\nwest,5\n",
+    )
+    .unwrap();
+}
+
+/// Writes the nodes as one chain.
+fn write_workflow(dir: &Path, nodes: &[(&str, &str, Vec<String>)]) {
     let mut list = Vec::new();
     for (i, (name, factory, model)) in nodes.iter().enumerate() {
         std::fs::create_dir_all(dir.join(name)).unwrap();
@@ -145,7 +155,7 @@ fn workflow(dir: &Path, grouping: &str) {
             ],
         ));
     }
-    let connections: Vec<String> = (1..4)
+    let connections: Vec<String> = (1..nodes.len())
         .map(|i| {
             config(
                 &format!("connection_{i}"),
@@ -164,11 +174,6 @@ fn workflow(dir: &Path, grouping: &str) {
             "workflow.knime",
             &[config("nodes", &list), config("connections", &connections)],
         ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("sales.csv"),
-        "region,qty\neast,1\neast,3\nwest,5\n",
     )
     .unwrap();
 }
@@ -199,5 +204,89 @@ fn names_what_it_cannot_convert() {
     assert!(!ok, "{text}");
     assert!(text.contains("Median is not converted"), "{text}");
     assert!(!dir.join("workflow.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Cases where the output differed from KNIME's before they were fixed.
+#[test]
+fn matches_knime_on_replaced_columns_comparisons_and_labels() {
+    let dir = folder("parity");
+    workflow(&dir, "Sum");
+    let reader = vec![config(
+        "settings",
+        &[
+            config("file_selection", &[chooser("sales.csv")]),
+            entry("column_delimiter", ","),
+            entry("has_column_header", "true"),
+        ],
+    )];
+    let mut reader = reader;
+    reader.push(config(
+        "transformationParameters",
+        &[config(
+            "columnTransformation",
+            &[
+                column(0, "region", "java.lang.String"),
+                column(1, "qty", "java.lang.Integer"),
+            ],
+        )],
+    ));
+    let constant = vec![
+        entry("replaced-column", "region"),
+        entry("column-value", "2.50"),
+        entry("new-column-name", "unused"),
+        entry("column-type", "DOUBLE"),
+    ];
+    let formula = vec![
+        entry("expression", "$qty$ > 2"),
+        entry("replaced_column", "big"),
+    ];
+    let sorter = vec![config(
+        "sortingCriteria",
+        &[config(
+            "0",
+            &[
+                config("columnV2", &[entry("regularChoice", "qty")]),
+                entry("sortingOrder", "DESCENDING"),
+            ],
+        )],
+    )];
+    let group = vec![
+        config("grouByColumns", &[array("InclList", &["big"])]),
+        config(
+            "aggregationColumn",
+            &[
+                array("columnNames", &["qty"]),
+                array("aggregationMethod", &["Maximum"]),
+                array("inclMissingVals", &["false"]),
+            ],
+        ),
+        entry("columnNamePolicy", "Column name (aggregation method)"),
+    ];
+    let writer = vec![config(
+        "settings",
+        &[
+            config("file_chooser_settings", &[chooser("parity.csv")]),
+            entry("column_delimiter", ","),
+            entry("write_column_header", "true"),
+        ],
+    )];
+    write_workflow(
+        &dir,
+        &[
+            ("CSV Reader (#1)", "CSVTableReaderNodeFactory", reader),
+            ("Constant (#2)", "ConstantValueColumnNodeFactory", constant),
+            ("Math (#3)", "JEPNodeFactory", formula),
+            ("Sorter (#4)", "SorterNodeFactory", sorter),
+            ("GroupBy (#5)", "GroupByNodeFactory", group),
+            ("CSV Writer (#6)", "CSVWriter2NodeFactory", writer),
+        ],
+    );
+    let (ok, text) = hoppin(&dir, &["knime", "import", "."]);
+    assert!(ok, "{text}");
+    let (ok, text) = hoppin(&dir, &["run", "workflow.hoppin.toml"]);
+    assert!(ok, "{text}");
+    let out = std::fs::read_to_string(dir.join("parity.csv")).unwrap();
+    assert_eq!(out.replace('\r', ""), "big,qty (Max*)\n0,1\n1,5\n");
     std::fs::remove_dir_all(dir).unwrap();
 }

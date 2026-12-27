@@ -20,10 +20,12 @@ If a `.knwf` export reads files stored inside it, unzip it and import the folder
 | CSV Writer, Excel Writer | `csv-output`, `excel-output` |
 | Column Filter, Row Filter, Column Renamer, Constant Value Column | `select` / `remove`, `filter`, `rename`, `calc` |
 | GroupBy, Joiner, Sorter, Concatenate, Duplicate Row Filter | `group-by`, `join`, `sort`, `append`, `unique` |
-| Math Formula (arithmetic), String Manipulation (`upperCase`, `lowerCase`, `strip`, `join`) | `calc` |
+| Math Formula (arithmetic, comparisons, `if`, `abs`, `mod`, `pow`, `round`, `floor`, `ceil`), String Manipulation (`upperCase`, `lowerCase`, `strip`, `join`, `replace`, `substr`) | `calc` |
+| Rule Engine, Rule-based Row Filter, Column Resorter, Number To String, String To Number | `calc`, `filter`, `select`, `cast` |
+| The nodes inside metanodes and components | as above |
 | Table View, and any result nothing reads | `log` |
 
-Metanodes, components, flow variables, database, Python, R, Java and analytics nodes (training, prediction, charts) are not converted: the import names them and writes nothing. KNIME's own analytics are outside what Hoppin does.
+Flow variables, loops, database, Python, R, Java and analytics nodes (training, prediction, charts) are not converted: the import names them and writes nothing. KNIME's own analytics are outside what Hoppin does.
 
 ## Check the results
 

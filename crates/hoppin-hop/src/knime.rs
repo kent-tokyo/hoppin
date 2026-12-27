@@ -133,10 +133,78 @@ pub(crate) struct Workflow {
     pub connections: Vec<Connection>,
 }
 
+/// One end of a connection. An id with a trailing `/` is the inner or outer
+/// side of a metanode's or component's ports.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum End {
+    Node(String, u32),
+}
+
+/// Metanodes and components nested deeper than this are refused.
+const DEEPEST: usize = 20;
+
+/// The workflow with every metanode and component replaced by the nodes in
+/// it.
 fn parse(read: &ReadFile) -> Result<Workflow, String> {
-    let root = xml::parse(&read("workflow.knime")?)?;
-    let root = Config(&root);
     let mut nodes = Vec::new();
+    let mut links = Vec::new();
+    level(read, "", "", "", None, &mut nodes, &mut links, 0)?;
+    // Follow each connection into a node back through the ports.
+    let mut connections = Vec::new();
+    for (from, End::Node(target, target_port)) in &links {
+        if target.ends_with('/') {
+            continue;
+        }
+        let mut from = from.clone();
+        for _ in 0..links.len() + 1 {
+            let End::Node(id, port) = &from;
+            match id.ends_with('/') {
+                true => {
+                    let boundary = End::Node(id.clone(), *port);
+                    match links.iter().find(|(_, to)| *to == boundary) {
+                        Some((source, _)) => from = source.clone(),
+                        None => break,
+                    }
+                }
+                false => {
+                    connections.push(Connection {
+                        source: id.clone(),
+                        target: target.clone(),
+                        source_port: *port,
+                        target_port: *target_port,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Workflow { nodes, connections })
+}
+
+/// Reads one workflow file. `folder` is its folder, `ids` the prefix of its
+/// node ids and `label` that of its node names. Inside a metanode or
+/// component (`owner`), its ports are the nodes `owner/in` and `owner/out`,
+/// written with a trailing `/`.
+#[allow(clippy::too_many_arguments)]
+fn level(
+    read: &ReadFile,
+    folder: &str,
+    ids: &str,
+    label: &str,
+    owner: Option<&str>,
+    nodes: &mut Vec<Node>,
+    links: &mut Vec<(End, End)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > DEEPEST {
+        return Err("metanodes are nested too deeply".into());
+    }
+    let root = xml::parse(&read(&format!("{folder}workflow.knime"))?)?;
+    let root = Config(&root);
+    // The metanodes and components that were replaced by their nodes.
+    let mut expanded: Vec<String> = Vec::new();
+    // The ids of a component's own input and output nodes.
+    let (mut inside_in, mut inside_out) = (None, None);
     for entry in root.at("nodes").into_iter().flat_map(Config::children) {
         let id = entry.value("id").ok_or("a node has no id")?;
         let file = entry
@@ -146,42 +214,117 @@ fn parse(read: &ReadFile) -> Result<Workflow, String> {
         if file.split('/').any(|p| p == "..") || file.starts_with('/') {
             return Err("a node's settings file is outside the workflow".into());
         }
-        let name = file.split('/').next().unwrap_or_default().to_string();
-        let (factory, settings) = if entry.flag("node_is_meta") || file.ends_with("workflow.knime")
-        {
-            ("metanode".to_string(), None)
+        let directory = file.split('/').next().unwrap_or_default().to_string();
+        let name = format!("{label}{directory}");
+        let full = format!("{ids}{id}");
+        let inner = if entry.flag("node_is_meta") || file.ends_with("workflow.knime") {
+            Some(None)
         } else {
-            let settings = xml::parse(&read(&file)?).map_err(|e| format!("{name}: {e}"))?;
+            let settings = xml::parse(&read(&format!("{folder}{file}"))?)
+                .map_err(|e| format!("{name}: {e}"))?;
+            // Old versions of KNIME keep the node's own settings in the file
+            // that `node_file` names.
+            let mut settings = settings;
+            if Config(&settings).at("model").is_none()
+                && let Some(other) = Config(&settings)
+                    .value("node_file")
+                    .filter(|f| f != "settings.xml" && !f.contains(['/', '\\']) && f != "..")
+            {
+                let node = read(&format!("{folder}{directory}/{other}"))
+                    .and_then(|b| xml::parse(&b))
+                    .map_err(|e| format!("{name}: {e}"))?;
+                settings.children.extend(
+                    node.children
+                        .into_iter()
+                        .filter(|c| c.attr("key") == Some("model")),
+                );
+            }
             let factory = Config(&settings).value("factory").unwrap_or_default();
+            let component = Config(&settings).value("workflow-file").is_some();
             match factory.rsplit_once('.') {
-                Some((_, class)) => (class.to_string(), Some(settings)),
-                None => ("metanode".to_string(), None),
+                Some((_, "VirtualSubNodeInputNodeFactory")) if owner.is_some() => {
+                    inside_in = Some(id.clone());
+                    None
+                }
+                Some((_, "VirtualSubNodeOutputNodeFactory")) if owner.is_some() => {
+                    inside_out = Some(id.clone());
+                    None
+                }
+                Some((_, class)) if !component => {
+                    nodes.push(Node {
+                        id: full.clone(),
+                        name: name.clone(),
+                        factory: class.to_string(),
+                        settings: Some(settings),
+                    });
+                    None
+                }
+                _ => Some(Some(())),
             }
         };
-        nodes.push(Node {
-            id,
-            name,
-            factory,
-            settings,
-        });
+        if inner.is_some() {
+            let below = format!("{folder}{directory}/");
+            if read(&format!("{below}workflow.knime")).is_err() {
+                nodes.push(Node {
+                    id: full,
+                    name,
+                    factory: "metanode".to_string(),
+                    settings: None,
+                });
+                continue;
+            }
+            expanded.push(full.clone());
+            level(
+                read,
+                &below,
+                &format!("{full}:"),
+                &format!("{name} / "),
+                Some(&full),
+                nodes,
+                links,
+                depth + 1,
+            )?;
+        }
     }
     let port = |c: Config, key: &str| c.value(key).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let connections = root
+    for c in root
         .at("connections")
         .into_iter()
         .flat_map(Config::children)
-        .filter_map(|c| {
-            Some(Connection {
-                source: c.value("sourceID")?,
-                target: c.value("destID")?,
-                source_port: port(c, "sourcePort"),
-                target_port: port(c, "destPort"),
-            })
-        })
-        // `-1` is the workflow itself: the ports of a metanode.
-        .filter(|c: &Connection| c.source != "-1" && c.target != "-1")
-        .collect();
-    Ok(Workflow { nodes, connections })
+    {
+        let (Some(source), Some(target)) = (c.value("sourceID"), c.value("destID")) else {
+            continue;
+        };
+        let (source_port, target_port) = (port(c, "sourcePort"), port(c, "destPort"));
+        let from = match owner {
+            Some(owner) if source == "-1" || inside_in.as_ref() == Some(&source) => {
+                End::Node(format!("{owner}/in/"), source_port)
+            }
+            _ => {
+                let id = format!("{ids}{source}");
+                if expanded.contains(&id) {
+                    End::Node(format!("{id}/out/"), source_port)
+                } else {
+                    End::Node(id, source_port)
+                }
+            }
+        };
+        let to = match owner {
+            Some(owner) if target == "-1" || inside_out.as_ref() == Some(&target) => {
+                End::Node(format!("{owner}/out/"), target_port)
+            }
+            _ => {
+                let id = format!("{ids}{target}");
+                if expanded.contains(&id) {
+                    End::Node(format!("{id}/in/"), target_port)
+                } else {
+                    End::Node(id, target_port)
+                }
+            }
+        };
+        links.push((from, to));
+    }
+    Ok(())
 }
 
 /// The node types of a workflow.
