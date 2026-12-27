@@ -304,7 +304,7 @@ impl RecordSource for Source {
             let shape = self.record();
             let at_name = &self.name;
             let at = |e: String| DataError::new(Location::file(at_name).with_row(row), e);
-            let shape = shape.map_err(&at)?;
+            let shape = shape.map_err(at)?;
             let (mut values, content) = match (item, shape) {
                 (None, None) => return Ok(None),
                 (Some(Item::Row(r)), Some(content)) => (r.values, content),
@@ -318,7 +318,7 @@ impl RecordSource for Source {
             if deleted {
                 continue;
             }
-            values.push(wkt(&content).map_err(&at)?.map_or(Value::Null, Value::Text));
+            values.push(wkt(&content).map_err(at)?.map_or(Value::Null, Value::Text));
             return Ok(Some(Item::Row(Row { row, values })));
         }
     }
