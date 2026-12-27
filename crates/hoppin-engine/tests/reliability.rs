@@ -403,7 +403,11 @@ fn new_settings_survive_definition_roundtrip() {
         "type='reconcile'\nfrom='ref'\nmetrics=['count']\ntolerance={count='1'}",
         "type='external-udf'\ntransport='process'\nprogram='/usr/bin/python3'\narguments=['-I','/path/to/udf.py','{input}']\ncolumns=['id']\noutputs={normalized='string'}",
     ] {
-        let text = format!("[[steps]]\nname='test'\n{settings}\n");
+        let mut text = format!("[[steps]]\nname='test'\n{settings}\n");
+        if cfg!(windows) {
+            // An absolute path there starts with a drive.
+            text = text.replace("/usr/bin/python3", r"C:\Python\python.exe");
+        }
         let a = definition::parse(&text).unwrap();
         let written = a.to_toml();
         let b = definition::parse(&written).unwrap();
