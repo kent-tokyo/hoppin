@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: a step that reads a column as `float` recommends `decimal` (Hop's BigNumber) for amounts, and a `check-table` with `max-decrease` but no `min-rows` says that a count that stays low passes from the next run.
+- `hoppin hop audit` lists the definitions converted from Hop files that a new import would write differently, with the steps concerned, and `hoppin hop reimport` converts them again (`--dry-run`, `--backup`, `--force`). Imports now record the Hoppin version and a mark of what they wrote, so that edits by hand are not overwritten. Definitions converted earlier have no mark and are only rewritten with a backup. [Guide](docs/hop-migration.md)
+- `hoppin snowflake-schema --offline` prints `CREATE TABLE` without connecting to Snowflake, and `--check` lists the values of the `--from` file that do not fit the column types. It also names the columns that need double quotes in SQL. [Snowflake](docs/snowflake.md#inspecting-and-extending-a-table-schema)
+- Memgraph (`bolt://`), FalkorDB (`falkordb://`) and Apache AGE (`age://`) in the `neo4j-cypher` step and in `sql` / `check-db` workflow actions, and their Hop connections are imported. [Pipelines](docs/pipelines.md)
+- `neo4j-cypher`: `name-columns` takes labels and relationship types from columns, and `param-types` takes `list` and `vector`.
+- Hop import: Neo4j Output labels from fields, array and vector properties, Graph Output labels chosen by a value, indexes and constraints for Memgraph and FalkorDB, and Rest transforms that use a REST connection.
+- KNIME import: `replace()` and `substr()` in String Manipulation; `if`, `mod`, `pow`, `round`, `floor`, `ceil` and comparisons in Math Formula.
+- KNIME import: the nodes inside metanodes and components, Rule Engine, Rule-based Row Filter, Column Resorter, Number To String, String To Number, and Concatenate of tables with different columns.
+- Talend import: tDenormalize, tNormalize, tExtractDelimitedFields, tFileInputFullRow, tHashOutput and tHashInput; tMap variables, reject outputs, computed lookup keys and `true`, `false`, `startsWith` and `TalendDate.getPartOfDate` (year and day of month); reject connections of text files.
+- Talend import: the table actions "create if not exists" and "drop and create" are converted with a note that the table must exist.
+- `hoppin migrate --out <new folder> <folder>` converts every file it can into a copy of the folder and lists what is left to do by hand.
+- Input steps read `.zip`, `.gz` and `.zst` files; `archive.zip!name` picks a file in a zip.
+- Arrow / Feather files (`arrow-input`, `arrow-output`), SAS data sets (`sas-input`) and text split by a regular expression (`regex-input`).
+- Files on FTP and FTPS servers (`ftp://`, `ftps://`).
+- Elasticsearch and OpenSearch (`elasticsearch-input`, `elasticsearch-output`) and Trino (`trino-input`).
+
+### Changed
+
+- A CSV file with a quoted value that is never closed stops the run (before: the rest of the file was one value).
+- A first line `sep=;` (also `,`, tab or `|`) in a CSV file sets the separator instead of being read as the header.
+- `parquet-input` reads lists, structs and maps as JSON text, binary as `0x...`, and 32-bit floats in their shortest form. A second column of the same name is called `name_1`.
+- A `regex_replace` replacement naming a group the pattern does not have is an error (write `$$` for a dollar sign).
+- Loads (`replace`, `db load`) and `snowflake-schema --from` keep the leading zeros of Excel codes stored as numbers with a format such as `000000`: a text column now gets `000012` where it got `12`.
+- `hop analyze` counts a file as importable only when the definition written for it can be read again.
+
+### Fixed
+
+- A count or position such as `2.0` in `left`, `substr` and the other functions is read as 2 instead of giving an empty value.
+- `regex_replace` reads `$1x` as group 1 followed by `x`.
+- `json-input` warns when a key first seen after the first 1000 rows is left out of the columns.
+- `xml-output` stops on a control character XML cannot carry, and keeps tabs and line breaks in attributes.
+- `.5` is read as a number, and `1.0` can be cast to `integer`.
+- PostgreSQL to PostgreSQL copies no longer stop on `infinity`, `NaN`, years outside 1 to 9999 or range columns.
+- MySQL `GEOMETRY` columns can be copied.
+- PostgreSQL error messages no longer end with a line number of the server's source code.
+- Hop import: Neo4j Output's `relationship` names a field that holds the relationship type. Earlier imports wrote the field name itself as the type; import those pipelines again.
+- Hop import: results that differed from Apache Hop. Calculator: a Number added to, taken from or multiplied with an Integer is rounded first, and `ROUND` with an Integer result writes a whole number. Formula: `LEN`, `YEAR`, `MONTH` and `DAY` of a blank field give 0, 1900, 1 and 0. A sequence counting down no longer stays at its start value. A file output after a Select values that drops a date field no longer fails.
+- Hop import: a table output that writes one field to several columns produced a definition that could not be read.
+- Hop import: a parameter passed to a child workflow or pipeline that never names it no longer stops the run.
+- Import of Pentaho transformations, checked against the output of Pentaho itself:
+  - Get data from XML read the whole loop node into every field.
+  - A Windows path after `${Internal.Transformation.Filename.Directory}` was not found on Linux and macOS, so an optional input gave no rows.
+  - A backslash in a regular expression replacement is taken as Java takes it.
+  - Data Grid and Generate Rows read whole numbers with leading zeros and numbers with their own decimal symbol.
+  - Notes now name shared sequence counters, the checksum compatibility mode and YAML lists; `getVariable` of a Java system property is not translated.
+- Import of KNIME workflows, checked against the output of KNIME itself:
+  - A missing join key matched another missing key.
+  - A Constant Value Column that replaces a column appended one; `INT`, `STRING` and `DOUBLE` constants of the old node were refused.
+  - `join()` of String Manipulation and conditions of Math Formula took missing values as values; comparisons gave `true` / `false` instead of 1 / 0.
+  - GroupBy column names lacked KNIME's `*`, and `Mean_V4.6`, `Concatenate_V2.4` and standard deviation were refused.
+  - The current Sorter format was read as sorting by row ID.
+- Talend import:
+  - A tMap with several outputs gave each the columns of the last one.
+  - An inner join in tMap could write a definition with a duplicate key.
+
+### Internal
+
+- Code written twice is now in one place: the `WHERE` clause of a period replace (Snowflake and the other databases), keyed CSV comparison setup, the rows shown by the two file previews in the web UI, preview and cached-replay outputs, `--param` / `--env-file` parsing and a few small helpers. No behavior changes.
+
 ## [0.8.21] - 2026-12-26
 
 ### Added
