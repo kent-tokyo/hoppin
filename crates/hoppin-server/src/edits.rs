@@ -104,6 +104,8 @@ const FIXED_STEPS: &[&str] = &[
     "firebird-output",
     "cassandra-input",
     "cassandra-output",
+    "dynamodb-input",
+    "dynamodb-output",
     "elasticsearch-input",
     "elasticsearch-output",
     "trino-input",

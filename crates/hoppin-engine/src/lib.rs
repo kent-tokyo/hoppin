@@ -20,6 +20,7 @@ pub mod definition;
 pub mod design;
 pub mod dimension;
 pub mod download;
+pub mod dynamodb;
 pub mod elasticsearch;
 pub mod expr;
 pub mod firebird;

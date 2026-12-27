@@ -913,6 +913,18 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 table: c.table.as_deref().map(&mut *f),
             }))
         }
+        StepKind::DynamoInput(c) => {
+            StepKind::DynamoInput(Box::new(crate::dynamodb::DynamoOptions {
+                url: f(&c.url),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::DynamoOutput(c) => {
+            StepKind::DynamoOutput(Box::new(crate::dynamodb::DynamoOptions {
+                url: f(&c.url),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
         StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
             let options = Box::new(crate::elasticsearch::ElasticOptions {
                 url: f(&e.url),

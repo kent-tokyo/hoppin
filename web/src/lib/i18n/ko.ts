@@ -1056,6 +1056,8 @@ const ko: Dict = {
   'st.firebird-output': 'Firebird 출력',
   'st.cassandra-input': 'Cassandra 입력',
   'st.cassandra-output': 'Cassandra 출력',
+  'st.dynamodb-input': 'DynamoDB 입력',
+  'st.dynamodb-output': 'DynamoDB 출력',
   'st.clickhouse-input': 'ClickHouse 입력',
   'st.clickhouse-output': 'ClickHouse 출력',
   'st.parquet-input': 'Parquet 입력',

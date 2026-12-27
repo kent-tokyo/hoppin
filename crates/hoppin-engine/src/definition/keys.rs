@@ -229,6 +229,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "firebird-output" => &["url", "table"],
         "cassandra-input" => &["url", "query", "table"],
         "cassandra-output" => &["url", "table"],
+        "dynamodb-input" => &["url", "table"],
+        "dynamodb-output" => &["url", "table"],
         "elasticsearch-input" => &["url", "index", "query", "columns"],
         "elasticsearch-output" => &["url", "index", "id-column"],
         "trino-input" => &["url", "query", "table"],

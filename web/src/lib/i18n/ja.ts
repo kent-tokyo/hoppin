@@ -1056,6 +1056,8 @@ const ja: Dict = {
   'st.firebird-output': 'Firebird 出力',
   'st.cassandra-input': 'Cassandra 入力',
   'st.cassandra-output': 'Cassandra 出力',
+  'st.dynamodb-input': 'DynamoDB 入力',
+  'st.dynamodb-output': 'DynamoDB 出力',
   'st.clickhouse-input': 'ClickHouse 入力',
   'st.clickhouse-output': 'ClickHouse 出力',
   'st.parquet-input': 'Parquet 入力',

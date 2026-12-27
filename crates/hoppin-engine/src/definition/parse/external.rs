@@ -561,6 +561,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         }
         "firebird-input" | "firebird-output" => firebird_step(f)?,
         "cassandra-input" | "cassandra-output" => cassandra_step(f)?,
+        "dynamodb-input" | "dynamodb-output" => dynamodb_step(f)?,
         "elasticsearch-input" | "elasticsearch-output" => {
             let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
             let index = text(req("index")?, "index").map_err(|e| format!("{what}: {e}"))?;
@@ -1052,5 +1053,25 @@ fn cassandra_step(f: &Fields) -> Result<StepKind, String> {
         StepKind::CassandraInput(options)
     } else {
         StepKind::CassandraOutput(options)
+    })
+}
+
+fn dynamodb_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let url = f
+        .opt("url")?
+        .ok_or_else(|| format!("{what}: `url` is missing"))?;
+    crate::dynamodb::check_url(&url).map_err(|e| format!("{what}: {e}"))?;
+    let table = f.opt("table")?;
+    if table.is_none() {
+        return Err(format!(
+            "{what}: `table` is missing, for example table = \"sales\""
+        ));
+    }
+    let options = Box::new(crate::dynamodb::DynamoOptions { url, table });
+    Ok(if f.ty == "dynamodb-input" {
+        StepKind::DynamoInput(options)
+    } else {
+        StepKind::DynamoOutput(options)
     })
 }

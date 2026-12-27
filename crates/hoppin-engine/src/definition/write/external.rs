@@ -360,6 +360,12 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "table = {}", q(v));
             }
         }
+        StepKind::DynamoInput(c) | StepKind::DynamoOutput(c) => {
+            let _ = writeln!(o, "url = {}", q(&c.url));
+            if let Some(v) = &c.table {
+                let _ = writeln!(o, "table = {}", q(v));
+            }
+        }
         StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
             let _ = writeln!(o, "url = {}", q(&e.url));
             let _ = writeln!(o, "index = {}", q(&e.index));

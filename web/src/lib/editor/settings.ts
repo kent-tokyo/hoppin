@@ -31,6 +31,8 @@ const MAIN: Record<string, string[]> = {
   'firebird-output': ['url', 'table'],
   'cassandra-input': ['url', 'query', 'table'],
   'cassandra-output': ['url', 'table'],
+  'dynamodb-input': ['url', 'table'],
+  'dynamodb-output': ['url', 'table'],
   'rest-input': ['url', 'method', 'headers', 'path'],
   'db-input': ['url', 'query', 'table'],
   'db-output': ['url', 'table', 'mode', 'keys'],

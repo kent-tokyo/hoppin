@@ -1054,6 +1054,8 @@ const en = {
   'st.firebird-output': 'Firebird output',
   'st.cassandra-input': 'Cassandra input',
   'st.cassandra-output': 'Cassandra output',
+  'st.dynamodb-input': 'DynamoDB input',
+  'st.dynamodb-output': 'DynamoDB output',
   'st.clickhouse-input': 'ClickHouse input',
   'st.clickhouse-output': 'ClickHouse output',
   'st.parquet-input': 'Parquet input',

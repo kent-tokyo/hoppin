@@ -69,6 +69,7 @@ file = "out/売上_${YM}.csv"
 | `sas-input` | `file`（SAS データセット `.sas7bdat`）、`columns`、`encoding`（ファイルの指定を上書き）。読み込みのみ。フォーマットカタログの値ラベルは適用しません |
 | `firebird-input` | `url`(`firebird://user:password@host:3050/path/to/data.fdb`。ホストの後はデータベースの別名でもよい。パスワードは `HOPPIN_FIREBIRD_PASSWORD` でも指定可)。`query`(`SELECT`)か `table`。Firebird 3 以降。`NUMERIC`・`DECIMAL` は全桁保つ |
 | `cassandra-input` | `url`(`cassandra://user:password@host1,host2:9042/keyspace`。TLS は `cassandras://`、独自の認証局は `HOPPIN_CASSANDRA_CA`。パスワードは `HOPPIN_CASSANDRA_PASSWORD` でも指定可)。`query`(`SELECT ...`)か `table`。Cassandra と ScyllaDB。`decimal`・`varint` は全桁を文字列で読む(`cast` を足す)。コレクションとユーザー定義型は JSON |
+| `dynamodb-input` | `url`(`dynamodb://ap-northeast-1`。別の接続先は `dynamodb+http://localhost:8000`)。`table`。鍵は S3 と同じく `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN` から取る。表全体をスキャンし(読み込みキャパシティを消費する)、すべての属性が列になる。整数は `integer`、真偽値は `boolean`、ほかの数値は全桁を文字列で読む(`cast` を足す)。リスト・マップ・セットは JSON |
 | `clickhouse-input` | `url`（`clickhouse://user:password@host:8123/database`。TLS は `clickhouses://`）。`query`（`SELECT ...`。自分で `FORMAT` を書かない）か `table`。64 ビット整数と小数は全桁を保つ |
 | `elasticsearch-input` | Elasticsearch / OpenSearch。`url`（`http://user:password@host:9200` または `https://`。`HOPPIN_ELASTICSEARCH_PASSWORD` か `HOPPIN_ELASTICSEARCH_API_KEY`）、`index`（名前・エイリアス・パターン）、`query`（検索 API の query を JSON で）、`columns`。列は `_id` とマッピングの最上位の項目で、オブジェクトは JSON 文字列になります。検索がタイムアウトしたり一部のシャードで失敗したときは実行を止めます |
 | `trino-input` | `url`（`trino://user@host:8080/catalog/schema`。TLS は `trinos://`。パスワードには TLS が必要。`HOPPIN_TRINO_PASSWORD`）、`query` か `table`。decimal は桁をそのまま保ちます。タイムゾーン付き timestamp は文字列です。Trino 経由で Hive・Iceberg・Delta Lake の表も読めます |
@@ -142,6 +143,7 @@ file = "out/売上_${YM}.csv"
 | `arrow-output` | `file`、`compression`（`none` が既定、`lz4`、`zstd`）。`parquet-output` と同じ型の Arrow IPC ファイル（Feather バージョン 2） |
 | `firebird-output` | `url`。`table`(既存の表。列は名前で対応させる)。追加のみ。実行が成功してから 1 トランザクションで書くので、全行が入るか 1 行も入らないかのどちらか。列より多い小数桁や、秒の下 4 桁より細かい時刻は丸めずにエラー |
 | `cassandra-output` | `url`。`table`(既存の表。列は名前で対応させる)。実行が成功してから `INSERT` で書く。同じ主キーの行は置き換わり、空の値は null になる。トランザクションはないので、途中で失敗したら書けた行数を表示する(再実行すれば同じ行を書き直す)。counter と tuple は書けない |
+| `dynamodb-output` | `url`。`table`(既存の表。行にはキーの列が必要)。実行が成功してから書く。同じキーの項目は丸ごと置き換わる。数値の列は数値(38 桁まで)、`boolean` は BOOL、ほかは文字列(JSON の文字列も文字列のまま)で書き、空の値は省く。トランザクションはないので、途中で失敗したら書けた行数を表示する(再実行すれば書き直す) |
 | `clickhouse-output` | `url`。`table`（既存の表。列は名前で対応させる）。追加のみ。行は一時ファイルにためて、実行が成功してから 1 回のリクエストで送るので、失敗した実行は何も送らない。ClickHouse にはトランザクションがないため、そのリクエスト自体が途中で失敗した場合は表を確認する。値は列の型に合わせて先に変換し、ClickHouse が切り捨てや変更をする値（小数桁の超過、範囲外の日付、`Nullable` でない列の欠損）はエラーにする |
 | `elasticsearch-output` | `url` は入力と同じ。`index`（存在している必要があります）、`id-column`（既定は、行に `_id` があればそれ）。ID があれば文書を置き換えるので、再実行しても重複しません。行は一時ファイルに保持し、実行の成功後に送ります。トランザクションはないため、拒否された文書があれば、登録済みの件数を示して止まります |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)） |

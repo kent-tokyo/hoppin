@@ -2494,6 +2494,7 @@ dependencies = [
  "foldhash",
  "fs4",
  "futures-util",
+ "hmac 0.13.0",
  "hoppin-core",
  "hoppin-csv",
  "hoppin-db",

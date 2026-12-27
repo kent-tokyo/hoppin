@@ -75,6 +75,7 @@ rsfbclient = { version = "0.31", default-features = false, features = ["pure_rus
 scylla = { version = "1.9", features = ["rustls-023"] }
 futures-util = { version = "0.3", default-features = false }
 num-bigint = "0.4"
+hmac = "0.13"
 uuid = "1"
 suppaftp = { version = "13", default-features = false, features = ["rustls-aws-lc-rs", "deprecated"] }
 object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }

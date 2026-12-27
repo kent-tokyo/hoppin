@@ -244,6 +244,9 @@ impl Refs {
             StepKind::CassandraInput(c) | StepKind::CassandraOutput(c) => {
                 self.database(&c.url, c.query.as_deref(), scope, file);
             }
+            StepKind::DynamoInput(c) | StepKind::DynamoOutput(c) => {
+                self.database(&c.url, None, scope, file);
+            }
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
                 self.database(&e.url, None, scope, file);
             }

@@ -415,6 +415,10 @@ pub(super) fn prepare(
                 "cassandra:{}",
                 c.table.as_deref().unwrap_or("query")
             )),
+            StepKind::DynamoInput(c) | StepKind::DynamoOutput(c) => Endpoint::Url(format!(
+                "dynamodb:{}",
+                c.table.as_deref().unwrap_or_default()
+            )),
             // As above: the url can hold a password.
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
                 Endpoint::Url(format!("elasticsearch:{}", e.index))

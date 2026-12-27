@@ -631,6 +631,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "firebird-output"
         | "cassandra-input"
         | "cassandra-output"
+        | "dynamodb-input"
+        | "dynamodb-output"
         | "elasticsearch-input"
         | "elasticsearch-output"
         | "trino-input"

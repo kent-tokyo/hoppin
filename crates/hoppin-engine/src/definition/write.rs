@@ -189,6 +189,8 @@ impl PipelineDef {
                 | StepKind::FirebirdOutput(_)
                 | StepKind::CassandraInput(_)
                 | StepKind::CassandraOutput(_)
+                | StepKind::DynamoInput(_)
+                | StepKind::DynamoOutput(_)
                 | StepKind::ElasticInput(_)
                 | StepKind::ElasticOutput(_)
                 | StepKind::TrinoInput(_)
