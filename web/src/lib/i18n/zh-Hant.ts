@@ -570,6 +570,8 @@ const zhHant: Dict = {
   'pe.msg.separator': '、',
   'lib.schedule': '定時執行',
   'lib.upcoming': '即將定時執行',
+  'pe.note.float': 'float 可能使金額出現細微誤差（2.675 取到小數兩位得 2.67）。金額欄位建議使用 decimal，例如 decimal(18,2)（即 Hop 的 BigNumber）。',
+  'pe.note.checkDecrease': 'max-decrease 與上一次執行（包括異常的執行）比較。筆數維持偏低時，下一次會判為正常。要持續警告，請同時設定 min-rows。',
   'pe.save': '下載',
   'pe.toml': 'TOML',
   'pe.valid': '可以執行',

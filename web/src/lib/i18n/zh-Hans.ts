@@ -570,6 +570,8 @@ const zhHans: Dict = {
   'pe.msg.separator': '、',
   'lib.schedule': '定时运行',
   'lib.upcoming': '即将定时运行',
+  'pe.note.float': 'float 可能使金额出现细微偏差（2.675 保留两位小数得 2.67）。金额列建议使用 decimal，例如 decimal(18,2)（即 Hop 的 BigNumber）。',
+  'pe.note.checkDecrease': 'max-decrease 与上一次运行（包括异常的运行）比较。行数保持偏低时，下一次会判为正常。要持续告警，请同时设置 min-rows。',
   'pe.save': '下载',
   'pe.toml': 'TOML',
   'pe.valid': '可以运行',

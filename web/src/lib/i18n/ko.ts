@@ -570,6 +570,8 @@ const ko: Dict = {
   'pe.msg.separator': ', ',
   'lib.schedule': '예약 실행',
   'lib.upcoming': '예정된 예약 실행',
+  'pe.note.float': 'float는 금액이 약간 달라질 수 있습니다(2.675를 소수 둘째 자리로 반올림하면 2.67). 금액 열에는 decimal(예: decimal(18,2), Hop의 BigNumber)을 권장합니다.',
+  'pe.note.checkDecrease': 'max-decrease는 이전 실행(실패한 실행 포함)의 행 수와 비교합니다. 줄어든 상태가 이어지면 다음 실행은 정상이 됩니다. 계속 경고를 받으려면 min-rows도 설정하세요.',
   'pe.save': '다운로드',
   'pe.toml': 'TOML',
   'pe.valid': '실행 가능',
