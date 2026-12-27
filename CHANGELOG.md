@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lookup` can return all matches, their number or a JSON list, stop on ambiguous or missing keys, match by period (`as-of`, `valid-from`, `valid-to`) and match similar text (`fuzzy-threshold`).
+- New steps: `quality-gate`, `schema-contract`, `profile`, `reconcile`, `unit-convert`, `hierarchy`, and `external-udf`, which sends batches of rows to a web service or a program. See [docs/generic-reliability.md](docs/generic-reliability.md).
+- Web UI: CSV and Excel previews show a profile of the sampled rows (types, empty values, possible keys, suspicious values).
+
 ### Changed
 
 - CSV input is parsed by Hoppin's own reader instead of the `csv` crate (about 1.2x for `inspect`, about 1.1x for converting to CP932, at about 1 MB more memory). Rows and line numbers are read as before.

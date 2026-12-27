@@ -59,6 +59,38 @@ fn refs() -> Vec<Row> {
         r(3, &["A", "150", "2026-10-01", "NULL", "3", "v2"]),
     ]
 }
+/// A lookup without options works as before: no limit on the table, and
+/// messages that say what to change.
+#[test]
+fn a_plain_lookup_keeps_its_behavior() {
+    let rows = lookup_rows(LookupOptions::default(), &refs(), r(4, &["A", "x"])).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].values[2].to_string(), "150");
+    let rows = lookup_rows(LookupOptions::default(), &refs(), r(4, &["B", "x"])).unwrap();
+    assert_eq!(rows[0].values[2], Value::Null);
+
+    let schema = |defaults: &[(&str, &str)], main: &[&str], ty| {
+        let mut l = Lookup::new(
+            vec![("code".into(), "code".into())],
+            vec![("price".into(), "price".into())],
+            defaults
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            None,
+        );
+        let mut look = s(&["code", "price"]);
+        look.fields[1].ty = ty;
+        l.second_input(&look).unwrap();
+        l.output_schema(&s(main)).unwrap_err().message
+    };
+    let e = schema(&[("price", "none")], &["code"], DataType::Integer);
+    assert!(e.contains("`price`") && e.contains("the default"), "{e}");
+    let e = schema(&[("prise", "0")], &["code"], DataType::Integer);
+    assert!(e.contains("`price`"), "{e}");
+    let e = schema(&[], &["code", "price"], DataType::Integer);
+    assert!(e.contains("price_2"), "{e}");
+}
 #[test]
 fn every_lookup_mode_and_metadata() {
     for (mode, expected) in [
