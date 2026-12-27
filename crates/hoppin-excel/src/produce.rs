@@ -360,7 +360,7 @@ fn xlsx_with(
     let scan = |sheet: &str| layout::xlsx_layout(BufReader::new(File::open(path).ok()?), sheet);
     if engine == Engine::Rows {
         let names = || rows::sheet_names(path);
-        let open = |sheet: &str| RowReader::open(path, Some(sheet), row_reader_options());
+        let open = |sheet: Option<&str>| RowReader::open(path, sheet, row_reader_options());
         if let Some(result) = xlsx_rows(names, open, options, tx, &scan) {
             return result;
         }
@@ -379,8 +379,9 @@ fn xlsx_bytes(
     let scan = |sheet: &str| layout::xlsx_layout(Cursor::new(bytes), sheet);
     if engine == Engine::Rows {
         let names = || rows::sheet_names_from_reader(Cursor::new(bytes));
-        let open =
-            |sheet: &str| RowReader::open_bytes(bytes.to_vec(), Some(sheet), row_reader_options());
+        let open = |sheet: Option<&str>| {
+            RowReader::open_bytes(bytes.to_vec(), sheet, row_reader_options())
+        };
         if let Some(result) = xlsx_rows(names, open, options, tx, &scan) {
             return result;
         }
@@ -413,17 +414,21 @@ fn row_reader_options() -> RowReaderOptions {
 /// caller then reads with Calamine, which reports any error.
 fn xlsx_rows(
     names: impl FnOnce() -> Result<Vec<String>, String>,
-    open: impl FnOnce(&str) -> Result<RowReader, String>,
+    open: impl Fn(Option<&str>) -> Result<RowReader, String>,
     options: &ExcelOptions,
     tx: &Tx,
     scan: &dyn Fn(&str) -> Option<Layout>,
 ) -> Option<Result<(), ExcelError>> {
-    let names = names().ok()?;
+    // `sheet_names` refuses a workbook with a worksheet over 256 MiB of XML
+    // and takes no limits (elixcee 1.4.0); the row reader gives them too.
+    let names = names()
+        .or_else(|_| open(None).map(|r| r.sheet_names().to_vec()))
+        .ok()?;
     let sheet = match pick_sheet(&names, options.sheet.as_ref()) {
         Ok(sheet) => sheet,
         Err(e) => return Some(Err(e)),
     };
-    let mut reader = open(&sheet).ok()?;
+    let mut reader = open(Some(&sheet)).ok()?;
     Some(xlsx_rows_from(
         &mut reader,
         names,

@@ -88,13 +88,38 @@ fn rows_only(path: &Path, sheet: &str) -> String {
     produce(|tx| {
         xlsx_rows(
             || rows::sheet_names(path),
-            |name| RowReader::open(path, Some(name), row_reader_options()),
+            |name| RowReader::open(path, name, row_reader_options()),
             &options,
             tx,
             &|_| None,
         )
         .expect("read without Calamine")
     })
+}
+
+/// When the names can't be listed (elixcee refuses to for a worksheet over
+/// 256 MiB of XML), the row reader still reads the sheet asked for.
+#[test]
+fn row_reader_is_used_when_the_names_cannot_be_listed() {
+    let path = fixture("monthly_sheets.xlsx");
+    for index in 1..=2 {
+        let options = ExcelOptions {
+            sheet: Some(SheetRef::Index(index)),
+            ..ExcelOptions::default()
+        };
+        let got = produce(|tx| {
+            xlsx_rows(
+                || Err("ZIP entry is too large".into()),
+                |name| RowReader::open(&path, name, row_reader_options()),
+                &options,
+                tx,
+                &|_| None,
+            )
+            .expect("read without Calamine")
+        });
+        let calamine = produce(|tx| xlsx_with(&path, &options, tx, Engine::Calamine));
+        assert_eq!(got, calamine, "sheet {index}");
+    }
 }
 
 fn fixture(name: &str) -> PathBuf {
