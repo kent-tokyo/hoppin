@@ -39,7 +39,7 @@ const MAIN: Record<string, string[]> = {
   'db-sync': ['url', 'table', 'keys'],
   join: ['left', 'right', 'keys', 'right-keys', 'how'],
   lookup: ['from', 'keys', 'values', 'mode', 'unmatched', 'match-count', 'match-status'],
-  profile: ['sample-size'],
+  profile: ['sample-size','sampling','seed'],
   'external-udf': ['transport', 'url', 'program', 'arguments', 'columns', 'outputs', 'batch-size'],
   'quality-gate': ['rules', 'report-column'],
   'schema-contract': ['columns', 'optional', 'allow-extra', 'cast'],

@@ -261,7 +261,7 @@
         </section>
 
         {#if p.schema}<SchemaDrift schema={p.schema} grid={p.grid.rows} oncontract={v=>contract=v} onheader={row=>onreread({...options,header:String(row)})} onsheet={sheet=>onreread({...options,sheet})} />{/if}
-        {#if p.profile}<DataProfile report={p.profile} />{/if}
+        {#if p.profile}<DataProfile report={p.profile} onresample={profile=>onreread({...options,...profile})} />{/if}
 <PreviewTable
           title={t('xl.read.title')}
           titleId="read-title"

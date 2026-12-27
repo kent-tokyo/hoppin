@@ -5,10 +5,50 @@ use super::*;
 /// Query of `POST /api/inspect`. Empty or `auto` values mean "detect".
 #[derive(Debug, Default, Deserialize)]
 pub struct InspectQuery {
+    #[serde(flatten)]
+    pub profile: ProfileQuery,
     pub name: Option<String>,
     pub encoding: Option<String>,
     pub lang: Option<String>,
     pub delimiter: Option<String>,
+}
+
+/// Optional whole-input sampling is explicit because it reads beyond the table preview.
+#[derive(Debug, Default, Deserialize)]
+pub struct ProfileQuery {
+    pub profile_sampling: Option<String>,
+    pub profile_size: Option<String>,
+    pub profile_seed: Option<String>,
+}
+impl ProfileQuery {
+    pub(crate) fn settings(&self) -> Result<hoppin_engine::reliability::ProfileOptions, String> {
+        use hoppin_engine::reliability::{ProfileOptions, Sampling};
+        let sampling = match self.profile_sampling.as_deref().unwrap_or("first") {
+            "first" => Sampling::First,
+            "reservoir" => Sampling::Reservoir,
+            _ => return Err("profile_sampling must be first or reservoir".into()),
+        };
+        let sample_size = match &self.profile_size {
+            Some(n) => n
+                .parse::<usize>()
+                .map_err(|_| "profile_size must be 1..10000")?,
+            None => PREVIEW_ROWS,
+        };
+        if !(1..=10000).contains(&sample_size) {
+            return Err("profile_size must be 1..10000".into());
+        }
+        let seed = match &self.profile_seed {
+            Some(n) => n
+                .parse::<u64>()
+                .map_err(|_| "profile_seed must be a nonnegative integer")?,
+            None => 42,
+        };
+        Ok(ProfileOptions {
+            sample_size,
+            sampling,
+            seed,
+        })
+    }
 }
 
 /// Answer of `POST /api/inspect`.
@@ -85,6 +125,10 @@ pub fn safe_file_name(name: Option<&str>) -> String {
 }
 
 pub(super) async fn inspect(Query(q): Query<InspectQuery>, body: Body) -> Response {
+    let profile = match q.profile.settings() {
+        Ok(c) => c,
+        Err(e) => return bad_request(e),
+    };
     let options = match options_from_query(&q) {
         Ok(o) => o,
         Err(e) => return bad_request(e),
@@ -99,7 +143,7 @@ pub(super) async fn inspect(Query(q): Query<InspectQuery>, body: Body) -> Respon
         return bad_request(format!("upload failed: {e}"));
     }
     let result = tokio::task::spawn_blocking(move || {
-        let r = preview_file(&path, options, &name);
+        let r = preview_file_profile(&path, options, &name, &profile);
         drop(dir);
         r
     })
@@ -123,6 +167,10 @@ pub(super) async fn excel_preview(Query(q): Query<excel::ExcelQuery>, body: Body
         )
             .into_response()
     };
+    let profile = match q.profile.settings() {
+        Ok(c) => c,
+        Err(e) => return bad_request(e),
+    };
     let options = match excel::options_from_query(&q) {
         Ok(o) => o,
         Err(f) => return failed(StatusCode::BAD_REQUEST, f),
@@ -137,7 +185,7 @@ pub(super) async fn excel_preview(Query(q): Query<excel::ExcelQuery>, body: Body
         return bad_request(format!("upload failed: {e}"));
     }
     let result = tokio::task::spawn_blocking(move || {
-        let r = excel::preview_excel(&path, options, &name);
+        let r = excel::preview_excel_profile(&path, options, &name, &profile);
         drop(dir);
         r
     })
@@ -165,6 +213,19 @@ pub(super) async fn save_body(body: Body, path: &Path) -> io::Result<()> {
 /// Inspects a whole file and reads the first [`PREVIEW_ROWS`] rows.
 /// `display_name` replaces the temporary path in the answer.
 pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io::Result<Preview> {
+    preview_file_profile(
+        path,
+        options,
+        display_name,
+        &ProfileQuery::default().settings().expect("default profile"),
+    )
+}
+pub(crate) fn preview_file_profile(
+    path: &Path,
+    options: CsvOptions,
+    display_name: &str,
+    config: &hoppin_engine::reliability::ProfileOptions,
+) -> io::Result<Preview> {
     let mut inspection = hoppin_csv::inspect(path, options.clone())?;
     inspection.file = display_name.to_string();
     let mut reader = CsvReader::open(path, options)?;
@@ -181,18 +242,27 @@ pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io:
         columns: crate::schema_contracts::columns(&inspection.columns),
     };
     let mut sample = Vec::new();
+    let mut profiler = new_profiler(&headers, config);
+    let mut seen = 0usize;
     for row in reader.by_ref() {
         if let Row::Good(rec) = row? {
-            sample.push(SampleRow {
+            let row = SampleRow {
                 line: rec.line,
                 fields: rec.fields,
-            });
-            if sample.len() >= PREVIEW_ROWS {
+            };
+            profiler.observe(&profile_row(&row, headers.len()));
+            seen += 1;
+            if sample.len() < PREVIEW_ROWS {
+                sample.push(row);
+            }
+            if config.sampling == hoppin_engine::reliability::Sampling::First
+                && seen >= PREVIEW_ROWS.max(config.sample_size)
+            {
                 break;
             }
         }
     }
-    let profile = sample_profile(&headers, &sample, inspection.rows);
+    let profile = finish_profile(profiler, inspection.rows);
     Ok(Preview {
         schema,
         profile,
@@ -204,35 +274,43 @@ pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io:
     })
 }
 
-/// Profiling adds no extra file scan. Findings explicitly cover the preview
-/// sample; exact whole-file inspection statistics remain separate.
-pub(crate) fn sample_profile(
+pub(crate) fn new_profiler(
     headers: &[String],
-    sample: &[SampleRow],
-    total: u64,
-) -> hoppin_engine::reliability::ProfileReport {
-    use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+    config: &hoppin_engine::reliability::ProfileOptions,
+) -> hoppin_engine::reliability::Profiler {
+    use hoppin_core::data::{DataType, Field, Schema};
     let schema = Schema::new(
         headers
             .iter()
             .map(|h| Field::new(h, DataType::String))
             .collect(),
     );
-    let mut profiler = hoppin_engine::reliability::Profiler::new(schema, sample.len());
-    for r in sample {
-        profiler.observe(&Row {
-            row: r.line,
-            values: (0..headers.len())
-                .map(|i| {
-                    r.fields
-                        .get(i)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| Value::Text(s.clone()))
-                        .unwrap_or(Value::Null)
-                })
-                .collect(),
-        });
+    hoppin_engine::reliability::Profiler::with_sampling(
+        schema,
+        config.sample_size,
+        config.sampling,
+        config.seed,
+    )
+}
+pub(crate) fn profile_row(row: &SampleRow, width: usize) -> hoppin_core::data::Row {
+    use hoppin_core::data::{Row, Value};
+    Row {
+        row: row.line,
+        values: (0..width)
+            .map(|i| {
+                row.fields
+                    .get(i)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::Text(s.clone()))
+                    .unwrap_or(Value::Null)
+            })
+            .collect(),
     }
+}
+pub(crate) fn finish_profile(
+    profiler: hoppin_engine::reliability::Profiler,
+    total: u64,
+) -> hoppin_engine::reliability::ProfileReport {
     let mut report = profiler.report();
     report.rows_seen = total;
     report.complete = total == report.sampled_rows as u64;

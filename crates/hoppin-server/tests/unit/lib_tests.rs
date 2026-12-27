@@ -353,3 +353,47 @@ async fn root_serves_html() {
     let ct = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
     assert!(ct.starts_with("text/html"), "{ct}");
 }
+
+#[tokio::test]
+async fn whole_input_profiling_has_reproducible_sampling_and_a_bounded_preview() {
+    let csv = format!(
+        "id,value\n{}",
+        (0..2000)
+            .map(|n| format!("{n},{}\n", if n < 1000 { "first" } else { "last" }))
+            .collect::<String>()
+    );
+    let sample = |query: &str| {
+        Request::post(format!("/api/inspect?name=sample.csv&{query}"))
+            .body(Body::from(csv.clone()))
+            .unwrap()
+    };
+    let (status, first) = call(sample("profile_size=40")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["sample"].as_array().unwrap().len(), PREVIEW_ROWS);
+    assert_eq!(first["profile"]["columns"][0]["max"], 39.0);
+    let (_, a) = call(sample(
+        "profile_sampling=reservoir&profile_size=40&profile_seed=18446744073709551615",
+    ))
+    .await;
+    let (_, b) = call(sample(
+        "profile_sampling=reservoir&profile_size=40&profile_seed=18446744073709551615",
+    ))
+    .await;
+    assert_eq!(a["profile"], b["profile"]);
+    assert_eq!(a["profile"]["seed"], "18446744073709551615");
+    assert_eq!(a["profile"]["rows_seen"], 2000);
+    assert_eq!(a["profile"]["sampled_rows"], 40);
+    assert_eq!(a["profile"]["complete"], false);
+    assert!(a["profile"]["columns"][0]["max"].as_f64().unwrap() > 1500.0);
+    assert_eq!(a["sample"], first["sample"]);
+    for q in [
+        "profile_sampling=bogus",
+        "profile_size=0",
+        "profile_size=10001",
+        "profile_seed=-1",
+        "profile_seed=18446744073709551616",
+    ] {
+        let (status, _) = call(sample(q)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{q}");
+    }
+}

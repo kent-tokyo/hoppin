@@ -17,7 +17,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "timeout-ms",
             "max-bytes",
         ],
-        "profile" => &["sample-size"],
+        "profile" => &["sample-size", "sampling", "seed"],
         "quality-gate" => &["rules", "report-column", "memory"],
         "schema-contract" => &[
             "columns",

@@ -56,7 +56,22 @@ fn depth() -> usize {
 pub struct ProfileOptions {
     #[serde(default = "sample")]
     pub sample_size: usize,
+    #[serde(default)]
+    pub sampling: Sampling,
+    #[serde(default = "sample_seed")]
+    pub seed: u64,
 }
+pub fn sample_seed() -> u64 {
+    42
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sampling {
+    #[default]
+    First,
+    Reservoir,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {

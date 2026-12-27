@@ -128,3 +128,26 @@ fn disguised_file_issue() {
     assert_eq!(i.params["format"], "html");
     assert_eq!(i.params["ext"], "xls");
 }
+
+#[test]
+fn excel_profile_sampling_can_read_beyond_the_requested_sample() {
+    let config = crate::data_api::ProfileQuery {
+        profile_sampling: Some("reservoir".into()),
+        profile_size: Some("2".into()),
+        profile_seed: Some("42".into()),
+    }
+    .settings()
+    .unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/excel/report_layout.xlsx");
+    let a = preview_excel_profile(&path, ExcelOptions::default(), "layout.xlsx", &config).unwrap();
+    let b = preview_excel_profile(&path, ExcelOptions::default(), "layout.xlsx", &config).unwrap();
+    assert_eq!(
+        serde_json::to_value(&a.profile).unwrap(),
+        serde_json::to_value(&b.profile).unwrap()
+    );
+    assert_eq!(a.profile.sampled_rows, 2);
+    assert_eq!(a.profile.rows_seen, a.inspection.rows);
+    assert!(!a.profile.complete);
+    assert!(a.sample.len() > 2);
+}

@@ -2,7 +2,19 @@ use super::*;
 use crate::transform::{Outcome, Rows, Transform};
 use hoppin_core::data::{DataError, DataType, Field, Row, Schema, Value};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+#[derive(Debug, Clone, Serialize)]
+pub struct Frequency {
+    pub value: String,
+    pub count: usize,
+    pub truncated: bool,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct HistogramBin {
+    pub lower: f64,
+    pub upper: f64,
+    pub count: usize,
+}
 #[derive(Debug, Clone, Serialize)]
 pub struct ColumnProfile {
     pub column: String,
@@ -14,6 +26,17 @@ pub struct ColumnProfile {
     pub findings: Vec<String>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    pub q1: Option<f64>,
+    pub median: Option<f64>,
+    pub q3: Option<f64>,
+    pub mean: Option<f64>,
+    pub stddev: Option<f64>,
+    pub numeric_count: usize,
+    pub null_count: usize,
+    pub distinct_count: usize,
+    pub histogram: Vec<HistogramBin>,
+    pub top_values: Vec<Frequency>,
+    pub other_count: usize,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct ProfileReport {
@@ -22,6 +45,10 @@ pub struct ProfileReport {
     pub complete: bool,
     pub duplicate_rows: usize,
     pub columns: Vec<ColumnProfile>,
+    pub sampling: Sampling,
+    pub seed: String,
+    pub memory_limited: bool,
+    pub sample_limit: usize,
 }
 pub struct Profiler {
     schema: Schema,
@@ -29,22 +56,68 @@ pub struct Profiler {
     rows: u64,
     sample: Vec<Row>,
     bytes: usize,
+    sampling: Sampling,
+    seed: u64,
+    random: u64,
+    memory_limited: bool,
+    memory_limit: usize,
 }
 impl Profiler {
     pub fn new(schema: Schema, limit: usize) -> Self {
+        Self::with_sampling(schema, limit, Sampling::First, sample_seed())
+    }
+    pub fn with_sampling(schema: Schema, limit: usize, sampling: Sampling, seed: u64) -> Self {
         Self {
             schema,
             limit,
             rows: 0,
             sample: vec![],
             bytes: 0,
+            sampling,
+            seed,
+            random: seed,
+            memory_limited: false,
+            memory_limit: DEFAULT_MEMORY,
+        }
+    }
+    // SplitMix64 with rejection sampling; deterministic sampling, not a security RNG.
+    fn index(&mut self, bound: u64) -> u64 {
+        let threshold = bound.wrapping_neg() % bound;
+        loop {
+            self.random = self.random.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = self.random;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            z ^= z >> 31;
+            if z >= threshold {
+                return z % bound;
+            }
         }
     }
     pub fn observe(&mut self, row: &Row) {
-        self.rows += 1;
-        if self.sample.len() < self.limit && self.bytes + row_size(row) <= DEFAULT_MEMORY {
-            self.bytes += row_size(row);
+        self.rows = self.rows.saturating_add(1);
+        let size = row_size(row);
+        let slot = if self.sample.len() < self.limit {
+            self.sample.len()
+        } else if self.sampling == Sampling::Reservoir {
+            usize::try_from(self.index(self.rows)).unwrap_or(usize::MAX)
+        } else {
+            return;
+        };
+        if slot >= self.limit {
+            return;
+        }
+        let old = self.sample.get(slot).map(row_size).unwrap_or(0);
+        let bytes = self.bytes.saturating_sub(old).saturating_add(size);
+        if bytes > self.memory_limit {
+            self.memory_limited = true;
+            return;
+        }
+        self.bytes = bytes;
+        if slot == self.sample.len() {
             self.sample.push(row.clone());
+        } else {
+            self.sample[slot] = row.clone();
         }
     }
     pub fn report(&self) -> ProfileReport {
@@ -65,12 +138,14 @@ impl Profiler {
                 let values: Vec<_> = self.sample.iter().map(|r| &r.values[i]).collect();
                 let nulls = values.iter().filter(|v| v.is_null()).count();
                 let nonnull = n - nulls;
-                let mut distinct = HashSet::new();
+                let mut distinct: HashMap<String, (String, usize, bool)> = HashMap::new();
                 let mut canonical = HashSet::new();
                 let mut findings = BTreeSet::new();
                 let mut numeric_values = vec![];
                 let mut date_formats = HashSet::new();
                 let mut date_count = 0;
+                let mut timestamp_count = 0;
+                let mut boolean_count = 0;
                 let mut width_full = false;
                 let mut width_ascii = false;
                 let mut bad = HashSet::new();
@@ -79,7 +154,14 @@ impl Profiler {
                         continue;
                     }
                     let text = v.to_string();
-                    distinct.insert(dataset_key(&[v]));
+                    let frequency = distinct.entry(dataset_key(&[v])).or_insert_with(|| {
+                        (
+                            text.chars().take(128).collect(),
+                            0,
+                            text.chars().count() > 128,
+                        )
+                    });
+                    frequency.1 += 1;
                     let normal =
                         hoppin_encoding::normalize::normalize_width(text.trim()).to_lowercase();
                     canonical.insert(normal);
@@ -100,6 +182,14 @@ impl Profiler {
                         if let Some(x) = x.to_f64() {
                             numeric_values.push((k, x));
                         }
+                    }
+                    if hoppin_core::date::parse_timestamp(text.trim()).is_some() {
+                        timestamp_count += 1;
+                    }
+                    if ["true", "false", "y", "n"]
+                        .contains(&text.trim().to_ascii_lowercase().as_str())
+                    {
+                        boolean_count += 1;
                     }
                     if hoppin_core::date::parse_date(&text).is_some() {
                         date_count += 1;
@@ -148,11 +238,28 @@ impl Profiler {
                         }
                     }
                 }
+                let (q1, median, q3, mean, stddev, histogram) = distribution(&numeric_values);
+                let mut top = distinct.iter().collect::<Vec<_>>();
+                top.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.0.cmp(b.0)));
+                top.truncate(10);
+                let other_count = nonnull - top.iter().map(|(_, v)| v.1).sum::<usize>();
+                let top_values = top
+                    .into_iter()
+                    .map(|(_, (value, count, truncated))| Frequency {
+                        value: value.clone(),
+                        count: *count,
+                        truncated: *truncated,
+                    })
+                    .collect();
                 let ty = if nonnull == 0 {
                     "unknown".to_string()
+                } else if timestamp_count == nonnull {
+                    "timestamp".into()
+                } else if boolean_count == nonnull {
+                    "boolean".into()
                 } else if date_count == nonnull {
                     "date".into()
-                } else if nums == nonnull {
+                } else if nums == nonnull && !findings.contains("leading-zero-risk") {
                     if values
                         .iter()
                         .filter(|v| !v.is_null())
@@ -179,6 +286,17 @@ impl Profiler {
                     findings: findings.into_iter().collect(),
                     min,
                     max,
+                    q1,
+                    median,
+                    q3,
+                    mean,
+                    stddev,
+                    histogram,
+                    top_values,
+                    other_count,
+                    numeric_count: nums,
+                    null_count: nulls,
+                    distinct_count: distinct.len(),
                 }
             })
             .collect();
@@ -188,6 +306,10 @@ impl Profiler {
             complete: self.rows == n as u64,
             duplicate_rows: duplicates,
             columns,
+            sampling: self.sampling,
+            seed: self.seed.to_string(),
+            memory_limited: self.memory_limited,
+            sample_limit: self.limit,
         }
     }
 }
@@ -205,7 +327,12 @@ impl Profile {
 }
 impl Transform for Profile {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
-        self.profiler = Some(Profiler::new(input.clone(), self.config.sample_size));
+        self.profiler = Some(Profiler::with_sampling(
+            input.clone(),
+            self.config.sample_size,
+            self.config.sampling,
+            self.config.seed,
+        ));
         Ok(Schema::new(vec![Field::new("profile", DataType::String)]))
     }
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
@@ -218,5 +345,87 @@ impl Transform for Profile {
             row: 1,
             values: vec![Value::Text(serde_json::to_string(&report).unwrap())],
         }))))
+    }
+}
+
+// All numeric distribution values are approximate f64 display statistics.
+// Nearest lower sample order statistics match the outlier rule above.
+type Distribution = (
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Vec<HistogramBin>,
+);
+fn distribution(values: &[(usize, f64)]) -> Distribution {
+    let n = values.len();
+    if n == 0 {
+        return (None, None, None, None, None, vec![]);
+    }
+    let min = values[0].1;
+    let max = values[n - 1].1;
+    let mut mean = 0.0;
+    let mut m2 = 0.0;
+    for (i, (_, x)) in values.iter().enumerate() {
+        let delta = x - mean;
+        mean += delta / (i + 1) as f64;
+        m2 += delta * (x - mean);
+    }
+    let bins = if min == max { 1 } else { 10 };
+    let mut histogram = (0..bins)
+        .map(|i| HistogramBin {
+            lower: min + (max - min) * i as f64 / bins as f64,
+            upper: if i + 1 == bins {
+                max
+            } else {
+                min + (max - min) * (i + 1) as f64 / bins as f64
+            },
+            count: 0,
+        })
+        .collect::<Vec<_>>();
+    for (_, x) in values {
+        let i = if bins == 1 {
+            0
+        } else {
+            (((x - min) / (max - min) * bins as f64) as usize).min(bins - 1)
+        };
+        histogram[i].count += 1;
+    }
+    (
+        Some(values[(n - 1) / 4].1),
+        Some(if n.is_multiple_of(2) {
+            (values[n / 2 - 1].1 + values[n / 2].1) / 2.0
+        } else {
+            values[n / 2].1
+        }),
+        Some(values[(n - 1) * 3 / 4].1),
+        Some(mean),
+        Some((m2 / n as f64).max(0.0).sqrt()),
+        histogram,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn memory_limit_is_reported_without_claiming_complete_or_uniform_data() {
+        for sampling in [Sampling::First, Sampling::Reservoir] {
+            let schema = Schema::new(vec![Field::new("x", DataType::String)]);
+            let mut profiler = Profiler::with_sampling(schema, 2, sampling, 42);
+            let row = Row {
+                row: 1,
+                values: vec![Value::Text("small".into())],
+            };
+            profiler.memory_limit = row_size(&row);
+            profiler.observe(&row);
+            profiler.observe(&row);
+            let report = profiler.report();
+            assert!(report.memory_limited);
+            assert!(!report.complete);
+            assert_eq!(report.sampled_rows, 1);
+            assert_eq!(report.rows_seen, 2);
+        }
     }
 }

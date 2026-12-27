@@ -29,6 +29,8 @@ export const SETTING_LABELS: Record<string, Names> = {
   'external-udf.outputs': ["Output columns and types", "出力列と型", "输出列及类型", "輸出欄與類型", "출력 열과 유형"],
   'external-udf.batch-size': ["Rows per batch", "バッチの行数", "每批行数", "每批列數", "배치당 행 수"],
   'external-udf.max-bytes': ["Maximum batch and response bytes", "バッチと応答の最大バイト数", "批次和响应最大字节数", "批次與回應最大位元組數", "배치 및 응답 최대 바이트"],
+  'profile.sampling': ["Sampling strategy (first / reservoir)","抽出方法（first / reservoir）","抽样方式（first / reservoir）","抽樣方式（first / reservoir）","추출 방법 (first / reservoir)"],
+  'profile.seed': ["Sampling seed","抽出シード","抽样种子","抽樣種子","추출 시드"],
   'profile.sample-size': ["Maximum rows to analyze", "分析行数の上限", "最多分析行数", "最多分析列數", "최대 분석 행 수"],
   'quality-gate.report-column': ["Quality report column", "品質レポートの列", "质量报告列", "品質報告欄", "품질 보고서 열"],
   'schema-contract.optional': ["Optional columns", "任意の列", "可选列", "選用欄", "선택 열"],

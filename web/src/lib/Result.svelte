@@ -140,7 +140,7 @@
         </dl>
 
         {#if p.schema}<SchemaDrift schema={p.schema} oncontract={v=>contract=v} />{/if}
-        {#if p.profile}<DataProfile report={p.profile} />{/if}
+        {#if p.profile}<DataProfile report={p.profile} onresample={profile=>onreread({...options,...profile})} />{/if}
 <PreviewTable
           title={t('preview.title')}
           titleId="preview-title"

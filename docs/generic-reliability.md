@@ -166,11 +166,20 @@ column/type/length checks.
 `profile` consumes an arbitrary stream and emits one JSON report in a `profile`
 string column. `sample-size` defaults to 10,000 (1–1,000,000); samples also have a
 256 MiB estimated storage cap. It records rows seen, rows sampled and `complete`.
-Statistics describe the **first sampled rows**, not a random representative
-sample. Empty data never yields a primary key candidate.
+`sampling = "first"` is the default. `sampling = "reservoir"` reads the entire
+stream and selects a uniform reservoir with a reproducible `seed` (default 42).
+The same seed, ordered typed rows and settings produce the same sample. This
+is sampling for analysis, not a security random generator. The JSON report records
+the method, requested sample limit, seed (a decimal string to preserve all 64 bits
+in JavaScript) and `memory_limited`. If the row-storage cap prevents an insertion
+or replacement, the report is incomplete and must not be treated as uniform.
+The cap covers estimated stored rows, not total process RSS or statistics working
+memory. Empty data never yields a primary key candidate.
 
 The report includes inferred types, NULL rate, non-NULL distinct ratio,
-duplicate-row count, candidate keys, numeric min/max, whitespace, leading-zero
+duplicate-row count, candidate keys, numeric min/max/mean/population standard deviation,
+lower quartile/median/upper quartile, ten equal-width numeric intervals, the ten
+most frequent typed values and exact sample NULL/distinct/other counts, whitespace, leading-zero
 risk, normalized spelling variants, mixed character widths, mixed date formats,
 numeric contamination and potential IQR outliers. Findings are heuristics, not
 business-rule validation. Referential integrity needs an explicit reference and
@@ -178,9 +187,39 @@ lookup/gate; profiling cannot infer an absent reference table. All-NULL columns
 have unknown inferred type. Candidate keys require no sampled NULLs or duplicates
 and must be validated against all rows before being used as keys.
 
-CSV and Excel upload previews display the same report in all five UI languages,
-using only existing preview rows and labeling incomplete samples. Their existing
-whole-file inspection counts remain separate. Profiling never rewrites values.
+Numeric summaries and interval boundaries are approximate `f64` display values;
+they are not exact decimal reconciliation. Quartiles select the lower sample order
+statistic at `floor((n-1)*q)`; the median averages the two central values for
+an even sample. Constant data has a single interval. Intervals include
+the lower bound and exclude the upper bound except for the last interval, which
+includes the maximum. Frequencies exclude NULL and count exact typed values;
+long displayed labels are shortened to 128 Unicode characters with a truncation
+flag, without merging different values that have the same displayed prefix.
+The report includes sampled values in these frequency labels: handle the output
+as input data when it contains confidential information.
+
+CSV and Excel upload previews display the same report and an expandable distribution
+view in all five UI languages. The default first-row analysis uses the existing
+200-row table sample. File checks can explicitly request 1–10,000 analyzed rows,
+choose first/reservoir and enter the seed. Reservoir analysis continues to the end
+of the selected input; the visible table still contains only the first 200 valid
+rows. The whole-file inspection is separate and retains its original counts.
+HTTP query keys are `profile_sampling`, `profile_size` and `profile_seed` on
+`POST /api/inspect` and `POST /api/excel`. Invalid options fail before the upload
+is read. For pipelines, for example:
+
+```toml
+[[steps]]
+name = "sample distribution"
+type = "profile"
+sample-size = 10000
+sampling = "reservoir"
+seed = 42
+```
+
+These summaries describe the sample; rare violations and candidate-key failures
+elsewhere can be missed. Use explicit all-row quality gates, reference lookups and
+reconciliation for acceptance decisions. Profiling never rewrites input values.
 
 ## Reconciliation
 
