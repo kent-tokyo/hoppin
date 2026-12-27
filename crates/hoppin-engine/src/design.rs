@@ -878,4 +878,5 @@ impl Definition {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/design_tests.rs"]
 mod tests;

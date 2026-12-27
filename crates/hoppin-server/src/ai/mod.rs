@@ -434,4 +434,5 @@ pub async fn chat(State(options): State<Options>, Json(r): Json<ChatRequest>) ->
 }
 
 #[cfg(test)]
+#[path = "../../tests/unit/ai_mod_tests.rs"]
 mod tests;

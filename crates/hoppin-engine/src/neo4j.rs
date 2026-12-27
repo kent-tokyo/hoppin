@@ -765,4 +765,5 @@ impl Transform for Cypher {
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/neo4j_tests.rs"]
 mod tests;

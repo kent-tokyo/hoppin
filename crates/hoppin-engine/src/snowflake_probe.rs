@@ -80,11 +80,5 @@ async fn probe(url: &str, max: usize) -> Result<Probe, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_name_more_than_listed_is_asked_for() {
-        assert!(tables_sql(500).ends_with("LIMIT 501"));
-    }
-}
+#[path = "../tests/unit/snowflake_probe_tests.rs"]
+mod tests;

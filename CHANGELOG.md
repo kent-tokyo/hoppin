@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Internal
 
 - The long functions that read each step type and convert each Apache Hop and Pentaho step are split into one function per type, and the Hop conversion into stages. No behavior changes: importing 2,234 sample Hop files gives the same output as before.
+- Unit tests live in each crate's `tests/unit/` instead of inside the source files, so coverage counts product code only.
 
 ## [0.8.22] - 2026-12-27
 
