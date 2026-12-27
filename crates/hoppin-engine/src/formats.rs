@@ -14,6 +14,7 @@ pub(crate) mod ebcdic;
 pub(crate) mod fixed;
 pub(crate) mod regex;
 pub(crate) mod sas;
+pub(crate) mod shapefile;
 pub(crate) mod spss;
 pub(crate) mod stata;
 mod stats;
@@ -44,6 +45,7 @@ pub enum InputFormat {
     Sas(sas::ReadOptions),
     Spss(spss::ReadOptions),
     Stata(stata::ReadOptions),
+    Shapefile(shapefile::ReadOptions),
 }
 
 /// A file written by one of these formats.
@@ -78,6 +80,7 @@ impl InputFormat {
             InputFormat::Sas(_) => "sas-input",
             InputFormat::Spss(_) => "spss-input",
             InputFormat::Stata(_) => "stata-input",
+            InputFormat::Shapefile(_) => "shapefile-input",
         }
     }
 
@@ -92,6 +95,7 @@ impl InputFormat {
             InputFormat::Sas(o) => Box::new(sas::Source::open(path, o)?),
             InputFormat::Spss(o) => Box::new(spss::Source::open(path, o)?),
             InputFormat::Stata(o) => Box::new(stata::Source::open(path, o)?),
+            InputFormat::Shapefile(o) => Box::new(shapefile::Source::open(path, o)?),
         })
     }
 }

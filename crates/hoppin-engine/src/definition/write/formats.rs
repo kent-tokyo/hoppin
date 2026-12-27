@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::formats::regex::Unmatched;
-use crate::formats::{FormatInput, FormatOutput, InputFormat, OutputFormat, fixed, spss, stata};
+use crate::formats::{
+    FormatInput, FormatOutput, InputFormat, OutputFormat, fixed, shapefile, spss, stata,
+};
 
 fn layout(o: &mut String, fields: &[fixed::FixedField]) {
     o.push_str("fields = [\n");
@@ -101,7 +103,8 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
             }
         }
         InputFormat::Spss(spss::ReadOptions { columns, encoding })
-        | InputFormat::Stata(stata::ReadOptions { columns, encoding }) => {
+        | InputFormat::Stata(stata::ReadOptions { columns, encoding })
+        | InputFormat::Shapefile(shapefile::ReadOptions { columns, encoding }) => {
             if !columns.is_empty() {
                 arr(o, columns);
             }

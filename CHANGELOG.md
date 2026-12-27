@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Inputs inside `.7z`, `.tar` (also `.tar.gz`, `.tbz2`, `.tar.xz`, `.tar.zst`) and `.lzh` archives, `.bz2` and `.xz` files, and password-protected zip and 7z files (password in `HOPPIN_ARCHIVE_PASSWORD`).
+- `shapefile-input`: the attributes of a shapefile and its shapes as WKT.
 - `spss-input` (`.sav`, `.zsav`) and `stata-input` (`.dta`).
 - `fixed-width-input` reads host (mainframe) files: EBCDIC `ibm037`, `ibm1047`, `ibm930`, `ibm939`, and packed, zoned and binary number fields.
 

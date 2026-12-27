@@ -1047,6 +1047,7 @@ const zhHans: Dict = {
   'st.regex-input': '正则表达式文本输入',
   'st.sas-input': 'SAS 输入',
   'st.spss-input': 'SPSS 输入',
+  'st.shapefile-input': 'Shapefile 输入',
   'st.stata-input': 'Stata 输入',
   'st.elasticsearch-input': 'Elasticsearch 输入',
   'st.elasticsearch-output': 'Elasticsearch 输出',

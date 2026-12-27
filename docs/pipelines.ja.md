@@ -60,6 +60,7 @@ file = "out/売上_${YM}.csv"
 | `fixed-width-input` | `file`。`fields`（順に `{ name, width, align = "right", pad = "0", trim }`。`width` はファイルの文字コードでのバイト数、`name` のない項目は読み飛ばす。読むとき埋め字は取り除くので、ゼロ埋めのコードの先頭ゼロを残すには `trim = false`）、`encoding`（省略時は UTF-8。`cp932` など。UTF-16 は不可）、`records`（既定 `lines`。改行なしで並ぶ場合は `fixed`）、`starts-with`（この文字で始まるレコードだけ読む。全銀ファイルのデータレコードなど）、`skip-header`、`skip-footer`、`allow-short`。項目の合計と長さが違うレコードはエラー。値はすべて文字列なので、型は `cast` ステップで指定する。ホスト(汎用機)のファイルは下を参照 |
 | `spss-input` | `file`(`.sav`、`.zsav`)。`columns`、`encoding`(ファイルの指定を上書き)。値は保存されているコードのまま(値ラベルには置き換えない)。ユーザー定義の欠損値も保存された値のまま。SPSS の日付・時刻は日付・時刻になる。暗号化ファイルと `.por` は読めない |
 | `stata-input` | `file`(`.dta`)。`columns`、`encoding`(Stata 14 より前のファイル用。省略時は Windows-1252)。値は保存されているコードのまま。`.`、`.a`〜`.z` は NULL。`%td`、`%tc` は日付・日時、`%tw`、`%tm`、`%tq`、`%th`、`%ty` は期間の初日になる |
+| `shapefile-input` | `file`(`.shp`。同じ名前の `.dbf` を並べて置く。まとめた zip も可)。`columns`、`encoding`(属性の文字コード。`dbf-input` と同じ)。行は属性と、図形を WKT にした `geometry` 列(表に `geometry` 列があれば `geometry_wkt`)。座標は保存されたままで、`.prj` の投影は適用しない。マルチパッチは読めない |
 | `dbf-input` | `file`（dBase III / IV、Visual FoxPro。メモファイルも読む）。`encoding`（省略時は `.cpg` ファイルかヘッダーの言語バイトから）、`columns`、`include-deleted`。数値は正確に読む。NULL 可の列を持つ VFP の表は非対応 |
 | `avro-input` | `file`（Avro のオブジェクトコンテナー）。`columns`。小数は正確に読み、入れ子のレコード・配列・マップは JSON 文字列になる |
 | `access-input` | `file`（`.mdb` / `.accdb`）。`table`。`columns`、`password`。読み込み専用 |
@@ -178,7 +179,7 @@ fields = [
 
 未対応: EBCDIC の書き出し、可変長レコード(RDW)、他社の漢字コード(JEF、KEIS、JIPS)。
 
-**Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`、`fixed-width-*`、`dbf-input`、`avro-*`、`access-input`、`arrow-*`、`regex-input`、`sas-input`、`spss-input`、`stata-input`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
+**Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`、`fixed-width-*`、`dbf-input`、`avro-*`、`access-input`、`arrow-*`、`regex-input`、`sas-input`、`spss-input`、`stata-input`、zip にまとめた `shapefile-input`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
 **Azure Blob Storage と Google Cloud Storage。** 同じステップで `file = "az://container/folder/file.csv"`、`file = "gs://bucket/folder/file.csv"` と書け、S3 と同じように動く。Azure は `AZURE_STORAGE_ACCOUNT` と `AZURE_STORAGE_KEY`（または `AZURE_STORAGE_SAS_TOKEN`、サービスプリンシパルの `AZURE_STORAGE_CLIENT_ID`・`AZURE_STORAGE_CLIENT_SECRET`・`AZURE_STORAGE_TENANT_ID`）を読み、`AZURE_STORAGE_ENDPOINT` で Azurite を指せる。Google Cloud は `GOOGLE_APPLICATION_CREDENTIALS`（サービスアカウントのキーファイル）を読む。
 

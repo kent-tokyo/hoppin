@@ -21,6 +21,7 @@ const MAIN: Record<string, string[]> = {
   'sas-input': ['file'],
   'spss-input': ['file'],
   'stata-input': ['file'],
+  'shapefile-input': ['file'],
   'elasticsearch-input': ['url', 'index', 'query'],
   'elasticsearch-output': ['url', 'index', 'id-column'],
   'trino-input': ['url', 'query', 'table'],

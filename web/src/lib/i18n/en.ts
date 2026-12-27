@@ -1045,6 +1045,7 @@ const en = {
   'st.regex-input': 'Text by regular expression',
   'st.sas-input': 'SAS input',
   'st.spss-input': 'SPSS input',
+  'st.shapefile-input': 'Shapefile input',
   'st.stata-input': 'Stata input',
   'st.elasticsearch-input': 'Elasticsearch input',
   'st.elasticsearch-output': 'Elasticsearch output',

@@ -1047,6 +1047,7 @@ const ko: Dict = {
   'st.regex-input': '정규식 텍스트 입력',
   'st.sas-input': 'SAS 입력',
   'st.spss-input': 'SPSS 입력',
+  'st.shapefile-input': 'Shapefile 입력',
   'st.stata-input': 'Stata 입력',
   'st.elasticsearch-input': 'Elasticsearch 입력',
   'st.elasticsearch-output': 'Elasticsearch 출력',

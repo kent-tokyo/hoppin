@@ -306,7 +306,10 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 | crate::formats::InputFormat::Stata(crate::formats::stata::ReadOptions {
                     columns,
                     encoding,
-                }) => {
+                })
+                | crate::formats::InputFormat::Shapefile(
+                    crate::formats::shapefile::ReadOptions { columns, encoding },
+                ) => {
                     *columns = columns.iter().map(|c| f(c)).collect();
                     *encoding = o(encoding, f);
                 }

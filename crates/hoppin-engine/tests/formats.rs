@@ -292,3 +292,20 @@ fn spss_and_stata_files_are_read() {
         assert!(convert(&d, &input, "", out).is_err(), "{name}");
     }
 }
+
+#[test]
+fn a_shapefile_is_read_with_its_table() {
+    let d = dir("shapefile");
+    // Written by Python (pyshp).
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    for name in ["area.shp", "area.dbf", "area.cpg"] {
+        std::fs::copy(from.join(name), d.join(name)).unwrap();
+    }
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let input = "type = \"shapefile-input\"\nfile = \"area.shp\"";
+    convert(&d, input, "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "name,geometry\n皇居,\"POLYGON ((0 0, 0 4, 4 4, 4 0, 0 0), (1 1, 2 1, 2 2, 1 2, 1 1))\"\n"
+    );
+}

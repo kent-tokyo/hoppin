@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::formats::{
-    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas, spss,
-    stata,
+    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas,
+    shapefile, spss, stata,
 };
 
 const FIELD_KEYS: &[&str] = &["name", "width", "align", "pad", "trim"];
@@ -301,6 +301,10 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             encoding: f.opt("encoding")?,
         })),
         "stata-input" => input(InputFormat::Stata(stata::ReadOptions {
+            columns: columns(f)?,
+            encoding: f.opt("encoding")?,
+        })),
+        "shapefile-input" => input(InputFormat::Shapefile(shapefile::ReadOptions {
             columns: columns(f)?,
             encoding: f.opt("encoding")?,
         })),
