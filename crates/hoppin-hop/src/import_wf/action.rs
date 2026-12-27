@@ -296,321 +296,21 @@ pub(super) fn action(
     let e = &s.element;
     let name = &s.name;
     Ok(vec![match s.type_id.as_str() {
-        "PIPELINE" | "WORKFLOW" => {
-            let file = required(e, "filename")?;
-            // Pentaho child jobs are normalized to these action types after their
-            // own wait checks; Hop serializes absent wait flags as non-waiting.
-            let kettle_child = file.ends_with(".ktr") || file.ends_with(".kjb");
-            if !kettle_child && !yes(e, "wait_until_finished") {
-                notes.push(format!("{name}: {ASYNC_CHILD_NOTE}"));
-            }
-            if e.text_of("wait_timeout").is_some_and(|timeout| {
-                !timeout.trim().is_empty() && timeout.trim().parse::<u64>() != Ok(0)
-            }) {
-                notes.push(format!("{name}: {CHILD_TIMEOUT_NOTE}"));
-            }
-            let each_row = yes(e, "exec_per_row");
-            if each_row && s.type_id != "PIPELINE" || !each_row && yes(e, "params_from_previous") {
-                return Err("runs once per result row; not supported yet".into());
-            }
-            let mut row_params = Vec::new();
-            if let Some(rc) = e.text_of("run_configuration")
-                && !db.project.runs_locally(rc)
-            {
-                notes.push(format!(
-                    "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
-                ));
-            }
-            let mut params = Vec::new();
-            if let Some(p) = e.child("parameters") {
-                for x in p.children_named("parameter") {
-                    let Some(n) = x.text_of("name") else { continue };
-                    if let Some(field) = x.text_of("stream_name").filter(|f| !f.is_empty()) {
-                        if each_row {
-                            row_params.push((n.to_string(), field.to_string()));
-                            continue;
-                        }
-                        return Err(format!(
-                            "parameter {n} comes from the result field {field}; not supported yet"
-                        ));
-                    }
-                    params.push((n.to_string(), text(x, "value")));
-                }
-                if p.text_of("pass_all_parameters") == Some("N") {
-                    let listed: Vec<&str> = p
-                        .children_named("parameter")
-                        .filter_map(|x| x.text_of("name"))
-                        .collect();
-                    pass_listed_only(name, &file, &listed, &mut params, notes, db);
-                }
-            }
-            drop_unused(db, &file, &mut params);
-            let wait = if kettle_child || yes(e, "wait_until_finished") {
-                match e.text_of("wait_timeout") {
-                    Some(value) if !value.trim().is_empty() => {
-                        ChildWait::Timeout(value.to_string())
-                    }
-                    _ => ChildWait::UntilFinished,
-                }
-            } else {
-                ChildWait::Detached
-            };
-            if each_row {
-                ActionKind::PipelineEachRow {
-                    file,
-                    params,
-                    row_params,
-                }
-            } else if s.type_id == "PIPELINE" {
-                ActionKind::Pipeline {
-                    file,
-                    params,
-                    wait,
-                    fail_on_rejected: false,
-                    output_count_variable: None,
-                    fallback_check: None,
-                }
-            } else {
-                ActionKind::Workflow { file, params, wait }
-            }
-        }
-        "SQL" => {
-            let conn = s
-                .connection
-                .as_deref()
-                .ok_or("the action has no database connection")?;
-            let variables =
-                matches!(e.text_of("useVariableSubstitution"), Some("F" | "N")).then(Vec::new);
-            if yes(e, "sqlfromfile") {
-                ActionKind::Sql {
-                    url: db.url(conn, notes)?,
-                    sql: String::new(),
-                    file: Some(required(e, "sqlfilename")?),
-                    variables,
-                }
-            } else {
-                ActionKind::Sql {
-                    url: db.url(conn, notes)?,
-                    sql: required(e, "sql")?,
-                    file: None,
-                    variables,
-                }
-            }
-        }
+        "PIPELINE" | "WORKFLOW" => pipeline_step(s, notes, db)?,
+        "SQL" => sql_step(s, notes, db)?,
         "SFTP" | "SFTPPUT" => sftp_action(s, notes, db)?,
         "NEO4J_CYPHER_SCRIPT" | "NEO4J_INDEX" | "NEO4J_CONSTRAINT" => {
-            let conn = s
-                .connection
-                .as_deref()
-                .ok_or("the action has no Neo4j connection")?;
-            let url = db.neo4j_url(conn, notes)?;
-            let (sql, variables) = if s.type_id == "NEO4J_CYPHER_SCRIPT" {
-                let replace = matches!(e.text_of("replace_variables"), Some("Y" | "y"));
-                (required(e, "script")?, (!replace).then(Vec::new))
-            } else {
-                let constraint = s.type_id == "NEO4J_CONSTRAINT";
-                (
-                    crate::import::graph::schema_script(e, constraint, &url)?,
-                    None,
-                )
-            };
-            ActionKind::Sql {
-                url,
-                sql,
-                file: None,
-                variables,
-            }
+            neo4_j_cypher_script_step(s, notes, db)?
         }
-        "NEO4J_CHECK_CONNECTIONS" => {
-            let names: Vec<String> = e
-                .child("connections")
-                .map(|c| {
-                    c.children_named("connection")
-                        .map(|c| c.text.trim().to_string())
-                        .filter(|n| !n.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if names.is_empty() {
-                return Err("no connection to check".into());
-            }
-            let mut urls = Vec::new();
-            for n in &names {
-                urls.push(db.neo4j_url(n, notes)?);
-            }
-            ActionKind::CheckDb { urls }
-        }
+        "NEO4J_CHECK_CONNECTIONS" => neo4_j_check_connections_step(s, notes, db)?,
         "FILE_EXISTS" => ActionKind::FileExists {
             nonempty: false,
             allow_missing: false,
             file: required(e, "filename")?,
         },
-        "EVAL_FILES_METRICS" => {
-            if e.text_of("source_files").is_some_and(|v| v != "files") {
-                return Err(
-                    "file metrics from result rows or result filenames are not supported yet"
-                        .into(),
-                );
-            }
-            let sources = fields(e);
-            let [source] = sources.as_slice() else {
-                return Err("file metrics need exactly one explicit file or folder".into());
-            };
-            let source_path = required(source, "source_filefolder")?;
-            if source_path.contains("://") {
-                return Err("file metrics support local files only".into());
-            }
-            let regex = source
-                .text_of("wildcard")
-                .filter(|v| !v.is_empty())
-                .map(str::to_string);
-            if let Some(pattern) = &regex
-                && !pattern.contains("${")
-            {
-                regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
-                    .map_err(|err| format!("unsupported file wildcard `{pattern}`: {err}"))?;
-            }
-            let size = match e.text_of("evaluation_type").unwrap_or("size") {
-                "size" => true,
-                "count" => false,
-                other => return Err(format!("file metric `{other}` is not supported")),
-            };
-            let scale = if size {
-                match e.text_of("scale").unwrap_or("bytes") {
-                    "bytes" => 1,
-                    "kbytes" => 1024,
-                    "mbytes" => 1024 * 1024,
-                    "gbytes" => 1024 * 1024 * 1024,
-                    other => return Err(format!("file metric scale `{other}` is not supported")),
-                }
-            } else {
-                1
-            };
-            let is = match e.text_of("successnumbercondition").unwrap_or("equal") {
-                "equal" => Compare::Equal,
-                "different" => Compare::NotEqual,
-                "smaller" => Compare::Less,
-                "smallequal" => Compare::LessOrEqual,
-                "greater" => Compare::Greater,
-                "greaterequal" => Compare::GreaterOrEqual,
-                other => {
-                    return Err(format!(
-                        "file metric condition `{other}` is not supported yet"
-                    ));
-                }
-            };
-            notes.push(format!("{name}: file metrics support one local source only; symbolic links are unsupported, missing files fail, and comparison precision is limited"));
-            if regex.is_some() {
-                notes.push(format!("{name}: Java and Rust regex matching can differ for Unicode; verify the wildcard"));
-            }
-            ActionKind::FileMetrics {
-                source: source_path,
-                regex,
-                subfolders: yes(source, "include_subFolders"),
-                size,
-                scale,
-                is,
-                value: required(e, "comparevalue")?,
-            }
-        }
-        "FOLDER_IS_EMPTY" => {
-            let folder = required(e, "foldername")?;
-            if folder.contains("://") {
-                return Err("folder-empty supports local folders only".into());
-            }
-            let regex = if yes(e, "specify_wildcard") {
-                e.text_of("wildcard")
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_string)
-            } else {
-                None
-            };
-            if let Some(pattern) = &regex
-                && !pattern.contains("${")
-            {
-                regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
-                    .map_err(|err| format!("unsupported folder wildcard `{pattern}`: {err}"))?;
-            }
-            notes.push(format!(
-                "{name}: folder-empty supports local folders only; symbolic links are not supported and Hop result folder counts are not propagated"
-            ));
-            if regex.is_some() {
-                notes.push(format!("{name}: Java and Rust regex matching can differ for Unicode; verify the wildcard"));
-            }
-            ActionKind::FolderEmpty {
-                folder,
-                regex,
-                subfolders: yes(e, "include_subfolders"),
-            }
-        }
-        "COPY_FILES" | "MOVE_FILES" => {
-            let fields: Vec<&Element> = e
-                .child("fields")
-                .map(|f| f.children_named("field").collect())
-                .unwrap_or_default();
-            if fields.is_empty() {
-                return Err("no source folder or file".into());
-            }
-            if yes(e, "arg_from_previous") {
-                return Err("takes the files from the previous result; not supported yet".into());
-            }
-            let moving = s.type_id == "MOVE_FILES" || yes(e, "remove_source_files");
-            let if_exists = if s.type_id == "MOVE_FILES" {
-                match e.text_of("if_file_exists").unwrap_or("do_nothing") {
-                    "overwrite_file" => IfExists::Overwrite,
-                    "unique_name" => IfExists::Rename,
-                    "fail" => IfExists::Fail,
-                    "do_nothing" => IfExists::Skip,
-                    other => {
-                        let what = match other {
-                            "delete_file" => "deletes the source file".to_string(),
-                            "move_file" => format!(
-                                "moves the source file to {}",
-                                e.text_of("destinationFolder").unwrap_or("another folder")
-                            ),
-                            o => format!("does `{o}`"),
-                        };
-                        notes.push(format!(
-                            "{name}: when the target file exists Hop {what}; Hoppin leaves it where it is (if-exists = \"skip\")"
-                        ));
-                        IfExists::Skip
-                    }
-                }
-            } else if yes(e, "overwrite_files") {
-                IfExists::Overwrite
-            } else {
-                IfExists::Skip
-            };
-            let subfolders = yes(e, "include_subfolders");
-            let to_file = yes(e, "destination_is_a_file");
-            if subfolders && to_file {
-                return Err("copies subfolders into one destination file; not supported".into());
-            }
-            let mut out = Vec::new();
-            for field in fields {
-                let src = required(field, "source_filefolder")?;
-                let to = required(field, "destination_filefolder")?;
-                let files = with_wildcard(&src, field.text_of("wildcard"))?;
-                out.push(if moving {
-                    ActionKind::MoveFiles {
-                        files,
-                        to,
-                        if_exists,
-                        subfolders,
-                        to_file,
-                    }
-                } else {
-                    ActionKind::CopyFiles {
-                        files,
-                        to,
-                        if_exists,
-                        subfolders,
-                        to_file,
-                    }
-                });
-            }
-            return Ok(out);
-        }
+        "EVAL_FILES_METRICS" => eval_files_metrics_step(s, notes)?,
+        "FOLDER_IS_EMPTY" => folder_is_empty_step(s, notes)?,
+        "COPY_FILES" | "MOVE_FILES" => return copy_files_step(s, notes),
         "DELETE_FILE" => {
             if yes(e, "fail_if_file_not_exists") {
                 notes.push(format!("{name}: a missing file is not an error in Hoppin"));
@@ -620,27 +320,7 @@ pub(super) fn action(
                 subfolders: false,
             }
         }
-        "DELETE_FILES" => {
-            if yes(e, "arg_from_previous") {
-                return Err("takes the files from the previous result; not supported yet".into());
-            }
-            let fields: Vec<&Element> = e
-                .child("fields")
-                .map(|f| f.children_named("field").collect())
-                .unwrap_or_default();
-            if fields.is_empty() {
-                return Err("no file or folder to delete".into());
-            }
-            let subfolders = yes(e, "include_subfolders");
-            let mut out = Vec::new();
-            for field in fields {
-                out.push(ActionKind::DeleteFiles {
-                    files: with_wildcard(&required(field, "name")?, field.text_of("filemask"))?,
-                    subfolders,
-                });
-            }
-            return Ok(out);
-        }
+        "DELETE_FILES" => return delete_files_step(s),
         "CREATE_FOLDER" => {
             if yes(e, "fail_of_folder_exists") {
                 notes.push(format!(
@@ -678,53 +358,8 @@ pub(super) fn action(
         }
         "SUCCESS" => ActionKind::Success,
         "JOIN" => ActionKind::Join,
-        "DELETE_FOLDERS" => {
-            if yes(e, "arg_from_previous") {
-                return Err("takes the folders from the previous result; not supported yet".into());
-            }
-            if e.text_of("success_condition")
-                .is_some_and(|c| c != "success_if_no_errors")
-            {
-                notes.push(format!(
-                    "{name}: succeeds only when every folder is deleted (Hop's success condition is not carried over)"
-                ));
-            }
-            let out = fields(e)
-                .into_iter()
-                .map(|f| {
-                    Ok(ActionKind::DeleteFolder {
-                        folder: required(f, "name")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            if out.is_empty() {
-                return Err("no folder to delete".into());
-            }
-            return Ok(out);
-        }
-        "FILES_EXIST" => {
-            let mut out: Vec<ActionKind> = fields(e)
-                .into_iter()
-                .map(|f| {
-                    Ok(ActionKind::FileExists {
-                        nonempty: false,
-                        allow_missing: false,
-                        file: required(f, "name")?,
-                    })
-                })
-                .collect::<Result<_, String>>()?;
-            if let Some(f) = e.text_of("filename").filter(|f| !f.trim().is_empty()) {
-                out.push(ActionKind::FileExists {
-                    nonempty: false,
-                    allow_missing: false,
-                    file: f.to_string(),
-                });
-            }
-            if out.is_empty() {
-                return Err("no file to check".into());
-            }
-            return Ok(out);
-        }
+        "DELETE_FOLDERS" => return delete_folders_step(s, notes),
+        "FILES_EXIST" => return files_exist_step(s),
         "FILE_COMPARE" => ActionKind::CompareFiles {
             file: required(e, "filename1")?,
             other: required(e, "filename2")?,
@@ -733,117 +368,9 @@ pub(super) fn action(
             file: required(e, "filename")?,
             fail_if_exists: yes(e, "fail_if_file_exists"),
         },
-        "Repeat" => {
-            let file = required(e, "filename")?;
-            if let Some(rc) = e.text_of("run_configuration")
-                && !db.project.runs_locally(rc)
-            {
-                notes.push(format!(
-                    "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
-                ));
-            }
-            if yes(e, "keep_values") {
-                notes.push(format!(
-                    "{name}: values set by one run are not kept for the next"
-                ));
-            }
-            if yes(e, "logfile_enabled") {
-                notes.push(format!("{name}: the log file is not written"));
-            }
-            let mut params = Vec::new();
-            if let Some(p) = e.child("parameters") {
-                for x in p.children_named("parameter") {
-                    let Some(n) = x.text_of("name") else { continue };
-                    params.push((n.to_string(), text(x, "value")));
-                }
-            }
-            if e.text_of("pass_all_parameters") == Some("N") {
-                let listed: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
-                let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
-                pass_listed_only(name, &file, &listed, &mut params, notes, db);
-            }
-            drop_unused(db, &file, &mut params);
-            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
-            let wait = match t("delay") {
-                None => 0,
-                Some(d) => d
-                    .parse::<u64>()
-                    .map_err(|_| format!("the delay `{d}` is not a whole number of seconds"))?,
-            };
-            ActionKind::Repeat(Box::new(hoppin_engine::workflow::Repeat {
-                file,
-                params,
-                until: t("variable_name").map(str::to_string),
-                until_value: t("variable_name")
-                    .and(t("variable_value"))
-                    .map(str::to_string),
-                wait,
-                max: None,
-            }))
-        }
+        "Repeat" => repeat_step(s, notes, db)?,
         "EndRepeat" => ActionKind::EndRepeat,
-        "HTTP" => {
-            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
-            if yes(e, "run_every_row") {
-                return Err("runs once per result row; not supported yet".into());
-            }
-            if t("uploadfilename").is_some() || t("upload_fieldname").is_some() {
-                return Err("uploads a file; not supported yet".into());
-            }
-            if t("connection_name").is_some() {
-                return Err(
-                    "uses a REST connection; not supported yet (write the full URL)".into(),
-                );
-            }
-            if yes(e, "date_time_added") || t("targetfilename_extension").is_some() {
-                notes.push(format!(
-                    "{name}: the date and time are not added to the file name"
-                ));
-            }
-            if t("username").is_some() {
-                notes.push(format!(
-                    "{name}: the login is not carried over; add an Authorization header"
-                ));
-            }
-            let mut headers = Vec::new();
-            if let Some(h) = e.child("headers") {
-                for x in h.children_named("header") {
-                    if let Some(n) = x
-                        .text_of("header_name")
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                    {
-                        headers.push((n.to_string(), text(x, "header_value")));
-                    }
-                }
-            }
-            // A login written as ${VARIABLES} goes into the proxy URL; a
-            // password written out is never copied.
-            let login = match (t("proxy_username"), t("proxy_password")) {
-                (Some(u), Some(p)) if p.starts_with("${") && p.ends_with('}') => {
-                    format!("{u}:{p}@")
-                }
-                (Some(_), _) => {
-                    notes.push(format!(
-                        "{name}: the proxy login is not carried over; write it into `proxy` (http://user:${{PASSWORD}}@host:port)"
-                    ));
-                    String::new()
-                }
-                _ => String::new(),
-            };
-            let proxy = t("proxy_host").map(|h| match t("proxy_port") {
-                Some(p) => format!("http://{login}{h}:{p}"),
-                None => format!("http://{login}{h}"),
-            });
-            ActionKind::Download(Box::new(hoppin_engine::workflow::Download {
-                url: required(e, "url")?,
-                file: required(e, "targetfilename")?,
-                headers,
-                append: yes(e, "file_appended"),
-                proxy,
-                insecure: yes(e, "ignore_ssl"),
-            }))
-        }
+        "HTTP" => http_step(s, notes)?,
         "WRITE_TO_FILE" => {
             if let Some(enc) = e.text_of("encoding")
                 && !enc.trim().is_empty()
@@ -857,157 +384,12 @@ pub(super) fn action(
                 append: yes(e, "appendFile"),
             }
         }
-        "SET_VARIABLES" => {
-            if e.text_of("filename").is_some_and(|f| !f.trim().is_empty()) {
-                return Err("reads variables from a properties file; not supported yet (write them in the action)".into());
-            }
-            if e.text_of("replacevars") == Some("N") {
-                notes.push(format!(
-                    "{name}: Hoppin replaces ${{...}} in the values (Hop did not for this action)"
-                ));
-            }
-            let mut values = Vec::new();
-            for f in fields(e) {
-                let n = required(f, "variable_name")?;
-                if f.text_of("variable_type")
-                    .is_some_and(|t| t != "CURRENT_WORKFLOW")
-                {
-                    notes.push(format!(
-                        "{name}: {n} is set for this workflow and what it runs, not for the workflows that run it"
-                    ));
-                }
-                // Hop keeps the spaces of a value.
-                let value = f.raw_text_of("variable_value").unwrap_or_default();
-                values.push((n, value.to_string()));
-            }
-            if values.is_empty() {
-                return Err("no variable to set".into());
-            }
-            ActionKind::SetVariables { values }
-        }
+        "SET_VARIABLES" => set_variables_step(s, notes)?,
         "SIMPLE_EVAL" => return simple_eval(e),
-        "EVAL_TABLE_CONTENT" => {
-            let conn = s
-                .connection
-                .as_deref()
-                .ok_or("the action has no database connection")?;
-            if yes(e, "add_rows_result") {
-                notes.push(format!(
-                    "{name}: the rows are not passed on as a result; only the count is checked"
-                ));
-            }
-            let (table, query) = if yes(e, "is_custom_sql") {
-                (None, Some(required(e, "custom_sql")?))
-            } else {
-                let t = required(e, "tablename")?;
-                (
-                    Some(match e.text_of("schemaname").map(str::trim) {
-                        Some(sc) if !sc.is_empty() => format!("{sc}.{t}"),
-                        _ => t,
-                    }),
-                    None,
-                )
-            };
-            let is = match e
-                .text_of("success_condition")
-                .unwrap_or("rows_count_greater")
-            {
-                "rows_count_equal" => Compare::Equal,
-                "rows_count_different" => Compare::NotEqual,
-                "rows_count_smaller" => Compare::Less,
-                "rows_count_smaller_equal" => Compare::LessOrEqual,
-                "rows_count_greater" => Compare::Greater,
-                "rows_count_greater_equal" => Compare::GreaterOrEqual,
-                other => return Err(format!("success condition {other} is not supported")),
-            };
-            let limit = text(e, "limit");
-            ActionKind::RowCount {
-                url: db.url(conn, notes)?,
-                table,
-                query,
-                is,
-                to: if limit.trim().is_empty() {
-                    0
-                } else {
-                    limit.trim().parse().map_err(|_| {
-                        format!("the row limit `{limit}` is not a whole number (variables are not supported here yet)")
-                    })?
-                },
-            }
-        }
-        "CHECK_DB_CONNECTIONS" => {
-            let names: Vec<String> = e
-                .child("connections")
-                .map(|c| {
-                    c.children_named("connection")
-                        .filter_map(|c| c.text_of("name").map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if names.is_empty() {
-                return Err("no connection to check".into());
-            }
-            let mut urls = Vec::new();
-            for n in &names {
-                urls.push(db.url(n, notes)?);
-            }
-            ActionKind::CheckDb { urls }
-        }
-        "RunPipelineTests" => {
-            let names: Vec<String> = e
-                .child("test_names")
-                .map(|t| {
-                    t.children_named("test_name")
-                        .filter_map(|n| n.text_of("name").map(|s| s.trim().to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if names.is_empty() {
-                return Err("no test is selected".into());
-            }
-            if yes(e, "parallel") {
-                notes.push("the tests run one after another, not in parallel".into());
-            }
-            // Test names for now; the import turns them into file names.
-            ActionKind::RunTests { files: names }
-        }
-        "SHELL" => {
-            if yes(e, "arg_from_previous") || yes(e, "exec_per_row") {
-                return Err("runs once per result row; not supported yet".into());
-            }
-            if yes(e, "set_logfile") {
-                notes.push(format!(
-                    "{name}: the log file is not written; the output goes to the run's log"
-                ));
-            }
-            let (command, program, arguments) = if yes(e, "insertScript") {
-                notes.push(format!("{name}: the inline script uses sh or cmd"));
-                (required(e, "script")?, None, Vec::new())
-            } else {
-                let arguments = e
-                    .child("arguments")
-                    .map(|items| {
-                        items
-                            .children_named("argument")
-                            .map(|item| item.text.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                (String::new(), Some(required(e, "filename")?), arguments)
-            };
-            ActionKind::Shell {
-                command,
-                program,
-                arguments,
-                folder: e
-                    .text_of("work_directory")
-                    .map(str::trim)
-                    .filter(|d| !d.is_empty())
-                    .map(str::to_string),
-                timeout: None,
-                encoding: None,
-            }
-        }
+        "EVAL_TABLE_CONTENT" => eval_table_content_step(s, notes, db)?,
+        "CHECK_DB_CONNECTIONS" => check_db_connections_step(s, notes, db)?,
+        "RunPipelineTests" => run_pipeline_tests_step(s, notes)?,
+        "SHELL" => shell_step(s, notes)?,
         "ABORT" => ActionKind::Fail {
             message: e.text_of("message").map(str::to_string),
         },
@@ -1020,6 +402,728 @@ pub(super) fn action(
             });
         }
     }])
+}
+
+fn pipeline_step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        let file = required(e, "filename")?;
+        // Pentaho child jobs are normalized to these action types after their
+        // own wait checks; Hop serializes absent wait flags as non-waiting.
+        let kettle_child = file.ends_with(".ktr") || file.ends_with(".kjb");
+        if !kettle_child && !yes(e, "wait_until_finished") {
+            notes.push(format!("{name}: {ASYNC_CHILD_NOTE}"));
+        }
+        if e.text_of("wait_timeout").is_some_and(|timeout| {
+            !timeout.trim().is_empty() && timeout.trim().parse::<u64>() != Ok(0)
+        }) {
+            notes.push(format!("{name}: {CHILD_TIMEOUT_NOTE}"));
+        }
+        let each_row = yes(e, "exec_per_row");
+        if each_row && s.type_id != "PIPELINE" || !each_row && yes(e, "params_from_previous") {
+            return Err("runs once per result row; not supported yet".into());
+        }
+        let mut row_params = Vec::new();
+        if let Some(rc) = e.text_of("run_configuration")
+            && !db.project.runs_locally(rc)
+        {
+            notes.push(format!(
+                "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
+            ));
+        }
+        let mut params = Vec::new();
+        if let Some(p) = e.child("parameters") {
+            for x in p.children_named("parameter") {
+                let Some(n) = x.text_of("name") else { continue };
+                if let Some(field) = x.text_of("stream_name").filter(|f| !f.is_empty()) {
+                    if each_row {
+                        row_params.push((n.to_string(), field.to_string()));
+                        continue;
+                    }
+                    return Err(format!(
+                        "parameter {n} comes from the result field {field}; not supported yet"
+                    ));
+                }
+                params.push((n.to_string(), text(x, "value")));
+            }
+            if p.text_of("pass_all_parameters") == Some("N") {
+                let listed: Vec<&str> = p
+                    .children_named("parameter")
+                    .filter_map(|x| x.text_of("name"))
+                    .collect();
+                pass_listed_only(name, &file, &listed, &mut params, notes, db);
+            }
+        }
+        drop_unused(db, &file, &mut params);
+        let wait = if kettle_child || yes(e, "wait_until_finished") {
+            match e.text_of("wait_timeout") {
+                Some(value) if !value.trim().is_empty() => ChildWait::Timeout(value.to_string()),
+                _ => ChildWait::UntilFinished,
+            }
+        } else {
+            ChildWait::Detached
+        };
+        if each_row {
+            ActionKind::PipelineEachRow {
+                file,
+                params,
+                row_params,
+            }
+        } else if s.type_id == "PIPELINE" {
+            ActionKind::Pipeline {
+                file,
+                params,
+                wait,
+                fail_on_rejected: false,
+                output_count_variable: None,
+                fallback_check: None,
+            }
+        } else {
+            ActionKind::Workflow { file, params, wait }
+        }
+    })
+}
+
+fn sql_step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<ActionKind, String> {
+    let e = &s.element;
+    Ok({
+        let conn = s
+            .connection
+            .as_deref()
+            .ok_or("the action has no database connection")?;
+        let variables =
+            matches!(e.text_of("useVariableSubstitution"), Some("F" | "N")).then(Vec::new);
+        if yes(e, "sqlfromfile") {
+            ActionKind::Sql {
+                url: db.url(conn, notes)?,
+                sql: String::new(),
+                file: Some(required(e, "sqlfilename")?),
+                variables,
+            }
+        } else {
+            ActionKind::Sql {
+                url: db.url(conn, notes)?,
+                sql: required(e, "sql")?,
+                file: None,
+                variables,
+            }
+        }
+    })
+}
+
+fn neo4_j_cypher_script_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<ActionKind, String> {
+    let e = &s.element;
+    Ok({
+        let conn = s
+            .connection
+            .as_deref()
+            .ok_or("the action has no Neo4j connection")?;
+        let url = db.neo4j_url(conn, notes)?;
+        let (sql, variables) = if s.type_id == "NEO4J_CYPHER_SCRIPT" {
+            let replace = matches!(e.text_of("replace_variables"), Some("Y" | "y"));
+            (required(e, "script")?, (!replace).then(Vec::new))
+        } else {
+            let constraint = s.type_id == "NEO4J_CONSTRAINT";
+            (
+                crate::import::graph::schema_script(e, constraint, &url)?,
+                None,
+            )
+        };
+        ActionKind::Sql {
+            url,
+            sql,
+            file: None,
+            variables,
+        }
+    })
+}
+
+fn neo4_j_check_connections_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<ActionKind, String> {
+    let e = &s.element;
+    Ok({
+        let names: Vec<String> = e
+            .child("connections")
+            .map(|c| {
+                c.children_named("connection")
+                    .map(|c| c.text.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            return Err("no connection to check".into());
+        }
+        let mut urls = Vec::new();
+        for n in &names {
+            urls.push(db.neo4j_url(n, notes)?);
+        }
+        ActionKind::CheckDb { urls }
+    })
+}
+
+fn eval_files_metrics_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        if e.text_of("source_files").is_some_and(|v| v != "files") {
+            return Err(
+                "file metrics from result rows or result filenames are not supported yet".into(),
+            );
+        }
+        let sources = fields(e);
+        let [source] = sources.as_slice() else {
+            return Err("file metrics need exactly one explicit file or folder".into());
+        };
+        let source_path = required(source, "source_filefolder")?;
+        if source_path.contains("://") {
+            return Err("file metrics support local files only".into());
+        }
+        let regex = source
+            .text_of("wildcard")
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        if let Some(pattern) = &regex
+            && !pattern.contains("${")
+        {
+            regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+                .map_err(|err| format!("unsupported file wildcard `{pattern}`: {err}"))?;
+        }
+        let size = match e.text_of("evaluation_type").unwrap_or("size") {
+            "size" => true,
+            "count" => false,
+            other => return Err(format!("file metric `{other}` is not supported")),
+        };
+        let scale = if size {
+            match e.text_of("scale").unwrap_or("bytes") {
+                "bytes" => 1,
+                "kbytes" => 1024,
+                "mbytes" => 1024 * 1024,
+                "gbytes" => 1024 * 1024 * 1024,
+                other => return Err(format!("file metric scale `{other}` is not supported")),
+            }
+        } else {
+            1
+        };
+        let is = match e.text_of("successnumbercondition").unwrap_or("equal") {
+            "equal" => Compare::Equal,
+            "different" => Compare::NotEqual,
+            "smaller" => Compare::Less,
+            "smallequal" => Compare::LessOrEqual,
+            "greater" => Compare::Greater,
+            "greaterequal" => Compare::GreaterOrEqual,
+            other => {
+                return Err(format!(
+                    "file metric condition `{other}` is not supported yet"
+                ));
+            }
+        };
+        notes.push(format!("{name}: file metrics support one local source only; symbolic links are unsupported, missing files fail, and comparison precision is limited"));
+        if regex.is_some() {
+            notes.push(format!(
+                "{name}: Java and Rust regex matching can differ for Unicode; verify the wildcard"
+            ));
+        }
+        ActionKind::FileMetrics {
+            source: source_path,
+            regex,
+            subfolders: yes(source, "include_subFolders"),
+            size,
+            scale,
+            is,
+            value: required(e, "comparevalue")?,
+        }
+    })
+}
+
+fn folder_is_empty_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        let folder = required(e, "foldername")?;
+        if folder.contains("://") {
+            return Err("folder-empty supports local folders only".into());
+        }
+        let regex = if yes(e, "specify_wildcard") {
+            e.text_of("wildcard")
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        } else {
+            None
+        };
+        if let Some(pattern) = &regex
+            && !pattern.contains("${")
+        {
+            regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+                .map_err(|err| format!("unsupported folder wildcard `{pattern}`: {err}"))?;
+        }
+        notes.push(format!(
+                "{name}: folder-empty supports local folders only; symbolic links are not supported and Hop result folder counts are not propagated"
+            ));
+        if regex.is_some() {
+            notes.push(format!(
+                "{name}: Java and Rust regex matching can differ for Unicode; verify the wildcard"
+            ));
+        }
+        ActionKind::FolderEmpty {
+            folder,
+            regex,
+            subfolders: yes(e, "include_subfolders"),
+        }
+    })
+}
+
+fn copy_files_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<ActionKind>, String> {
+    let e = &s.element;
+    let name = &s.name;
+    let fields: Vec<&Element> = e
+        .child("fields")
+        .map(|f| f.children_named("field").collect())
+        .unwrap_or_default();
+    if fields.is_empty() {
+        return Err("no source folder or file".into());
+    }
+    if yes(e, "arg_from_previous") {
+        return Err("takes the files from the previous result; not supported yet".into());
+    }
+    let moving = s.type_id == "MOVE_FILES" || yes(e, "remove_source_files");
+    let if_exists = if s.type_id == "MOVE_FILES" {
+        match e.text_of("if_file_exists").unwrap_or("do_nothing") {
+            "overwrite_file" => IfExists::Overwrite,
+            "unique_name" => IfExists::Rename,
+            "fail" => IfExists::Fail,
+            "do_nothing" => IfExists::Skip,
+            other => {
+                let what = match other {
+                    "delete_file" => "deletes the source file".to_string(),
+                    "move_file" => format!(
+                        "moves the source file to {}",
+                        e.text_of("destinationFolder").unwrap_or("another folder")
+                    ),
+                    o => format!("does `{o}`"),
+                };
+                notes.push(format!(
+                            "{name}: when the target file exists Hop {what}; Hoppin leaves it where it is (if-exists = \"skip\")"
+                        ));
+                IfExists::Skip
+            }
+        }
+    } else if yes(e, "overwrite_files") {
+        IfExists::Overwrite
+    } else {
+        IfExists::Skip
+    };
+    let subfolders = yes(e, "include_subfolders");
+    let to_file = yes(e, "destination_is_a_file");
+    if subfolders && to_file {
+        return Err("copies subfolders into one destination file; not supported".into());
+    }
+    let mut out = Vec::new();
+    for field in fields {
+        let src = required(field, "source_filefolder")?;
+        let to = required(field, "destination_filefolder")?;
+        let files = with_wildcard(&src, field.text_of("wildcard"))?;
+        out.push(if moving {
+            ActionKind::MoveFiles {
+                files,
+                to,
+                if_exists,
+                subfolders,
+                to_file,
+            }
+        } else {
+            ActionKind::CopyFiles {
+                files,
+                to,
+                if_exists,
+                subfolders,
+                to_file,
+            }
+        });
+    }
+    Ok(out)
+}
+
+fn delete_files_step(s: &Step) -> Result<Vec<ActionKind>, String> {
+    let e = &s.element;
+    if yes(e, "arg_from_previous") {
+        return Err("takes the files from the previous result; not supported yet".into());
+    }
+    let fields: Vec<&Element> = e
+        .child("fields")
+        .map(|f| f.children_named("field").collect())
+        .unwrap_or_default();
+    if fields.is_empty() {
+        return Err("no file or folder to delete".into());
+    }
+    let subfolders = yes(e, "include_subfolders");
+    let mut out = Vec::new();
+    for field in fields {
+        out.push(ActionKind::DeleteFiles {
+            files: with_wildcard(&required(field, "name")?, field.text_of("filemask"))?,
+            subfolders,
+        });
+    }
+    Ok(out)
+}
+
+fn delete_folders_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<ActionKind>, String> {
+    let e = &s.element;
+    let name = &s.name;
+    if yes(e, "arg_from_previous") {
+        return Err("takes the folders from the previous result; not supported yet".into());
+    }
+    if e.text_of("success_condition")
+        .is_some_and(|c| c != "success_if_no_errors")
+    {
+        notes.push(format!(
+                    "{name}: succeeds only when every folder is deleted (Hop's success condition is not carried over)"
+                ));
+    }
+    let out = fields(e)
+        .into_iter()
+        .map(|f| {
+            Ok(ActionKind::DeleteFolder {
+                folder: required(f, "name")?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if out.is_empty() {
+        return Err("no folder to delete".into());
+    }
+    Ok(out)
+}
+
+fn files_exist_step(s: &Step) -> Result<Vec<ActionKind>, String> {
+    let e = &s.element;
+    let mut out: Vec<ActionKind> = fields(e)
+        .into_iter()
+        .map(|f| {
+            Ok(ActionKind::FileExists {
+                nonempty: false,
+                allow_missing: false,
+                file: required(f, "name")?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    if let Some(f) = e.text_of("filename").filter(|f| !f.trim().is_empty()) {
+        out.push(ActionKind::FileExists {
+            nonempty: false,
+            allow_missing: false,
+            file: f.to_string(),
+        });
+    }
+    if out.is_empty() {
+        return Err("no file to check".into());
+    }
+    Ok(out)
+}
+
+fn repeat_step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        let file = required(e, "filename")?;
+        if let Some(rc) = e.text_of("run_configuration")
+            && !db.project.runs_locally(rc)
+        {
+            notes.push(format!(
+                "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
+            ));
+        }
+        if yes(e, "keep_values") {
+            notes.push(format!(
+                "{name}: values set by one run are not kept for the next"
+            ));
+        }
+        if yes(e, "logfile_enabled") {
+            notes.push(format!("{name}: the log file is not written"));
+        }
+        let mut params = Vec::new();
+        if let Some(p) = e.child("parameters") {
+            for x in p.children_named("parameter") {
+                let Some(n) = x.text_of("name") else { continue };
+                params.push((n.to_string(), text(x, "value")));
+            }
+        }
+        if e.text_of("pass_all_parameters") == Some("N") {
+            let listed: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+            let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+            pass_listed_only(name, &file, &listed, &mut params, notes, db);
+        }
+        drop_unused(db, &file, &mut params);
+        let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+        let wait = match t("delay") {
+            None => 0,
+            Some(d) => d
+                .parse::<u64>()
+                .map_err(|_| format!("the delay `{d}` is not a whole number of seconds"))?,
+        };
+        ActionKind::Repeat(Box::new(hoppin_engine::workflow::Repeat {
+            file,
+            params,
+            until: t("variable_name").map(str::to_string),
+            until_value: t("variable_name")
+                .and(t("variable_value"))
+                .map(str::to_string),
+            wait,
+            max: None,
+        }))
+    })
+}
+
+fn http_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+        if yes(e, "run_every_row") {
+            return Err("runs once per result row; not supported yet".into());
+        }
+        if t("uploadfilename").is_some() || t("upload_fieldname").is_some() {
+            return Err("uploads a file; not supported yet".into());
+        }
+        if t("connection_name").is_some() {
+            return Err("uses a REST connection; not supported yet (write the full URL)".into());
+        }
+        if yes(e, "date_time_added") || t("targetfilename_extension").is_some() {
+            notes.push(format!(
+                "{name}: the date and time are not added to the file name"
+            ));
+        }
+        if t("username").is_some() {
+            notes.push(format!(
+                "{name}: the login is not carried over; add an Authorization header"
+            ));
+        }
+        let mut headers = Vec::new();
+        if let Some(h) = e.child("headers") {
+            for x in h.children_named("header") {
+                if let Some(n) = x
+                    .text_of("header_name")
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    headers.push((n.to_string(), text(x, "header_value")));
+                }
+            }
+        }
+        // A login written as ${VARIABLES} goes into the proxy URL; a
+        // password written out is never copied.
+        let login = match (t("proxy_username"), t("proxy_password")) {
+            (Some(u), Some(p)) if p.starts_with("${") && p.ends_with('}') => {
+                format!("{u}:{p}@")
+            }
+            (Some(_), _) => {
+                notes.push(format!(
+                        "{name}: the proxy login is not carried over; write it into `proxy` (http://user:${{PASSWORD}}@host:port)"
+                    ));
+                String::new()
+            }
+            _ => String::new(),
+        };
+        let proxy = t("proxy_host").map(|h| match t("proxy_port") {
+            Some(p) => format!("http://{login}{h}:{p}"),
+            None => format!("http://{login}{h}"),
+        });
+        ActionKind::Download(Box::new(hoppin_engine::workflow::Download {
+            url: required(e, "url")?,
+            file: required(e, "targetfilename")?,
+            headers,
+            append: yes(e, "file_appended"),
+            proxy,
+            insecure: yes(e, "ignore_ssl"),
+        }))
+    })
+}
+
+fn set_variables_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        if e.text_of("filename").is_some_and(|f| !f.trim().is_empty()) {
+            return Err("reads variables from a properties file; not supported yet (write them in the action)".into());
+        }
+        if e.text_of("replacevars") == Some("N") {
+            notes.push(format!(
+                "{name}: Hoppin replaces ${{...}} in the values (Hop did not for this action)"
+            ));
+        }
+        let mut values = Vec::new();
+        for f in fields(e) {
+            let n = required(f, "variable_name")?;
+            if f.text_of("variable_type")
+                .is_some_and(|t| t != "CURRENT_WORKFLOW")
+            {
+                notes.push(format!(
+                        "{name}: {n} is set for this workflow and what it runs, not for the workflows that run it"
+                    ));
+            }
+            // Hop keeps the spaces of a value.
+            let value = f.raw_text_of("variable_value").unwrap_or_default();
+            values.push((n, value.to_string()));
+        }
+        if values.is_empty() {
+            return Err("no variable to set".into());
+        }
+        ActionKind::SetVariables { values }
+    })
+}
+
+fn eval_table_content_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        let conn = s
+            .connection
+            .as_deref()
+            .ok_or("the action has no database connection")?;
+        if yes(e, "add_rows_result") {
+            notes.push(format!(
+                "{name}: the rows are not passed on as a result; only the count is checked"
+            ));
+        }
+        let (table, query) = if yes(e, "is_custom_sql") {
+            (None, Some(required(e, "custom_sql")?))
+        } else {
+            let t = required(e, "tablename")?;
+            (
+                Some(match e.text_of("schemaname").map(str::trim) {
+                    Some(sc) if !sc.is_empty() => format!("{sc}.{t}"),
+                    _ => t,
+                }),
+                None,
+            )
+        };
+        let is = match e
+            .text_of("success_condition")
+            .unwrap_or("rows_count_greater")
+        {
+            "rows_count_equal" => Compare::Equal,
+            "rows_count_different" => Compare::NotEqual,
+            "rows_count_smaller" => Compare::Less,
+            "rows_count_smaller_equal" => Compare::LessOrEqual,
+            "rows_count_greater" => Compare::Greater,
+            "rows_count_greater_equal" => Compare::GreaterOrEqual,
+            other => return Err(format!("success condition {other} is not supported")),
+        };
+        let limit = text(e, "limit");
+        ActionKind::RowCount {
+            url: db.url(conn, notes)?,
+            table,
+            query,
+            is,
+            to: if limit.trim().is_empty() {
+                0
+            } else {
+                limit.trim().parse().map_err(|_| {
+                        format!("the row limit `{limit}` is not a whole number (variables are not supported here yet)")
+                    })?
+            },
+        }
+    })
+}
+
+fn check_db_connections_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<ActionKind, String> {
+    let e = &s.element;
+    Ok({
+        let names: Vec<String> = e
+            .child("connections")
+            .map(|c| {
+                c.children_named("connection")
+                    .filter_map(|c| c.text_of("name").map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            return Err("no connection to check".into());
+        }
+        let mut urls = Vec::new();
+        for n in &names {
+            urls.push(db.url(n, notes)?);
+        }
+        ActionKind::CheckDb { urls }
+    })
+}
+
+fn run_pipeline_tests_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
+    let e = &s.element;
+    Ok({
+        let names: Vec<String> = e
+            .child("test_names")
+            .map(|t| {
+                t.children_named("test_name")
+                    .filter_map(|n| n.text_of("name").map(|s| s.trim().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            return Err("no test is selected".into());
+        }
+        if yes(e, "parallel") {
+            notes.push("the tests run one after another, not in parallel".into());
+        }
+        // Test names for now; the import turns them into file names.
+        ActionKind::RunTests { files: names }
+    })
+}
+
+fn shell_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok({
+        if yes(e, "arg_from_previous") || yes(e, "exec_per_row") {
+            return Err("runs once per result row; not supported yet".into());
+        }
+        if yes(e, "set_logfile") {
+            notes.push(format!(
+                "{name}: the log file is not written; the output goes to the run's log"
+            ));
+        }
+        let (command, program, arguments) = if yes(e, "insertScript") {
+            notes.push(format!("{name}: the inline script uses sh or cmd"));
+            (required(e, "script")?, None, Vec::new())
+        } else {
+            let arguments = e
+                .child("arguments")
+                .map(|items| {
+                    items
+                        .children_named("argument")
+                        .map(|item| item.text.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            (String::new(), Some(required(e, "filename")?), arguments)
+        };
+        ActionKind::Shell {
+            command,
+            program,
+            arguments,
+            folder: e
+                .text_of("work_directory")
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_string),
+            timeout: None,
+            encoding: None,
+        }
+    })
 }
 
 pub(super) fn fields(e: &Element) -> Vec<&Element> {
