@@ -299,6 +299,20 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                     r.pattern = f(&r.pattern);
                     r.encoding = o(&r.encoding, f);
                 }
+                crate::formats::InputFormat::Spss(crate::formats::spss::ReadOptions {
+                    columns,
+                    encoding,
+                })
+                | crate::formats::InputFormat::Stata(crate::formats::stata::ReadOptions {
+                    columns,
+                    encoding,
+                })
+                | crate::formats::InputFormat::Shapefile(
+                    crate::formats::shapefile::ReadOptions { columns, encoding },
+                ) => {
+                    *columns = columns.iter().map(|c| f(c)).collect();
+                    *encoding = o(encoding, f);
+                }
                 crate::formats::InputFormat::Sas(r) => {
                     r.columns = r.columns.iter().map(|c| f(c)).collect();
                     r.encoding = o(&r.encoding, f);
@@ -868,6 +882,46 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             StepKind::ClickHouseOutput(Box::new(crate::clickhouse::ClickHouseOptions {
                 url: f(&c.url),
                 query: None,
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::FirebirdInput(c) => {
+            StepKind::FirebirdInput(Box::new(crate::firebird::FirebirdOptions {
+                url: f(&c.url),
+                query: c.query.as_deref().map(&mut *f),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::FirebirdOutput(c) => {
+            StepKind::FirebirdOutput(Box::new(crate::firebird::FirebirdOptions {
+                url: f(&c.url),
+                query: None,
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::CassandraInput(c) => {
+            StepKind::CassandraInput(Box::new(crate::cassandra::CassandraOptions {
+                url: f(&c.url),
+                query: c.query.as_deref().map(&mut *f),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::CassandraOutput(c) => {
+            StepKind::CassandraOutput(Box::new(crate::cassandra::CassandraOptions {
+                url: f(&c.url),
+                query: None,
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::DynamoInput(c) => {
+            StepKind::DynamoInput(Box::new(crate::dynamodb::DynamoOptions {
+                url: f(&c.url),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::DynamoOutput(c) => {
+            StepKind::DynamoOutput(Box::new(crate::dynamodb::DynamoOptions {
+                url: f(&c.url),
                 table: c.table.as_deref().map(&mut *f),
             }))
         }

@@ -23,8 +23,13 @@ mongodb = ["dep:mongodb", "dep:bson"]
 foldhash.workspace = true
 simdutf8.workspace = true
 flate2.workspace = true
-zip.workspace = true
+zip = { workspace = true, features = ["aes-crypto", "bzip2", "deflate64", "lzma", "zstd", "xz"] }
 zstd = "0.14"
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+sevenz-rust2 = { version = "0.20", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "zstd", "lz4"] }
+delharc = { version = "0.6", default-features = false, features = ["std", "lh1", "lz"] }
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true
 hoppin-csv.workspace = true
@@ -40,7 +45,7 @@ fs4 = "1"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tempfile = "3"
 rusqlite = { version = "0.41", default-features = false }
-tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 regex = "1"
@@ -65,6 +70,13 @@ arrow-schema = "60"
 arrow-cast = { version = "60", default-features = false }
 arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
 sas7bdat = "0.10.5"
+dta = "0.6"
+rsfbclient = { version = "0.31", default-features = false, features = ["pure_rust"] }
+scylla = { version = "1.9", features = ["rustls-023"] }
+futures-util = { version = "0.3", default-features = false }
+num-bigint = "0.4"
+hmac = "0.13"
+uuid = "1"
 suppaftp = { version = "13", default-features = false, features = ["rustls-aws-lc-rs", "deprecated"] }
 object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }

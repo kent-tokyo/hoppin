@@ -8,6 +8,7 @@
 
 mod archive;
 pub mod blocking;
+pub mod cassandra;
 pub mod checkpoint;
 pub mod clickhouse;
 pub mod compare;
@@ -19,8 +20,10 @@ pub mod definition;
 pub mod design;
 pub mod dimension;
 pub mod download;
+pub mod dynamodb;
 pub mod elasticsearch;
 pub mod expr;
+pub mod firebird;
 pub mod flatten;
 pub mod flow;
 pub mod formats;

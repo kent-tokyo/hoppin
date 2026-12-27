@@ -1,5 +1,6 @@
 //! Fixed-width text: every field is a number of bytes in the file's
-//! encoding, as in Japanese bank (Zengin) files and host system exports.
+//! encoding, as in Japanese bank (Zengin) files and host system exports
+//! (EBCDIC, packed and binary numbers: see [`super::ebcdic`]).
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,11 +12,32 @@ use hoppin_core::data::{
 use hoppin_core::output::OutputFile;
 use hoppin_encoding::{TextEncoding, decode_strict, encode_strict};
 
+use super::ebcdic::{self, Page};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
     #[default]
     Left,
     Right,
+}
+
+/// What the bytes of a field are. `scale`: implied decimal places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Text,
+    /// Double-byte characters without shift codes (Japanese EBCDIC).
+    Dbcs,
+    Zoned {
+        scale: usize,
+    },
+    Packed {
+        scale: usize,
+    },
+    Binary {
+        scale: usize,
+        signed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +51,8 @@ pub struct FixedField {
     pub pad: u8,
     /// Input: remove the padding (default true).
     pub trim: bool,
+    /// Input only; outputs are always text.
+    pub kind: Kind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,12 +77,26 @@ pub struct WriteOptions {
     pub line_ending: String,
 }
 
+pub(crate) const NEEDS_FIXED: &str =
+    "EBCDIC files and packed or binary fields have no line breaks; set records = \"fixed\"";
+
+/// Whether a line break byte could be data.
+pub(crate) fn needs_fixed_records(fields: &[FixedField], encoding: Option<&str>) -> bool {
+    encoding.and_then(ebcdic::page).is_some()
+        || fields
+            .iter()
+            .any(|f| matches!(f.kind, Kind::Packed { .. } | Kind::Binary { .. }))
+}
+
 /// The encoding of a fixed-width file (UTF-8 when not set). UTF-16 is
 /// refused: a byte width means nothing there.
 pub(crate) fn encoding(name: Option<&str>) -> Result<TextEncoding, String> {
     let Some(name) = name else {
         return Ok(TextEncoding::Utf8);
     };
+    if ebcdic::page(name).is_some() {
+        return Err("`encoding`: EBCDIC files can be read, not written".into());
+    }
     let e: TextEncoding = name.parse().map_err(|e| format!("`encoding`: {e}"))?;
     if !e.is_ascii_compatible() {
         return Err(format!(
@@ -69,11 +107,27 @@ pub(crate) fn encoding(name: Option<&str>) -> Result<TextEncoding, String> {
     Ok(e)
 }
 
+/// An input may also be EBCDIC.
+#[derive(Debug, Clone, Copy)]
+enum Codec {
+    Text(TextEncoding),
+    Ebcdic(Page),
+}
+
+impl Codec {
+    fn name(&self) -> &'static str {
+        match self {
+            Codec::Text(e) => e.name(),
+            Codec::Ebcdic(p) => p.name,
+        }
+    }
+}
+
 pub struct Source {
     name: String,
     reader: BufReader<File>,
     opts: ReadOptions,
-    encoding: TextEncoding,
+    codec: Codec,
     schema: Schema,
     record: usize,
     /// 1-based number of the last record read.
@@ -84,14 +138,22 @@ pub struct Source {
 
 impl Source {
     pub fn open(path: &Path, opts: &ReadOptions) -> Result<Source, String> {
-        let encoding = encoding(opts.encoding.as_deref())?;
+        let codec = match opts.encoding.as_deref().and_then(ebcdic::page) {
+            Some(page) => Codec::Ebcdic(page),
+            None => Codec::Text(encoding(opts.encoding.as_deref())?),
+        };
+        if opts.lines && needs_fixed_records(&opts.fields, opts.encoding.as_deref()) {
+            return Err(NEEDS_FIXED.into());
+        }
         let file = File::open(path).map_err(|e| e.to_string())?;
         let mut reader = BufReader::new(file);
-        if matches!(encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom)
-            && reader
-                .fill_buf()
-                .map_err(|e| e.to_string())?
-                .starts_with(b"\xEF\xBB\xBF")
+        if matches!(
+            codec,
+            Codec::Text(TextEncoding::Utf8 | TextEncoding::Utf8Bom)
+        ) && reader
+            .fill_buf()
+            .map_err(|e| e.to_string())?
+            .starts_with(b"\xEF\xBB\xBF")
         {
             reader.consume(3);
         }
@@ -107,7 +169,7 @@ impl Source {
             reader,
             record: opts.fields.iter().map(|f| f.width).sum(),
             opts: opts.clone(),
-            encoding,
+            codec,
             schema,
             n: 0,
             held: Default::default(),
@@ -160,7 +222,11 @@ impl Source {
                 .take(self.record as u64)
                 .read_to_end(&mut record)
                 .map_err(|e| self.fail(self.n + 1, e.to_string()))?;
-            if record.is_empty() || record == [0x1A] {
+            let mark = matches!(self.codec, Codec::Text(_))
+                && self.record > 1
+                && record == [0x1A]
+                && !needs_fixed_records(&self.opts.fields, None);
+            if record.is_empty() || mark {
                 return Ok(None);
             }
         }
@@ -190,22 +256,59 @@ impl Source {
             let from = at.min(record.len());
             at += f.width;
             let Some(name) = &f.name else { continue };
-            let mut text = decode_strict(&record[from..at.min(record.len())], self.encoding)
-                .map_err(|_| {
-                    DataError::new(
-                        Location::file(&self.name).with_row(row).with_column(name),
-                        format!(
-                            "bytes {}-{} are not {} text; check `encoding` and the widths (a width must not cut a character in two)",
-                            from + 1,
-                            at,
-                            self.encoding.name()
-                        ),
-                    )
-                })?;
+            let bytes = &record[from..at.min(record.len())];
+            let fail = |what: String| {
+                DataError::new(
+                    Location::file(&self.name).with_row(row).with_column(name),
+                    format!("bytes {}-{} {what}", from + 1, at),
+                )
+            };
+            // A short record leaves a number out; it is never read in part.
+            if !matches!(f.kind, Kind::Text | Kind::Dbcs) {
+                if bytes.is_empty() {
+                    values.push(Value::Null);
+                    continue;
+                }
+                if bytes.len() < f.width {
+                    return Err(fail("end before the number does".into()));
+                }
+            }
+            let ebcdic = matches!(self.codec, Codec::Ebcdic(_));
+            let number = match f.kind {
+                Kind::Text | Kind::Dbcs => None,
+                Kind::Zoned { scale } => Some(("zoned", ebcdic::zoned(bytes, ebcdic, scale))),
+                Kind::Packed { scale } => Some(("packed", ebcdic::packed(bytes, scale).map(Some))),
+                Kind::Binary { scale, signed } => {
+                    Some(("binary", ebcdic::binary(bytes, signed, scale).map(Some)))
+                }
+            };
+            if let Some((kind, number)) = number {
+                let Some(number) = number else {
+                    let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+                    return Err(fail(format!(
+                        "(hex {hex}) are not a {kind} decimal; check the widths and `type`"
+                    )));
+                };
+                values.push(number.map_or(Value::Null, Value::Text));
+                continue;
+            }
+            let decoded = match (self.codec, f.kind) {
+                (Codec::Ebcdic(p), Kind::Dbcs) => p.decode_dbcs(bytes),
+                (Codec::Ebcdic(p), _) => p.decode(bytes),
+                (Codec::Text(e), _) => decode_strict(bytes, e).ok(),
+            };
+            let mut text = decoded.ok_or_else(|| {
+                fail(format!(
+                    "are not {} text; check `encoding` and the widths (a width must not cut a character in two)",
+                    self.codec.name()
+                ))
+            })?;
             if f.trim {
                 let pad = f.pad as char;
                 // A full-width space pads Japanese text.
-                let is_pad = |c: char| c == pad || c == ' ' || c == '\u{3000}';
+                // Host records may be filled with zero bytes.
+                let is_pad =
+                    |c: char| c == pad || c == ' ' || c == '\u{3000}' || (ebcdic && c == '\0');
                 text = match f.align {
                     Align::Left => text.trim_end_matches(is_pad).to_string(),
                     Align::Right => {
@@ -258,8 +361,13 @@ impl RecordSource for Source {
             }
             let (row, record) = self.held.pop_front().expect("held");
             if let Some(prefix) = &self.opts.starts_with {
-                let prefix = encode_strict(prefix, self.encoding)
-                    .map_err(|e| self.fail(row, format!("`starts-with`: {e}")))?;
+                let prefix = match self.codec {
+                    Codec::Text(e) => encode_strict(prefix, e)
+                        .map_err(|e| self.fail(row, format!("`starts-with`: {e}")))?,
+                    Codec::Ebcdic(p) => p.encode(prefix).ok_or_else(|| {
+                        self.fail(row, "`starts-with` takes single-byte characters")
+                    })?,
+                };
                 if !record.starts_with(&prefix) {
                     continue;
                 }

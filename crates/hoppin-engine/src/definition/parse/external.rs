@@ -19,6 +19,9 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         "ldap-input" | "ldap-output" => ldap_input_step(f)?,
         "mongodb-input" | "mongodb-output" | "mongodb-delete" => mongo(f)?,
         "clickhouse-input" | "clickhouse-output" => clickhouse_input_step(f)?,
+        "firebird-input" | "firebird-output" => firebird_step(f)?,
+        "cassandra-input" | "cassandra-output" => cassandra_step(f)?,
+        "dynamodb-input" | "dynamodb-output" => dynamodb_step(f)?,
         "elasticsearch-input" | "elasticsearch-output" => elasticsearch_input_step(f)?,
         "trino-input" => {
             let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
@@ -1104,5 +1107,77 @@ fn mongo(f: &Fields) -> Result<StepKind, String> {
                 query,
             }))
         }
+    })
+}
+
+fn firebird_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let url = f
+        .opt("url")?
+        .ok_or_else(|| format!("{what}: `url` is missing"))?;
+    crate::firebird::check_url(&url).map_err(|e| format!("{what}: {e}"))?;
+    let table = f.opt("table")?;
+    let input = f.ty == "firebird-input";
+    let query = if input { f.opt("query")? } else { None };
+    if query.is_some() == table.is_some() {
+        return Err(if input {
+            format!(
+                "{what}: a firebird-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
+            )
+        } else {
+            format!("{what}: `table` is missing, for example table = \"sales\"")
+        });
+    }
+    let options = Box::new(crate::firebird::FirebirdOptions { url, query, table });
+    Ok(if input {
+        StepKind::FirebirdInput(options)
+    } else {
+        StepKind::FirebirdOutput(options)
+    })
+}
+
+fn cassandra_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let url = f
+        .opt("url")?
+        .ok_or_else(|| format!("{what}: `url` is missing"))?;
+    crate::cassandra::check_url(&url).map_err(|e| format!("{what}: {e}"))?;
+    let table = f.opt("table")?;
+    let input = f.ty == "cassandra-input";
+    let query = if input { f.opt("query")? } else { None };
+    if query.is_some() == table.is_some() {
+        return Err(if input {
+            format!(
+                "{what}: a cassandra-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
+            )
+        } else {
+            format!("{what}: `table` is missing, for example table = \"sales\"")
+        });
+    }
+    let options = Box::new(crate::cassandra::CassandraOptions { url, query, table });
+    Ok(if input {
+        StepKind::CassandraInput(options)
+    } else {
+        StepKind::CassandraOutput(options)
+    })
+}
+
+fn dynamodb_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let url = f
+        .opt("url")?
+        .ok_or_else(|| format!("{what}: `url` is missing"))?;
+    crate::dynamodb::check_url(&url).map_err(|e| format!("{what}: {e}"))?;
+    let table = f.opt("table")?;
+    if table.is_none() {
+        return Err(format!(
+            "{what}: `table` is missing, for example table = \"sales\""
+        ));
+    }
+    let options = Box::new(crate::dynamodb::DynamoOptions { url, table });
+    Ok(if f.ty == "dynamodb-input" {
+        StepKind::DynamoInput(options)
+    } else {
+        StepKind::DynamoOutput(options)
     })
 }
