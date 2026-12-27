@@ -27,6 +27,9 @@ pub(super) fn delimiter(d: &Option<String>, step: &StepDef) -> Result<Option<u8>
     }
 }
 
+/// Up to this many input files are opened before the first row is read.
+const OPEN_TOGETHER: usize = 16;
+
 pub(crate) fn open_source(
     step: &StepDef,
     input: &Endpoint,
@@ -319,9 +322,20 @@ pub(crate) fn open_source(
             return empty();
         }
         let mut sources = Vec::new();
+        // Many CSV files are not all held open: each open one keeps buffers
+        // and reader threads.
+        let one_at_a_time =
+            files.len() > OPEN_TOGETHER && matches!(step.kind, StepKind::CsvInput { .. });
         for file in &files {
             check_modified(file)?;
-            let source = open_file(step, file)?;
+            let source: Box<dyn RecordSource> = if one_at_a_time {
+                let (step, file) = (step.clone(), file.clone());
+                Box::new(crate::multi::LazySource::new(Box::new(move || {
+                    open_file(&step, &file)
+                }))?)
+            } else {
+                open_file(step, file)?
+            };
             if (minimum > 0 || expected_files.is_some()) && source.schema().fields.is_empty() {
                 return Err(format!(
                     "step `{}`: {} has no columns or data rows",

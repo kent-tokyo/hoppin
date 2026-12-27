@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Two loads replacing rows of the same table at the same time could leave every row twice without an error: on PostgreSQL (`truncate`, `upsert` and `insert-new` without a unique key, period replace), Oracle and SQL Server (`upsert` without a key; Oracle also `insert-new`). On MySQL such loads ended in deadlocks. These loads now take turns. [Loads at the same time](docs/pipelines.md#loads-at-the-same-time)
+- A `csv-input` reading many files (`*`) kept them all open: 2,000 files of 150 kB took 970 MiB of memory and two threads each. With more than 16 files, they are now opened one at a time (24 MiB).
 
 ## [0.8.21] - 2026-12-26
 
