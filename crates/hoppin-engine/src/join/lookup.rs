@@ -423,7 +423,8 @@ impl Transform for Lookup {
             let ty = look.fields[i].ty;
             self.fallback
                 .push(match self.defaults.iter().find(|(c, _)| c == name) {
-                    Some((_, text)) => cast(&Value::Text(text.clone()), ty).map_err(error)?,
+                    Some((_, text)) => cast(&Value::Text(text.clone()), ty)
+                        .map_err(|e| error(format!("column `{name}` is {ty}: the default {e}")))?,
                     None => Value::Null,
                 });
             if self.mode() != MatchMode::Count {
@@ -439,7 +440,9 @@ impl Transform for Lookup {
         }
         for (c, _) in &self.defaults {
             if !to.contains(c) {
-                return Err(missing(c, &look, "defaults"));
+                let known =
+                    Schema::new(to.iter().map(|n| Field::new(n, DataType::String)).collect());
+                return Err(missing(c, &known, "defaults"));
             }
         }
         if let Some(c) = &self.options.match_status {
