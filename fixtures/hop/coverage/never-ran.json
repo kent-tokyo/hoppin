@@ -1,0 +1,8 @@
+{
+  "cassandra/tests/cassandra-input-output/hop-keyspace-exists.hpl": "Empty pipeline: the definition has no steps, which Hoppin refuses to run.",
+  "http/0052-http-client-rest-connection.hpl": "The HTTP client takes its address from a REST connection, which is not imported: the definition has the URL `/data`.",
+  "http/main-0052-http-client-rest-connection.hwf": "Runs 0052-http-client-rest-connection.hpl.",
+  "lint/run-linter/clean/documented.hpl": "Empty pipeline: the definition has no steps, which Hoppin refuses to run.",
+  "lint/run-linter/findings/undocumented.hpl": "Empty pipeline: the definition has no steps, which Hoppin refuses to run.",
+  "lint/subject/mixed-remarks.hpl": "No transform is connected to a hop, so the definition has no steps, which Hoppin refuses to run."
+}
