@@ -47,7 +47,9 @@ join); equal latest starts still participate in the ambiguity policy.
 
 `memory` retains its existing role as the early main-row spill threshold.
 `reference-memory` independently bounds the estimated reference-index state
-(default 256 MiB). It fails with a diagnostic rather than growing indefinitely.
+(default 256 MiB) once any of the settings above is used. It fails with a
+diagnostic rather than growing indefinitely. A lookup without them keeps only the
+projected values and has no such limit, as before.
 Legacy first/last/count paths retain one record and an exact duplicate count per
 key. Other modes retain candidates within that budget. For large ordinary joins,
 continue using the existing spilling `join` implementation.
