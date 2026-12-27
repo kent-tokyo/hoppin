@@ -23,8 +23,13 @@ mongodb = ["dep:mongodb", "dep:bson"]
 foldhash.workspace = true
 simdutf8.workspace = true
 flate2.workspace = true
-zip.workspace = true
+zip = { workspace = true, features = ["aes-crypto", "bzip2", "deflate64", "lzma", "zstd", "xz"] }
 zstd = "0.14"
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+sevenz-rust2 = { version = "0.20", default-features = false, features = ["aes256", "bzip2", "deflate", "ppmd", "zstd", "lz4"] }
+delharc = { version = "0.6", default-features = false, features = ["std", "lh1", "lz"] }
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true
 hoppin-csv.workspace = true

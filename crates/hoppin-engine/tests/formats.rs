@@ -214,3 +214,30 @@ fn compressed_inputs_are_unpacked() {
         "id\n1\n"
     );
 }
+
+#[test]
+fn tar_entries_are_unpacked_and_a_cut_file_stops() {
+    let d = dir("tar");
+    let gz = flate2::write::GzEncoder::new(
+        std::fs::File::create(d.join("a.tar.gz")).unwrap(),
+        flate2::Compression::default(),
+    );
+    let mut tar = tar::Builder::new(gz);
+    for (name, data) in [("a.csv", "id\n1\n"), ("b.csv", "id\n2\n")] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, data.as_bytes()).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let read = |file: &str| format!("type = \"csv-input\"\nfile = \"{file}\"");
+    convert(&d, &read("a.tar.gz!b.csv"), "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "id\n2\n"
+    );
+    let whole = std::fs::read(d.join("a.tar.gz")).unwrap();
+    std::fs::write(d.join("cut.tar.gz"), &whole[..whole.len() / 2]).unwrap();
+    assert!(convert(&d, &read("cut.tar.gz!b.csv"), "", out).is_err());
+}
