@@ -10,24 +10,24 @@ AtomicIncremental full-page-closes crates/hoppin-cli/tests/incremental/lookback.
 Checkpoint none                    crates/hoppin-cli/tests/formal_links.rs         an_incremental_append_adds_twice_when_the_mark_was_not_saved
 Checkpoint mark-first              crates/hoppin-cli/tests/incremental/checkpoints.rs partial_failure_then_rerun
 Checkpoint mark-after-first-output crates/hoppin-cli/tests/incremental/checkpoints.rs partial_failure_then_rerun
-Checkpoint mark-is-source-max      crates/hoppin-engine/src/checkpoint.rs          checkpoint_selects_largest_wide_value_and_key
+Checkpoint mark-is-source-max      crates/hoppin-engine/tests/unit/checkpoint_tests.rs          checkpoint_selects_largest_wide_value_and_key
 
 Recovery marker-separate           crates/hoppin-cli/tests/incremental/recovery.rs sqlite_pipeline_recovers_after_process_kill_between_outputs
 Recovery no-unique-marker          crates/hoppin-cli/tests/formal_links.rs         two_resumes_at_once_write_each_output_once
 Recovery ready-before-files        crates/hoppin-cli/tests/formal_links.rs         two_resumes_at_once_write_each_output_once
 
-Scheduler start-then-save          crates/hoppin-server/src/schedule.rs            a_turn_that_cannot_be_saved_does_not_start
-Scheduler no-compare               crates/hoppin-server/src/schedule.rs            only_one_taker_gets_a_turn
-Scheduler claim-then-record        crates/hoppin-server/src/schedule.rs            a_taken_turn_is_in_history_and_shows_a_stop
-Scheduler skip-unrecorded          crates/hoppin-server/src/schedule.rs            a_skipped_turn_is_recorded
+Scheduler start-then-save          crates/hoppin-server/tests/unit/schedule_tests.rs            a_turn_that_cannot_be_saved_does_not_start
+Scheduler no-compare               crates/hoppin-server/tests/unit/schedule_tests.rs            only_one_taker_gets_a_turn
+Scheduler claim-then-record        crates/hoppin-server/tests/unit/schedule_tests.rs            a_taken_turn_is_in_history_and_shows_a_stop
+Scheduler skip-unrecorded          crates/hoppin-server/tests/unit/schedule_tests.rs            a_skipped_turn_is_recorded
 
 Graph keeps-queue-open             crates/hoppin-engine/tests/graph.rs             a_failing_output_stops_every_step_and_writes_nothing
 Graph commit-each                  crates/hoppin-engine/tests/graph.rs             a_failing_output_stops_every_step_and_writes_nothing
 Graph two-queues                   crates/hoppin-engine/tests/graph.rs             a_join_fed_twice_from_one_input_finishes
 
-SnowflakeReplace no-transaction    crates/hoppin-engine/src/snowflake_staged_replace.rs failures_in_any_copy_or_update_leave_old_target
-SnowflakeReplace no-delete         crates/hoppin-engine/src/snowflake_staged_replace.rs successful_run_commits_once_and_failed_commit_is_unknown
-SnowflakeReplace says-aborted      crates/hoppin-engine/src/snowflake_staged_replace.rs successful_run_commits_once_and_failed_commit_is_unknown
+SnowflakeReplace no-transaction    crates/hoppin-engine/tests/unit/snowflake_staged_replace_tests.rs failures_in_any_copy_or_update_leave_old_target
+SnowflakeReplace no-delete         crates/hoppin-engine/tests/unit/snowflake_staged_replace_tests.rs successful_run_commits_once_and_failed_commit_is_unknown
+SnowflakeReplace says-aborted      crates/hoppin-engine/tests/unit/snowflake_staged_replace_tests.rs successful_run_commits_once_and_failed_commit_is_unknown
 
 Approval mark-first                crates/hoppin-server/tests/unit/approval_tests.rs a_change_is_approved_only_once_written
 Approval no-reopen                 crates/hoppin-server/tests/unit/approval_tests.rs a_change_is_approved_only_once_written
