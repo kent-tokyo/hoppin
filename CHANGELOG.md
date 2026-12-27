@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Building from source needs Rust 1.94 or later. `Cargo.toml` said 1.89, but a dependency already needed 1.94.
 - `hoppin kettle analyze` and `hoppin migrate` say which step, entry or setting stops a Pentaho file instead of "unsupported type or setting". Quoted values and addresses are left out.
 
 ### Internal

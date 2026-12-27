@@ -349,7 +349,7 @@ fn unpack_7z(
             }
             Ok(failed.is_none() && done < choice.take.len())
         })
-        .map_err(|e| format!("not a readable 7z file: {e}{hint}"))?;
+        .map_err(|e| format!("{}{hint}", cannot(e)))?;
     match failed {
         Some(e) => Err(e),
         None if done < choice.take.len() => Err("the 7z file ends too early".into()),

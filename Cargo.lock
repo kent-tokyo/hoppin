@@ -283,7 +283,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "flatbuffers",
- "lz4_flex 0.14.2",
+ "lz4_flex",
  "zstd 0.14.5",
 ]
 
@@ -3354,15 +3354,6 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lz4_flex"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac34a2669aea5e5a89a9c979652342c2ad557af1c690d43251702a924d11cf73"
-dependencies = [
- "twox-hash",
-]
-
-[[package]]
-name = "lz4_flex"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
@@ -3372,9 +3363,9 @@ dependencies = [
 
 [[package]]
 name = "lzma-rust2"
-version = "0.16.5"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca93e534d1142d1d0dcca6d25fe302508a5dfb40b302802904577725ea0b695b"
+checksum = "5c1bf3331fb5cf60f2ef15b63361f6cc39492a5d94c096053c395515e17d147f"
 
 [[package]]
 name = "lzma-rust2"
@@ -5310,7 +5301,7 @@ dependencies = [
  "bytes",
  "chrono",
  "itertools",
- "lz4_flex 0.14.2",
+ "lz4_flex",
  "scylla-cql-core",
  "snap",
  "stable_deref_trait",
@@ -5566,21 +5557,21 @@ dependencies = [
 
 [[package]]
 name = "sevenz-rust2"
-version = "0.20.2"
+version = "0.21.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29225600349ef74beda5a9fffb36ac660a24613c0bde9315d0c49be1d51e9c24"
+checksum = "b7e6633e9d494e3b8e69b6e806cd76fb19e5d60b7aedcf35ac051e78c4f0c27c"
 dependencies = [
- "aes 0.8.4",
+ "aes 0.9.2",
  "bzip2",
- "cbc 0.1.2",
+ "cbc 0.2.1",
  "crc32fast",
  "flate2",
  "getrandom 0.4.4",
  "js-sys",
- "lz4_flex 0.12.3",
- "lzma-rust2 0.16.5",
+ "lz4_flex",
+ "lzma-rust2 0.19.0",
  "ppmd-rust",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "wasm-bindgen",
  "zstd 0.13.6",
 ]

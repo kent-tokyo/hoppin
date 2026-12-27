@@ -215,6 +215,23 @@ fn compressed_inputs_are_unpacked() {
     );
 }
 
+/// Both files hold `b.csv` and `dir/a.csv`; the second is encrypted (`pw`).
+#[test]
+fn a_7z_entry_is_unpacked_and_a_missing_password_is_named() {
+    let d = dir("7z");
+    std::fs::write(d.join("plain.7z"), include_bytes!("data/plain.7z")).unwrap();
+    std::fs::write(d.join("password.7z"), include_bytes!("data/password.7z")).unwrap();
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let read = |file: &str| format!("type = \"csv-input\"\nfile = \"{file}\"");
+    convert(&d, &read("plain.7z!dir/a.csv"), "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "id,name\n1,東京\n2,b\n"
+    );
+    let e = convert(&d, &read("password.7z!dir/a.csv"), "", out).unwrap_err();
+    assert!(e.contains("HOPPIN_ARCHIVE_PASSWORD"), "{e}");
+}
+
 #[test]
 fn tar_entries_are_unpacked_and_a_cut_file_stops() {
     let d = dir("tar");
