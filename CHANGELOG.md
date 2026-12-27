@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.21] - 2026-12-26
+
+### Added
+
+- The audit log records commands that change or start something (`run`, `users`, `db load`, `replace --execute` and others), without their values. [Audit log](docs/audit.md#commands)
+- Audit entries can be sent outside: `HOPPIN_AUDIT_JSONL` appends them to a file of JSON lines and `HOPPIN_AUDIT_WEBHOOK` posts them. [Audit log](docs/audit.md#send-entries-elsewhere)
+- `hoppin run --strict` without `--check`: nothing runs (exit status 3) when the strict check would fail.
+- `hoppin run --check --update-approvals` gives `accept-findings` entries without a content mark one, in the file. Entries whose content has changed are not rewritten.
+- `hoppin hop analyze` also counts the files that work only with databases and files (no graph or NoSQL database, queue, Beam / Spark, cloud application or AI model), so their migration rate can be read on its own.
+- `file-list`: `hop-columns = true` gives every column of Apache Hop's Get File Names, and Hop's Get File Names is imported with it (also `exists`, `ishidden`, `isreadable`, `iswriteable`, `uri` and `rooturi`).
+- `hoppin talend analyze` and `hoppin talend import` for Talend Studio jobs
+  (`*.item`): delimited, Excel and database input and output, `tMap`, `tJoin`,
+  filter, sort, aggregate, unique and a few job actions. Components without an
+  exact equivalent are named and nothing is written. On 128 sample jobs from two
+  published books 29 convert; their outputs have not been compared with Talend.
+- `hoppin knime analyze` and `hoppin knime import` for KNIME workflow folders
+  and `.knwf` exports: CSV and Excel reading and writing, column and row
+  filters, GroupBy, joins, sorting, concatenation, formulas and a few more.
+  Workflows with other nodes, metanodes or flow variables are refused by name.
+  Of 183 public example workflows, mostly analytics, 2 convert.
+- `hoppin migrate <folder>` checks the Apache Hop, Pentaho, Talend and KNIME
+  files of a folder in one report. With `--json` the report opens on the web
+  UI's migration screen.
+- Guides for moving from Talend Studio and KNIME, one overview of the four
+  tools, and a table by current tool near the top of the READMEs.
+- `hoppin kettle import` converts many more Pentaho steps and job entries, including joins, lookups, calculations, scripts, value mapping, pivots, text / Excel / JSON / XML files, database lookups and updates, error routes and dummy start entries. Of the 406 sample files in Pentaho's source, 150 now convert (before: 32); their outputs have not been compared with Pentaho.
+- Fixed-width text files (`fixed-width-input`, `fixed-width-output`), with field widths in bytes of the file's encoding, and Avro files (`avro-input`, `avro-output`).
+- Read DBF (dBase, Visual FoxPro) and Access (`.mdb`, `.accdb`) tables (`dbf-input`, `access-input`).
+- CockroachDB, YugabyteDB and TiDB connections (`cockroachdb://`, `yugabytedb://`, `tidb://`). [Compatible databases](docs/databases.md#compatible-databases)
+- ClickHouse: `clickhouse-input`, and `clickhouse-output`, which appends the rows in one request after the run succeeds.
+- Files in Azure Blob Storage (`az://`) and Google Cloud Storage (`gs://`).
+
+### Changed
+
+- Applying a bundle that holds a file needing approval now keeps the whole bundle for one approval, which writes all of it or nothing. Before, the other files were written at once.
+- `--strict` also fails on a definition whose JavaScript brackets were dropped by the import of 0.8.16 or earlier, and the warning about it now covers pipelines run through child workflows and `run-each` steps.
+- MySQL and SQLite binary columns are always read as `0x...` text (before: as text when the bytes were valid text), and written back as bytes. To read text kept in such a column, cast it in the query. PostgreSQL `bytea` accepts the same form.
+- MySQL `BIT` columns are read as numbers.
+- A cron schedule whose hour is `*` runs in both hours when summer time ends.
+- Releases build and test every Python wheel, profile-guided as published, before the version is tagged. When GitHub has no macOS runner, the Linux and Windows wheels reach PyPI first; the macOS wheels and then the source distribution follow under the same version. A release needs one Apple silicon runner instead of six.
+
+### Fixed
+
+- `hop import --diff`, `hoppin run` and `--strict` see again that a definition converted by 0.8.16 or earlier lost brackets of JavaScript arithmetic. 0.8.20 changed how the import writes these formulas, and the comparison of texts no longer matched them.
+- Importing Hop JavaScript with a long chain of operators, such as twenty or more fields joined with `+`, no longer takes minutes or never ends (since 0.8.20), and long joined texts convert.
+- An `ldaps://` connection (`ldap-input`, `ldap-output`) stopped the program with a panic instead of connecting.
+- An LDAP server that stopped answering was waited for without limit; each answer now has 60 seconds.
+- MongoDB errors are a sentence instead of the driver's internal dump, and a refused document names its row.
+- The step name was written twice in the message of a `mongodb-*`, `ldap-output` or `neo4j-cypher` step that could not start.
+- Hop import: a child pipeline or workflow run without "pass all parameters" got the parent's value for parameters that were not listed. It now gets its own default, as in Hop. Import such workflows again.
+- `hoppin kettle analyze` crashed on a transformation with two steps of the same name; it now says so.
+- `rest-input` no longer stops paging at a `Link` header with a comma in the URL, an unquoted `rel` or several header lines; a relative next page is resolved against the address that answered.
+- `rest-input` and `http`: `Retry-After: 0` waits like a missing header, a cut-off answer to a `GET` is retried, and answers in other character sets are decoded.
+- Incremental loads on a PostgreSQL `real` or MySQL `float` column no longer read the last row again.
+- A JSON number outside the range of a float is kept as text instead of becoming `NaN` or `0`.
+- Parquet output takes the scale of a database `NUMERIC` without one from the first batch of rows, and says how to cast an integer too large for 64 bits.
+- Time zone rules are from tzdata 2026f (before: 2025b).
+- `zoned_time()` reads `+00` and `+0900` offsets, and a failed `cast` to `timestamp` of such a value says how to convert it.
+- S3 files with Japanese or other non-ASCII names are read and written under their own names. Earlier versions percent-encoded them, so an object that was written that way now has to be named as it is stored (`%E5%A3%B2...`).
+
+### Security
+
+- Very deeply nested expressions, formulas and XML files are now refused with an
+  error instead of ending the process.
+- Run history and views for non-administrators hide more forms of passwords.
+- Preview treats more database statements as writes, and a new audit file is
+  readable by its owner only.
+- The PyPI release publishes only what this repository's release run built.
+
 ## [0.8.20] - 2026-12-26
 
 ### Added
@@ -1260,7 +1329,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.20...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.21...HEAD
+[0.8.21]: https://github.com/kent-tokyo/hoppin/compare/v0.8.20...v0.8.21
 [0.8.20]: https://github.com/kent-tokyo/hoppin/compare/v0.8.19...v0.8.20
 [0.8.19]: https://github.com/kent-tokyo/hoppin/compare/v0.8.18...v0.8.19
 [0.8.18]: https://github.com/kent-tokyo/hoppin/compare/v0.8.17...v0.8.18

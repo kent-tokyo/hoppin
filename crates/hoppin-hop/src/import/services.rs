@@ -235,6 +235,7 @@ pub(super) fn load_file_input(s: &Step, notes: &mut Vec<String>) -> Result<Vec<S
                 .text_of("file_required")
                 .is_some_and(|v| v.trim() == "Y"),
             content: true,
+            hop_columns: false,
         },
         note: None,
     }];
@@ -342,10 +343,6 @@ pub(super) fn get_file_names(
     {
         note("the row limit is not applied; all matching files are listed".into());
     }
-    note(
-        "columns are filename, short_filename, path, type, size, lastmodifiedtime and extension (Hop's exists/ishidden/isreadable/iswriteable/uri/rooturi are not added)"
-            .into(),
-    );
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::FileList {
@@ -357,6 +354,7 @@ pub(super) fn get_file_names(
             types,
             fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || yes(file, "file_required"),
             content: false,
+            hop_columns: true,
         },
         note: None,
     }])

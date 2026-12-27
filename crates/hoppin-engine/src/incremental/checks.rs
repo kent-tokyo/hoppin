@@ -108,6 +108,9 @@ pub(super) async fn safe_unique_key(
             }
         }
         Dialect::MySql => {
+            if db.version().contains("TiDB") {
+                return Err("TiDB does not report how its collations compare text, so this check of the table's unique keys cannot run; incremental loads of this kind are not supported on TiDB".into());
+            }
             let schema = schema.map_or("DATABASE()".to_string(), |value| dialect.quote_str(value));
             let query = format!(
                 "SELECT s.index_name, s.column_name, CASE WHEN s.sub_part IS NOT NULL THEN 'PREFIX' WHEN c.character_set_name = 'utf8mb4' AND RIGHT(c.collation_name, 4) = '_bin' AND co.PAD_ATTRIBUTE = 'NO PAD' THEN 'BINARY' ELSE 'OTHER' END FROM information_schema.statistics s LEFT JOIN information_schema.columns c ON c.table_schema = s.table_schema AND c.table_name = s.table_name AND c.column_name = s.column_name LEFT JOIN information_schema.collations co ON co.collation_name = c.collation_name WHERE s.table_schema = {schema} AND s.table_name = {} AND s.non_unique = 0 ORDER BY s.index_name, s.seq_in_index",

@@ -1,7 +1,11 @@
-"""Check both result paths in a wheel installed into a clean interpreter."""
+"""Check a wheel installed into a clean interpreter: both result paths, and an
+ETL run."""
 import argparse
 from decimal import Decimal
 from importlib.util import find_spec
+import os
+import sqlite3
+import tempfile
 
 import hoppin
 
@@ -42,12 +46,55 @@ def check_arrow(pipeline, expected):
     assert pipeline.collect_arrow().equals(table)
 
 
+def check_etl():
+    """CSV to an Excel file, and that file into a database, as a user would."""
+    before = os.getcwd()
+    folder = tempfile.mkdtemp()
+    os.chdir(folder)
+    try:
+        with open("sales.csv", "w", encoding="utf-8") as file:
+            file.write("id,branch,amount\n9007199254740993,東京,1200\n2,大阪,-300\n3,東京,5\n")
+        db = sqlite3.connect("sales.db")
+        db.execute("CREATE TABLE sales (id INTEGER, branch TEXT, amount INTEGER)")
+        db.commit()
+        db.close()
+        definitions = {
+            "to_excel": [
+                ("in", "csv-input", 'file = "sales.csv"'),
+                ("types", "cast", 'columns = { "id" = "integer", "amount" = "integer" }'),
+                ("keep", "filter", 'condition = "amount > 0"'),
+                ("out", "excel-output", 'file = "sales.xlsx"'),
+            ],
+            "to_db": [
+                ("in", "excel-input", 'file = "sales.xlsx"'),
+                ("out", "db-output", 'url = "sqlite://sales.db"\ntable = "sales"'),
+            ],
+        }
+        for name, steps in definitions.items():
+            text = f'format = 1\nname = "{name}"\n'
+            for step, kind, settings in steps:
+                text += f'[[steps]]\nname = "{step}"\ntype = "{kind}"\n{settings}\n'
+            with open(f"{name}.toml", "w", encoding="utf-8") as file:
+                file.write(text)
+            result = hoppin.run(f"{name}.toml")
+            assert result["ok"] and result["rows_written"] == 2, result
+        db = sqlite3.connect("sales.db")
+        rows = db.execute("SELECT id, branch, amount FROM sales ORDER BY id").fetchall()
+        db.close()
+        assert rows == [(3, "東京", 5), (9007199254740993, "東京", 1200)], rows
+    finally:
+        os.chdir(before)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("backend", choices=["values", "arrow"])
+    parser.add_argument("backend", choices=["values", "arrow", "etl"])
     parser.add_argument("--version", required=True)
     args = parser.parse_args()
     assert hoppin.__version__ == args.version, hoppin.__version__
+    if args.backend == "etl":
+        check_etl()
+        return
     pipeline = numbers([
         ["9007199254740993", "東京", "1.25"],
         ["", "大阪", ""],

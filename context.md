@@ -19,7 +19,7 @@
 - 金額は浮動小数点を使わない（10 進数。範囲を超える結果は丸めずエラー）。
 - Webhook の HTTP クライアントは `ureq`。通知の失敗はジョブの結果に影響させない。
 - CI: PR は Linux（fmt・clippy・test）と、変更に応じて実 DB の連携テスト。macOS / Windows は夜間・手動・リリース時のみ。
-- リリース: main のバージョンにタグが無ければ、3 OS のテスト後に自動でタグ付け、crates.io 公開、GitHub Release、PyPI 公開を行う（`.github/workflows/release.yml`、`release-python.yml`）。
+- リリース: main のバージョンにタグが無ければ、3 OS のテスト、全 OS の Python wheel（`python-wheels.yml`、公開時と同じ PGO）と Windows zip のビルドと動作試験を行い、判定（`scripts/release_gate.py`）に通ってからタグ付け、crates.io、GitHub Release を公開する（`release.yml`）。PyPI には `release-python.yml` が同じ実行の wheel を上げる（作り直さない）。macOS の実行機が 3 回取れなければ他の OS を先に公開し、sdist は全 wheel がそろってから出す。公開状況は `release-status.yml` が確認し、3 時間そろわなければ issue を作る。
 - 大きな機能は「本体ファイルと同名ディレクトリのモジュール」に分ける。Web UI の翻訳は `web/src/lib/i18n/` の言語ごとのファイル。
 - 置き換え済みの計画と調査記録は `docs/archive/` に置き、内容は更新しない。
 

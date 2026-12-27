@@ -19,6 +19,16 @@ Oracle timestamps with a time zone are read as text with their offset: `TIMESTAM
 
 SQLite: `sqlite://売上.db` (or `sqlite://売上.db?mode=rwc` to create it), tested on every PR. It keeps `DECIMAL` as floating point, so totals are compared to 6 decimal places, and an amount that a binary double would change (`99999999999999.99` reads back as `…98`) is refused; it does not enforce `VARCHAR` lengths.
 
+## Compatible databases
+
+These speak the PostgreSQL or MySQL protocol, so they use the same steps and commands. They are not tested in CI.
+
+| Database | URL | Limits |
+|---|---|---|
+| CockroachDB | `cockroachdb://user:pass@host:26257/db` | Loads with multi-row `INSERT` (its `COPY` cuts long text and extra decimals without an error). Incremental loads with `lookback` and recovery are not verified |
+| YugabyteDB | `yugabytedb://user:pass@host:5433/db` | None found in basic loads and incremental loads |
+| TiDB | `tidb://user:pass@host:4000/db` | Incremental loads that must be applied exactly once (`lookback`, reconciliation) are not supported |
+
 Put the URL in `HOPPIN_DB_URL` to keep the password out of your shell history.
 
 ## Commands
@@ -89,5 +99,7 @@ Same steps on every database:
 - **Literals**: PostgreSQL strings keep backslashes (`C:\data\売上.csv`); MySQL doubles them. Hoppin sets `standard_conforming_strings = on` and turns MySQL's `NO_BACKSLASH_ESCAPES` off so its quoting is always right.
 
 ## Reading
+
+Binary columns (`BLOB`, `VARBINARY`, `bytea`) read as `0x...` text and are written back as bytes, so copies keep them; to read text stored in one, cast it in the query. MySQL `BIT` reads as a number.
 
 `NUMERIC` / `DECIMAL` values stay exact digits (never floating point), `DATE` / `TIMESTAMP` / `DATETIME` become dates, and anything else (`TIMESTAMPTZ`, `JSON`, `UUID`, ...) is kept as the database's own text. Values that do not fit their type, such as MySQL `0000-00-00` or PostgreSQL `infinity`, are kept as text rather than dropped.

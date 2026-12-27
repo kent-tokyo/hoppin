@@ -8,6 +8,7 @@
 
 pub mod blocking;
 pub mod checkpoint;
+pub mod clickhouse;
 pub mod compare;
 pub mod copy_field;
 pub mod db_query;
@@ -20,6 +21,7 @@ pub mod download;
 pub mod expr;
 pub mod flatten;
 pub mod flow;
+pub mod formats;
 pub mod funcs;
 mod graph;
 pub mod hop_field_split;
@@ -59,6 +61,8 @@ mod snowflake_pushdown;
 pub mod snowflake_stage;
 pub mod spill;
 pub mod suggest;
+#[cfg(any(feature = "ldap", feature = "mongodb"))]
+mod tls;
 pub mod transform;
 pub mod unit_test;
 pub mod validate;
@@ -66,6 +70,7 @@ pub mod window;
 pub mod workflow;
 pub mod xml;
 pub mod xml_out;
+pub mod zones;
 
 use std::time::{Duration, Instant};
 

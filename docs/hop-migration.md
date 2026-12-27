@@ -59,6 +59,8 @@ The project is the nearest folder at or above the given path that has `project-c
 
 The parser and the catalogue of transform and action types were checked against every `.hpl` and `.hwf` in the Apache Hop 2.20 source release (1,945 pipelines and 1,037 workflows, 249 transform types, 81 action types; mostly the integration tests). Analysing the integration tests (68 projects, 2,521 files) takes about 0.5 s. Only one file could not be read, a deliberately broken one used by Hop's linter tests.
 
+The report also counts **database / file work** on its own: the files that, with everything they run, use only relational databases and files. Files that need a graph or NoSQL database, a queue, Beam / Spark, a cloud application or an AI model are left out of that line (`other_systems` in `--json` names what each one uses).
+
 ## `hoppin hop import`
 
 To try the conversion for an entire project, run
@@ -111,7 +113,7 @@ hoppin hop import --diff --env ./environments/prod.json sales.hpl
 
 Give the same options as for the original import (`--env`, policies, `-o` for a definition saved elsewhere). Steps and settings are compared; comments, canvas positions, notes and tags are not. Changes you made by hand show up too, so read the diff before you replace a file with `--force`. A `.hoppin.toml` whose Hop file is no longer beside it is listed for checking by hand. Exit status: 0 same, 2 different, 1 error. `--json` returns the same report.
 
-Versions up to 0.8.16 dropped the brackets of JavaScript arithmetic, so `(a + b) * 2` was converted as `a + b * 2`. `--diff` names these lines, and `hoppin run` warns when it runs such a definition that still has its `.hpl` beside it.
+Versions up to 0.8.16 dropped the brackets of JavaScript arithmetic, so `(a + b) * 2` was converted as `a + b * 2`. `--diff` names these lines, and `hoppin run` warns when it runs such a definition that still has its `.hpl` beside it, also from a workflow. With `--strict` it does not run it (exit status 3). Without the `.hpl`, or for a file named only through `${...}`, this cannot be told.
 
 ## SFTP workflow actions
 

@@ -15,13 +15,26 @@
 
 ![実行後のパイプライン編集画面。売上明細の CSV を絞り込み、支店ごとに集計して CSV に出力している。各ステップの下に行数、下部に集計結果のプレビューを表示](docs/images/pipeline-editor.ja.png)
 
-> Hoppin は開発中（0.x、現在のリリースは 0.8.20）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.8.21）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+
+## 他のツールからの乗り換え
+
+`hoppin migrate ./project` で、何が変換できるかを調べられます（ファイルは書きません）。[他の ETL ツールからの乗り換え](docs/migration.ja.md)を参照してください。
+
+| 現在のツール | 最初に使うコマンド |
+|---|---|
+| Apache Hop | `hoppin hop analyze`（[ガイド](docs/hop-migration.ja.md)） |
+| Pentaho Data Integration | `hoppin kettle analyze`（[ガイド](docs/pentaho.ja.md)） |
+| Talend Studio | `hoppin talend analyze`（[ガイド](docs/talend.ja.md)） |
+| KNIME | `hoppin knime analyze`（[ガイド](docs/knime.ja.md)） |
+
+対応範囲は Hop が最も広く、Talend と KNIME はファイルとデータベースの基本的なジョブが対象です。
 
 ## Hoppin の特長
 
 - **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.ja.md)では Apache Hop のパイプライン 6 種類が、無修正の取り込みで 100 万行（Excel は 10 万行）で 7.3〜27 倍、1,000 万行で 4.0〜8.5 倍速く動き、10 GB の CSV も 13 MiB のメモリで 42 秒で変換
 - **Apache Hop からの移行先**: `hoppin hop analyze` で Hop プロジェクトの移行に必要な作業を報告し、`hoppin hop import` で `.hpl` / `.hwf` を Hoppin のパイプライン・ワークフローに変換、`hoppin hop compare` で出力が一致するかを確認
-- **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、REST API、S3、SFTP から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite へ。一括ロード、upsert、増分読み込みに対応
+- **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、Avro、固定長、DBF、Access、REST API、S3、Azure Blob、Google Cloud Storage、SFTP から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite、ClickHouse へ。一括ロード、upsert、増分読み込みに対応
 - **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き
 - **パイプライン・ワークフロー・Web エディター**: 結合、ルックアップ、集計、ピボット、緩やかに変化するディメンション、リトライ、スケジュール実行を TOML ファイルまたはビジュアルなキャンバスで
 

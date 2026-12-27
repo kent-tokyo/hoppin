@@ -127,6 +127,7 @@ struct P {
     i: usize,
     set_na: bool,
     fields: std::collections::HashSet<String>,
+    depth: usize,
 }
 
 impl P {
@@ -254,6 +255,17 @@ impl P {
     }
 
     fn unary(&mut self) -> Result<String, String> {
+        // Every nesting (parentheses, calls, signs) passes through here.
+        self.depth += 1;
+        if self.depth > 100 {
+            return Err("the formula is nested too deeply".into());
+        }
+        let e = self.signed();
+        self.depth -= 1;
+        e
+    }
+
+    fn signed(&mut self) -> Result<String, String> {
         match self.op() {
             Some("-") => {
                 self.i += 1;
@@ -523,6 +535,7 @@ pub fn translate_with_na(src: &str, set_na: bool) -> Result<String, String> {
         i: 0,
         set_na,
         fields,
+        depth: 0,
     };
     let e = p.compare()?;
     if p.i < p.t.len() {
@@ -695,5 +708,12 @@ mod tests {
                 "{got}, want {want}"
             );
         }
+    }
+
+    #[test]
+    fn formulas_nested_too_deeply_are_refused() {
+        let deep = |n| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+        assert!(translate(&deep(100_000)).is_err());
+        assert!(translate(&deep(50)).is_ok());
     }
 }

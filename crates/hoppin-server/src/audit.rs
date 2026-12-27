@@ -2,7 +2,13 @@
 //! written to the history file with its time, user, target and outcome.
 //! Requests that only read or check are not. A request is logged by its
 //! path, so a route added later is logged without a change here. No request
-//! body is kept, only the name or file it was about.
+//! body is kept, only the name or file it was about. Commands that change
+//! or start something are written too (see [`from_cli`]), and every entry
+//! can also be sent elsewhere (see [`forward`]).
+
+pub(crate) mod forward;
+
+use std::path::Path;
 
 use axum::Json;
 use axum::body::{Body, to_bytes};
@@ -96,11 +102,13 @@ fn target_of(body: &[u8]) -> String {
 pub(crate) async fn record(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let route = request.uri().path().to_string();
-    let Some(store) =
-        history::store().filter(|_| route.starts_with("/api/") && !only_looks(&method, &route))
-    else {
+    let store = history::store();
+    if (store.is_none() && !forward::wanted())
+        || !route.starts_with("/api/")
+        || only_looks(&method, &route)
+    {
         return next.run(request).await;
-    };
+    }
     let by = request
         .extensions()
         .get::<Who>()
@@ -130,19 +138,116 @@ pub(crate) async fn record(request: Request, next: Next) -> Response {
     let answer = next.run(request).await;
     // The name signing in is the one in the body.
     let by = by.or_else(|| (route == "/api/sign-in").then(|| std::mem::take(&mut target)));
-    if let Err(e) = store
-        .note(
-            by.as_deref(),
-            method.as_str(),
-            &route,
-            &target,
-            answer.status().as_u16(),
-        )
-        .await
+    let status = answer.status().as_u16();
+    if let Some(store) = store
+        && let Err(e) = store
+            .note(by.as_deref(), method.as_str(), &route, &target, status)
+            .await
     {
         eprintln!("audit log: {e}");
     }
+    forward::send(&forward::event(
+        "web",
+        by.as_deref(),
+        method.as_str(),
+        &route,
+        &target,
+        status,
+    ));
     answer
+}
+
+/// Writes a command that changed or started something to the audit log of
+/// `folder`, and sends it where [`forward`] is told to. It is written only
+/// where `hoppin` already keeps files (`.hoppin/`). `command` is the words of
+/// the command without its values, `target` the file or name it was about.
+/// Problems are told on stderr and never stop the command.
+pub fn from_cli(folder: &Path, command: &str, target: &str, ok: bool) {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .ok()
+        .filter(|u| !u.is_empty());
+    let target: String = mask_urls(target).chars().take(200).collect();
+    let status = if ok { 200 } else { 500 };
+    if folder.join(".hoppin").is_dir()
+        && let Err(e) = append(
+            &history::default_path(folder),
+            user.as_deref(),
+            command,
+            &target,
+            status,
+        )
+    {
+        eprintln!("audit log: {e}");
+    }
+    forward::send_now(&forward::event(
+        "cli",
+        user.as_deref(),
+        "CLI",
+        command,
+        &target,
+        status,
+    ));
+}
+
+/// Adds one entry without opening the rest of the history: `hoppin serve`
+/// may be using the file, and opening a [`Store`] tidies up after it.
+fn append(
+    path: &Path,
+    by: Option<&str>,
+    command: &str,
+    target: &str,
+    status: u16,
+) -> Result<(), String> {
+    let what = |e: sqlx::Error| format!("{}: {e}", path.display());
+    history::keep_private(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .map_err(what)?;
+        sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        insert(&pool, by, "CLI", command, target, status)
+            .await
+            .map_err(what)?;
+        pool.close().await;
+        Ok(())
+    })
+}
+
+async fn insert(
+    pool: &sqlx::SqlitePool,
+    by: Option<&str>,
+    method: &str,
+    route: &str,
+    target: &str,
+    status: u16,
+) -> Result<(), sqlx::Error> {
+    let now = history::now_millis();
+    sqlx::query(
+        "INSERT INTO audit (at, by_user, method, route, target, status) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(now as i64)
+    .bind(by)
+    .bind(method)
+    .bind(route)
+    .bind(target)
+    .bind(i64::from(status))
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM audit WHERE at < ?")
+        .bind(now.saturating_sub(KEPT_DAYS * 86_400_000) as i64)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 impl Store {
@@ -154,26 +259,9 @@ impl Store {
         target: &str,
         status: u16,
     ) -> Result<(), String> {
-        let now = history::now_millis();
-        let what = |e: sqlx::Error| e.to_string();
-        sqlx::query(
-            "INSERT INTO audit (at, by_user, method, route, target, status) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(now as i64)
-        .bind(by)
-        .bind(method)
-        .bind(route)
-        .bind(target)
-        .bind(i64::from(status))
-        .execute(&self.pool)
-        .await
-        .map_err(what)?;
-        sqlx::query("DELETE FROM audit WHERE at < ?")
-            .bind(now.saturating_sub(KEPT_DAYS * 86_400_000) as i64)
-            .execute(&self.pool)
+        insert(&self.pool, by, method, route, target, status)
             .await
-            .map_err(what)?;
-        Ok(())
+            .map_err(|e| e.to_string())
     }
 
     /// Entries newest first, holding `q` in the user, route or target.

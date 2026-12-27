@@ -124,3 +124,78 @@ fn access_matrix_of_folders() {
     }
     std::fs::write(file, out).unwrap();
 }
+
+fn change(path: &str, before: Option<&str>, after: &str) -> Change {
+    Change {
+        path: path.into(),
+        before: before.map(str::to_string),
+        after: after.into(),
+        how: "promoted",
+    }
+}
+
+fn def(name: &str) -> String {
+    format!(
+        "name = \"{name}\"\n[[steps]]\nname = \"in\"\ntype = \"data-grid\"\n\
+         columns = [\"a\"]\nrows = [[\"1\"]]\n"
+    )
+}
+
+/// The changes of a bundle are approved together, and written only when
+/// each of them, and the files looked at with them, are still as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_is_written_whole_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let store = Store::open(&base.join("h.sqlite"), 30).await.unwrap();
+    std::fs::write(base.join("a.toml"), def("a")).unwrap();
+    std::fs::write(base.join("same.toml"), def("same")).unwrap();
+    let changes = [
+        change("a.toml", Some(&def("a")), &def("a2")),
+        change("new.toml", None, &def("new")),
+    ];
+    let unchanged = [("same.toml".to_string(), files::fingerprint(&def("same")))];
+    keep_batch(&store, &changes, &unchanged, "ann")
+        .await
+        .unwrap();
+
+    let members: Vec<Member> = sqlx::query("SELECT * FROM proposals WHERE batch = 1 ORDER BY id")
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get("path"), r.get("base"), r.get("text")))
+        .collect();
+    assert_eq!(members.len(), 2);
+    let read = |p: &str| std::fs::read_to_string(base.join(p)).unwrap_or_default();
+
+    // A file that was looked at with them changed: nothing is written.
+    std::fs::write(base.join("same.toml"), def("other")).unwrap();
+    assert!(write_batch(base, &members, &unchanged).is_err());
+    assert_eq!(
+        (read("a.toml"), read("new.toml")),
+        (def("a"), String::new())
+    );
+    std::fs::write(base.join("same.toml"), def("same")).unwrap();
+    // One of them was changed by someone else: nothing is written.
+    std::fs::write(base.join("new.toml"), def("theirs")).unwrap();
+    assert!(write_batch(base, &members, &unchanged).is_err());
+    assert_eq!(read("a.toml"), def("a"));
+    std::fs::remove_file(base.join("new.toml")).unwrap();
+
+    write_batch(base, &members, &unchanged).unwrap();
+    assert_eq!((read("a.toml"), read("new.toml")), (def("a2"), def("new")));
+    // Written already, by an approval that stopped before it was recorded.
+    write_batch(base, &members, &unchanged).unwrap();
+
+    assert!(
+        decide_batch(&store, 1, "open", "rejected", Some("b"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !decide_batch(&store, 1, "open", "applying", Some("b"))
+            .await
+            .unwrap()
+    );
+}

@@ -19,6 +19,9 @@ use quick_xml::Reader;
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 
+/// Deeper rows are refused: walking them recurses.
+const MAX_DEPTH: usize = 500;
+
 /// An element of the current row, with its attributes and string value.
 #[derive(Debug, Default)]
 struct Node {
@@ -276,6 +279,9 @@ impl XmlSource {
                 Ok(ev) => ev,
                 Err(e) => return Err(self.err(e)),
             };
+            if open.len() >= MAX_DEPTH {
+                return Err(self.err(format!("elements nested more than {MAX_DEPTH} deep")));
+            }
             match ev {
                 Event::Start(e) => open.push(self.shapes.node(&e).map_err(|e| self.err(e))?),
                 Event::Empty(e) => {

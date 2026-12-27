@@ -82,6 +82,16 @@ pub struct Coverage {
     pub all_files_rate: Option<f64>,
     pub parsed_files_rate: Option<f64>,
     pub warning_free_rate: Option<f64>,
+    /// The same counts for the files that work only with databases and
+    /// files (see [`FileReport::other_systems`]).
+    pub database_and_file_work: WorkCoverage,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkCoverage {
+    pub total: usize,
+    pub ready: usize,
+    pub ready_without_warnings: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -119,6 +129,11 @@ pub struct FileReport {
     pub external_programs: Vec<ExternalProgram>,
     /// Resolved direct workflow dependencies within the analyzed project.
     pub dependencies: Vec<FileDependency>,
+    /// Transforms and actions, here or in a file it runs, that work with
+    /// something other than a relational database or files: a graph or
+    /// NoSQL database, a queue, Beam / Spark, a cloud application, an AI
+    /// model.
+    pub other_systems: BTreeSet<String>,
 }
 
 /// External SHELL dependency without expanded parameters or argument values.
@@ -623,6 +638,12 @@ fn build(
                 .collect(),
             external_programs,
             dependencies: Vec::new(),
+            other_systems: f
+                .steps
+                .iter()
+                .filter(|s| is_other_system(&s.type_id))
+                .map(|s| s.type_id.clone())
+                .collect(),
         });
     }
     link_dependencies(&mut files, &parsed, &mut projects);
@@ -839,6 +860,60 @@ fn link_dependencies(
             .collect();
         files[*i].dependencies = dependencies;
     }
+    loop {
+        let mut changed = false;
+        for (i, children) in &runs {
+            for (child, _) in children {
+                let more = files[*child].other_systems.clone();
+                let before = files[*i].other_systems.len();
+                files[*i].other_systems.extend(more);
+                changed |= files[*i].other_systems.len() != before;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Whether a transform or action type needs a system other than a
+/// relational database or files.
+fn is_other_system(type_id: &str) -> bool {
+    let t = type_id.to_ascii_lowercase();
+    [
+        "neo4j",
+        "beam",
+        "spark",
+        "kafka",
+        "mongo",
+        "cassandra",
+        "splunk",
+        "redis",
+        "salesforce",
+        "google",
+        "azure",
+        "ldap",
+        "languagemodel",
+    ]
+    .iter()
+    .any(|p| t.starts_with(p))
+        || matches!(
+            t.as_str(),
+            "graphvectorsearch"
+                | "getgraphschema"
+                | "extractgraph"
+                | "create_property_graph"
+                | "pgvectorsearch"
+                | "pgvectorupsert"
+                | "embedtext"
+                | "textchunker"
+                | "structuredextract"
+                | "detectlanguage"
+                | "stanfordsimplenlp"
+                | "sstableoutput"
+                | "snsnotify"
+                | "mql"
+        )
 }
 
 fn coverage(files: &[FileReport], unreadable: usize) -> Coverage {
@@ -858,6 +933,16 @@ fn coverage(files: &[FileReport], unreadable: usize) -> Coverage {
         all_files_rate: fraction(ready, total),
         parsed_files_rate: fraction(ready, parsed_count),
         warning_free_rate: fraction(warning_free, total),
+        database_and_file_work: {
+            let work = || files.iter().filter(|f| f.other_systems.is_empty());
+            WorkCoverage {
+                total: work().count(),
+                ready: work()
+                    .filter(|f| matches!(f.status, Status::Ready | Status::ReadyWithWarnings))
+                    .count(),
+                ready_without_warnings: work().filter(|f| f.status == Status::Ready).count(),
+            }
+        },
     }
 }
 
@@ -969,6 +1054,17 @@ impl Report {
             c.ready_without_warnings,
             c.total,
             rate(c.warning_free_rate)
+        );
+        let w = &c.database_and_file_work;
+        let share = |n: usize| rate((w.total != 0).then_some(n as f64 / w.total as f64));
+        let _ = writeln!(
+            o,
+            "Database / file work {} importable ({}), {} warning-free ({}), of {}",
+            w.ready,
+            share(w.ready),
+            w.ready_without_warnings,
+            share(w.ready_without_warnings),
+            w.total
         );
         if !self.unreadable.is_empty() {
             let _ = writeln!(o, "Could not be read    {}", self.unreadable.len());

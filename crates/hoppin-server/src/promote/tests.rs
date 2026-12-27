@@ -114,3 +114,28 @@ fn a_bundle_that_cannot_be_written_whole_changes_nothing() {
     let now = std::fs::read_to_string(prod.path().join("a.hoppin.toml")).unwrap();
     assert_eq!(now, CHILD);
 }
+
+/// One file that needs approval holds back the whole bundle.
+#[test]
+fn a_bundle_with_a_file_that_needs_approval_waits_whole() {
+    let dev = folder(&[("a.hoppin.toml", CHILD)]);
+    std::fs::create_dir(dev.path().join("prod")).unwrap();
+    std::fs::write(dev.path().join("prod/b.hoppin.toml"), CHILD).unwrap();
+    let out = export(
+        dev.path(),
+        &["a.hoppin.toml".into(), "prod/b.hoppin.toml".into()],
+    )
+    .unwrap();
+    let to = folder(&[]);
+    let seen: BTreeMap<String, String> = out
+        .bundle
+        .files
+        .iter()
+        .map(|f| (f.path.clone(), String::new()))
+        .collect();
+    let rules = approval::Rules::of("prod");
+    let (written, waiting, _) = write(to.path(), &out.bundle, true, &seen, &rules).unwrap();
+    assert!(written.is_empty());
+    assert_eq!(waiting.len(), 2);
+    assert_eq!(std::fs::read_dir(to.path()).unwrap().count(), 0);
+}

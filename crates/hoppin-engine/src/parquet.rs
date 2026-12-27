@@ -325,6 +325,8 @@ pub struct ParquetWriter {
     compression: ParquetCompression,
     writer: Option<ArrowWriter<OutputFile>>,
     schema: Option<Arc<ASchema>>,
+    /// The columns; the scale of a decimal whose type does not say it is
+    /// taken from the first batch, when the file is started.
     fields: Vec<Field>,
     rows: Vec<Vec<Value>>,
     /// Rows written so far (for messages).
@@ -345,12 +347,15 @@ impl ParquetWriter {
     }
 
     pub fn begin(&mut self, schema: &Schema) -> Result<(), String> {
-        let fields: Vec<AField> = schema
-            .fields
-            .iter()
-            .map(|f| AField::new(f.name.clone(), arrow_type(f.ty), true))
-            .collect();
-        let schema_ref = Arc::new(ASchema::new(fields));
+        self.fields = schema.fields.clone();
+        if !self.fields.iter().any(|f| scale_unknown(f.ty)) {
+            self.start()?;
+        }
+        Ok(())
+    }
+
+    fn start(&mut self) -> Result<(), String> {
+        let schema_ref = arrow_schema(&self.fields);
         let props = WriterProperties::builder()
             .set_compression(match self.compression {
                 ParquetCompression::Snappy => Compression::SNAPPY,
@@ -365,7 +370,6 @@ impl ParquetWriter {
                 .map_err(|e| e.to_string())?,
         );
         self.schema = Some(schema_ref);
-        self.fields = schema.fields.clone();
         Ok(())
     }
 
@@ -382,6 +386,10 @@ impl ParquetWriter {
             return Ok(());
         }
         let rows = std::mem::take(&mut self.rows);
+        if self.writer.is_none() {
+            find_scales(&mut self.fields, &rows);
+            self.start()?;
+        }
         let first = self.n + 1;
         let columns = self
             .fields
@@ -402,6 +410,9 @@ impl ParquetWriter {
 
     pub fn finish(&mut self) -> Result<(), String> {
         self.flush_rows()?;
+        if self.writer.is_none() {
+            self.start()?;
+        }
         let writer = self.writer.take().expect("begun");
         self.file = Some(writer.into_inner().map_err(|e| e.to_string())?);
         Ok(())
@@ -410,6 +421,43 @@ impl ParquetWriter {
     /// The finished file, to commit with the other outputs.
     pub fn into_file(&mut self) -> Option<OutputFile> {
         self.file.take()
+    }
+}
+
+/// A decimal as database drivers report `NUMERIC` and `DECIMAL` columns:
+/// without their precision and scale.
+fn scale_unknown(t: DataType) -> bool {
+    matches!(
+        t,
+        DataType::Decimal {
+            precision: 38,
+            scale: 0
+        }
+    )
+}
+
+/// Gives such columns the most digits after the point that `rows` has, as
+/// far as the digits before it leave room.
+fn find_scales(fields: &mut [Field], rows: &[Vec<Value>]) {
+    for (c, f) in fields.iter_mut().enumerate() {
+        if !scale_unknown(f.ty) {
+            continue;
+        }
+        let (mut before, mut after) = (0, 0);
+        for row in rows {
+            let text = match row.get(c) {
+                None | Some(Value::Null) => continue,
+                Some(v) => v.to_string(),
+            };
+            let digits = text.trim().trim_start_matches(['-', '+']);
+            let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+            before = before.max(int.trim_start_matches('0').len());
+            after = after.max(frac.len());
+        }
+        f.ty = DataType::Decimal {
+            precision: 38,
+            scale: after.min(38_usize.saturating_sub(before)) as u8,
+        };
     }
 }
 
@@ -518,11 +566,17 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
                     Value::Int(i) => Some(*i),
                     v => {
                         let t = v.to_string();
-                        Some(
-                            t.trim()
-                                .parse::<i64>()
-                                .map_err(|_| at(r, format!("`{t}` is not a whole number")))?,
-                        )
+                        Some(t.trim().parse::<i64>().map_err(|_| {
+                            let digits = t.trim().trim_start_matches('-');
+                            let why = if !digits.is_empty()
+                                && digits.bytes().all(|b| b.is_ascii_digit())
+                            {
+                                "does not fit a 64-bit integer; cast the column to decimal(20,0) first"
+                            } else {
+                                "is not a whole number"
+                            };
+                            at(r, format!("`{t}` {why}"))
+                        })?)
                     }
                 });
             }
@@ -750,5 +804,27 @@ mod tests {
         let e = ParquetSource::open(&path, &["金頭".into()]).err().unwrap();
         assert!(e.contains("did you mean `金額`"), "{e}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_unknown_scale_is_taken_from_the_values() {
+        let unknown = DataType::Decimal {
+            precision: 38,
+            scale: 0,
+        };
+        let mut fields = vec![Field::new("a", unknown), Field::new("b", unknown)];
+        let rows = vec![
+            vec![Value::Decimal("1.50".into()), Value::Int(-2)],
+            vec![Value::Decimal("-12.345".into()), Value::Null],
+        ];
+        find_scales(&mut fields, &rows);
+        assert_eq!(
+            fields[0].ty,
+            DataType::Decimal {
+                precision: 38,
+                scale: 3
+            }
+        );
+        assert_eq!(fields[1].ty, unknown);
     }
 }

@@ -55,6 +55,8 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 
 解析処理と Transform・アクションの一覧は、Apache Hop 2.20 のソースリリースに含まれるすべての `.hpl` と `.hwf`（パイプライン 1,945、ワークフロー 1,037、Transform 249 種類、アクション 81 種類。大半は統合テスト）で確認した。統合テスト（68 プロジェクト、2,521 ファイル）の解析は約 0.5 秒。読み込めなかったのは、Hop のリンターのテスト用にわざと壊してある 1 ファイルだけ。
 
+レポートは **Database / file work** も別に数える。その定義と実行先がすべて、RDB とファイルだけを使う定義の件数だ。グラフ DB・NoSQL、キュー、Beam / Spark、クラウドのアプリ、AI モデルを使う定義はこの行から除く（`--json` の `other_systems` に使っているものが出る）。
+
 ## `hoppin hop import`
 
 プロジェクト全体を試すには、`hoppin hop import --dry-run --json ./hop-project` を実行します。単独の定義と、ワークフローからたどれる子定義の変換結果を確認できます。エラーや警告を確認したら、`hoppin hop import ./hop-project` で変換できる定義を元のファイルと同じ場所に保存します。[プロジェクト一括移行の確認項目](hop-project-compatibility.ja.md)を参照してください。
@@ -113,7 +115,7 @@ hoppin hop import --diff --env ./environments/prod.json sales.hpl
 
 最初の取り込みと同じオプションを付ける（`--env`、各ポリシー、別の場所に保存した定義なら `-o`）。比べるのはステップと設定で、コメント、画面上の位置、メモ、タグは比べない。手で直した箇所も差分に出るため、`--force` で置き換える前に差分を読む。横に Hop ファイルがない `.hoppin.toml` は、手で確認する対象として一覧に出す。終了ステータスは、同じなら 0、違いがあれば 2、エラーは 1。`--json` で同じ内容を JSON にできる。
 
-0.8.16 以前は JavaScript の計算式の括弧が落ち、`(a + b) * 2` が `a + b * 2` として変換された。`--diff` はこの行を指摘する。`.hpl` が横にある定義を `hoppin run` で実行するときも、警告を出す。
+0.8.16 以前は JavaScript の計算式の括弧が落ち、`(a + b) * 2` が `a + b * 2` として変換された。`--diff` はこの行を指摘する。`.hpl` が横にある定義を `hoppin run` で実行するときも（ワークフロー経由を含む）、警告を出す。`--strict` を付けると実行しない（終了コード 3）。`.hpl` がない場合や、`${...}` だけで指定されたファイルは判定できない。
 
 ## `hoppin hop compare`
 

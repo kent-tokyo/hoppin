@@ -403,6 +403,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 },
                 fail_if_none: flag("fail-if-none")?,
                 content: flag("content")?,
+                hop_columns: flag("hop-columns")?,
             }
         }
         other => unreachable!("`{other}` is read elsewhere"),

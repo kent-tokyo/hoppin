@@ -160,6 +160,9 @@ pub struct Cron {
     nth: Vec<(u32, u32)>,
     /// A day field written as `*…`: then both must match, not either.
     any_day: bool,
+    /// The hour field starts with `*`: in the hour that a clock change
+    /// repeats, it runs both times, as cron does.
+    pub every_hour: bool,
 }
 
 impl Cron {
@@ -231,6 +234,7 @@ impl Cron {
             last_weekdays,
             nth,
             any_day: day.starts_with(['*', '?']) || weekday.starts_with(['*', '?']),
+            every_hour: hour.starts_with(['*', '?']),
         };
         // 2000 to 2027 holds every combination of date and weekday.
         let mut date = NaiveDate::from_ymd_opt(2000, 1, 1);

@@ -30,7 +30,8 @@ hoppin-excel.workspace = true
 hoppin-db.workspace = true
 hoppin-snowflake.workspace = true
 chrono.workspace = true
-chrono-tz.workspace = true
+jiff.workspace = true
+jiff-tzdb.workspace = true
 csv.workspace = true
 fastrand = "2"
 fs4 = "1"
@@ -47,17 +48,20 @@ sha2.workspace = true
 crc32fast.workspace = true
 quick-xml.workspace = true
 ureq.workspace = true
+encoding_rs.workspace = true
 rustls = { version = "0.23.40", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
 base64 = "0.22"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precision"] }
 serde-saphyr = { workspace = true }
+apache-avro.workspace = true
+jetdb.workspace = true
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }
 arrow-array = "60"
 arrow-schema = "60"
 arrow-cast = { version = "60", default-features = false }
-object_store = { version = "0.14", default-features = false, features = ["aws"] }
+object_store = { version = "0.14", default-features = false, features = ["aws", "azure", "gcp"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
 rskafka = { version = "0.6", default-features = false }

@@ -621,6 +621,9 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             | StepKind::ParquetOutput { file, .. } => {
                 e.push(Act::Write, env.files(file), file, step);
             }
+            StepKind::FormatOutput(o) => {
+                e.push(Act::Write, env.files(&o.file), &o.file, step);
+            }
             StepKind::DbOutput {
                 url,
                 table,
@@ -637,6 +640,16 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                     Act::Change
                 };
                 e.push(act, env.table(url, table), table, step);
+            }
+            StepKind::ClickHouseOutput(c) => {
+                if let Some(table) = &c.table {
+                    e.push(Act::Append, env.table(&c.url, table), table, step);
+                }
+            }
+            StepKind::ClickHouseInput(c) => {
+                if let Some(table) = &c.table {
+                    e.push(Act::Read, env.table(&c.url, table), table, step);
+                }
             }
             StepKind::Dimension(d) => {
                 e.push(Act::Change, env.table(&d.url, &d.table), &d.table, step);
@@ -747,6 +760,7 @@ fn input_file(k: &StepKind) -> Option<&str> {
         | StepKind::XmlInput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::PropertiesInput { file, .. } => Some(file),
+        StepKind::FormatInput(i) => Some(&i.file),
         _ => None,
     }
 }

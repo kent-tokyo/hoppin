@@ -616,6 +616,81 @@ impl FileListSource {
         })
     }
 
+    /// Every column of Apache Hop's Get File Names, in its order: also
+    /// `exists`, `ishidden` (a leading dot), `isreadable`, `iswriteable`,
+    /// `uri` and `rooturi`. Call before [`Self::with_content`].
+    pub fn with_hop_columns(mut self) -> FileListSource {
+        let flag = |n: &str| Field::new(n, DataType::Boolean);
+        let base = std::mem::take(&mut self.schema.fields);
+        let [name, short, path, kind, size, modified, extension]: [Field; 7] =
+            base.try_into().expect("the columns of a file list");
+        self.schema.fields = vec![
+            name,
+            short,
+            path,
+            kind,
+            flag("exists"),
+            flag("ishidden"),
+            flag("isreadable"),
+            flag("iswriteable"),
+            modified,
+            size,
+            extension,
+            Field::new("uri", DataType::String),
+            Field::new("rooturi", DataType::String),
+        ];
+        let rows: Vec<Vec<Value>> = std::mem::take(&mut self.rows)
+            .map(|row| {
+                let [name, short, path, kind, size, modified, _]: [Value; 7] =
+                    row.try_into().expect("the values of a file list");
+                let file = std::path::PathBuf::from(match &name {
+                    Value::Text(p) => p.as_str(),
+                    _ => "",
+                });
+                let meta = std::fs::metadata(&file).ok();
+                // Opening for appending changes nothing; a folder or a pipe
+                // cannot be tried this way.
+                let writable = meta.as_ref().is_some_and(|m| {
+                    if m.is_file() {
+                        std::fs::OpenOptions::new().append(true).open(&file).is_ok()
+                    } else {
+                        !m.permissions().readonly()
+                    }
+                });
+                let readable = meta.as_ref().is_some_and(|m| {
+                    (m.is_file() && std::fs::File::open(&file).is_ok())
+                        || (m.is_dir() && std::fs::read_dir(&file).is_ok())
+                });
+                let hidden = file
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+                let extension = file.extension().map_or(Value::Null, |x| {
+                    Value::Text(x.to_string_lossy().into_owned())
+                });
+                let absolute = std::path::absolute(&file).unwrap_or_else(|_| file.clone());
+                let slashed = absolute.display().to_string().replace('\\', "/");
+                let uri = format!("file:///{}", slashed.trim_start_matches('/'));
+                vec![
+                    name,
+                    short,
+                    path,
+                    kind,
+                    Value::Bool(meta.is_some()),
+                    Value::Bool(hidden),
+                    Value::Bool(readable),
+                    Value::Bool(writable),
+                    modified,
+                    size,
+                    extension,
+                    Value::Text(uri),
+                    Value::Text("file:///".into()),
+                ]
+            })
+            .collect();
+        self.rows = rows.into_iter();
+        self
+    }
+
     /// Adds a `content` column: the text of each file (UTF-8; a byte order
     /// mark is dropped), NULL for a folder.
     pub fn with_content(mut self) -> FileListSource {
