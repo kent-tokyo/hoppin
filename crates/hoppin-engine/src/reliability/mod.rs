@@ -11,6 +11,7 @@ pub mod schema_drift;
 pub mod units;
 pub use review::{QualityReview, ReviewProof, ReviewRequest, ReviewRule};
 mod udf;
+mod wasm;
 use crate::spill::{DEFAULT_MEMORY, Run, row_size};
 use crate::transform::{Rows, Transform};
 pub use config::*;

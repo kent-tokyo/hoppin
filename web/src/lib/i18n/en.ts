@@ -1,6 +1,10 @@
 // English UI strings. This is the key set the other locales must cover.
 
 const en = {
+  "choice.external-udf.transport.rest": "REST API",
+  "choice.external-udf.transport.process": "Trusted external program",
+  "choice.external-udf.transport.wasm": "WASM sandbox",
+
   "choice.hierarchy.mode.paths": "One row per node",
   "choice.hierarchy.mode.ancestors": "One row per ancestor",
   "choice.unit-convert.rounding.half-even": "Round once; ties to even",

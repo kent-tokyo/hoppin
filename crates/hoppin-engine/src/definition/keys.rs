@@ -8,6 +8,10 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "reference-output" => &["file", "reference", "version"],
         "external-udf" => &[
             "transport",
+            "module",
+            "module-sha256",
+            "fuel",
+            "memory",
             "url",
             "program",
             "arguments",

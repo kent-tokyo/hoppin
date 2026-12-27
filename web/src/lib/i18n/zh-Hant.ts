@@ -3,6 +3,10 @@
 import type { Dict } from './en';
 
 const zhHant: Dict = {
+  "choice.external-udf.transport.rest": "REST API",
+  "choice.external-udf.transport.process": "受信任的外部程式",
+  "choice.external-udf.transport.wasm": "WASM沙箱",
+
   "choice.hierarchy.mode.paths": "每個節點一列",
   "choice.hierarchy.mode.ancestors": "每個祖先一列",
   "choice.unit-convert.rounding.half-even": "僅在最後捨入，平分時取偶數",

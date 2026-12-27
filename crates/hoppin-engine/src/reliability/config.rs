@@ -24,7 +24,7 @@ fn max_bytes() -> usize {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct UdfOptions {
-    /// rest or process; process programs are trusted code, never a sandbox.
+    /// REST, trusted process, or import-free sandboxed WASM.
     pub transport: String,
     pub url: Option<String>,
     pub program: Option<String>,
@@ -42,7 +42,26 @@ pub struct UdfOptions {
     pub timeout_ms: u64,
     #[serde(default = "max_bytes")]
     pub max_bytes: usize,
+    pub module: Option<String>,
+    pub module_sha256: Option<String>,
+    #[serde(default = "wasm_fuel", skip_serializing_if = "default_wasm_fuel")]
+    pub fuel: u64,
+    #[serde(default = "wasm_memory", skip_serializing_if = "default_wasm_memory")]
+    pub memory: String,
 }
+fn wasm_fuel() -> u64 {
+    10_000_000
+}
+fn wasm_memory() -> String {
+    "16 MiB".into()
+}
+fn default_wasm_fuel(n: &u64) -> bool {
+    *n == wasm_fuel()
+}
+fn default_wasm_memory(n: &str) -> bool {
+    n == "16 MiB"
+}
+
 fn report() -> String {
     "quality_report".into()
 }
@@ -265,8 +284,8 @@ impl Definition {
         }
         match self {
             Self::ExternalUdf(c) => {
-                if !["rest", "process"].contains(&c.transport.as_str()) {
-                    return Err("UDF transport must be rest or process".into());
+                if !["rest", "process", "wasm"].contains(&c.transport.as_str()) {
+                    return Err("UDF transport must be rest, process or wasm".into());
                 }
                 if c.batch_size == 0
                     || c.batch_size > 10000
@@ -280,8 +299,54 @@ impl Definition {
                             .into(),
                     );
                 }
-                if c.columns.is_empty() || c.outputs.is_empty() {
-                    return Err("UDF needs input columns and typed outputs".into());
+                if c.columns.is_empty()
+                    || c.outputs.is_empty()
+                    || c.columns.len() > 2048
+                    || c.outputs.len() > 2048
+                    || c.columns
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != c.columns.len()
+                    || c.columns
+                        .iter()
+                        .chain(c.outputs.keys())
+                        .any(|s| s.is_empty() || s.len() > 4096)
+                {
+                    return Err("UDF needs 1..2048 distinct input columns and typed outputs with names up to 4096 bytes".into());
+                }
+                if c.transport == "wasm" {
+                    if c.url.is_some()
+                        || c.program.is_some()
+                        || !c.arguments.is_empty()
+                        || !c.headers.is_empty()
+                        || !c.environment.is_empty()
+                    {
+                        return Err("WASM UDF does not accept REST/process settings".into());
+                    }
+                    if c.module.as_ref().is_none_or(|v| {
+                        v.trim().is_empty() || crate::remote::Remote::parse(v).is_some()
+                    }) {
+                        return Err("WASM UDF needs a local module file".into());
+                    }
+                    let digest = c
+                        .module_sha256
+                        .as_deref()
+                        .ok_or("WASM UDF needs module-sha256")?;
+                    if !digest.contains("${") {
+                        crate::reference::digest_bytes(digest)?;
+                    }
+                    if c.fuel == 0 || c.fuel > 100_000_000 {
+                        return Err("WASM fuel must be 1..100000000".into());
+                    }
+                    if !c.memory.contains("${") {
+                        let n = crate::spill::parse_memory(&c.memory)?;
+                        if !(65536..=256 * 1024 * 1024).contains(&n) {
+                            return Err("WASM memory must be 64 KiB..256 MiB".into());
+                        }
+                    }
+                } else if c.module.is_some() || c.module_sha256.is_some() {
+                    return Err("module and module-sha256 require WASM transport".into());
                 }
                 if c.transport == "rest" {
                     if c.program.is_some() || !c.arguments.is_empty() || !c.environment.is_empty() {
@@ -292,7 +357,7 @@ impl Definition {
                     }) {
                         return Err("REST UDF needs an HTTP(S) url".into());
                     }
-                } else {
+                } else if c.transport == "process" {
                     if c.url.is_some() || !c.headers.is_empty() {
                         return Err("process UDF does not accept REST settings".into());
                     }

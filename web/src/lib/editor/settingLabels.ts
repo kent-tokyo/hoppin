@@ -8,6 +8,11 @@ import type { Locale } from '../i18n.svelte';
 type Names = [string, string, string, string, string];
 
 export const SETTING_LABELS: Record<string, Names> = {
+  'external-udf.module': ["Local WASM module file", "ローカルのWASMモジュール", "本地WASM模块文件", "本機WASM模組檔案", "로컬 WASM 모듈 파일"],
+  'external-udf.module-sha256': ["Pinned module SHA-256", "固定するモジュールのSHA-256", "固定模块SHA-256", "固定模組SHA-256", "고정 모듈 SHA-256"],
+  'external-udf.fuel': ["WASM execution fuel budget", "WASMの実行量上限（fuel）", "WASM执行量上限（fuel）", "WASM執行量上限（fuel）", "WASM 실행량 한도 (fuel)"],
+  'external-udf.memory': ["WASM linear memory limit", "WASMのリニアメモリ上限", "WASM线性内存上限", "WASM線性記憶體上限", "WASM 선형 메모리 한도"],
+
   'unit-convert.into': ["Converted output column", "換算結果の出力列", "换算结果输出列", "換算結果輸出欄", "변환 결과 출력 열"],
   'unit-convert.column': ["Column to convert", "換算する列", "要换算的列", "要換算的欄", "변환할 열"],
 

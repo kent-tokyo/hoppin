@@ -593,6 +593,7 @@ const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 
 
 /** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
 export function fieldKind(type: string, key: string): FieldKind {
+  if(type==='external-udf'&&['fuel','batch-size','timeout-ms','max-bytes'].includes(key)) return 'int';
   if(type==='unit-convert'&&key==='into') return 'text';
   if((type==='unit-convert'&&key==='scale')||(type==='hierarchy'&&key==='max-depth')) return 'int';
   if(type==='hierarchy'&&key==='include-self') return 'bool';

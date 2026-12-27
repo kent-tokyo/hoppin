@@ -3,6 +3,10 @@
 import type { Dict } from './en';
 
 const ko: Dict = {
+  "choice.external-udf.transport.rest": "REST API",
+  "choice.external-udf.transport.process": "신뢰하는 외부 프로그램",
+  "choice.external-udf.transport.wasm": "WASM 샌드박스",
+
   "choice.hierarchy.mode.paths": "노드마다 한 행",
   "choice.hierarchy.mode.ancestors": "조상마다 한 행",
   "choice.unit-convert.rounding.half-even": "마지막에만 반올림, 동점은 짝수",

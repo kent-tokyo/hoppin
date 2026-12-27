@@ -621,6 +621,9 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             | StepKind::ParquetOutput { file, .. } => {
                 e.push(Act::Write, env.files(file), file, step);
             }
+            StepKind::ReferenceOutput(o) => {
+                e.push(Act::Write, env.files(&o.file), &o.file, step);
+            }
             StepKind::FormatOutput(o) => {
                 e.push(Act::Write, env.files(&o.file), &o.file, step);
             }
@@ -721,8 +724,7 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             StepKind::DbQuery(q) if q.query_column.is_some() => {
                 e.unknown(&format!("{}: SQL from the rows", s.name));
             }
-            StepKind::Reliability(c)
-                if matches!(**c, crate::reliability::Definition::ExternalUdf(_)) =>
+            StepKind::Reliability(c) if matches!(&**c, crate::reliability::Definition::ExternalUdf(u) if u.transport!="wasm") =>
             {
                 e.unknown(&format!(
                     "{}: external UDF may have immediate side effects",
@@ -751,6 +753,11 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                     inner.changing.insert(name.clone());
                 }
                 e.take(of_child(&inner, &r.file, &r.values));
+            }
+            StepKind::Reliability(c) if matches!(&**c,crate::reliability::Definition::ExternalUdf(u) if u.transport=="wasm") => {
+                if let Some(file) = input_file(&s.kind) {
+                    e.push(Act::Read, env.files(file), file, step);
+                }
             }
             k if k.is_input() => {
                 if let Some(file) = input_file(k) {
@@ -808,6 +815,13 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
 
 fn input_file(k: &StepKind) -> Option<&str> {
     match k {
+        StepKind::ReferenceInput(c) => Some(&c.file),
+        StepKind::Reliability(c) => match &**c {
+            crate::reliability::Definition::ExternalUdf(c) if c.transport == "wasm" => {
+                c.module.as_deref()
+            }
+            _ => None,
+        },
         StepKind::CsvInput { file, .. }
         | StepKind::ExcelInput { file, .. }
         | StepKind::JsonInput { file, .. }

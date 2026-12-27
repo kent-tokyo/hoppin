@@ -197,6 +197,17 @@ impl Refs {
             | StepKind::PropertiesInput { file: f, .. } => {
                 self.path(f, base, scope, file);
             }
+            StepKind::Reliability(c) => {
+                if let hoppin_engine::reliability::Definition::ExternalUdf(c) = &**c {
+                    if c.transport == "wasm" {
+                        if let Some(module) = &c.module {
+                            self.path(module, base, scope, file);
+                        }
+                    } else {
+                        self.unknown(file, name, "external UDF may have immediate side effects");
+                    }
+                }
+            }
             StepKind::ReferenceInput(i) => {
                 self.path(&i.file, base, scope, file);
             }
@@ -298,7 +309,6 @@ impl Refs {
             | StepKind::Unique { .. }
             | StepKind::UniqueConsecutive { .. }
             | StepKind::Join { .. }
-            | StepKind::Reliability(_)
             | StepKind::Lookup { .. }
             | StepKind::Switch { .. }
             | StepKind::Append { .. }

@@ -973,7 +973,7 @@ impl StepKind {
             | StepKind::DynamoOutput(_)
             | StepKind::ElasticOutput(_) => true,
             StepKind::Reliability(c) => {
-                matches!(**c, crate::reliability::Definition::ExternalUdf(_))
+                matches!(&**c, crate::reliability::Definition::ExternalUdf(u) if u.transport!="wasm")
             }
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::ClickHouseInput(c) => c

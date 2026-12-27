@@ -18,6 +18,9 @@ pub struct Udf {
     bytes: usize,
     stop: Option<Arc<AtomicBool>>,
     cancel: Option<Arc<AtomicBool>>,
+    wasm: Option<super::wasm::Wasm>,
+    width: usize,
+    failed: Option<String>,
 }
 impl Udf {
     pub fn new(config: UdfOptions) -> Self {
@@ -29,6 +32,9 @@ impl Udf {
             bytes: 0,
             stop: None,
             cancel: None,
+            wasm: None,
+            width: 0,
+            failed: None,
         }
     }
     fn json(v: &Value) -> Result<J, DataError> {
@@ -70,11 +76,26 @@ impl Udf {
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let request=serde_json::to_vec(&serde_json::json!({"protocol":"hoppin-udf-v1","columns":self.config.columns,"rows":rows})).map_err(|_|err("UDF input serialization failed"))?;
-        if request.len() > self.config.max_bytes {
-            return Err(err("UDF batch exceeds max-bytes; reduce batch-size"));
-        }
-        let response = if self.config.transport == "rest" {
+        let document = serde_json::json!({"protocol":"hoppin-udf-v1","columns":self.config.columns,"rows":rows});
+        let mut writer = BoundedJson {
+            bytes: Vec::new(),
+            limit: self.config.max_bytes,
+        };
+        serde_json::to_writer(&mut writer, &document).map_err(|_| {
+            err("UDF batch serialization exceeds max-bytes or failed; reduce batch-size")
+        })?;
+        let request = writer.bytes;
+        let response = if self.config.transport == "wasm" {
+            self.wasm
+                .as_ref()
+                .ok_or_else(|| err("WASM UDF has no validated module"))?
+                .call(
+                    &self.config,
+                    &request,
+                    self.stop.as_deref(),
+                    self.cancel.as_deref(),
+                )?
+        } else if self.config.transport == "rest" {
             let agent: ureq::Agent = crate::redirect::manual(ureq::Agent::config_builder())
                 .timeout_global(Some(Duration::from_millis(self.config.timeout_ms)))
                 .http_status_as_error(false)
@@ -186,6 +207,11 @@ impl Transform for Udf {
         self.cancel = cancel;
     }
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.types.clear();
+        self.width = input.len();
+        if self.config.transport == "wasm" {
+            self.wasm = Some(super::wasm::Wasm::open(&self.config)?);
+        }
         self.columns = self
             .config
             .columns
@@ -201,20 +227,59 @@ impl Transform for Udf {
         Ok(s)
     }
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
-        self.bytes = self.bytes.saturating_add(row_size(&row));
-        if self.bytes > self.config.max_bytes {
-            return Err(err(
-                "UDF buffered batch exceeds max-bytes; reduce batch-size",
-            ));
+        if let Some(e) = &self.failed {
+            return Err(err(e.clone()));
         }
-        self.batch.push(row);
-        if self.batch.len() >= self.config.batch_size {
-            Ok(Outcome::Many(self.flush()?))
-        } else {
-            Ok(Outcome::Hold)
+        let result = (|| {
+            if row.values.len() != self.width {
+                return Err(err("UDF input row width differs from its schema"));
+            }
+            self.bytes = self.bytes.saturating_add(row_size(&row));
+            if self.bytes > self.config.max_bytes {
+                return Err(err(
+                    "UDF buffered batch exceeds max-bytes; reduce batch-size",
+                ));
+            }
+            self.batch.push(row);
+            if self.batch.len() >= self.config.batch_size {
+                Ok(Outcome::Many(self.flush()?))
+            } else {
+                Ok(Outcome::Hold)
+            }
+        })();
+        if let Err(e) = &result {
+            self.failed = Some(e.to_string());
         }
+        result
     }
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
-        Ok(Box::new(self.flush()?.into_iter().map(Ok)))
+        if let Some(e) = &self.failed {
+            return Err(err(e.clone()));
+        }
+        match self.flush() {
+            Ok(rows) => Ok(Box::new(rows.into_iter().map(Ok))),
+            Err(e) => {
+                self.failed = Some(e.to_string());
+                Err(e)
+            }
+        }
+    }
+}
+
+/// Bound JSON escaping expansion while serializing, before allocating a full packet.
+struct BoundedJson {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+impl std::io::Write for BoundedJson {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(data.len()) > self.limit {
+            return Err(std::io::Error::other("UDF JSON packet exceeds max-bytes"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }

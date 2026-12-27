@@ -279,6 +279,15 @@ pub(super) fn prepare(
         .map(|s| {
             let mut s = s.clone();
             s.kind = map_text(&s.kind, &mut sub);
+            if let StepKind::Reliability(c) = &mut s.kind
+                && let crate::reliability::Definition::ExternalUdf(c) = &mut **c
+                && c.transport == "wasm"
+                && let Some(module) = &mut c.module
+            {
+                *module = resolve_path(module, &opts.base_dir)
+                    .to_string_lossy()
+                    .into_owned();
+            }
             if let StepKind::RunEach(r) = &mut s.kind {
                 r.inherit = inherit.clone();
                 r.base_dir = opts.base_dir.clone();

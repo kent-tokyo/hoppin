@@ -411,14 +411,72 @@ shell is inserted and row values never become command arguments.
 
 [The Python example](../fixtures/reliability/normalize.py) uses only the standard
 library; users may import their own libraries in their own execution environment.
-A user-selected WASM runtime/CLI can implement the same process protocol; resource
-and filesystem/network permissions must be configured in that runtime. **Process
-execution is trusted code, not an OS sandbox.** Hoppin does not embed a Python or
-WASM runtime or provide a native dynamic-library ABI. Rust users can already
-implement the public `Transform` trait. A managed WASM sandbox/native plugin
-registry is still planned. External UDFs are excluded from local previews and
-untrusted editor changes and cannot be used in `fail-on-rejected` atomic runs.
+Process execution is trusted code, not an OS sandbox. It remains excluded from
+local previews, untrusted editor changes and `fail-on-rejected` atomic runs.
 Explicit environment and argument values are masked from AI/non-admin views.
+Hoppin does not embed Python; user libraries run in the specified environment.
+Rust users can also implement the public `Transform` trait. Native plugin
+lifecycle support remains a separate follow-up.
+
+### Embedded WASM batches
+
+`transport = "wasm"` uses the same typed, ordered JSON batch contract in an
+import-free [Wasmi interpreter](https://docs.rs/wasmi/2.0.6/wasmi/).
+Specify a local binary `module` and mandatory `module-sha256`. The module is read
+and verified once during planning, frozen for that run, and instantiated afresh
+for each nonempty batch. Guest globals/memory do not persist between batches.
+REST/process settings are rejected in this mode. The
+[runnable example](../fixtures/reliability/wasm.hoppin.toml) uses a
+[212-byte binary](../fixtures/reliability/echo-udf.wasm) reproduced from its
+[WAT source](../fixtures/reliability/echo-udf.wat). It appends an echo column and
+preserves leading zeros and Unicode. `batch-size = 1` provides row calls.
+
+No host functions or WASI imports are linked, so the guest has no filesystem,
+network, process, clock or environment capabilities. Start sections are rejected.
+Pure WASM steps are allowed in local previews (the module must be a regular file
+under an allowed root), quality-reviewed runs and `fail-on-rejected` pipelines.
+They remain excluded from untrusted edits that could replace code/settings.
+The module resource is included in usage/dependency discovery, while its digest
+is retained in the versioned pipeline definition.
+
+| Bound | Behavior |
+|---|---|
+| Module | Binary WebAssembly 1 only, at most 8 MiB; verified bytes are compiled |
+| Structure | At most 10,000 functions, 4,096 type groups, 10,000 locals per function and 100,000 total locals; Wasmi strict compilation limits also apply |
+| Memory | `memory`, 64 KiB–256 MiB; default 16 MiB of linear memory, one memory, one table with at most 4,096 elements, 512 KiB VM value stack |
+| Execution | `fuel`, 1–100,000,000; default 10,000,000 per batch across ABI/allocator/run/deallocator calls |
+| Deadline | `timeout-ms`; cancellation/deadline checked between bounded fuel resumptions and ABI/host-copy operations |
+| Packet | `max-bytes` bounds encoded request/response; escaping expansion is stopped during serialization |
+
+Module verification/eager compilation happens during planning/checking, under
+module/structure limits, outside the per-batch deadline. Fuel measures runtime
+work, not elapsed time; eager compilation makes the batch allowance independent
+of a prior batch's translation cache. Memory is a guest linear-memory cap, not a
+whole-process RSS cap: compiled code, typed host rows, JSON and queues are
+additional bounded allocations. Input/output schemas allow 1–2,048 distinct
+input columns/typed output columns with names up to 4,096 bytes. Any UDF error
+poisons that transform: finishing cannot retry a failed batch or publish its
+preceding subset.
+
+The freestanding **WASM ABI 1** exports these exact signatures:
+
+```text
+memory                                      32-bit linear memory
+hoppin_udf_abi() -> i32                      return 1
+alloc(length: i32) -> i32                    input pointer
+run(pointer: i32, length: i32) -> i64        (output_pointer << 32) | output_length
+dealloc(pointer: i32, length: i32) -> ()
+```
+
+Signatures are checked while loading; the ABI version function runs before each
+nonempty batch. Hoppin writes UTF-8 request JSON into the input allocation and
+reads bounded UTF-8 response JSON from the returned range, then invokes the
+deallocator. A result wholly inside the input region is supported for in-place
+responses and is freed once through the original allocation; other partially
+overlapping ranges fail. The whole instance is dropped after each batch or
+failure. Trap, fuel, memory, range, row-count, type, deadline and cancellation
+failures withhold deferred outputs. The runtime does not recover a partially
+processed dataset or retry guest calls.
 
 ## Hierarchies and units
 

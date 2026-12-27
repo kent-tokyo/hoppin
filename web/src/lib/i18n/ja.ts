@@ -3,6 +3,10 @@
 import type { Dict } from './en';
 
 const ja: Dict = {
+  "choice.external-udf.transport.rest": "REST API",
+  "choice.external-udf.transport.process": "信頼済みの外部プログラム",
+  "choice.external-udf.transport.wasm": "WASMサンドボックス",
+
   "choice.hierarchy.mode.paths": "ノードごとに1行",
   "choice.hierarchy.mode.ancestors": "祖先ごとに1行",
   "choice.unit-convert.rounding.half-even": "最後に丸める（同点は偶数へ）",
