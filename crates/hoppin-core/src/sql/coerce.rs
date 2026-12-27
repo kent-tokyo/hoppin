@@ -11,7 +11,7 @@ use std::fmt;
 
 use crate::data::Value;
 use crate::date::{parse_date, parse_timestamp};
-use crate::number::parse_number;
+use crate::number::{parse_leading_point, parse_number};
 
 /// What a target column holds, as far as loading is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +93,11 @@ impl ColumnType {
             }
             _ => {}
         }
-        if n.contains("INT") && !n.contains("INTERVAL") && !n.contains("POINT") {
+        if n.contains("INT")
+            && !n.contains("INTERVAL")
+            && !n.contains("POINT")
+            && !n.contains("RANGE")
+        {
             ColumnType::Integer
         } else {
             ColumnType::Other
@@ -115,8 +119,11 @@ impl ColumnType {
 /// forms of [`parse_date`] (including 和暦). Errors say what is wrong with
 /// the value; the caller adds the file, row and column.
 pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
-    let number =
-        || parse_number(raw).ok_or_else(|| format!("{raw:?} is not a number (the column is {ty})"));
+    let number = || {
+        parse_number(raw)
+            .or_else(|| parse_leading_point(raw))
+            .ok_or_else(|| format!("{raw:?} is not a number (the column is {ty})"))
+    };
     match ty {
         ColumnType::Other => Ok(Value::Text(raw.to_string())),
         ColumnType::Integer => {
@@ -162,7 +169,12 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
                     .map(|t| t.date)
             })
             .map(Value::Date)
-            .ok_or_else(|| format!("{raw:?} is not a date (the column is {ty})")),
+            .ok_or_else(|| {
+                format!(
+                    "{raw:?} is not a date (the column is {ty}){}",
+                    zero_date_hint(raw)
+                )
+            }),
         ColumnType::Timestamp => parse_timestamp(raw)
             .map(Value::Timestamp)
             .or_else(|| {
@@ -183,9 +195,22 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
                          convert it in the query to the time zone you want, without the offset"
                     )
                 } else {
-                    format!("{raw:?} is not a date and time (the column is {ty})")
+                    format!(
+                        "{raw:?} is not a date and time (the column is {ty}){}",
+                        zero_date_hint(raw)
+                    )
                 }
             }),
+    }
+}
+
+/// What to do about MySQL's zero date.
+fn zero_date_hint(raw: &str) -> &'static str {
+    if raw.starts_with("0000-00-00") {
+        "; MySQL's zero date is no date: make it empty first, for example \
+         NULLIF(column, '0000-00-00') in the query"
+    } else {
+        ""
     }
 }
 

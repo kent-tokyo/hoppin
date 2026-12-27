@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use hoppin_core::number::parse_number_cow;
+use hoppin_core::number::{parse_leading_point, parse_number_cow};
 use hoppin_core::sql::has_offset;
 
 use super::*;
@@ -167,14 +167,21 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
                 }
                 let n = parse_number_cow(t)
                     .or_else(|| parse_scientific(t).map(Cow::Owned))
+                    .or_else(|| parse_leading_point(t).map(Cow::Owned))
                     .ok_or_else(fail)?;
-                Value::Int(n.parse().map_err(|_| fail())?)
+                // `1.0` is a whole number, as databases write one.
+                let whole = match n.split_once('.') {
+                    Some((int, frac)) if frac.bytes().all(|b| b == b'0') => int,
+                    _ => &n,
+                };
+                Value::Int(whole.parse().map_err(|_| fail())?)
             }
         },
         DataType::Decimal { precision, scale } => {
             // Business formats (1,234 / (1,234) / ▲1,234 / ¥1,234) are exact.
             let n = parse_number_cow(t)
                 .or_else(|| parse_scientific(t).map(Cow::Owned))
+                .or_else(|| parse_leading_point(t).map(Cow::Owned))
                 .ok_or_else(fail)?;
             let Some(Value::Decimal(d)) = Value::decimal(&n) else {
                 return Err(fail());

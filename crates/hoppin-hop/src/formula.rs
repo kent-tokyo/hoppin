@@ -408,9 +408,10 @@ fn call(
         "UPPER" => simple("upper", 1..=1),
         "LOWER" => simple("lower", 1..=1),
         "TRIM" => simple("trim", 1..=1),
+        // A blank is 0 to Hop's formulas.
         "LEN" => {
             want(1..=1)?;
-            Ok(format!("length({})", or(&a[0], "''")))
+            Ok(format!("coalesce(length({}), 0)", or(&a[0], "''")))
         }
         "LEFT" => {
             want(1..=2)?;
@@ -500,9 +501,20 @@ fn call(
                 Err("ISBLANK of a computed value is not supported yet".into())
             }
         }
-        "YEAR" => simple("year", 1..=1),
-        "MONTH" => simple("month", 1..=1),
-        "DAY" => simple("day", 1..=1),
+        // Day 0 of a spreadsheet is 1900-01-00.
+        "YEAR" | "MONTH" | "DAY" => {
+            want(1..=1)?;
+            let (function, blank) = match name {
+                "YEAR" => ("year", "1900"),
+                "MONTH" => ("month", "1"),
+                _ => ("day", "0"),
+            };
+            Ok(if fields.contains(&a[0]) {
+                format!("coalesce({function}({}), {blank})", a[0])
+            } else {
+                format!("{function}({})", a[0])
+            })
+        }
         "HOUR" => simple("hour", 1..=1),
         "MINUTE" => simple("minute", 1..=1),
         "SECOND" => simple("second", 1..=1),

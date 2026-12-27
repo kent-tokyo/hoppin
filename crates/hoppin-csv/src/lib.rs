@@ -199,7 +199,7 @@ struct Prepared<S: TextSource> {
     has_header: bool,
     headers: Vec<String>,
     renamed: Vec<(String, String)>,
-    parser: Parser<lines::Lines<S>>,
+    parser: Parser<lines::Lines<WithEnd<S>>>,
 }
 
 impl CsvReader {
@@ -386,14 +386,24 @@ fn prepare<R: Read, S: TextSource>(
         }
     }
     let quote = options.quote;
+    let mut window = window;
+    // The line Excel reads the delimiter from is not data.
+    let excel = (options.separator_text.is_none() && window.skip_leading == 0)
+        .then(|| excel_delimiter(&text))
+        .flatten()
+        .filter(|d| options.delimiter.is_none_or(|o| o == *d));
+    if excel.is_some() {
+        window.skip_leading = 1;
+    }
     let delimiter = match (&options.separator_text, options.delimiter) {
         (Some(_), _) => lines::UNIT_SEPARATOR,
         (None, Some(delimiter)) => delimiter,
+        (None, None) if let Some(delimiter) = excel => delimiter,
         (None, None) => sniff::delimiter_after(&text, quote, window.skip_leading),
     };
     let rewrite = |input: S| {
         lines::Lines::new(
-            input,
+            WithEnd::new(input),
             options.separator_text.clone(),
             options.blank_row_fields,
             options.quoted_empty.clone(),
@@ -441,15 +451,27 @@ fn prepare<R: Read, S: TextSource>(
         .buffer_capacity(READ_BUF)
         .from_reader(rewrite(source(decoder)?));
     let mut record = csv::StringRecord::new();
+    let mut ended = false;
+    let mut next = |inner: &mut csv::Reader<_>, record: &mut csv::StringRecord| {
+        if ended || !inner.read_record(record).map_err(csv_err)? {
+            return Ok::<_, io::Error>(false);
+        }
+        ended = end_of_input(
+            record.len(),
+            record.get(record.len().wrapping_sub(1)),
+            || record.position().map_or(0, |p| p.line()),
+        )?;
+        Ok(!ended)
+    };
     for _ in 0..window.skip_leading {
-        if !inner.read_record(&mut record).map_err(csv_err)? {
+        if !next(&mut inner, &mut record)? {
             break;
         }
     }
 
     let width = sample_rows.first().map_or(0, Vec::len);
     let (headers, renamed) = if has_header {
-        if inner.read_record(&mut record).map_err(csv_err)? {
+        if next(&mut inner, &mut record)? {
             let raw: Vec<String> = record.iter().map(str::to_string).collect();
             let names = unique_names(raw.clone());
             let renamed = raw
@@ -485,6 +507,15 @@ fn prepare<R: Read, S: TextSource>(
         renamed,
         parser,
     })
+}
+
+/// `;` of a first line `sep=;`, which Excel writes and reads.
+fn excel_delimiter(text: &str) -> Option<u8> {
+    let line = text.trim_start_matches('\u{feff}').lines().next()?;
+    match line.strip_prefix("sep=")?.as_bytes() {
+        [d @ (b',' | b';' | b'\t' | b'|')] => Some(*d),
+        _ => None,
+    }
 }
 
 /// Size of the read and parse buffers.
@@ -658,6 +689,18 @@ impl<S: TextSource> Parser<S> {
                 }
                 Ok(true) => {}
             }
+            let fields = self.record.len();
+            let last = self.record.get(fields.wrapping_sub(1));
+            match end_of_input(fields, last.and_then(|f| utf8(f).ok()), || {
+                self.record.position().map_or(0, |p| p.line())
+            }) {
+                Ok(false) => {}
+                Ok(true) => return false,
+                Err(e) => {
+                    batch.error = Some(e);
+                    return false;
+                }
+            }
             if self.skip_trailing > 0 {
                 if self.trailing.len() < self.skip_trailing {
                     self.trailing.push_back(std::mem::take(&mut self.record));
@@ -703,6 +746,82 @@ impl<S: TextSource> Parser<S> {
 
     fn bytes_read(&self) -> u64 {
         self.inner.get_ref().bytes_read()
+    }
+}
+
+/// A line after the input's last one. It is read as a record of its own
+/// unless a quoted field was left open, which takes it in.
+const END: &str = "\u{4}hoppin-end\u{4}";
+
+/// Whether a record with `fields` fields ending in `last` is the [`END`]
+/// line; an error when the line is the end of a longer value.
+fn end_of_input(fields: usize, last: Option<&str>, line: impl FnOnce() -> u64) -> io::Result<bool> {
+    match last {
+        Some(last) if last.ends_with(END) => {
+            if fields == 1 && last == END {
+                Ok(true)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "line {}: a quoted value is opened and never closed, so the rest of the \
+                         file would be read as one value; close the quote",
+                        line()
+                    ),
+                ))
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
+/// `inner` followed by the [`END`] line.
+struct WithEnd<S> {
+    inner: S,
+    /// The last byte of `inner`, to start [`END`] on a new line.
+    last: Option<u8>,
+    tail: Option<(Vec<u8>, usize)>,
+}
+
+impl<S> WithEnd<S> {
+    fn new(inner: S) -> WithEnd<S> {
+        WithEnd {
+            inner,
+            last: None,
+            tail: None,
+        }
+    }
+}
+
+impl<S: Read> Read for WithEnd<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.tail.is_none() {
+            let n = self.inner.read(buf)?;
+            if n > 0 {
+                self.last = Some(buf[n - 1]);
+                return Ok(n);
+            }
+            let mut tail = Vec::new();
+            if !matches!(self.last, None | Some(b'\n' | b'\r')) {
+                tail.push(b'\n');
+            }
+            tail.extend_from_slice(END.as_bytes());
+            self.tail = Some((tail, 0));
+        }
+        let (tail, at) = self.tail.as_mut().expect("set above");
+        let n = buf.len().min(tail.len() - *at);
+        buf[..n].copy_from_slice(&tail[*at..*at + n]);
+        *at += n;
+        Ok(n)
+    }
+}
+
+impl<S: TextSource> TextSource for WithEnd<S> {
+    fn bytes_read(&self) -> u64 {
+        self.inner.bytes_read()
     }
 }
 

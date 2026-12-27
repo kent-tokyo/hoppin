@@ -3,13 +3,11 @@
 use std::process::Command;
 
 use crate::common::hoppin;
-use crate::support::sql;
+use crate::support::{fresh_dir, sql};
 
 #[test]
 fn recoverable_run_can_resume_without_input_file() {
-    let dir = std::env::temp_dir().join(format!("hoppin-cli-recovery-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-cli-recovery-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
     sql(
         &url,
@@ -80,10 +78,10 @@ to = "b"
 
 #[test]
 fn recoverable_run_preserves_reject_report_on_resume() {
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-cli-reject-recovery-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!(
+        "hoppin-cli-reject-recovery-{}",
+        std::process::id()
+    ));
     let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
     sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
     std::fs::write(dir.join("input.csv"), "id\n1\nbad\n").unwrap();
@@ -384,10 +382,10 @@ table = "result"
 #[test]
 fn rejected_cast_replay_keeps_values_before_partial_conversion() {
     use hoppin_core::data::Value;
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-reject-partial-cast-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!(
+        "hoppin-reject-partial-cast-{}",
+        std::process::id()
+    ));
     let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
     sql(
         &url,
@@ -460,9 +458,7 @@ table = 'result'
 #[cfg(feature = "fault-injection")]
 #[test]
 fn rejected_row_replay_survives_kill_after_commit() {
-    let dir = std::env::temp_dir().join(format!("hoppin-reject-kill-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-reject-kill-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
     sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
     std::fs::write(dir.join("input.csv"), "id\n1\nbad\n").unwrap();
@@ -561,9 +557,7 @@ fn postgres_rejected_row_replay_survives_kill_after_commit() {
     let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-pg-reject-kill-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-pg-reject-kill-{}", std::process::id()));
     let table = format!("hoppin_pg_reject_kill_{}", std::process::id());
     sql(
         &url,
@@ -663,12 +657,10 @@ table = '{table}'
 #[cfg(feature = "fault-injection")]
 #[test]
 fn rejected_row_replay_survives_kill_before_commit() {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-reject-prepared-kill-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
     sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
     std::fs::write(dir.join("input.csv"), "id\n1\nbad\n").unwrap();
@@ -787,12 +779,10 @@ fn postgres_rejected_row_replay_survives_kill_before_commit() {
     let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-pg-reject-prepared-kill-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let table = format!("hoppin_pg_reject_prepared_{}", std::process::id());
     sql(
         &url,
@@ -916,9 +906,7 @@ fn postgres_rejected_row_can_be_corrected_and_replayed() {
     };
     let suffix = std::process::id();
     let table = format!("hoppin_cli_reject_{suffix}");
-    let dir = std::env::temp_dir().join(format!("hoppin-pg-cli-reject-{suffix}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-pg-cli-reject-{suffix}"));
     sql(
         &url,
         &[&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)")],
@@ -1031,9 +1019,7 @@ fn postgres_pipeline_recovers_after_process_kill_between_outputs() {
     let a = format!("hoppin_crash_a_{suffix}");
     let b = format!("hoppin_crash_b_{suffix}");
     let function = format!("hoppin_crash_wait_{suffix}");
-    let dir = std::env::temp_dir().join(format!("hoppin-pg-cli-crash-{suffix}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-pg-cli-crash-{suffix}"));
     sql(
         &url,
         &[
@@ -1171,9 +1157,7 @@ to = "b"
 
 #[test]
 fn sqlite_pipeline_recovers_after_process_kill_between_outputs() {
-    let dir = std::env::temp_dir().join(format!("hoppin-sqlite-cli-crash-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-sqlite-cli-crash-{}", std::process::id()));
     let a = format!("sqlite://{}?mode=rwc", dir.join("a.db").display());
     let b = format!("sqlite://{}?mode=rwc", dir.join("b.db").display());
     sql(&a, &["CREATE TABLE result (id INTEGER)"]);
@@ -1420,9 +1404,7 @@ table = '{table}'
 #[cfg(feature = "fault-injection")]
 #[test]
 fn sqlite_batch_replay_recovers_from_failure_and_kill() {
-    let dir = std::env::temp_dir().join(format!("hoppin-batch-sqlite-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-batch-sqlite-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     batch_replay_recovers_from_failure_and_kill(&url, &dir, "sqlite");
     std::fs::remove_dir_all(dir).unwrap();
@@ -1434,9 +1416,7 @@ fn postgres_batch_replay_recovers_from_failure_and_kill() {
     let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-batch-postgres-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-batch-postgres-{}", std::process::id()));
     batch_replay_recovers_from_failure_and_kill(&url, &dir, "postgres");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1447,18 +1427,14 @@ fn mysql_batch_replay_recovers_from_failure_and_kill() {
     let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-batch-mysql-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-batch-mysql-{}", std::process::id()));
     batch_replay_recovers_from_failure_and_kill(&url, &dir, "mysql");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn replay_session_pages_previews_and_commits_idempotently() {
-    let dir = std::env::temp_dir().join(format!("hoppin-replay-session-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-replay-session-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
     let count = std::env::var("HOPPIN_TEST_REPLAY_ROWS")
@@ -1584,9 +1560,7 @@ table = "result"
 
 #[test]
 fn batch_replay_validates_many_rejections() {
-    let dir = std::env::temp_dir().join(format!("hoppin-batch-many-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-batch-many-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
     sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
     std::fs::write(

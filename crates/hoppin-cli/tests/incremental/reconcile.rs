@@ -4,13 +4,11 @@
 use std::process::Command;
 
 use crate::common::hoppin;
-use crate::support::{cleanup_atomic_job, sql};
+use crate::support::{cleanup_atomic_job, fresh_dir, sql};
 
 #[test]
 fn sqlite_reconciliation_repairs_old_rows_without_advancing_watermark() {
-    let dir = std::env::temp_dir().join(format!("hoppin-reconcile-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-reconcile-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -151,9 +149,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_reconciliation_range_does_not_report_keys_moved_outside_range() {
-    let dir = std::env::temp_dir().join(format!("hoppin-reconcile-range-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-reconcile-range-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -238,9 +234,7 @@ keys = ['id']
 }
 
 fn server_reconciliation_repairs_old_rows(url: &str, label: &str, time_type: &str, engine: &str) {
-    let dir = std::env::temp_dir().join(format!("hoppin-reconcile-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-reconcile-{label}-{}", std::process::id()));
     let source = format!("hoppin_rec_src_{label}_{}", std::process::id());
     let target = format!("hoppin_rec_dst_{label}_{}", std::process::id());
     let target_payload = if label == "pg" {
@@ -368,10 +362,7 @@ fn sqlite_reconciliation_survives_kill_before_and_after_commit() {
         ("before", "HOPPIN_TEST_INCREMENTAL_PREPARED"),
         ("after", "HOPPIN_TEST_INCREMENTAL_COMMITTED"),
     ] {
-        let dir =
-            std::env::temp_dir().join(format!("hoppin-rec-kill-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fresh_dir(&format!("hoppin-rec-kill-{label}-{}", std::process::id()));
         let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
         sql(
             &url,
@@ -493,9 +484,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_reconciliation_rolls_back_output_error_and_does_not_publish_report() {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-fail-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-fail-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -571,9 +560,7 @@ keys = ['id']
 #[cfg(feature = "fault-injection")]
 #[test]
 fn sqlite_reconciliation_rejects_stale_snapshot_after_incremental_commit() {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-stale-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-stale-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -677,10 +664,10 @@ fn server_reconciliation_kill(url: &str, label: &str, time_type: &str, engine: &
         ("before", "HOPPIN_TEST_INCREMENTAL_PREPARED"),
         ("after", "HOPPIN_TEST_INCREMENTAL_COMMITTED"),
     ] {
-        let dir =
-            std::env::temp_dir().join(format!("hoppin-rec-{label}-{stage}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fresh_dir(&format!(
+            "hoppin-rec-{label}-{stage}-{}",
+            std::process::id()
+        ));
         let source = format!("hoppin_rec_src_{label}_{stage}_{}", std::process::id());
         let target = format!("hoppin_rec_dst_{label}_{stage}_{}", std::process::id());
         let job = format!("reconcile-{label}-{stage}-{}", std::process::id());
@@ -826,9 +813,7 @@ fn mysql_reconciliation_survives_kill_before_and_after_commit() {
 
 #[test]
 fn sqlite_reconciliation_preserves_composite_text_keys_and_transforms() {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-composite-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-composite-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -911,9 +896,7 @@ keys = ['part', 'id']
 
 #[test]
 fn reconciliation_repairs_across_supported_databases() {
-    let dir = std::env::temp_dir().join(format!("hoppin-reconcile-matrix-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-reconcile-matrix-{}", std::process::id()));
     let sqlite_in = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
     let sqlite_out = format!("sqlite://{}?mode=rwc", dir.join("output.sqlite").display());
     let postgres = std::env::var("HOPPIN_TEST_POSTGRES_URL").ok();
@@ -1033,9 +1016,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_reconciliation_handles_ten_thousand_rows_and_repeat_runs() {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-large-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-large-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -1140,10 +1121,10 @@ fn server_reconciliation_rejects_decimal_precision_loss(
     time_type: &str,
     engine: &str,
 ) {
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-rec-decimal-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!(
+        "hoppin-rec-decimal-{label}-{}",
+        std::process::id()
+    ));
     let source = format!("hoppin_rec_dec_src_{label}_{}", std::process::id());
     let target = format!("hoppin_rec_dec_dst_{label}_{}", std::process::id());
     let job = format!("reconcile-decimal-{label}-{}", std::process::id());
@@ -1285,9 +1266,7 @@ fn postgres_to_sqlite_reconciliation_rejects_binary_precision_loss() {
         eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-binary-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-binary-{}", std::process::id()));
     let sqlite = format!("sqlite://{}?mode=rwc", dir.join("target.sqlite").display());
     let source = format!("hoppin_rec_bin_src_{}", std::process::id());
     sql(
@@ -1373,9 +1352,7 @@ fn server_reconciliation_rejects_float_loss(
     lossy: &str,
     engine: &str,
 ) {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-float-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-float-{label}-{}", std::process::id()));
     let source = format!("hoppin_rf_src_{label}_{}", std::process::id());
     let target = format!("hoppin_rf_dst_{label}_{}", std::process::id());
     let job = format!("reconcile-float-{label}-{}", std::process::id());
@@ -1507,9 +1484,7 @@ fn server_reconciliation_rejects_timestamp_to_date_loss(
     time_type: &str,
     engine: &str,
 ) {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-date-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-date-{label}-{}", std::process::id()));
     let source = format!("hoppin_rd_src_{label}_{}", std::process::id());
     let target = format!("hoppin_rd_dst_{label}_{}", std::process::id());
     let job = format!("reconcile-date-{label}-{}", std::process::id());
@@ -1652,9 +1627,7 @@ fn mysql_reconciliation_rejects_timestamp_to_date_loss() {
 #[cfg(feature = "fault-injection")]
 #[test]
 fn sqlite_reconciliation_reports_post_commit_publish_failure_and_retries_safely() {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-publish-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-publish-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -1765,9 +1738,7 @@ fn server_reconciliation_rejects_integer_range_loss(
     lossy: &str,
     engine: &str,
 ) {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-int-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-int-{label}-{}", std::process::id()));
     let table_label = label.replace('-', "_");
     let source = format!("hoppin_ri_src_{table_label}_{}", std::process::id());
     let target = format!("hoppin_ri_dst_{table_label}_{}", std::process::id());
@@ -1896,9 +1867,7 @@ fn server_reconciliation_rejects_implicit_numeric_date(
     time_type: &str,
     engine: &str,
 ) {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-cast-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-cast-{label}-{}", std::process::id()));
     let source = format!("hoppin_cast_src_{label}_{}", std::process::id());
     let target = format!("hoppin_cast_dst_{label}_{}", std::process::id());
     let job = format!("reconcile-cast-{label}-{}", std::process::id());
@@ -2015,9 +1984,7 @@ fn server_reconciliation_rejects_fixed_char_padding(
     time_type: &str,
     engine: &str,
 ) {
-    let dir = std::env::temp_dir().join(format!("hoppin-rec-char-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-rec-char-{label}-{}", std::process::id()));
     let source = format!("hoppin_rc_src_{label}_{}", std::process::id());
     let target = format!("hoppin_rc_dst_{label}_{}", std::process::id());
     let job = format!("reconcile-char-{label}-{}", std::process::id());

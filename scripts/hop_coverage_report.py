@@ -14,6 +14,7 @@ def main():
     parser.add_argument('--corpus', required=True, type=pathlib.Path)
     parser.add_argument('--output', required=True, type=pathlib.Path)
     parser.add_argument('--baseline', type=pathlib.Path, help='Previous report.json or path-to-status JSON')
+    parser.add_argument('--never-ran', type=pathlib.Path, help='JSON map of path to reason: files older reports called importable although their definition could never run')
     parser.add_argument('--fail-on-regression', action='store_true', help='Fail after writing artifacts if a previously importable file becomes non-importable')
     parser.add_argument('--hoppin-revision', help='Source revision used to build the executable')
     parser.add_argument('--corpus-revision', help='Revision from which the corpus was obtained')
@@ -81,10 +82,19 @@ def main():
         regressions = [change for change in transitions
                        if change['before'] in ('ready', 'ready_with_warnings')
                        and change['after'] in ('partial', 'planned', 'unsupported', 'unreadable')]
+        # Only `partial` is excused: a listed file that stops importing in
+        # another way is still a regression.
+        never_ran = json.loads(args.never_ran.read_text()) if args.never_ran else {}
+        corrected = [{**change, 'reason': never_ran[change['path']]} for change in regressions
+                     if change['path'] in never_ran and change['after'] == 'partial']
+        regressions = [change for change in regressions
+                       if change['path'] not in never_ran or change['after'] != 'partial']
+        (args.output / 'corrected.json').write_text(json.dumps(corrected, ensure_ascii=False, indent=2) + '\n')
         missing = [change for change in transitions if change['after'] == 'not_in_corpus']
         (args.output / 'regressions.json').write_text(json.dumps(regressions, ensure_ascii=False, indent=2) + '\n')
         summary.extend(['', f'Status changes: {len(transitions)}',
                         f'Previously importable files now non-importable: {len(regressions)}',
+                        f'Counted as importable before, but never ran: {len(corrected)}',
                         f'Paths missing from current corpus: {len(missing)}',
                         'See transitions.json and regressions.json for individual paths.'])
     (args.output / 'report.md').write_text('\n'.join(summary) + '\n')

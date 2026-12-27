@@ -1,5 +1,7 @@
 //! Rows to columns (`pivot`) and columns to rows (`unpivot`).
 
+use crate::missing_column as missing;
+use crate::text_of;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -9,23 +11,8 @@ use crate::blocking::{AggFn, Aggregate, GroupBy};
 use crate::spill::cmp_values;
 use crate::transform::{Outcome, Rows, Transform};
 
-fn missing(name: &str, schema: &Schema) -> DataError {
-    DataError::new(
-        Location::default(),
-        crate::suggest::unknown_column(name, schema),
-    )
-}
-
 fn error(reason: String) -> DataError {
     DataError::new(Location::default(), reason)
-}
-
-fn text_of(v: &Value) -> Option<String> {
-    match v {
-        Value::Null => None,
-        Value::Text(t) => Some(t.clone()),
-        other => Some(other.to_string()),
-    }
 }
 
 /// One new column of a pivot: the value of `value` in the rows whose key

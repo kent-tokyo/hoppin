@@ -67,7 +67,16 @@ For other number and date formats, give `--decimal`, `--date-order` or `--locale
 
 CSV columns are matched to `--columns` by the header names (column order does not matter). A single unreadable row stops the load. In `--sum-columns` columns, amounts written as `1,234`, `▲234`, `(234)` or `¥1,234` are loaded as numbers (Snowflake would reject them as they are), and any other text stops the load. Totals are computed as 128-bit decimals, never floating point.
 
-Excel files are matched by column name too, and read with the same options as `hoppin inspect`: `--sheet` (name or number, default the first sheet), `--header-row` (the default `auto` skips title rows to find the header), `--header-rows`, `--data-start`, `--merged fill`, `--skip-hidden`, `--password-env` and so on. Date cells are loaded as `YYYY-MM-DD` (`YYYY-MM-DD HH:MM:SS` with a time); an error cell such as `#N/A` stops the load. CSV and Excel files can be mixed. These settings are part of the load fingerprint, so changing the sheet or the header row reloads even with `--skip-unchanged`.
+Excel files are matched by column name too, and read with the same options as `hoppin inspect`: `--sheet` (name or number, default the first sheet), `--header-row` (the default `auto` skips title rows to find the header), `--header-rows`, `--data-start`, `--merged fill`, `--skip-hidden`, `--password-env` and so on. Date cells are loaded as `YYYY-MM-DD` (`YYYY-MM-DD HH:MM:SS` with a time); an error cell such as `#N/A` stops the load. A whole number whose format is only zeros, such as a code shown as `001234` by the format `000000`, is loaded with the zeros Excel shows (`.xlsx` / `.xlsm`); a numeric column reads it as the same number. CSV and Excel files can be mixed. These settings are part of the load fingerprint, so changing the sheet or the header row reloads even with `--skip-unchanged`.
+
+## Running again after a failure
+
+A failed run can be run again as it is.
+
+- `replace` and `db-output` load into a temporary table and change the target only in one transaction, so a failure leaves the target as it was.
+- With `--stage`, each run writes to its own new folder. S3 requests that fail for a passing reason (a server error or a broken connection) are retried by the S3 client, up to 10 times within 3 minutes, before the run stops.
+- When `COPY INTO` fails, its files stay in the run's folder for a look. A later run does not read them; delete them when done.
+- `snowflake-copy` uses `FORCE = FALSE` by default, so Snowflake skips files it has already loaded into the table (Snowflake keeps that record for 64 days).
 
 ## Bulk loads through an external stage (`--stage`)
 
@@ -401,6 +410,15 @@ Instead of listing every column, `--from FILE` reads the column names and types 
 hoppin snowflake-schema --table SALES.PUBLIC.ORDERS --from orders.xlsx \
   --column 'ID=NUMBER(20,0)'
 ```
+
+`--offline` prints the `CREATE TABLE` without connecting to Snowflake, so a table can be designed before an account is ready. `--check` reads every value of `--from` and lists, by column and row, those that do not fit the column types (the live table's types when it exists): a `NUMBER(p,s)` with too few digits or decimals, a `VARCHAR(n)` that is too short, a date that cannot be read. Nothing is created when a value does not fit, and the exit status is 1. `--decimal`, `--date-order` and `--locale` say how the file writes numbers and dates.
+
+```bash
+hoppin snowflake-schema --table SALES.PUBLIC.ORDERS --from orders.xlsx \
+  --column '金額=NUMBER(12,2)' --offline --check
+```
+
+Column names are kept as they are in the file, so loads match them. Names other than upper-case ASCII words (Japanese names, lower-case names and reserved words such as `ORDER`) need double quotes in hand-written SQL; the command lists them.
 
 Whole numbers become `NUMBER(38,0)`, decimals `NUMBER(38,scale)`, and dates, timestamps and booleans their Snowflake types; anything else is text. This is meant for creating a table: against an existing table with other types it reports the differences and changes nothing.
 

@@ -1,6 +1,7 @@
 //! Parts every load plan is built from.
 
 use super::*;
+use crate::sql::months_predicate;
 
 /// The load fingerprint (`--skip-unchanged`), when every file hash is known.
 pub(super) fn fingerprint(
@@ -57,14 +58,6 @@ pub struct Plan {
     /// load into the target replaced the same months from files with the
     /// same contents (`--skip-unchanged`).
     pub unchanged_check: Option<String>,
-}
-
-pub(super) fn or_none(m: &MonthSet) -> String {
-    if m.is_empty() {
-        "(none)".into()
-    } else {
-        m.label()
-    }
 }
 
 /// Shared parts of both plans.
@@ -166,46 +159,63 @@ pub(super) fn engine_check(d: Dialect, table: &str) -> Option<Step> {
     })
 }
 
-/// `WHERE` predicate matching the selected months.
-pub(super) fn months_predicate(
+/// Steps, run first in the transaction, that make loads which replace rows of
+/// one table take turns. Without them two such loads on PostgreSQL do not see
+/// each other's new rows and both keep theirs (duplicates); on MySQL they end
+/// in deadlocks. Only Hoppin takes this lock, so readers and other programs
+/// are not held up. It is released when the transaction (PostgreSQL) or the
+/// connection (MySQL) ends.
+pub fn table_lock(d: Dialect, table: &str) -> Vec<Step> {
+    if d == Dialect::Postgres {
+        // The table's own id, so `t` and `public.t` are one lock.
+        return vec![Step::Sql(format!(
+            "SELECT pg_advisory_xact_lock(1752134768, {}::regclass::oid::int4)",
+            d.quote_str(&d.quote_name(table))
+        ))];
+    }
+    if d == Dialect::Oracle {
+        // Readers go on; unlike the other databases, other programs' changes
+        // to the table wait too (Oracle's DBMS_LOCK needs a grant).
+        return vec![Step::Sql(format!(
+            "LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE WAIT 3600",
+            d.quote_name(table)
+        ))];
+    }
+    if d == Dialect::SqlServer {
+        let object = d.quote_str(&d.quote_name(table));
+        return vec![Step::ExpectZero {
+            sql: format!(
+                "DECLARE @name nvarchar(64) = CONCAT('hoppin:', OBJECT_ID({object}));\n\
+                 DECLARE @got int;\n\
+                 EXEC @got = sp_getapplock @Resource = @name, @LockMode = 'Exclusive',\n  \
+                 @LockOwner = 'Transaction', @LockTimeout = 3600000;\n\
+                 SELECT CASE WHEN @got >= 0 THEN 0 ELSE 1 END"
+            ),
+            reason: "another load into the table did not end within an hour".into(),
+        }];
+    }
+    if !d.is_mysql_family() {
+        return Vec::new();
+    }
+    let name = match table.rsplit_once('.') {
+        Some(_) => d.quote_str(table),
+        None => format!("CONCAT(DATABASE(), '.', {})", d.quote_str(table)),
+    };
+    vec![Step::ExpectZero {
+        sql: format!("SELECT CASE WHEN GET_LOCK(MD5({name}), 3600) = 1 THEN 0 ELSE 1 END"),
+        reason: "another load into the table did not end within an hour".into(),
+    }]
+}
+
+/// The `WHERE` predicate for `months` of this kind of period column.
+pub(super) fn months_where(
     d: Dialect,
     kind: &PeriodColumn,
     col: &str,
     months: &MonthSet,
 ) -> String {
-    match kind {
-        PeriodColumn::YearMonthText(_) => {
-            let list: Vec<String> = months
-                .months()
-                .iter()
-                .map(|m| d.quote_str(&m.to_string()))
-                .collect();
-            if list.len() == 1 {
-                format!("{col} = {}", list[0])
-            } else {
-                format!("{col} IN ({})", list.join(", "))
-            }
-        }
-        PeriodColumn::Date(_) => {
-            // Half-open date ranges keep index use and partition pruning.
-            let parts: Vec<String> = months
-                .ranges()
-                .iter()
-                .map(|(first, last)| {
-                    let (y0, m0, d0) = first.start_date();
-                    let (y1, m1, d1) = last.end_exclusive_date();
-                    format!(
-                        "({col} >= '{y0:04}-{m0:02}-{d0:02}' AND {col} < '{y1:04}-{m1:02}-{d1:02}')"
-                    )
-                })
-                .collect();
-            if parts.len() == 1 {
-                parts[0][1..parts[0].len() - 1].to_string()
-            } else {
-                parts.join(" OR ")
-            }
-        }
-    }
+    let dates = matches!(kind, PeriodColumn::Date(_));
+    months_predicate(dates, col, months, |m| d.quote_str(m))
 }
 
 /// Stage table name (quoted).

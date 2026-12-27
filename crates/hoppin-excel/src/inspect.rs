@@ -1,6 +1,7 @@
 //! `hoppin inspect` for spreadsheets: read a sheet once and report what
 //! Hoppin sees.
 
+use hoppin_csv::inspect::{display_width, human_bytes, pad};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
@@ -132,43 +133,6 @@ pub fn inspect(path: &Path, options: ExcelOptions) -> Result<ExcelInspection, Ex
         layout,
         elapsed_ms: started.elapsed().as_millis(),
     })
-}
-
-fn human_bytes(n: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut v = n as f64;
-    let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
-        u += 1;
-    }
-    if u == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", UNITS[u])
-    }
-}
-
-/// Terminal width: CJK and full-width characters take two columns.
-fn display_width(s: &str) -> usize {
-    s.chars()
-        .map(|c| {
-            let u = c as u32;
-            let wide = (0x1100..=0x115F).contains(&u)
-                || (0x2E80..=0xA4CF).contains(&u)
-                || (0xAC00..=0xD7A3).contains(&u)
-                || (0xF900..=0xFAFF).contains(&u)
-                || (0xFE30..=0xFE4F).contains(&u)
-                || (0xFF00..=0xFF60).contains(&u)
-                || (0xFFE0..=0xFFE6).contains(&u)
-                || (0x20000..=0x3FFFD).contains(&u);
-            if wide { 2 } else { 1 }
-        })
-        .sum()
-}
-
-fn pad(s: &str, width: usize) -> String {
-    format!("{s}{}", " ".repeat(width.saturating_sub(display_width(s))))
 }
 
 impl ExcelInspection {

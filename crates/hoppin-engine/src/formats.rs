@@ -1,5 +1,5 @@
 //! File formats beyond CSV, Excel, JSON, XML and Parquet: fixed-width text,
-//! DBF, Avro and Access.
+//! DBF, Avro, Access, Arrow, SAS and text read with a regular expression.
 
 use std::path::Path;
 
@@ -7,9 +7,12 @@ use hoppin_core::data::{RecordSource, Schema};
 use hoppin_core::output::OutputFile;
 
 pub(crate) mod access;
+pub(crate) mod arrow;
 pub(crate) mod avro;
 pub(crate) mod dbf;
 pub(crate) mod fixed;
+pub(crate) mod regex;
+pub(crate) mod sas;
 
 /// A file read by one of these formats.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +32,12 @@ pub enum InputFormat {
         columns: Vec<String>,
     },
     Access(access::ReadOptions),
+    /// An Arrow or Feather file. Columns to read (empty: all).
+    Arrow {
+        columns: Vec<String>,
+    },
+    Regex(regex::ReadOptions),
+    Sas(sas::ReadOptions),
 }
 
 /// A file written by one of these formats.
@@ -45,6 +54,10 @@ pub enum OutputFormat {
     Avro {
         compression: Option<String>,
     },
+    /// `none` (default), `lz4` or `zstd`.
+    Arrow {
+        compression: Option<String>,
+    },
 }
 
 impl InputFormat {
@@ -54,6 +67,9 @@ impl InputFormat {
             InputFormat::Dbf(_) => "dbf-input",
             InputFormat::Avro { .. } => "avro-input",
             InputFormat::Access(_) => "access-input",
+            InputFormat::Arrow { .. } => "arrow-input",
+            InputFormat::Regex(_) => "regex-input",
+            InputFormat::Sas(_) => "sas-input",
         }
     }
 
@@ -63,6 +79,9 @@ impl InputFormat {
             InputFormat::Dbf(o) => Box::new(dbf::Source::open(path, o)?),
             InputFormat::Avro { columns } => Box::new(avro::Source::open(path, columns)?),
             InputFormat::Access(o) => Box::new(access::Source::open(path, o)?),
+            InputFormat::Arrow { columns } => Box::new(arrow::Source::open(path, columns)?),
+            InputFormat::Regex(o) => Box::new(regex::Source::open(path, o)?),
+            InputFormat::Sas(o) => Box::new(sas::Source::open(path, o)?),
         })
     }
 }
@@ -72,6 +91,7 @@ impl OutputFormat {
         match self {
             OutputFormat::FixedWidth(_) => "fixed-width-output",
             OutputFormat::Avro { .. } => "avro-output",
+            OutputFormat::Arrow { .. } => "arrow-output",
         }
     }
 
@@ -80,6 +100,9 @@ impl OutputFormat {
             OutputFormat::FixedWidth(o) => Box::new(fixed::Writer::new(file, o.clone())?),
             OutputFormat::Avro { compression } => {
                 Box::new(avro::Writer::new(file, compression.as_deref())?)
+            }
+            OutputFormat::Arrow { compression } => {
+                Box::new(arrow::Writer::new(file, compression.as_deref())?)
             }
         })
     }

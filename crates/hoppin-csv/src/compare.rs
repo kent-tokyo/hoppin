@@ -7,7 +7,7 @@ use std::path::Path;
 mod keyed;
 mod rules;
 mod sorted;
-use keyed::key_indices;
+use keyed::{KeyedInputs, open_keyed};
 pub use keyed::{
     compare_keyed, compare_keyed_with_options, compare_keyed_with_options_policy,
     compare_keyed_with_options_validated,

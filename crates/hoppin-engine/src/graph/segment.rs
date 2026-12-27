@@ -18,6 +18,8 @@ pub(super) struct OutputSpec {
     pub(super) endpoint: Endpoint,
     pub(super) schema: Schema,
     pub(super) pipeline: String,
+    /// Another step of the pipeline may write the same table.
+    pub(super) shares_table: bool,
 }
 
 // One per segment, made once per run: the size does not matter.
@@ -209,6 +211,7 @@ impl Segment {
                 skip_unchanged: false,
                 stage: stage.clone(),
                 stage_url: stage_url.clone(),
+                unlocked: spec.shares_table,
             };
             let mut w = DbWriter::start(url, table, how, &spec.pipeline);
             if w.begin(&spec.schema).is_err() {
@@ -219,6 +222,17 @@ impl Segment {
         if let StepKind::ClickHouseOutput(c) = &step.kind {
             let mut sink: Box<dyn FileOut> = Box::new(super::outputs::ClickHouseOut(
                 crate::clickhouse::Output::new(&step.name, (**c).clone()),
+            ));
+            sink.begin(&spec.schema)?;
+            return Ok(Sink::File {
+                sink,
+                rep,
+                step: step.name.clone(),
+            });
+        }
+        if let StepKind::ElasticOutput(e) = &step.kind {
+            let mut sink: Box<dyn FileOut> = Box::new(super::outputs::ElasticOut(
+                crate::elasticsearch::Output::new(&step.name, (**e).clone()),
             ));
             sink.begin(&spec.schema)?;
             return Ok(Sink::File {

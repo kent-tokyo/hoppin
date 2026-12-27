@@ -145,6 +145,7 @@ pub(super) fn convert(job: &Parsed, stem: &str) -> Result<TalendJob, String> {
     for group in &groups {
         let mut build = Build {
             job,
+            stem,
             connections: &connections,
             notes: &mut notes,
             parameters: &mut parameters,

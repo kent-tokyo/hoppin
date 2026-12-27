@@ -20,18 +20,20 @@ fn yes(e: &Element, name: &str) -> bool {
 }
 
 impl DbCtx<'_> {
-    /// The `${NEO4J_..._URL}` parameter for Hop Neo4j connection `name`.
+    /// The `${NEO4J_..._URL}` (or `MEMGRAPH_`, `FALKORDB_`, `AGE_`)
+    /// parameter for Hop graph connection `name`.
     pub(crate) fn neo4j_url(
         &mut self,
         name: &str,
         notes: &mut Vec<String>,
     ) -> Result<String, String> {
         let base = connection_parameter(name);
-        let param = format!(
-            "NEO4J_{}",
-            if base == "DB_URL" { "URL".into() } else { base }
-        );
-        if self.urls.iter().any(|(p, _)| *p == param) {
+        let base = if base == "DB_URL" { "URL".into() } else { base };
+        if let Some((param, _)) = self.urls.iter().find(|(p, _)| {
+            ["NEO4J_", "MEMGRAPH_", "FALKORDB_", "AGE_"]
+                .iter()
+                .any(|k| p.strip_prefix(k) == Some(base.as_str()))
+        }) {
             return Ok(format!("${{{param}}}"));
         }
         // Hop 2.20 keeps `neo4j-connection`; newer versions keep every graph
@@ -46,69 +48,156 @@ impl DbCtx<'_> {
                 .find(|j| j["name"].as_str() == Some(name))
         };
         let found = match find("neo4j-connection") {
-            Some(json) => Some(json),
+            Some(json) => Some(("NEO4J".to_string(), json)),
             None => match find("graph-database-connection") {
-                Some(json) => match json["graphDatabase"].as_object() {
-                    Some(types) if types.contains_key("NEO4J") => Some(types["NEO4J"].clone()),
-                    types => {
+                Some(json) => {
+                    let types = json["graphDatabase"].as_object();
+                    let known = ["NEO4J", "MEMGRAPH", "FALKORDB", "AGE"]
+                        .iter()
+                        .find_map(|k| types?.get(*k).map(|v| (k.to_string(), v.clone())));
+                    let Some(known) = known else {
                         let kind = types.and_then(|t| t.keys().next()).map_or("unknown", |k| k);
                         return Err(format!(
-                            "graph connection `{name}` is {kind}; Hoppin connects to Neo4j only"
+                            "graph connection `{name}` is {kind}; Hoppin connects to Neo4j, Memgraph, FalkorDB and Apache AGE"
                         ));
-                    }
-                },
+                    };
+                    Some(known)
+                }
                 None => None,
             },
         };
-        let Some(json) = found else {
+        let Some((kind, json)) = found else {
+            let param = format!("NEO4J_{base}");
             notes.push(format!(
                 "Neo4j connection `{name}` was not found in the project metadata; set {param} (neo4j+http://user:password@host:7474/database)"
             ));
             self.urls.push((param.clone(), String::new()));
             return Ok(format!("${{{param}}}"));
         };
-        let get = |k: &str| json[k].as_str().unwrap_or("").trim().to_string();
-        let flag = |k: &str| json[k].as_bool().unwrap_or(false);
-        let secure = flag("usingEncryption");
-        let port = match get("browserPort") {
-            p if p.is_empty() && secure => "7473".into(),
-            p if p.is_empty() => "7474".into(),
-            p => p,
-        };
-        if json["manualUrls"].as_array().is_some_and(|a| !a.is_empty()) {
-            notes.push(format!(
-                "Neo4j connection `{name}` lists manual URLs; check the address in {param}"
-            ));
-        }
-        notes.push(format!(
-            "Neo4j connection `{name}`: Hoppin talks to the HTTP port ({port}), not Bolt; open it on the server"
-        ));
-        let user = get("username");
-        let password = get("password");
-        let password = if password.starts_with("${") && password.ends_with('}') {
-            format!(":{password}")
-        } else {
-            if !password.is_empty() {
-                notes.push(format!(
-                    "Neo4j connection `{name}`: the password is not written to the file; set {param} with the password"
-                ));
-            }
-            String::new()
-        };
-        let login = if user.is_empty() {
-            String::new()
-        } else {
-            format!("{user}{password}@")
-        };
-        let scheme = if secure { "neo4j+https" } else { "neo4j+http" };
-        let mut url = format!("{scheme}://{login}{}:{port}", get("server"));
-        let database = get("databaseName");
-        if !database.is_empty() {
-            url = format!("{url}/{database}");
-        }
+        let param = format!("{kind}_{base}");
+        let url = graph_url(name, &kind, &json, &param, notes)?;
         self.urls.push((param.clone(), url));
         Ok(format!("${{{param}}}"))
     }
+}
+
+/// The address of a connection of type `kind`.
+fn graph_url(
+    name: &str,
+    kind: &str,
+    json: &Value,
+    param: &str,
+    notes: &mut Vec<String>,
+) -> Result<String, String> {
+    // Settings are text, or numbers for some ports.
+    let get = |k: &str| match &json[k] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let or = |value: String, default: &str| {
+        if value.is_empty() {
+            default.to_string()
+        } else {
+            value
+        }
+    };
+    let flag = |k: &str| json[k].as_bool().unwrap_or(false);
+    let user = get("username");
+    let password = get("password");
+    let password = if password.starts_with("${") && password.ends_with('}') {
+        format!(":{password}")
+    } else {
+        if !password.is_empty() {
+            notes.push(format!(
+                "{kind} connection `{name}`: the password is not written to the file; set {param} with the password"
+            ));
+        }
+        String::new()
+    };
+    let login = if user.is_empty() {
+        String::new()
+    } else {
+        format!("{user}{password}@")
+    };
+    if json["manualUrls"].as_array().is_some_and(|a| !a.is_empty()) {
+        notes.push(format!(
+            "{kind} connection `{name}` lists manual URLs; check the address in {param}"
+        ));
+    }
+    let graph = || {
+        let graph = get("graphName");
+        if graph.is_empty() {
+            Err(format!("graph connection `{name}` names no graph"))
+        } else {
+            Ok(graph)
+        }
+    };
+    Ok(match kind {
+        "MEMGRAPH" => {
+            let scheme = if flag("usingEncryption") {
+                "bolt+s"
+            } else {
+                "bolt"
+            };
+            format!(
+                "{scheme}://{login}{}:{}",
+                get("server"),
+                or(get("boltPort"), "7687")
+            )
+        }
+        "FALKORDB" => {
+            let scheme = if flag("usingTls") {
+                "falkordbs"
+            } else {
+                "falkordb"
+            };
+            format!(
+                "{scheme}://{login}{}:{}/{}",
+                get("hostname"),
+                or(get("port"), "6379"),
+                graph()?
+            )
+        }
+        "AGE" => {
+            let create = if flag("creatingGraph") {
+                "?create=true"
+            } else {
+                ""
+            };
+            format!(
+                "age://{login}{}:{}/{}/{}{create}",
+                get("hostname"),
+                or(get("port"), "5432"),
+                or(get("databaseName"), "postgres"),
+                graph()?
+            )
+        }
+        _ => {
+            let secure = flag("usingEncryption");
+            let port = or(get("browserPort"), if secure { "7473" } else { "7474" });
+            notes.push(format!(
+                "Neo4j connection `{name}`: Hoppin talks to the HTTP port ({port}), not Bolt; open it on the server"
+            ));
+            let scheme = if secure { "neo4j+https" } else { "neo4j+http" };
+            let mut url = format!("{scheme}://{login}{}:{port}", get("server"));
+            let database = get("databaseName");
+            if !database.is_empty() {
+                url = format!("{url}/{database}");
+            }
+            url
+        }
+    })
+}
+
+/// Apache AGE has one label to a node and no `FOREACH`.
+fn supported_by(url: &str, query: &str) -> Result<(), String> {
+    if url.starts_with("${AGE_") && (query.contains("FOREACH (") || query.contains("`:`")) {
+        return Err(
+            "Apache AGE has one label per node and no FOREACH; this mapping needs both".into(),
+        );
+    }
+    Ok(())
 }
 
 /// The type name of `param-types` / `returns` for a Hop type, and whether
@@ -236,6 +325,7 @@ pub(super) fn cypher(
             unwind,
             batch_size,
             keep_input: false,
+            ..CypherOptions::default()
         })),
         note: None,
     };
@@ -450,6 +540,7 @@ pub(super) fn builder(
                 unwind,
                 batch_size,
                 keep_input: false,
+                ..CypherOptions::default()
             })),
             note: None,
         },
@@ -477,10 +568,10 @@ pub(super) fn output(
         return Err("returns a graph value; not supported yet".into());
     }
     let connection = txt(e, "connection").ok_or("no Neo4j connection is set")?;
-    if txt(e, "relationship_value").is_some() {
-        return Err("takes the relationship type from a field; not supported yet".into());
-    }
-    let relationship = txt(e, "relationship");
+    // `relationship` names a field, `relationship_value` a fixed type.
+    let type_field = txt(e, "relationship");
+    let type_fixed = txt(e, "relationship_value");
+    let relationship = type_field.or(type_fixed);
     let only_relationships = yes(e, "only_create_relationships");
     let default = if yes(e, "use_create") {
         Write::Create
@@ -489,6 +580,15 @@ pub(super) fn output(
     };
     let mut params: Vec<(String, String)> = Vec::new();
     let mut param_types: Vec<(String, String)> = Vec::new();
+    let mut name_columns: Vec<(String, String)> = Vec::new();
+    // Hop splits the text of an `Array` property at this.
+    let separator = txt(e, "array_separator").unwrap_or(",");
+    let separator = separator.strip_prefix('\\').unwrap_or(separator);
+    let list_type = if separator == "," {
+        "list".to_string()
+    } else {
+        format!("list:{separator}")
+    };
     // The `pr.pN` expressions of the key and the other properties.
     let mut properties = |list: Vec<&Element>| -> Result<(Vec<_>, Vec<_>), String> {
         let (mut keys, mut others) = (Vec::new(), Vec::new());
@@ -498,7 +598,11 @@ pub(super) fn output(
             let parameter = format!("p{}", params.len());
             params.push((parameter.clone(), field.to_string()));
             match txt(p, "type").unwrap_or("String") {
-                "Array" => return Err("array properties are not supported yet".into()),
+                "Array" if txt(e, "array_enclosure").is_some() => {
+                    return Err("array values with an enclosure are not supported yet".into());
+                }
+                "Array" => param_types.push((parameter.clone(), list_type.clone())),
+                "Vector" => param_types.push((parameter.clone(), "vector".into())),
                 hop @ ("String" | "Integer" | "Float" | "Boolean") => {
                     param_types.push((parameter.clone(), value_type(hop).0.to_string()));
                 }
@@ -517,20 +621,28 @@ pub(super) fn output(
     };
     let mut lines = vec!["UNWIND $props AS pr".to_string()];
     let mut nodes = 0;
+    let mut label_notes = Vec::new();
     for (tag, read_only, variable) in [
         ("from", "read_only_from_node", "f"),
         ("to", "read_only_to_node", "t"),
     ] {
         let Some(node) = e.child(tag) else { continue };
         let mut labels = String::new();
-        for label in node.child("labels").into_iter().flat_map(|l| &l.children) {
-            let text = label.text.trim();
-            match label.name.as_str() {
-                "value" if !text.is_empty() => labels.push_str(&format!(":{}", quote(text))),
-                "label" if !text.is_empty() => {
-                    return Err("takes a node label from a field; not supported yet".into());
+        // `<label>` names a field, `<value>` a fixed label.
+        for (field, fixed) in label_entries(node) {
+            match (field, fixed) {
+                (Some(field), fixed) => {
+                    if let Some(fixed) = fixed {
+                        label_notes.push(format!(
+                            "a row with no `{field}` stops the run; Hop used the label {fixed}"
+                        ));
+                    }
+                    let name = format!("n{}", name_columns.len());
+                    labels.push_str(&format!(":`{{{{{name}}}}}`"));
+                    name_columns.push((name, field.to_string()));
                 }
-                _ => {}
+                (None, Some(fixed)) => labels.push_str(&format!(":{}", quote(fixed))),
+                (None, None) => {}
             }
         }
         if labels.is_empty() {
@@ -580,7 +692,21 @@ pub(super) fn output(
         } else {
             "MERGE"
         };
-        lines.push(format!("{word} (f)-[r:{}]->(t)", quote(kind)));
+        let kind = match type_field {
+            Some(field) => {
+                if let Some(fixed) = type_fixed {
+                    label_notes.push(format!(
+                        "a row with no `{field}` stops the run; Hop used the type {fixed}"
+                    ));
+                }
+                let name = format!("n{}", name_columns.len());
+                let placeholder = format!("`{{{{{name}}}}}`");
+                name_columns.push((name, field.to_string()));
+                placeholder
+            }
+            None => quote(kind),
+        };
+        lines.push(format!("{word} (f)-[r:{kind}]->(t)"));
         let (keys, others) = properties(list(e, "relprops", "relprop"))?;
         let set: Vec<String> = keys
             .iter()
@@ -590,6 +716,9 @@ pub(super) fn output(
         if !set.is_empty() {
             lines.push(format!("SET {}", set.join(", ")));
         }
+    }
+    for m in label_notes {
+        note(m);
     }
     if yes(e, "create_indexes") {
         note("indexes on the primary properties are not created; create them once".into());
@@ -603,6 +732,7 @@ pub(super) fn output(
         .unwrap_or(1)
         .max(1);
     let url = db.neo4j_url(connection, notes)?;
+    supported_by(&url, &lines.join("\n"))?;
     Ok(fed_or_once(
         s,
         db,
@@ -613,6 +743,7 @@ pub(super) fn output(
                 query: lines.join("\n"),
                 params,
                 param_types,
+                name_columns,
                 unwind: Some("props".into()),
                 batch_size,
                 keep_input: true,
@@ -621,6 +752,30 @@ pub(super) fn output(
             note: None,
         },
     ))
+}
+
+/// The label entries of a node of Neo4j Output: field, fixed label.
+fn label_entries(node: &Element) -> Vec<(Option<&str>, Option<&str>)> {
+    let mut entries: Vec<(Option<&Element>, Option<&Element>)> = Vec::new();
+    for child in node.child("labels").into_iter().flat_map(|l| &l.children) {
+        let field = child.name == "label";
+        if !field && child.name != "value" {
+            continue;
+        }
+        match entries.last_mut() {
+            Some(last) if field && last.0.is_none() => last.0 = Some(child),
+            Some(last) if !field && last.1.is_none() => last.1 = Some(child),
+            _ if field => entries.push((Some(child), None)),
+            _ => entries.push((None, Some(child))),
+        }
+    }
+    fn text(e: Option<&Element>) -> Option<&str> {
+        e.map(|e| e.text.trim()).filter(|t| !t.is_empty())
+    }
+    entries
+        .into_iter()
+        .map(|(f, v)| (text(f), text(v)))
+        .collect()
 }
 
 /// A model node written by a row. A self-relationship uses one node twice,
@@ -680,6 +835,9 @@ pub(super) fn graph_output(
     let mut params: Vec<(String, String)> = Vec::new();
     let mut param_types: Vec<(String, String)> = Vec::new();
     let mut nodes: Vec<ModelNode> = Vec::new();
+    let mut name_columns: Vec<(String, String)> = Vec::new();
+    // Columns that hold the label a `using-value` mapping picks.
+    let mut chosen: Vec<(String, String)> = Vec::new();
     // Relationship name and `property = value`.
     let mut relationship_sets: Vec<(&str, String)> = Vec::new();
     for m in list(e, "mappings", "mapping") {
@@ -704,6 +862,7 @@ pub(super) fn graph_output(
             hop @ ("Date" | "LocalDateTime" | "DateTime") => note(format!(
                 "{property} is a {hop} in Hop and is stored as text"
             )),
+            "Vector" => param_types.push((parameter.clone(), "vector".into())),
             hop => return Err(format!("{hop} properties are not supported yet")),
         }
         let value = format!("pr.{parameter}");
@@ -723,6 +882,7 @@ pub(super) fn graph_output(
                     .filter_map(|l| l.as_str().map(quote))
                     .collect();
                 let mut added = Vec::new();
+                let mut picked: Vec<(String, String, String)> = Vec::new();
                 for mapping in list(e, "node_mappings", "node_mapping") {
                     if txt(mapping, "node_name") != Some(target) {
                         continue;
@@ -730,6 +890,15 @@ pub(super) fn graph_output(
                     match txt(mapping, "node_mapping_type").unwrap_or("all") {
                         "all" => {}
                         "first" => labels.truncate(1),
+                        "using-value" => {
+                            let get =
+                                |k: &str| txt(mapping, k).ok_or("an incomplete label mapping");
+                            picked.push((
+                                get("field_name")?.to_string(),
+                                get("field_value")?.to_string(),
+                                get("target_label")?.to_string(),
+                            ));
+                        }
                         "add-label" => {
                             let field = txt(mapping, "field_name")
                                 .ok_or("a label mapping without a field")?;
@@ -755,16 +924,39 @@ pub(super) fn graph_output(
                     .filter(|m| txt(m, "node_name") == Some(target))
                     .map(|m| txt(m, "node_mapping_type").unwrap_or("all"))
                     .collect();
-                if !explicit.is_empty() && explicit.iter().all(|t| *t == "add-label") {
+                if !explicit.is_empty()
+                    && explicit
+                        .iter()
+                        .all(|t| matches!(*t, "add-label" | "using-value"))
+                {
                     labels.clear();
                 }
-                if labels.is_empty() {
+                if labels.is_empty() && picked.is_empty() {
                     return Err(format!("node `{target}` has no label to match on"));
+                }
+                let mut labels: String = labels.iter().map(|l| format!(":{l}")).collect();
+                if !picked.is_empty() {
+                    let name = format!("n{}", name_columns.len());
+                    let column = format!("label of {target} ({name})");
+                    let expr = picked.iter().rev().fold(
+                        "null".to_string(),
+                        |other, (field, value, label)| {
+                            format!(
+                                "if(to_text({}) = '{}', '{}', {other})",
+                                crate::import::column(field),
+                                value.replace('\'', "''"),
+                                label.replace('\'', "''")
+                            )
+                        },
+                    );
+                    labels.push_str(&format!(":`{{{{{name}}}}}`"));
+                    chosen.push((column.clone(), expr));
+                    name_columns.push((name, column));
                 }
                 nodes.push(ModelNode {
                     name: target,
                     hint,
-                    labels: labels.iter().map(|l| format!(":{l}")).collect(),
+                    labels,
                     keys: Vec::new(),
                     others: Vec::new(),
                     added,
@@ -903,7 +1095,8 @@ pub(super) fn graph_output(
         .unwrap_or(1)
         .max(1);
     let url = db.neo4j_url(connection, notes)?;
-    Ok(fed_or_once(
+    supported_by(&url, &lines.join("\n"))?;
+    let mut steps = fed_or_once(
         s,
         db,
         StepDef {
@@ -913,6 +1106,7 @@ pub(super) fn graph_output(
                 query: lines.join("\n"),
                 params,
                 param_types,
+                name_columns,
                 unwind: Some("props".into()),
                 batch_size,
                 keep_input: true,
@@ -920,7 +1114,25 @@ pub(super) fn graph_output(
             })),
             note: None,
         },
-    ))
+    );
+    if !chosen.is_empty() {
+        let columns: Vec<String> = chosen.iter().map(|(c, _)| c.clone()).collect();
+        let at = steps.len() - 1;
+        steps.insert(
+            at,
+            StepDef {
+                name: crate::import::named(&s.name, "labels"),
+                kind: StepKind::Calc { columns: chosen },
+                note: None,
+            },
+        );
+        steps.push(StepDef {
+            name: crate::import::named(&s.name, "drop labels"),
+            kind: StepKind::Remove { columns },
+            note: None,
+        });
+    }
+    Ok(steps)
 }
 
 /// The parameter holding `field` as text, to choose labels or relationships.
@@ -960,7 +1172,7 @@ fn quote(name: &str) -> String {
 
 /// The statement for one `<update>` of the index or constraint action, as
 /// Hop's Neo4j dialect writes it.
-fn schema_statement(u: &Element, constraint: bool) -> Result<String, String> {
+fn schema_statement(u: &Element, constraint: bool, db: &str) -> Result<String, String> {
     let name = txt(u, "index_name").unwrap_or("");
     let kind = if constraint { "constraint" } else { "index" };
     let create = match txt(u, "update_type").unwrap_or("CREATE") {
@@ -970,7 +1182,8 @@ fn schema_statement(u: &Element, constraint: bool) -> Result<String, String> {
     };
     let vector =
         !constraint && txt(u, "index_type").is_some_and(|t| t.eq_ignore_ascii_case("VECTOR"));
-    if !create {
+    // Memgraph and FalkorDB name an index by its label and properties.
+    if !create && db == "NEO4J" {
         if name.is_empty() {
             return Err(format!("dropping a {kind} needs its name"));
         }
@@ -999,6 +1212,18 @@ fn schema_statement(u: &Element, constraint: bool) -> Result<String, String> {
         return Err(format!("a {kind} without properties"));
     }
     let list = properties.join(", ");
+    if db != "NEO4J" {
+        return other_schema(
+            u,
+            constraint,
+            db,
+            create,
+            name,
+            object,
+            variable == "r",
+            &properties,
+        );
+    }
     if vector {
         if name.is_empty() || properties.len() != 1 {
             return Err("a vector index needs a name and one property".into());
@@ -1037,8 +1262,101 @@ fn schema_statement(u: &Element, constraint: bool) -> Result<String, String> {
     ))
 }
 
+/// Indexes and constraints in the words of Memgraph and FalkorDB.
+#[allow(clippy::too_many_arguments)]
+fn other_schema(
+    u: &Element,
+    constraint: bool,
+    db: &str,
+    create: bool,
+    name: &str,
+    object: &str,
+    relationship: bool,
+    properties: &[String],
+) -> Result<String, String> {
+    let kind = if constraint { "constraint" } else { "index" };
+    let label = quote(object);
+    let list = properties.join(", ");
+    let names: Vec<&str> = properties
+        .iter()
+        .filter_map(|p| p.split_once('.').map(|(_, name)| name))
+        .collect();
+    let verb = if create { "CREATE" } else { "DROP" };
+    let pattern = if relationship {
+        format!("()-[r:{label}]-()")
+    } else {
+        format!("(n:{label})")
+    };
+    let vector =
+        !constraint && txt(u, "index_type").is_some_and(|t| t.eq_ignore_ascii_case("VECTOR"));
+    if vector {
+        if names.len() != 1 {
+            return Err("a vector index needs one property".into());
+        }
+        let dimensions = || txt(u, "vector_dimensions").ok_or("a vector index without dimensions");
+        let similarity = txt(u, "vector_similarity")
+            .unwrap_or("COSINE")
+            .to_ascii_lowercase();
+        return match db {
+            "MEMGRAPH" if !create => {
+                if name.is_empty() {
+                    return Err("dropping a vector index needs its name".into());
+                }
+                Ok(format!("DROP VECTOR INDEX {}", quote(name)))
+            }
+            "MEMGRAPH" => {
+                if name.is_empty() {
+                    return Err("a vector index needs a name".into());
+                }
+                let edge = if relationship { " EDGE" } else { "" };
+                let metric = if similarity == "euclidean" {
+                    "l2sq"
+                } else {
+                    "cos"
+                };
+                Ok(format!(
+                    "CREATE VECTOR{edge} INDEX {} ON :{label}({}) WITH CONFIG {{\"dimension\": {}, \"capacity\": 100000, \"metric\": \"{metric}\"}}",
+                    quote(name),
+                    names[0],
+                    dimensions()?
+                ))
+            }
+            "FALKORDB" if !create => Ok(format!("DROP VECTOR INDEX FOR {pattern} ON ({list})")),
+            "FALKORDB" => Ok(format!(
+                "CREATE VECTOR INDEX FOR {pattern} ON ({list}) OPTIONS {{dimension: {}, similarityFunction: '{similarity}'}}",
+                dimensions()?
+            )),
+            _ => Err(format!("this {kind} cannot be written for this database")),
+        };
+    }
+    let names = names.join(", ");
+    match (
+        db,
+        constraint,
+        txt(u, "constraint_type").unwrap_or("UNIQUE"),
+    ) {
+        ("MEMGRAPH", false, _) if relationship => {
+            Ok(format!("{verb} EDGE INDEX ON :{label}({names})"))
+        }
+        ("MEMGRAPH", false, _) => Ok(format!("{verb} INDEX ON :{label}({names})")),
+        ("MEMGRAPH", true, "UNIQUE") if !relationship => Ok(format!(
+            "{verb} CONSTRAINT ON {pattern} ASSERT {list} IS UNIQUE"
+        )),
+        ("MEMGRAPH", true, "NOT_NULL") if !relationship && properties.len() == 1 => Ok(format!(
+            "{verb} CONSTRAINT ON {pattern} ASSERT EXISTS ({list})"
+        )),
+        ("FALKORDB", false, _) => Ok(format!("{verb} INDEX FOR {pattern} ON ({list})")),
+        _ => Err(format!("this {kind} cannot be written for this database")),
+    }
+}
+
 /// The script of the index (`constraint = false`) or constraint action.
-pub(crate) fn schema_script(e: &Element, constraint: bool) -> Result<String, String> {
+pub(crate) fn schema_script(e: &Element, constraint: bool, url: &str) -> Result<String, String> {
+    let kind = url
+        .trim_start_matches("${")
+        .split('_')
+        .next()
+        .unwrap_or_default();
     let updates = e
         .child("updates")
         .map(|u| u.children_named("update").collect::<Vec<_>>())
@@ -1048,7 +1366,7 @@ pub(crate) fn schema_script(e: &Element, constraint: bool) -> Result<String, Str
     }
     let statements = updates
         .into_iter()
-        .map(|u| schema_statement(u, constraint))
+        .map(|u| schema_statement(u, constraint, kind))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(statements.join("\n;\n"))
 }
@@ -1061,7 +1379,7 @@ mod tests {
     fn other_graph_databases_are_not_neo4j() {
         let dir = std::env::temp_dir().join(format!("hoppin-graphdb-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("metadata/graph-database-connection")).unwrap();
-        for (file, kind) in [("a", "NEO4J"), ("b", "FALKORDB")] {
+        for (file, kind) in [("a", "NEO4J"), ("b", "GREMLIN")] {
             std::fs::write(
                 dir.join(format!("metadata/graph-database-connection/{file}.json")),
                 format!(r#"{{"name":"{file}","graphDatabase":{{"{kind}":{{"server":"h"}}}}}}"#),
@@ -1086,7 +1404,7 @@ mod tests {
         ctx.neo4j_url("a", &mut vec![]).unwrap();
         assert_eq!(ctx.urls[0].1, "neo4j+http://h:7474");
         let err = ctx.neo4j_url("b", &mut vec![]).unwrap_err();
-        assert!(err.contains("FALKORDB"), "{err}");
+        assert!(err.contains("GREMLIN"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1152,21 +1470,21 @@ mod tests {
             "<action><updates><update><index_name>i</index_name><object_name>Person</object_name><object_properties>id, name</object_properties><object_type>NODE</object_type><update_type>CREATE</update_type></update><update><index_name>old</index_name><update_type>DROP</update_type></update></updates></action>",
         );
         assert_eq!(
-            schema_script(&index, false).unwrap(),
+            schema_script(&index, false, "${NEO4J_A}").unwrap(),
             "CREATE INDEX `i` IF NOT EXISTS FOR (n:`Person`) ON (n.`id`, n.`name`)\n;\nDROP INDEX `old` IF EXISTS"
         );
         let unique = action(
             "<action><updates><update><index_name>u</index_name><object_name>KNOWS</object_name><object_properties>since</object_properties><object_type>RELATIONSHIP</object_type><constraint_type>UNIQUE</constraint_type><update_type>CREATE</update_type></update></updates></action>",
         );
         assert_eq!(
-            schema_script(&unique, true).unwrap(),
+            schema_script(&unique, true, "${NEO4J_A}").unwrap(),
             "CREATE CONSTRAINT `u` IF NOT EXISTS FOR ()-[r:`KNOWS`]-() REQUIRE r.`since` IS UNIQUE"
         );
         let vector = action(
             "<action><updates><update><index_name>v</index_name><object_name>Doc</object_name><object_properties>embedding</object_properties><index_type>VECTOR</index_type><vector_dimensions>3</vector_dimensions><vector_similarity>EUCLIDEAN</vector_similarity><update_type>CREATE</update_type></update></updates></action>",
         );
         assert_eq!(
-            schema_script(&vector, false).unwrap(),
+            schema_script(&vector, false, "${NEO4J_A}").unwrap(),
             "CREATE VECTOR INDEX `v` IF NOT EXISTS FOR (n:`Doc`) ON (n.`embedding`) OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'euclidean'}}"
         );
     }
@@ -1230,5 +1548,34 @@ mod tests {
         );
         assert_eq!(c.params.len(), 4);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn graph_addresses_by_type() {
+        let url = |kind: &str, settings: &str| {
+            let json: Value = serde_json::from_str(settings).unwrap();
+            graph_url("g", kind, &json, "P", &mut Vec::new()).unwrap()
+        };
+        assert_eq!(
+            url(
+                "MEMGRAPH",
+                r#"{"server":"h","boltPort":"${PORT}","username":"u","password":"${PW}"}"#
+            ),
+            "bolt://u:${PW}@h:${PORT}"
+        );
+        assert_eq!(
+            url(
+                "FALKORDB",
+                r#"{"hostname":"h","graphName":"g1","password":"secret"}"#
+            ),
+            "falkordb://h:6379/g1"
+        );
+        assert_eq!(
+            url(
+                "AGE",
+                r#"{"hostname":"h","port":5433,"databaseName":"d","graphName":"g1","creatingGraph":true}"#
+            ),
+            "age://h:5433/d/g1?create=true"
+        );
     }
 }

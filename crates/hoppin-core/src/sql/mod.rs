@@ -23,6 +23,7 @@ mod coerce;
 mod dialect;
 mod names;
 mod plan;
+mod predicate;
 mod run;
 
 pub use change::{
@@ -34,6 +35,7 @@ pub use dialect::{Dialect, ORACLE_BEGIN};
 pub use names::check_columns;
 pub use plan::{
     FailureRecord, LoadMeta, MergeMode, PeriodColumn, Plan, PlanError, Step, Target, plan_append,
-    plan_append_direct, plan_merge, plan_merge_changed, plan_replace,
+    plan_append_direct, plan_merge, plan_merge_changed, plan_replace, table_lock,
 };
+pub use predicate::{months_label, months_predicate};
 pub use run::{RunError, RunErrorKind, RunOptions, RunReport, Session, is_unchanged, run_plan};

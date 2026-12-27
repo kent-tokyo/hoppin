@@ -522,6 +522,14 @@ impl Parser {
                         }
                         (format!("regex_replace({}, {}, {})", a[0], a[1], a[2]), true)
                     }
+                    // Java's system properties are variables in Hop and Pentaho.
+                    "getVariable"
+                        if matches!(args.first(), Some(E::Str(n)) if ["java.", "os.", "user.", "file."]
+                            .iter()
+                            .any(|p| n.starts_with(p))) =>
+                    {
+                        return Err("getVariable reads a Java system property; rewrite it".into());
+                    }
                     "getVariable" => match args.as_slice() {
                         [E::Str(n)] => (quote(&format!("${{{n}}}"))?, true),
                         [E::Str(n), E::Str(d)] => (quote(&format!("${{{n}:-{d}}}"))?, true),

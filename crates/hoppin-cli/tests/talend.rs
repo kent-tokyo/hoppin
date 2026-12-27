@@ -127,3 +127,244 @@ fn migrate_reports_every_tool() {
     assert_eq!(report["files"].as_array().unwrap().len(), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A node with its parameters, tables and flow columns (`name:Type`).
+fn node(component: &str, name: &str, body: &str, columns: &[(&str, &str)]) -> String {
+    let columns: String = columns
+        .iter()
+        .map(|(c, ty)| format!(r#"<column name="{c}" type="id_{ty}"/>"#))
+        .collect();
+    format!(
+        r#"<node componentName="{component}" posX="0" posY="0">{}{body}<metadata connector="FLOW" name="{name}">{columns}</metadata></node>"#,
+        param("UNIQUE_NAME", name)
+    )
+}
+
+fn flow(label: &str, source: &str, target: &str, extra: &str) -> String {
+    format!(
+        r#"<connection connectorName="FLOW" label="{label}" source="{source}" target="{target}" {extra}/>"#
+    )
+}
+
+fn import_and_run(dir: &Path, body: &str) {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<talendfile:ProcessType xmlns:talendfile="platform:/resource/org.talend.model/model/TalendFile.xsd" defaultContext="Default">{body}</talendfile:ProcessType>"#
+    );
+    std::fs::write(dir.join("Job_0.1.item"), xml).unwrap();
+    let (ok, text) = hoppin(dir, &["talend", "import", "Job_0.1.item"]);
+    assert!(ok, "{text}");
+    let (ok, text) = hoppin(dir, &["run", "Job.hoppin.toml"]);
+    assert!(ok, "{text}");
+}
+
+fn input(name: &str, file: &str, columns: &[(&str, &str)]) -> String {
+    let body = [
+        param("FILENAME", &format!("\"{file}\"")),
+        param("FIELDSEPARATOR", "\";\""),
+        param("HEADER", "1"),
+    ]
+    .concat();
+    node("tFileInputDelimited", name, &body, columns)
+}
+
+fn output(name: &str, file: &str, columns: &[(&str, &str)]) -> String {
+    let body = [
+        param("FILENAME", &format!("\"{file}\"")),
+        param("FIELDSEPARATOR", "\";\""),
+        param("INCLUDEHEADER", "true"),
+    ]
+    .concat();
+    node("tFileOutputDelimited", name, &body, columns)
+}
+
+fn read(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file))
+        .unwrap()
+        .replace('\r', "")
+}
+
+#[test]
+fn splits_joins_and_keeps_rows() {
+    let dir = folder("split");
+    std::fs::write(dir.join("in.csv"), "id;tags\n1;a,b\n2;c\n").unwrap();
+    let columns = [("id", "Integer"), ("tags", "String")];
+    let normalize = node(
+        "tNormalize",
+        "split",
+        &[
+            param("NORMALIZE_COLUMN", "tags"),
+            param("ITEMSEPARATOR", "\",\""),
+        ]
+        .concat(),
+        &columns,
+    );
+    // The rows go to memory, come back and are joined together again.
+    let save = node("tHashOutput", "keep", "", &columns);
+    let load = node("tHashInput", "again", &param("LIST", "keep"), &columns);
+    let denormalize = node(
+        "tDenormalize",
+        "join",
+        r#"<elementParameter field="TABLE" name="DENORMALIZE_COLUMNS"><elementValue elementRef="INPUT_COLUMN" value="tags"/><elementValue elementRef="DELIMITER" value="&quot;|&quot;"/></elementParameter>"#,
+        &columns,
+    );
+    let body = [
+        input("in", "in.csv", &columns),
+        normalize,
+        save,
+        load,
+        denormalize,
+        output("out", "out.csv", &columns),
+        flow("row1", "in", "split", ""),
+        flow("row2", "split", "keep", ""),
+        r#"<connection connectorName="SUBJOB_OK" source="in" target="again"/>"#.to_string(),
+        flow("row3", "again", "join", ""),
+        flow("row4", "join", "out", ""),
+    ]
+    .concat();
+    import_and_run(&dir, &body);
+    assert_eq!(read(&dir, "out.csv"), "id;tags\n1;a|b\n2;c\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn takes_fields_out_of_a_line() {
+    let dir = folder("extract");
+    std::fs::write(dir.join("in.txt"), "7,Ann\n8,Bo\n").unwrap();
+    let line = [("line", "String")];
+    let fields = [("id", "Integer"), ("who", "String")];
+    let body = [
+        node(
+            "tFileInputFullRow",
+            "in",
+            &param("FILENAME", "\"in.txt\""),
+            &line,
+        ),
+        node(
+            "tExtractDelimitedFields",
+            "cut",
+            &[param("FIELD", "line"), param("FIELDSEPARATOR", "\",\"")].concat(),
+            &fields,
+        ),
+        output("out", "out.csv", &fields),
+        flow("row1", "in", "cut", ""),
+        flow("row2", "cut", "out", ""),
+    ]
+    .concat();
+    import_and_run(&dir, &body);
+    assert_eq!(read(&dir, "out.csv"), "id;who\n7;Ann\n8;Bo\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn maps_variables_and_rejected_rows() {
+    let dir = folder("tmap");
+    std::fs::write(dir.join("in.csv"), "who;land\nann;uk\nbo;fr\ncy;xx\n").unwrap();
+    std::fs::write(dir.join("lands.csv"), "code;title\nUK;Britain\nFR;France\n").unwrap();
+    let person = [("who", "String"), ("land", "String")];
+    let land = [("code", "String"), ("title", "String")];
+    let named = [("who", "String"), ("title", "String")];
+    let entry = |name: &str, expression: &str| {
+        format!(
+            r#"<mapperTableEntries name="{name}" expression="{}" type="id_String"/>"#,
+            expression.replace('"', "&quot;")
+        )
+    };
+    let table = |kind: &str, name: &str, extra: &str, entries: &[String]| {
+        format!(
+            r#"<{kind} name="{name}" {extra}>{}</{kind}>"#,
+            entries.concat()
+        )
+    };
+    let data = [
+        table(
+            "varTables",
+            "Var",
+            "",
+            &[entry("big", "StringHandling.UPCASE(row1.who)")],
+        ),
+        table(
+            "outputTables",
+            "found",
+            "",
+            &[entry("who", "Var.big"), entry("title", "row2.title")],
+        ),
+        table(
+            "outputTables",
+            "lost",
+            r#"rejectInnerJoin="true""#,
+            &[entry("who", "row1.who")],
+        ),
+        table(
+            "outputTables",
+            "french",
+            r#"activateExpressionFilter="true" expressionFilter="row1.land.startsWith(&quot;f&quot;)""#,
+            &[entry("who", "row1.who")],
+        ),
+        table("inputTables", "row1", "", &[]),
+        table(
+            "inputTables",
+            "row2",
+            r#"innerJoin="true" matchingMode="UNIQUE_MATCH""#,
+            &[entry("code", "StringHandling.UPCASE(row1.land)")],
+        ),
+    ]
+    .concat();
+    let data = format!("<nodeData>{data}</nodeData>");
+    let who = [("who", "String")];
+    let map = format!(
+        r#"<node componentName="tMap" posX="0" posY="0">{}{data}<metadata connector="FLOW" name="found"><column name="who" type="id_String"/><column name="title" type="id_String"/></metadata><metadata connector="FLOW" name="lost"><column name="who" type="id_String"/></metadata><metadata connector="FLOW" name="french"><column name="who" type="id_String"/></metadata></node>"#,
+        param("UNIQUE_NAME", "map")
+    );
+    let body = [
+        input("in", "in.csv", &person),
+        input("lands", "lands.csv", &land),
+        map,
+        output("a", "found.csv", &named),
+        output("b", "lost.csv", &who),
+        output("c", "french.csv", &who),
+        flow("row1", "in", "map", ""),
+        flow("row2", "lands", "map", r#"lineStyle="8""#),
+        flow("found", "map", "a", ""),
+        flow("lost", "map", "b", ""),
+        flow("french", "map", "c", ""),
+    ]
+    .concat();
+    import_and_run(&dir, &body);
+    assert_eq!(
+        read(&dir, "found.csv"),
+        "who;title\nANN;Britain\nBO;France\n"
+    );
+    assert_eq!(read(&dir, "lost.csv"), "who\ncy\n");
+    assert_eq!(read(&dir, "french.csv"), "who\nbo\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn migrate_converts_a_folder_into_a_new_one() {
+    let dir = folder("batch");
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join("jobs")).unwrap();
+    std::fs::write(project.join("jobs/Big_0.1.item"), job("")).unwrap();
+    std::fs::write(project.join("jobs/items.csv"), "name;qty\nb;5\n").unwrap();
+    std::fs::write(
+        project.join("t.ktr"),
+        r#"<transformation><info><name>t</name></info><order/><step><name>x</name><type>NoSuchStep</type></step></transformation>"#,
+    )
+    .unwrap();
+    let (ok, text) = hoppin(&dir, &["migrate", "--out", "project/new", "project"]);
+    assert!(!ok, "{text}");
+    let (ok, text) = hoppin(&dir, &["migrate", "--out", "new", "project"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("Converted 1 files"), "{text}");
+    let report = read(&dir, "new/migration-report.txt");
+    assert!(report.contains("Pentaho: t.ktr"), "{report}");
+    assert!(!project.join("jobs/Big.hoppin.toml").exists());
+    let (ok, text) = hoppin(&dir.join("new/jobs"), &["run", "Big.hoppin.toml"]);
+    assert!(ok, "{text}");
+    assert_eq!(read(&dir, "new/jobs/big.csv"), "name,qty\nb,5\n");
+    // An existing folder is not written into.
+    let (ok, text) = hoppin(&dir, &["migrate", "--out", "new", "project"]);
+    assert!(!ok, "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

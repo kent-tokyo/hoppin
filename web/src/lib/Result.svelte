@@ -1,13 +1,11 @@
 <script lang="ts">
+  import PreviewTable from './PreviewTable.svelte';
   import { Workflow } from '@lucide/svelte';
   import { startPipeline } from './starter';
   import { onMount } from 'svelte';
-  import { FileUp, TriangleAlert, CircleCheck, ListFilter, X } from '@lucide/svelte';
+  import { FileUp, TriangleAlert, CircleCheck } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
-  import SortButton from './SortButton.svelte';
-  import FilterRow from './FilterRow.svelte';
-  import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
   import {
     DELIMITERS,
     ENCODINGS,
@@ -53,21 +51,8 @@
   const issues = $derived(p?.issues.filter((i) => i.code !== 'encoding_uncertain') ?? []);
   const issueCount = $derived(issues.length + (lowConfidence ? 1 : 0));
 
-  // Sorting and filtering of the rows on screen; a new preview starts over.
-  let sort: SortState = $state(null);
+  // Whether the preview shows its filter boxes; kept from one preview to the next.
   let filtering = $state(false);
-  let filters: string[] = $state([]);
-  $effect(() => {
-    void p;
-    sort = null;
-    filters = [];
-  });
-  const filtered = $derived(filters.some((f) => f?.trim()));
-  const rows = $derived.by(() => {
-    if (!p) return [];
-    const cell = (r: Preview['sample'][number], c: number) => r.fields[c] ?? '';
-    return sortRows(filterRows(p.sample, filters, cell), sort, cell, lang);
-  });
 
   /** The issue in the UI language, or its English text when the code is new. */
   function issueText(i: Issue): string {
@@ -151,68 +136,20 @@
           </div>
         </dl>
 
-        <section class="panel table-panel" aria-labelledby="preview-title">
-          <div class="panel-head">
-            <h2 id="preview-title">{t('preview.title')}</h2>
-            <span class="count mono tabular">
-              {#if filtered}
-                {t('tbl.matched', { shown: i18n.number(rows.length), total: i18n.number(p.sample.length) })}
-              {:else}
-                {t('preview.count', { shown: i18n.number(p.sample.length), total: i18n.number(p.rows) })}
-              {/if}
-            </span>
-            <div class="table-tools">
-              {#if filtered}
-                <button class="btn ghost sm" onclick={() => (filters = [])}>
-                  <X size={14} strokeWidth={1.5} />{t('tbl.clear')}
-                </button>
-              {/if}
-              <button
-                class="btn sm"
-                class:secondary={filtering}
-                aria-pressed={filtering}
-                title={t('tbl.note')}
-                onclick={() => (filtering = !filtering)}
-              >
-                <ListFilter size={14} strokeWidth={1.5} />{t('tbl.filter')}
-              </button>
-            </div>
-          </div>
-          <div class="scroll">
-            <table class="data" {lang}>
-              <thead>
-                <tr>
-                  <th class="ln mono" scope="col">{t('preview.line')}</th>
-                  {#each p.headers as h, i (i)}
-                    <th scope="col" class:num={numeric.has(i)} aria-sort={ariaSort(sort, i)}>
-                      <SortButton
-                        name={h}
-                        type={t(`type.${p.columns[i]?.type ?? 'string'}`)}
-                        col={i}
-                        {sort}
-                        onsort={(c) => (sort = nextSort(sort, c))}
-                      />
-                    </th>
-                  {/each}
-                </tr>
-                {#if filtering}
-                  <FilterRow names={p.headers} bind:filters {numeric} />
-                {/if}
-              </thead>
-              <tbody>
-                {#each rows as row (row.line)}
-                  <tr class:flag={mojibakeLines.has(row.line)}>
-                    <td class="ln mono tabular">{row.line}</td>
-                    {#each row.fields as f, i (i)}
-                      <td class:num={numeric.has(i)}>{f}</td>
-                    {/each}
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-            {#if filtered && !rows.length}<p class="no-match">{t('tbl.none')}</p>{/if}
-          </div>
-        </section>
+        <PreviewTable
+          title={t('preview.title')}
+          titleId="preview-title"
+          headers={p.headers}
+          columns={p.columns}
+          sample={p.sample}
+          total={p.rows}
+          {numeric}
+          cells={(row) => row.fields}
+          collate={lang}
+          {lang}
+          flagged={mojibakeLines}
+          bind:filtering
+        />
       </div>
 
       <aside class="side">
@@ -432,8 +369,7 @@
     padding: 20px;
   }
 
-  .panel h2,
-  .panel-head h2 {
+  .panel h2 {
     font-size: 15px;
     font-weight: 600;
     display: flex;
@@ -446,102 +382,6 @@
     color: var(--muted);
     font-size: 12px;
     font-weight: 400;
-  }
-
-  .table-panel {
-    padding: 0;
-    overflow: hidden;
-  }
-
-  .panel-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 16px 20px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .scroll {
-    overflow: auto;
-    max-height: calc(100vh - 360px);
-    min-height: 120px;
-  }
-
-  /* The preview table: the file as Hoppin reads it. */
-  .data {
-    border-collapse: separate;
-    border-spacing: 0;
-    min-width: 100%;
-    font-size: 13px;
-  }
-
-  .data th,
-  .data td {
-    padding: 0 16px;
-    height: 36px;
-    border-bottom: 1px solid var(--line);
-    white-space: nowrap;
-    text-align: left;
-    max-width: 320px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .table-tools {
-    display: flex;
-    gap: 8px;
-  }
-
-  .no-match {
-    padding: 24px 20px;
-    color: var(--muted);
-    font-size: 13px;
-  }
-
-  .data thead th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    height: 52px;
-    background: var(--card);
-    font-weight: 500;
-    vertical-align: middle;
-    border-bottom: 1px solid var(--line-strong);
-  }
-
-  .data .num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .data .ln {
-    position: sticky;
-    left: 0;
-    width: 1%;
-    color: var(--muted);
-    font-size: 12px;
-    text-align: right;
-    background: var(--card);
-    border-right: 1px solid var(--line);
-  }
-
-  .data thead .ln {
-    z-index: 2;
-    background: var(--card);
-    font-weight: 400;
-  }
-
-  .data tbody tr:hover td {
-    background: var(--raised);
-  }
-
-  .data tbody tr.flag td {
-    background: var(--negative-soft);
-  }
-  .data tbody tr.flag .ln {
-    color: var(--negative);
-    box-shadow: inset 2px 0 0 var(--negative);
   }
 
   .side {

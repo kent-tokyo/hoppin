@@ -29,6 +29,9 @@ pub struct Write {
     pub skip_unchanged: bool,
     pub stage: Option<String>,
     pub stage_url: Option<String>,
+    /// Do not take the turn-taking lock on the table: this run may write it
+    /// from elsewhere too, which would wait for itself.
+    pub unlocked: bool,
 }
 
 pub struct DbWriter {
@@ -255,6 +258,7 @@ pub(super) async fn load(
         .collect();
     source.strict_values = how.skip_unchanged;
     source.sqlite_lossless = how.skip_unchanged && d == Dialect::Sqlite;
+    source.postgres = d == Dialect::Postgres;
     if how.skip_unchanged {
         let defs = db
             .column_defs(&table)
@@ -391,14 +395,18 @@ pub(super) async fn load(
             .iter()
             .position(|s| matches!(s, Step::Begin(_)))
             .expect("an append plan opens a transaction");
-        plan.steps.insert(
-            at + 1,
-            Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))),
-        );
+        let mut replace = table_lock(d, &table);
+        replace.push(Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))));
+        plan.steps.splice(at + 1..at + 1, replace);
         plan
     } else {
         plan_append_direct(d, &target, &meta, false).map_err(|e| e.to_string())?
     };
+    let mut plan = plan;
+    if how.unlocked {
+        let lock = table_lock(d, &table);
+        plan.steps.retain(|s| !lock.contains(s));
+    }
     // Everything up to the COMMIT, then wait for the other outputs.
     let mut head = plan.clone();
     let tail = match head.steps.iter().position(|s| matches!(s, Step::Commit)) {

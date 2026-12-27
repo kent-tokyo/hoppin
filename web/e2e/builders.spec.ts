@@ -132,3 +132,8 @@ test('shrinks the map to its width', async ({ page }) => {
     return svg.viewBox.baseVal.width * 0.5 > el.clientWidth - 16 || svg.width.baseVal.value <= el.clientWidth - 16 + 1;
   })).toBe(true);
 });
+
+test('warns that float can change amounts', async ({ page }) => {
+  await openWith(page, 'cast', [field('columns', '{ "金額" = "float" }')]);
+  await expect(page.locator('.step-note')).toContainText('BigNumber');
+});

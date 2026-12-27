@@ -139,7 +139,16 @@ Snowflake は一部の値をエラーなしで丸めたり切り捨てたりす�
 
 CSV はヘッダー行の列名で `--columns` と対応づける（列の順序は問わない）。読めない行が 1 行でもあれば中止する。`--sum-columns` の列では `1,234`・`▲234`・`(234)`・`¥1,234` のような金額表記を数値として登録し（Snowflake はそのままでは受け付けない）、それ以外の文字列があれば中止する。合計は浮動小数点を使わず 128 ビットの 10 進数で計算する。
 
-Excel ファイルも同じく列名で対応づける。読み方は `hoppin inspect` と同じオプションで指定する: `--sheet`（シート名か番号、既定は先頭）、`--header-row`（既定 `auto` はタイトル行を飛ばして見出し行を探す）、`--header-rows`、`--data-start`、`--merged fill`、`--skip-hidden`、`--password-env` など。日付セルは `YYYY-MM-DD`（時刻があれば `YYYY-MM-DD HH:MM:SS`）、`#N/A` などのエラーセルがあれば中止する。CSV と Excel を混ぜて指定してもよい。これらの設定は取込のフィンガープリントに含まれるので、シートや見出し行を変えると `--skip-unchanged` でも取り込み直す。
+Excel ファイルも同じく列名で対応づける。読み方は `hoppin inspect` と同じオプションで指定する: `--sheet`（シート名か番号、既定は先頭）、`--header-row`（既定 `auto` はタイトル行を飛ばして見出し行を探す）、`--header-rows`、`--data-start`、`--merged fill`、`--skip-hidden`、`--password-env` など。日付セルは `YYYY-MM-DD`（時刻があれば `YYYY-MM-DD HH:MM:SS`）、`#N/A` などのエラーセルがあれば中止する。表示形式がゼロだけの整数（`000000` で `001234` と表示するコードなど）は、Excel の表示どおりゼロを付けて取り込む（`.xlsx`・`.xlsm`）。数値の列では同じ数値として読む。CSV と Excel を混ぜて指定してもよい。これらの設定は取込のフィンガープリントに含まれるので、シートや見出し行を変えると `--skip-unchanged` でも取り込み直す。
+
+## 失敗後の再実行
+
+失敗した実行は、そのままもう一度実行できる。
+
+- `replace` と `db-output` は一時テーブルに読み込み、対象テーブルは 1 つのトランザクションでだけ変更する。失敗しても対象テーブルは変わらない。
+- `--stage` では、実行ごとに新しいフォルダーに書く。一時的な理由（サーバーエラーや切断）で失敗した S3 へのリクエストは、S3 クライアントが 3 分以内に最大 10 回まで再試行し、それでも失敗したら中止する。
+- `COPY INTO` が失敗すると、調査用にファイルがその実行のフォルダーに残る。以後の実行は読まないので、確認後に削除する。
+- `snowflake-copy` は既定で `FORCE = FALSE` なので、そのテーブルに読み込み済みのファイルは Snowflake が飛ばす（記録は 64 日間残る）。
 
 ## 外部ステージ経由の一括ロード（`--stage`）
 
@@ -237,6 +246,15 @@ hoppin snowflake-schema --table SALES.PUBLIC.ORDERS \
 hoppin snowflake-schema --table SALES.PUBLIC.ORDERS --from orders.xlsx \
   --column 'ID=NUMBER(20,0)'
 ```
+
+`--offline` は Snowflake に接続せずに `CREATE TABLE` を表示するので、アカウントの準備前にテーブルを設計できる。`--check` は `--from` の全部の値を読み、列の型（テーブルがあればその型）に入らない値を列と行番号付きで一覧にする。桁数や小数桁が足りない `NUMBER(p,s)`、短すぎる `VARCHAR(n)`、読めない日付などである。入らない値があれば何も作らず、終了コードは 1。ファイルの数値と日付の書き方は `--decimal`・`--date-order`・`--locale` で指定する。
+
+```bash
+hoppin snowflake-schema --table SALES.PUBLIC.ORDERS --from orders.xlsx \
+  --column '金額=NUMBER(12,2)' --offline --check
+```
+
+列名はファイルのまま使うので、取り込み時に一致する。大文字の英数字以外の名前（日本語、小文字、`ORDER` などの予約語）は、手書きの SQL では二重引用符が必要で、コマンドがその名前を一覧にする。
 
 整数は `NUMBER(38,0)`、小数は `NUMBER(38,桁数)`、日付・日時・真偽値はそれぞれの Snowflake の型になり、それ以外は文字列になる。テーブルの新規作成向けで、型の違う既存テーブルに対しては差分を報告するだけで何も変更しない。
 

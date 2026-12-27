@@ -30,6 +30,55 @@ pub(super) fn key_indices(
     Ok(indices)
 }
 
+/// Both inputs of a keyed comparison, opened and checked against each other.
+pub(super) struct KeyedInputs {
+    pub(super) a: CsvReader,
+    pub(super) b: CsvReader,
+    pub(super) headers: csv::StringRecord,
+    pub(super) indices: Vec<usize>,
+    pub(super) rules: Rules,
+}
+
+/// Open both files and resolve the key columns. `None` means the headers
+/// differ, so there is nothing to match rows by.
+pub(super) fn open_keyed(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    keys: &[String],
+    options: &Options<'_>,
+    policy: &ComparePolicy,
+) -> Result<Option<KeyedInputs>, String> {
+    let mut a = reader(before, delimiter, policy.before_encoding)?;
+    let mut b = reader(after, delimiter, policy.after_encoding)?;
+    let headers = a
+        .headers()
+        .map_err(|e| format!("{}: {e}", before.display()))?
+        .clone();
+    let other = b
+        .headers()
+        .map_err(|e| format!("{}: {e}", after.display()))?
+        .clone();
+    if headers.is_empty() || other.is_empty() {
+        return Err("both CSV files need a header row".into());
+    }
+    if headers != other {
+        return Ok(None);
+    }
+    let indices = key_indices(&headers, keys)?;
+    let rules = Rules::new(&headers, options, policy)?;
+    if indices.iter().any(|&i| rules.ignored[i]) {
+        return Err("a key column cannot also be ignored".into());
+    }
+    Ok(Some(KeyedInputs {
+        a,
+        b,
+        headers,
+        indices,
+        rules,
+    }))
+}
+
 /// Index parsed records on disk so memory does not grow with input row count.
 pub fn compare_keyed(
     before: &Path,
@@ -79,27 +128,16 @@ pub fn compare_keyed_with_options_policy(
     options: &Options<'_>,
     policy: &ComparePolicy,
 ) -> Result<Report, String> {
-    let mut a = reader(before, delimiter, policy.before_encoding)?;
-    let mut b = reader(after, delimiter, policy.after_encoding)?;
-    let headers = a
-        .headers()
-        .map_err(|e| format!("{}: {e}", before.display()))?
-        .clone();
-    let other = b
-        .headers()
-        .map_err(|e| format!("{}: {e}", after.display()))?
-        .clone();
-    if headers.is_empty() || other.is_empty() {
-        return Err("both CSV files need a header row".into());
-    }
-    if headers != other {
+    let Some(KeyedInputs {
+        mut a,
+        mut b,
+        headers,
+        indices,
+        mut rules,
+    }) = open_keyed(before, after, delimiter, keys, options, policy)?
+    else {
         return compare_with_options_policy(before, after, delimiter, options, policy);
-    }
-    let indices = key_indices(&headers, keys)?;
-    let mut rules = Rules::new(&headers, options, policy)?;
-    if indices.iter().any(|&i| rules.ignored[i]) {
-        return Err("a key column cannot also be ignored".into());
-    }
+    };
     let temp = tempfile::Builder::new()
         .prefix("hoppin-compare-csv-")
         .tempdir()

@@ -9,6 +9,7 @@
 //! end it. Sessions use ISO date formats and `.` as the decimal point, so
 //! text values convert the same way as elsewhere.
 
+use crate::percent_decode as decode;
 use hoppin_core::data::Value;
 use hoppin_core::sql::ORACLE_BEGIN;
 use oracledb::{Config, Connection, OracleTimestamp, Row};
@@ -24,25 +25,6 @@ impl From<oracledb::Error> for DbError {
     fn from(e: oracledb::Error) -> Self {
         DbError(e.to_string())
     }
-}
-
-fn decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// (user, password, `host:port/service`) of an `oracle://` URL.

@@ -27,6 +27,12 @@ pub(super) fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>
         return Err("no fields listed (Hop then uses every field); list them".into());
     }
     // Hop sums a Number as Java writes it (`7.0`).
+    if flag(e, "compatibilityMode") {
+        notes.push(format!(
+            "{}: the checksum's compatibility mode is not reproduced, so sums over dates or Booleans differ",
+            s.name
+        ));
+    }
     let values: Vec<String> = names
         .iter()
         .map(|n| format!("hop_to_string({n}, 'java')"))
@@ -507,15 +513,26 @@ pub(super) fn sequence(s: &Step) -> Result<Vec<StepDef>, String> {
         if increment == 0 {
             return Err("the increment is 0".into());
         }
+        let start = int("start_at", 1)?;
+        // Hop only starts again when the maximum lies beyond the start in
+        // the direction it counts.
+        let max = txt(e, "max_value")
+            .map(|_| int("max_value", 0))
+            .transpose()?
+            .filter(|max| {
+                if increment > 0 {
+                    *max > start
+                } else {
+                    *max < start
+                }
+            });
         StepKind::Sequence {
             column: txt(e, "valuename")
                 .ok_or("no field name for the sequence")?
                 .to_string(),
-            start: int("start_at", 1)?,
+            start,
             increment,
-            max: txt(e, "max_value")
-                .map(|_| int("max_value", 0))
-                .transpose()?,
+            max,
             reset: Vec::new(),
         }
     } else {

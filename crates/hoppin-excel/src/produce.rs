@@ -19,7 +19,7 @@ use hoppin_csv::{CsvOptions, CsvReader, HeaderMode};
 
 use crate::cell::{Cell, is_midnight, serial_to_timestamp, time_text};
 use crate::layout::{self, Layout};
-use crate::numfmt::{FormatKind, builtin_kind, classify};
+use crate::numfmt::{FormatKind, builtin_kind, classify, zero_width};
 use crate::{
     ExcelError, ExcelOptions, FileFormat, Msg, SheetRef, html, ssml, wants_layout, xlscrypt, xlsfmt,
 };
@@ -455,7 +455,7 @@ fn xlsx_rows_from(
         return Ok(());
     }
     // Number format of each style, classified once.
-    let mut kinds: Vec<Option<(Option<FormatKind>, bool)>> = Vec::new();
+    let mut kinds: Vec<Option<StyleFormat>> = Vec::new();
     while let Some(row) = reader.next() {
         let row = row.map_err(read_err)?;
         let r = row.row.saturating_sub(1);
@@ -466,7 +466,12 @@ fn xlsx_rows_from(
             if style >= kinds.len() {
                 kinds.resize(style + 1, None);
             }
-            let (kind, date_style) = *kinds[style].get_or_insert_with(|| {
+            let format = *kinds[style].get_or_insert_with(|| {
+                let width = options
+                    .zero_padded_text
+                    .then(|| reader.number_format(meta.style))
+                    .flatten()
+                    .and_then(|f| f.code.and_then(zero_width));
                 let kind = reader.number_format(meta.style).map(|f| {
                     let builtin = builtin_kind(f.id).unwrap_or(FormatKind::General);
                     match f.code {
@@ -477,11 +482,22 @@ fn xlsx_rows_from(
                         _ => builtin,
                     }
                 });
-                (kind, reader.is_date_style(meta.style))
+                StyleFormat {
+                    kind,
+                    date_style: reader.is_date_style(meta.style),
+                    width,
+                }
             });
             cells.push(match cell {
                 None => Cell::Null,
-                Some(v) => convert_sheet_cell(v, meta, kind, date_style, date1904),
+                Some(v) => {
+                    let cell =
+                        convert_sheet_cell(v, meta, format.kind, format.date_style, date1904);
+                    match format.width {
+                        Some(width) => zero_padded(cell, width),
+                        None => cell,
+                    }
+                }
             });
         }
         // Calamine sends no row without cells.
@@ -493,6 +509,31 @@ fn xlsx_rows_from(
         }
     }
     Ok(())
+}
+
+/// What a cell style says about its numbers.
+#[derive(Clone, Copy)]
+struct StyleFormat {
+    kind: Option<FormatKind>,
+    date_style: bool,
+    /// Digits of an all-zero format, when those are to be kept.
+    width: Option<usize>,
+}
+
+/// `12` with a `000000` format as `000012`. Other values are left alone.
+fn zero_padded(cell: Cell, width: usize) -> Cell {
+    match cell {
+        // Past 15 digits Excel no longer holds a whole number exactly.
+        Cell::Float(f) if f >= 0.0 && f.fract() == 0.0 && f < 1e15 => {
+            let digits = format!("{f:.0}");
+            if digits.len() < width {
+                Cell::Text(format!("{digits:0>width$}"))
+            } else {
+                Cell::Float(f)
+            }
+        }
+        other => other,
+    }
 }
 
 fn convert_sheet_cell(

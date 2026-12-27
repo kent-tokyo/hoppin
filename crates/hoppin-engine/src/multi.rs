@@ -183,6 +183,66 @@ impl MultiSource {
     }
 }
 
+/// Opens one file of a [`MultiSource`].
+pub type Opener = Box<dyn Fn() -> Result<Box<dyn RecordSource>, String>>;
+
+/// A file that is open only while its rows are read, so that memory and
+/// threads do not grow with the number of files. It is opened once to learn
+/// its columns and again when its turn comes.
+pub struct LazySource {
+    open: Opener,
+    schema: Schema,
+    name: String,
+    inner: Option<Box<dyn RecordSource>>,
+    done: bool,
+}
+
+impl LazySource {
+    pub fn new(open: Opener) -> Result<LazySource, String> {
+        let first = open()?;
+        Ok(LazySource {
+            schema: first.schema().clone(),
+            name: first.name(),
+            open,
+            inner: None,
+            done: false,
+        })
+    }
+}
+
+impl RecordSource for LazySource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        if self.done {
+            return Ok(None);
+        }
+        let inner = match &mut self.inner {
+            Some(inner) => inner,
+            none => {
+                let file = || Location::file(self.name.as_str());
+                let opened = (self.open)().map_err(|e| DataError::new(file(), e))?;
+                if opened.schema() != &self.schema {
+                    return Err(DataError::new(file(), "the file changed during the run"));
+                }
+                none.insert(opened)
+            }
+        };
+        let item = inner.next_item()?;
+        if item.is_none() {
+            self.inner = None;
+            self.done = true;
+        }
+        Ok(item)
+    }
+}
+
 /// A type that holds values of both.
 fn wider(a: DataType, b: DataType) -> DataType {
     use DataType::*;

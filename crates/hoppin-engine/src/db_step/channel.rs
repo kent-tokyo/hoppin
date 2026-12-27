@@ -64,6 +64,9 @@ pub(super) struct RecvSource {
     /// Check already-typed values when a recoverable upsert requires exact values.
     pub(super) strict_values: bool,
     pub(super) sqlite_lossless: bool,
+    /// The target is PostgreSQL, which takes `infinity`, `NaN` and dates
+    /// that Hoppin itself cannot hold.
+    pub(super) postgres: bool,
     pub(super) float32_columns: Vec<bool>,
     pub(super) integer_bounds: Vec<Option<(i128, i128)>>,
     pub(super) fixed_char_lengths: Vec<Option<u32>>,
@@ -81,6 +84,7 @@ impl RecvSource {
                 types: Vec::new(),
                 strict_values: false,
                 sqlite_lossless: false,
+                postgres: false,
                 float32_columns: Vec::new(),
                 integer_bounds: Vec::new(),
                 fixed_char_lengths: Vec::new(),
@@ -170,7 +174,9 @@ impl RecordSource for RecvSource {
                         }
                         _ => None,
                     };
-                    if let Some(raw) = raw {
+                    if let Some(raw) = raw
+                        && !(self.postgres && postgres_special(*ty, &raw))
+                    {
                         let converted = coerce(*ty, &raw).and_then(|value| {
                             if self.strict_values
                                 && (matches!(ty, ColumnType::Float)
@@ -218,5 +224,21 @@ impl RecordSource for RecvSource {
 
     fn name(&self) -> String {
         self.name.clone()
+    }
+}
+
+/// Values PostgreSQL writes that only it reads back.
+fn postgres_special(ty: ColumnType, raw: &str) -> bool {
+    match ty {
+        ColumnType::Date | ColumnType::Timestamp => {
+            matches!(raw, "infinity" | "-infinity")
+                || raw.ends_with(" BC")
+                // A year of five digits or more.
+                || raw.find('-').is_some_and(|i| i > 4 && raw[..i].bytes().all(|b| b.is_ascii_digit()))
+        }
+        ColumnType::Decimal { .. } | ColumnType::Float => {
+            matches!(raw, "NaN" | "Infinity" | "-Infinity")
+        }
+        _ => false,
     }
 }

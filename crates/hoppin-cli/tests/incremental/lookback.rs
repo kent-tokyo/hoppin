@@ -4,13 +4,11 @@
 use std::process::Command;
 
 use crate::common::hoppin;
-use crate::support::{cleanup_atomic_job, sql};
+use crate::support::{cleanup_atomic_job, fresh_dir, sql};
 
 #[test]
 fn sqlite_atomic_lookback_captures_late_boundary_and_same_timestamp_keys() {
-    let dir = std::env::temp_dir().join(format!("hoppin-atomic-lookback-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-atomic-lookback-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -86,12 +84,10 @@ keys = ['id']
 
 #[cfg(feature = "fault-injection")]
 fn sqlite_atomic_lookback_resume_after_kill(variable: &str) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-window-kill-{}-{variable}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -215,9 +211,7 @@ fn sqlite_atomic_lookback_resumes_the_original_window_after_process_kill() {
 #[cfg(feature = "fault-injection")]
 #[test]
 fn sqlite_atomic_lookback_fixes_upper_bound_before_the_first_page() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-start-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-start-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -319,12 +313,10 @@ fn sqlite_atomic_lookback_rejects_unsafe_inputs_before_writing() {
         "text-key",
         "changed-key",
     ] {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = fresh_dir(&format!(
             "hoppin-window-unsafe-{}-{scenario}",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
         let target = if scenario == "no-key" {
             "CREATE TABLE target (id INTEGER, stamp TEXT)"
@@ -422,12 +414,10 @@ fn live_atomic_lookback_recovers_across_a_window(
     prepared: bool,
 ) {
     let stage = if prepared { "p" } else { "c" };
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-window-{label}-{stage}-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let source = format!("hoppin_win_src_{stage}_{}", std::process::id());
     let target = format!("hoppin_win_dst_{stage}_{}", std::process::id());
     let job = format!("hoppin_win_job_{stage}_{}", std::process::id());
@@ -604,9 +594,7 @@ fn mysql_atomic_lookback_recovers_across_a_window() {
 
 #[test]
 fn sqlite_atomic_lookback_can_extend_an_existing_atomic_upsert() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-migrate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-migrate-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -706,9 +694,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_atomic_lookback_rolls_back_a_failed_page_and_recovers() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-failed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-failed-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -776,9 +762,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_atomic_lookback_handles_late_composite_keys() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-composite-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-composite-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -845,9 +829,7 @@ keys = ['a','b']
 
 #[test]
 fn sqlite_atomic_lookback_rejects_noninteger_storage_in_composite_key() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-storage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-storage-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -909,12 +891,10 @@ fn atomic_lookback_rejects_a_stale_writer(
     engine: &str,
     pause_after_read: bool,
 ) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-window-writers-{label}-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let table_label = label.replace('-', "_");
     let source = format!("hoppin_writer_src_{table_label}_{}", std::process::id());
     let target = format!("hoppin_writer_dst_{table_label}_{}", std::process::id());
@@ -1124,9 +1104,7 @@ fn mysql_atomic_lookback_rejects_stale_writer() {
 
 #[test]
 fn sqlite_atomic_lookback_updates_only_changed_values() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-changes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-changes-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -1216,12 +1194,10 @@ keys = ['id']
 
 #[cfg(feature = "fault-injection")]
 fn live_atomic_lookback_updates_only_changed_values(url: &str, label: &str) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-window-changes-{label}-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let source = format!("hoppin_changes_src_{}", std::process::id());
     let target = format!("hoppin_changes_dst_{}", std::process::id());
     let audit = format!("hoppin_changes_audit_{}", std::process::id());
@@ -1416,9 +1392,7 @@ fn mysql_atomic_lookback_updates_only_changed_values() {
 
 #[test]
 fn atomic_lookback_works_between_supported_databases() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-matrix-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-matrix-{}", std::process::id()));
     let sqlite_input = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
     let sqlite_output = format!("sqlite://{}?mode=rwc", dir.join("output.sqlite").display());
     let postgres = std::env::var("HOPPIN_TEST_POSTGRES_URL").ok();
@@ -1528,12 +1502,10 @@ fn live_atomic_lookback_rejects_timestamp_precision_loss(
     type_name: &str,
     engine: &str,
 ) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-window-precision-{label}-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let input_url = format!("sqlite://{}?mode=rwc", dir.join("source.sqlite").display());
     let target = format!("hoppin_precision_dst_{}", std::process::id());
     let job = format!("hoppin_precision_{label}_{}", std::process::id());
@@ -1677,10 +1649,7 @@ fn mysql_atomic_lookback_rejects_timestamp_precision_loss() {
 
 #[test]
 fn sqlite_atomic_lookback_checks_text_width_for_case_variant_column_names() {
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-window-column-case-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-column-case-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -1736,9 +1705,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_atomic_lookback_preserves_distinct_text_keys() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-text-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-text-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -1811,10 +1778,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_atomic_lookback_rejects_colliding_text_primary_key() {
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-window-text-unsafe-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-text-unsafe-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -1870,10 +1834,7 @@ keys = ['id']
 
 #[test]
 fn atomic_lookback_text_keys_work_between_supported_databases() {
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-window-text-matrix-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-text-matrix-{}", std::process::id()));
     let input_sqlite = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
     let output_sqlite = format!("sqlite://{}?mode=rwc", dir.join("output.sqlite").display());
     let postgres = std::env::var("HOPPIN_TEST_POSTGRES_URL").ok();
@@ -2023,9 +1984,7 @@ fn postgres_atomic_lookback_rejects_nondeterministic_text_primary_key() {
         eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-window-pg-text-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-pg-text-{}", std::process::id()));
     let source_url = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
     let target = format!("hoppin_txt_unsafe_{}", std::process::id());
     let collation = format!("hoppin_txt_ci_{}", std::process::id());
@@ -2104,9 +2063,7 @@ fn mysql_atomic_lookback_rejects_colliding_text_primary_keys() {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-window-mysql-text-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-mysql-text-{}", std::process::id()));
     let source_url = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
     sql(
         &source_url,
@@ -2168,9 +2125,7 @@ keys = ['id']
 #[cfg(feature = "fault-injection")]
 #[test]
 fn sqlite_atomic_lookback_text_keys_resume_after_process_kill() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-text-kill-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-text-kill-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -2275,9 +2230,7 @@ keys = ['id']
 
 #[test]
 fn sqlite_atomic_lookback_handles_mixed_composite_primary_keys() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-mixed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-mixed-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     sql(
         &url,
@@ -2344,9 +2297,7 @@ keys = ['code','seq']
 
 #[test]
 fn atomic_lookback_uses_full_secondary_unique_keys() {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-unique-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-unique-{}", std::process::id()));
     let input = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
     let sqlite_output = format!("sqlite://{}?mode=rwc", dir.join("output.sqlite").display());
     sql(
@@ -2454,12 +2405,10 @@ keys = ['code']
 #[test]
 fn sqlite_atomic_lookback_rejects_partial_or_wrong_unique_indexes() {
     for scenario in ["partial", "wrong-columns", "unsafe-collation"] {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = fresh_dir(&format!(
             "hoppin-window-index-{}-{scenario}",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
         sql(
             &url,
@@ -2526,9 +2475,7 @@ fn postgres_atomic_lookback_rejects_partial_unique_index() {
         eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-window-partial-pg-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-window-partial-pg-{}", std::process::id()));
     let source_url = format!("sqlite://{}?mode=rwc", dir.join("source.sqlite").display());
     let target = format!("hoppin_partial_dst_{}", std::process::id());
     let index = format!("hoppin_partial_idx_{}", std::process::id());
@@ -2599,10 +2546,10 @@ fn mysql_atomic_lookback_rejects_prefix_unique_index() {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
         return;
     };
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-window-prefix-mysql-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!(
+        "hoppin-window-prefix-mysql-{}",
+        std::process::id()
+    ));
     let source_url = format!("sqlite://{}?mode=rwc", dir.join("source.sqlite").display());
     let target = format!("hoppin_prefix_dst_{}", std::process::id());
     let index = format!("hoppin_prefix_idx_{}", std::process::id());
@@ -2673,12 +2620,10 @@ fn postgres_atomic_lookback_does_not_confuse_case_variant_unique_columns() {
         eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
         return;
     };
-    let dir = std::env::temp_dir().join(format!(
+    let dir = fresh_dir(&format!(
         "hoppin-window-pg-case-index-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
     let source = format!("hoppin_case_src_{}", std::process::id());
     let target = format!("hoppin_case_dst_{}", std::process::id());
     sql(
@@ -2752,10 +2697,10 @@ fn postgres_atomic_lookback_uses_exact_case_for_timestamp_precision() {
         eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
         return;
     };
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-window-pg-case-time-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!(
+        "hoppin-window-pg-case-time-{}",
+        std::process::id()
+    ));
     let source = format!("hoppin_case_time_src_{}", std::process::id());
     let target = format!("hoppin_case_time_dst_{}", std::process::id());
     let job = format!("hoppin_case_time_job_{}", std::process::id());

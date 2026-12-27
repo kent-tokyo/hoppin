@@ -20,12 +20,16 @@ A job with one subjob becomes a pipeline; a job with several becomes a workflow 
 | `tFileInputExcel`, `tFileOutputExcel` (`.xlsx`) | `excel-input`, `excel-output` |
 | `t*Input`, `t*Output` for MySQL, PostgreSQL, Oracle, SQL Server, MariaDB, SQLite, Snowflake | `db-input`, `db-output` |
 | `tFixedFlowInput` | `data-grid` |
-| `tMap` (lookups, expression filters, several outputs) | `lookup` / `join`, `filter`, `calc`, `select`, `rename` |
+| `tMap` (lookups, variables, expression filters, several outputs, reject outputs) | `lookup` / `join`, `filter`, `calc`, `select`, `rename` |
+| `tNormalize`, `tDenormalize`, `tExtractDelimitedFields`, `tFileInputFullRow` | `split-rows`, `group-by`, `split`, `csv-input` |
+| `tHashOutput`, `tHashInput` | a CSV file next to the definition |
 | `tJoin`, `tFilterRow`, `tSortRow`, `tAggregateRow`, `tUniqRow` | `lookup`, `filter`, `sort`, `group-by`, `unique` |
 | `tFilterColumns`, `tReplicate`, `tUnite`, `tLogRow`, `tMsgBox` | `select`, `pass`, `log` |
 | `tRunJob`, `tDie`, `tWarn`, `t*Row`, `tFileDelete`, `tFileCopy` | workflow actions |
 
-Java in expressions converts only for column values, text, numbers, `+ - *`, comparisons, `&& || !`, `? :`, `equals`, `toUpperCase`, `toLowerCase`, `trim`, `StringHandling.UPCASE/DOWNCASE/TRIM` and `Relational.ISNULL`. Division is refused because Java's integer and decimal division differ. `tJava`, `tJavaRow`, custom routines, XML, FTP and iteration components are not converted.
+Java in expressions converts only for column values, text, numbers, `+ - *`, comparisons, `&& || !`, `? :`, `equals`, `toUpperCase`, `toLowerCase`, `trim`, `startsWith`, `true`, `false`, `StringHandling.UPCASE/DOWNCASE/TRIM`, `Relational.ISNULL` and `TalendDate.getPartOfDate` for the year and the day of month. Division is refused because Java's integer and decimal division differ. `tJava`, `tJavaRow`, custom routines, XML, FTP and iteration components are not converted.
+
+The table actions "create if not exists" and "drop and create" empty or fill a table that must already exist; the notes say so.
 
 ## Passwords and paths
 

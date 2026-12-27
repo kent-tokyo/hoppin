@@ -15,7 +15,7 @@ Website: [hoppin-data.com](https://hoppin-data.com/)
 
 ![The Hoppin pipeline editor after a run: a sales CSV file is filtered, totaled by branch and written to CSV files, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
 
-> Hoppin is in development (0.x; the current release is 0.8.21). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.8.22). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Moving from another tool
 
@@ -34,7 +34,7 @@ Hop has the widest coverage; Talend and KNIME cover basic file and database jobs
 
 - **Light and fast**: one binary, no JVM; in our [benchmark](benchmarks/README.md) six Apache Hop pipelines, imported unedited, run 7.3–27× faster than in Hop at 1 million rows (Excel: 100,000) and 4.0–8.5× faster at 10 million, and a 10 GB CSV file converts in 42 seconds with 13 MiB of memory.
 - **A migration target for Apache Hop**: `hoppin hop analyze` reports what a Hop project needs to move, `hoppin hop import` turns `.hpl` / `.hwf` files into Hoppin pipelines and workflows, and `hoppin hop compare` checks the outputs match.
-- **Files to databases and warehouses**: CSV, Excel (including files Apache POI cannot open), JSON, Parquet, Avro, fixed-width, DBF, Access, REST APIs, S3, Azure Blob, Google Cloud Storage and SFTP into Snowflake, PostgreSQL, MySQL / MariaDB, SQL Server, Oracle, SQLite and ClickHouse, with bulk loads, upsert and incremental reads.
+- **Files to databases and warehouses**: CSV, Excel (including files Apache POI cannot open), JSON, Parquet, Avro, fixed-width, DBF, Access, Arrow, SAS, log files, zip archives, Elasticsearch / OpenSearch, Trino, REST APIs, S3, Azure Blob, Google Cloud Storage, SFTP and FTP(S) into Snowflake, PostgreSQL, MySQL / MariaDB, SQL Server, Oracle, SQLite and ClickHouse, with bulk loads, upsert and incremental reads.
 - **Safe reloads**: replace only the chosen months (or days) in one transaction, after checking the new data, with a load history and webhook notifications.
 - **Pipelines, workflows and a web editor**: joins, lookups, aggregates, pivots, slowly changing dimensions, retries and schedules, in a TOML file or on a visual canvas.
 

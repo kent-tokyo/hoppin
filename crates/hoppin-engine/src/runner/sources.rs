@@ -27,6 +27,9 @@ pub(super) fn delimiter(d: &Option<String>, step: &StepDef) -> Result<Option<u8>
     }
 }
 
+/// Up to this many input files are opened before the first row is read.
+const OPEN_TOGETHER: usize = 16;
+
 pub(crate) fn open_source(
     step: &StepDef,
     input: &Endpoint,
@@ -58,6 +61,16 @@ pub(crate) fn open_source(
         return Ok(Box::new(crate::flow::GridSource::new(
             &step.name, &columns, rows, 1,
         )));
+    }
+    if let StepKind::ElasticInput(e) = &step.kind {
+        let source = crate::elasticsearch::Source::open(e)
+            .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        return Ok(Box::new(source));
+    }
+    if let StepKind::TrinoInput(t) = &step.kind {
+        let source =
+            crate::trino::Source::open(t).map_err(|e| format!("step `{}`: {e}", step.name))?;
+        return Ok(Box::new(source));
     }
     if let StepKind::ClickHouseInput(c) = &step.kind {
         let source =
@@ -319,9 +332,20 @@ pub(crate) fn open_source(
             return empty();
         }
         let mut sources = Vec::new();
+        // Many CSV files are not all held open: each open one keeps buffers
+        // and reader threads.
+        let one_at_a_time =
+            files.len() > OPEN_TOGETHER && matches!(step.kind, StepKind::CsvInput { .. });
         for file in &files {
             check_modified(file)?;
-            let source = open_file(step, file)?;
+            let source: Box<dyn RecordSource> = if one_at_a_time {
+                let (step, file) = (step.clone(), file.clone());
+                Box::new(crate::multi::LazySource::new(Box::new(move || {
+                    open_file(&step, &file)
+                }))?)
+            } else {
+                open_file(step, file)?
+            };
             if (minimum > 0 || expected_files.is_some()) && source.schema().fields.is_empty() {
                 return Err(format!(
                     "step `{}`: {} has no columns or data rows",
@@ -386,6 +410,35 @@ pub(crate) fn open_source(
 
 /// A file input step reading `path`.
 pub(super) fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
+    let csv = matches!(step.kind, StepKind::CsvInput { .. });
+    if !crate::archive::needs_unpacking(path, csv) {
+        return open_plain(step, path);
+    }
+    let shown = |m: String| format!("step `{}`: {}: {m}", step.name, path.display());
+    if let StepKind::CsvInput {
+        expected_sha256: Some(_),
+        ..
+    } = &step.kind
+    {
+        return Err(shown(
+            "expected-sha256 checks the file as read; give the unpacked file".into(),
+        ));
+    }
+    let file = crate::archive::unpack(path).map_err(shown)?;
+    // Messages name the file the user gave, not the temporary one.
+    let inner = open_plain(step, &file.path).map_err(|e| {
+        e.replace(
+            &file.path.display().to_string(),
+            &path.display().to_string(),
+        )
+    })?;
+    Ok(Box::new(crate::archive::UnpackedSource {
+        inner,
+        _file: file,
+    }))
+}
+
+fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
     let err = |e: String| format!("step `{}`: {}: {e}", step.name, path.display());
     if !path.is_file() {
         return Err(err("the file does not exist".into()));

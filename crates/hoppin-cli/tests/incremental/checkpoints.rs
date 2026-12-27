@@ -1,13 +1,11 @@
 //! `db-input` with `incremental`: checkpoints across runs, upserts and `db-sync`.
 
 use crate::common::hoppin;
-use crate::support::sql;
+use crate::support::{fresh_dir, sql};
 
 #[test]
 fn checkpoints_across_runs() {
-    let dir = std::env::temp_dir().join(format!("hoppin-incr-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-incr-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("shop.db").display());
     sql(
         &url,
@@ -120,9 +118,7 @@ TARGET = ""
 
 #[test]
 fn copy_between_databases() {
-    let dir = std::env::temp_dir().join(format!("hoppin-copy-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-copy-{}", std::process::id()));
     let from = format!("sqlite://{}?mode=rwc", dir.join("店.db").display());
     let to = format!("sqlite://{}?mode=rwc", dir.join("集計.db").display());
     sql(
@@ -188,9 +184,7 @@ fn copy_between_databases() {
 /// HOPPIN_TEST_SQLSERVER_URL), then the rows read back exactly.
 #[test]
 fn copy_into_server_databases() {
-    let dir = std::env::temp_dir().join(format!("hoppin-copy-srv-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-copy-srv-{}", std::process::id()));
     let from = format!("sqlite://{}?mode=rwc", dir.join("店.db").display());
     sql(
         &from,
@@ -291,9 +285,7 @@ fn copy_into_server_databases() {
 /// database whose test URL is set.
 #[test]
 fn same_time_late_and_null_rows() {
-    let dir = std::env::temp_dir().join(format!("hoppin-incr-same-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-incr-same-{}", std::process::id()));
     let mut sources = vec![(
         "sqlite".to_string(),
         format!("sqlite://{}?mode=rwc", dir.join("src.db").display()),
@@ -434,9 +426,7 @@ fn same_time_late_and_null_rows() {
 /// missed and none read twice.
 #[test]
 fn text_keys_in_any_collation() {
-    let dir = std::env::temp_dir().join(format!("hoppin-incr-text-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-incr-text-{}", std::process::id()));
     let mut sources = vec![(
         "sqlite".to_string(),
         format!("sqlite://{}?mode=rwc", dir.join("src.db").display()),
@@ -564,9 +554,7 @@ fn text_keys_in_any_collation() {
 /// rows again and the upsert outputs end up right.
 #[test]
 fn partial_failure_then_rerun() {
-    let dir = std::env::temp_dir().join(format!("hoppin-incr-partial-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-incr-partial-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.db").display());
     let url_b = format!("sqlite://{}?mode=rwc", dir.join("b.db").display());
     sql(
@@ -672,9 +660,7 @@ B = ""
 /// leaves every target database exactly as it was.
 #[test]
 fn upsert_is_idempotent() {
-    let dir = std::env::temp_dir().join(format!("hoppin-idem-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-idem-{}", std::process::id()));
     let from = format!("sqlite://{}?mode=rwc", dir.join("src.db").display());
     sql(
         &from,
@@ -764,9 +750,7 @@ fn upsert_is_idempotent() {
 /// as a password inside a URL, without declaring them.
 #[test]
 fn param_for_a_name_used_in_a_url() {
-    let dir = std::env::temp_dir().join(format!("hoppin-param-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-param-{}", std::process::id()));
     let db = dir.join("a.db");
     sql(
         &format!("sqlite://{}?mode=rwc", db.display()),
@@ -801,9 +785,7 @@ fn param_for_a_name_used_in_a_url() {
 /// SQLite always, the others when their test URL is set.
 #[test]
 fn sync_after_diff() {
-    let dir = std::env::temp_dir().join(format!("hoppin-sync-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-sync-{}", std::process::id()));
     let mut targets = vec![(
         "sqlite".to_string(),
         format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display()),

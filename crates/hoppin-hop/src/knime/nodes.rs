@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+mod rules;
+
 use super::{Config, KnimeWorkflow, Node, Workflow};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,11 +16,18 @@ enum Type {
 }
 
 fn java_type(name: &str) -> Type {
-    match name.rsplit('.').next().unwrap_or(name) {
-        "String" | "StringCell" => Type::Text,
-        "Integer" | "Long" | "IntCell" | "LongCell" => Type::Integer,
-        "Double" | "DoubleCell" => Type::Float,
-        "Boolean" | "BooleanCell" => Type::Boolean,
+    // Old nodes write `STRING`, `INTEGER` and so on.
+    match name
+        .rsplit('.')
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "string" | "stringcell" => Type::Text,
+        "int" | "integer" | "long" | "intcell" | "longcell" => Type::Integer,
+        "double" | "doublecell" => Type::Float,
+        "boolean" | "booleancell" => Type::Boolean,
         _ => Type::Other,
     }
 }
@@ -780,7 +789,7 @@ fn group_by(
         let source = column_type(&input.schema, column).unwrap_or(Type::Other);
         let (formula, label, ty) = match method.as_str() {
             "Sum" | "Sum_V2.5.2" => (format!("sum({quoted})"), "Sum", source),
-            "Mean" | "Mean_V2.5.2" => (format!("avg({quoted})"), "Mean", Type::Float),
+            "Mean" | "Mean_V2.5.2" | "Mean_V4.6" => (format!("avg({quoted})"), "Mean", Type::Float),
             "Minimum" | "Min" => (format!("min({quoted})"), "Min", source),
             "Maximum" | "Max" => (format!("max({quoted})"), "Max", source),
             "Count" if include_missing => ("count()".to_string(), "Count", Type::Integer),
@@ -790,9 +799,14 @@ fn group_by(
                 "Unique count",
                 Type::Integer,
             ),
+            "Standard deviation" => (
+                format!("stddev_sample({quoted})"),
+                "Standard deviation",
+                Type::Float,
+            ),
             "First" => (format!("first({quoted})"), "First", source),
             "Last" => (format!("last({quoted})"), "Last", source),
-            "Concatenate" => {
+            "Concatenate" | "Concatenate_V2.4" => {
                 let delimiter = model.value("valueDelimiter").unwrap_or_else(|| ", ".into());
                 (
                     format!("concat({quoted}, '{}')", delimiter.replace('\'', "''")),
@@ -801,6 +815,16 @@ fn group_by(
                 )
             }
             other => return Err(format!("the aggregation {other} is not converted")),
+        };
+        // KNIME marks these methods with `*` when they leave missing values out.
+        let marked = matches!(
+            label,
+            "Min" | "Max" | "Count" | "First" | "Last" | "Unique count" | "Concatenate"
+        );
+        let label = if marked && missing.get(i).is_some() && !include_missing {
+            format!("{label}*")
+        } else {
+            label.to_string()
         };
         let output = match policy.as_str() {
             "Keep original name(s)" => column.clone(),
@@ -830,6 +854,12 @@ fn group_by(
         );
         return Ok((Some(step), Some(schema)));
     }
+    if methods.iter().any(|m| m == "Standard deviation") {
+        out.notes.push(format!(
+            "{}: the standard deviation of a single value is empty here; KNIME gives 0",
+            node.name
+        ));
+    }
     settings.push(format!("aggregates = {}", table(&aggregates)));
     let step = out.after(&input.step, &node.name, "group-by", &settings);
     out.notes.push(format!(
@@ -845,6 +875,7 @@ fn sorter(node: &Node, model: Config, input: Input, out: &mut Pipeline) -> Resul
         for c in criteria.children() {
             let name = c
                 .value("column.selected")
+                .or_else(|| c.value("columnV2.regularChoice"))
                 .ok_or("sorting by row ID is not converted")?;
             let descending = c.value("sortingOrder").as_deref() == Some("DESCENDING");
             columns.push((name, descending));
@@ -975,8 +1006,11 @@ fn constant(
         {
             return Err("replacing a column is not converted".into());
         }
-        let name =
-            either(model, &["new-column-name", "new_column_name"]).ok_or("a column has no name")?;
+        // `replaced-column` names the column that is overwritten.
+        let name = model
+            .value("replaced-column")
+            .or_else(|| either(model, &["new-column-name", "new_column_name"]))
+            .ok_or("a column has no name")?;
         let value = either(model, &["column-value", "value"]).unwrap_or_default();
         let ty = java_type(&either(model, &["column-type", "cell_class"]).unwrap_or_default());
         columns.push((name, value, ty));
@@ -985,7 +1019,12 @@ fn constant(
     let mut schema = input.schema;
     for (name, value, ty) in columns {
         let code = match ty {
-            Type::Text | Type::Integer | Type::Float => literal(&value, ty)?,
+            // KNIME reads `2.50` into a Double, which it writes as `2.5`.
+            Type::Float => match value.trim().parse::<f64>() {
+                Ok(n) if n.is_finite() => format!("{n:?}"),
+                _ => literal(&value, ty)?,
+            },
+            Type::Text | Type::Integer => literal(&value, ty)?,
             _ => return Err("a constant of this type is not converted".into()),
         };
         if let Some(s) = schema.as_mut() {
@@ -1005,21 +1044,14 @@ fn constant(
 /// `$Col$` arithmetic of the Math Formula node.
 fn math(expression: &str) -> Result<String, String> {
     let mut out = String::new();
-    let mut parts = expression.split('$');
     let mut outside = true;
-    for part in parts.by_ref() {
+    for part in expression.split('$') {
         if outside {
-            let mut rest = part.to_string();
-            rest = rest.replace("abs(", "(");
-            if !rest
-                .chars()
-                .all(|c| c.is_ascii_digit() || " +-*/().\n\r\t".contains(c))
-            {
-                return Err(format!(
+            out.push_str(&math_text(part).ok_or_else(|| {
+                format!(
                     "the formula `{expression}` uses functions or constants that are not converted"
-                ));
-            }
-            out.push_str(part);
+                )
+            })?);
         } else {
             out.push_str(&backtick(part)?);
         }
@@ -1028,7 +1060,84 @@ fn math(expression: &str) -> Result<String, String> {
     if outside {
         return Err(format!("the formula `{expression}` cannot be read"));
     }
-    Ok(out.trim().to_string())
+    let out = out.trim().to_string();
+    // KNIME rounds `round(x, 1)` half to even; Hoppin rounds half up.
+    if out.contains("round(") && out.contains(',') {
+        return Err("rounding to decimal places is not converted".into());
+    }
+    // A comparison on its own is 1 or 0 in KNIME.
+    let out = if !out.contains("if(") && out.contains(['<', '>', '=']) {
+        format!("if({out}, 1, 0)")
+    } else {
+        out
+    };
+    // With a condition, a missing value would take a branch; in KNIME the
+    // result is missing.
+    if out.contains("if(") || out.contains(['<', '>', '=']) {
+        let missing: Vec<String> = expression
+            .split('$')
+            .skip(1)
+            .step_by(2)
+            .map(|c| Ok(format!("{} is null", backtick(c)?)))
+            .collect::<Result<_, String>>()?;
+        if !missing.is_empty() {
+            return Ok(format!(
+                "case when {} then null else {out} end",
+                missing.join(" or ")
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The part of a Math Formula between column references: numbers, operators
+/// and the functions Hoppin has under the same meaning.
+fn math_text(part: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = part;
+    while let Some(c) = rest.chars().next() {
+        if c.is_ascii_alphabetic() {
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_')?;
+            let name = match &rest[..end] {
+                "abs" => "abs",
+                "round" => "round",
+                "floor" => "floor",
+                "ceil" => "ceil",
+                "mod" => "mod",
+                "pow" => "power",
+                "if" => "if",
+                _ => return None,
+            };
+            if !rest[end..].starts_with('(') {
+                return None;
+            }
+            out.push_str(name);
+            rest = &rest[end..];
+            continue;
+        }
+        let (text, used) = match rest.get(..2) {
+            Some("==") => ("=", 2),
+            Some("!=") => ("!=", 2),
+            Some(">=") => (">=", 2),
+            Some("<=") => ("<=", 2),
+            Some("&&") => (" and ", 2),
+            Some("||") => (" or ", 2),
+            _ if c.is_ascii_digit() || " +-*/().,<>\n\r\t".contains(c) => (&rest[..1], 1),
+            _ => return None,
+        };
+        out.push_str(text);
+        rest = &rest[used..];
+    }
+    Some(out)
+}
+
+fn number_argument(a: &str) -> Result<u32, String> {
+    a.parse()
+        .map_err(|_| "this string expression is not converted".to_string())
+}
+
+fn position(a: &str) -> Result<u32, String> {
+    Ok(number_argument(a)? + 1)
 }
 
 /// The text functions of String Manipulation that have an exact equivalent.
@@ -1053,6 +1162,15 @@ impl Text<'_> {
             self.rest = &rest[end + 1..];
             return Ok(format!("'{}'", rest[..end].replace('\'', "''")));
         }
+        let digits = self
+            .rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(self.rest.len());
+        if digits > 0 {
+            let number = self.rest[..digits].to_string();
+            self.rest = &self.rest[digits..];
+            return Ok(number);
+        }
         let open = self.rest.find('(').ok_or_else(refused)?;
         let function = self.rest[..open].trim();
         self.rest = &self.rest[open + 1..];
@@ -1071,7 +1189,31 @@ impl Text<'_> {
             ("upperCase", [a]) => Ok(format!("upper({a})")),
             ("lowerCase", [a]) => Ok(format!("lower({a})")),
             ("strip", [a]) => Ok(format!("trim({a})")),
-            ("join", _) => Ok(arguments.join(" || ")),
+            ("replace", [a, from, to]) => Ok(format!("replace({a}, {from}, {to})")),
+            // KNIME counts positions from 0.
+            ("substr", [a, start]) => Ok(format!("substr({a}, {})", position(start)?)),
+            ("substr", [a, start, length]) => Ok(format!(
+                "substr({a}, {}, {})",
+                position(start)?,
+                number_argument(length)?
+            )),
+            // KNIME's join is missing when any of its columns is missing.
+            ("join", _) => {
+                let missing: Vec<String> = arguments
+                    .iter()
+                    .filter(|a| a.contains('`'))
+                    .map(|a| format!("{a} is null"))
+                    .collect();
+                let joined = arguments.join(" || ");
+                Ok(if missing.is_empty() {
+                    joined
+                } else {
+                    format!(
+                        "case when {} then null else {joined} end",
+                        missing.join(" or ")
+                    )
+                })
+            }
             _ => Err(format!("the function `{function}` is not converted")),
         }
     }
@@ -1253,19 +1395,55 @@ fn joiner(
     );
     let keys: Vec<String> = right_keys.iter().map(|k| format!("__right_{k}")).collect();
     let joined = format!("{} (join)", node.name);
+    // In KNIME a missing key matches nothing; Hoppin's join, like Hop's,
+    // matches missing keys with each other. Rows that would match only that
+    // way are left out of the side that has no unmatched output.
+    let present = |names: &[String]| -> Result<String, String> {
+        Ok(names
+            .iter()
+            .map(|n| Ok(format!("{} is not null", backtick(n)?)))
+            .collect::<Result<Vec<_>, String>>()?
+            .join(" and "))
+    };
+    let mut left_step = left.step.clone();
+    let mut right_step = renamed.clone();
+    if matches!(how, "inner" | "right") {
+        left_step = format!("{} (left keys)", node.name);
+        out.after(
+            &left.step,
+            &left_step,
+            "filter",
+            &[format!("condition = {}", quote(&present(&left_keys)?))],
+        );
+    }
+    if matches!(how, "inner" | "left") {
+        right_step = format!("{} (right keys)", node.name);
+        out.after(
+            &renamed,
+            &right_step,
+            "filter",
+            &[format!("condition = {}", quote(&present(&keys)?))],
+        );
+    }
+    if how == "full" {
+        out.notes.push(format!(
+            "{}: rows with a missing key match each other here; in KNIME they match nothing",
+            node.name
+        ));
+    }
     out.step(
         &joined,
         "join",
         &[
-            format!("left = {}", quote(&left.step)),
-            format!("right = {}", quote(&renamed)),
+            format!("left = {}", quote(&left_step)),
+            format!("right = {}", quote(&right_step)),
             format!("keys = {}", list(&left_keys)),
             format!("right-keys = {}", list(&keys)),
             format!("how = \"{how}\""),
         ],
     );
-    out.hop(&left.step, &joined);
-    out.hop(&renamed, &joined);
+    out.hop(&left_step, &joined);
+    out.hop(&right_step, &joined);
     let mut pick: Vec<String> = Vec::new();
     let mut finals: Vec<(String, String)> = Vec::new();
     let mut schema = Vec::new();
@@ -1325,30 +1503,63 @@ fn concatenate(
     inputs: Vec<Input>,
     out: &mut Pipeline,
 ) -> Result<Output, String> {
-    if model.flag("intersection_of_columns") {
-        return Err("keeping only shared columns is not converted".into());
-    }
     let [first, second]: [Input; 2] = inputs
         .try_into()
         .map_err(|_| "only two inputs are converted".to_string())?;
-    let names = |s: &Schema| {
-        s.as_ref()
-            .map(|s| s.iter().map(|c| c.0.clone()).collect::<Vec<_>>())
+    let (Some(a), Some(b)) = (first.schema.clone(), second.schema.clone()) else {
+        return Err("inputs with unknown columns are not converted".into());
     };
-    if names(&first.schema).is_none() || names(&first.schema) != names(&second.schema) {
-        return Err("inputs with different or unknown columns are not converted".into());
-    }
+    let has = |s: &[(String, Type)], n: &str| s.iter().any(|c| c.0 == n);
+    // The shared columns, or all of them: the first input's, then the rest.
+    let columns: Vec<(String, Type)> = if model.flag("intersection_of_columns") {
+        a.iter().filter(|c| has(&b, &c.0)).cloned().collect()
+    } else {
+        a.iter()
+            .cloned()
+            .chain(b.iter().filter(|c| !has(&a, &c.0)).cloned())
+            .collect()
+    };
+    let names: Vec<String> = columns.iter().map(|c| c.0.clone()).collect();
+    let mut align = |input: &Input, has_now: &[(String, Type)], side: &str| -> String {
+        if has_now.iter().map(|c| &c.0).eq(names.iter()) {
+            return input.step.clone();
+        }
+        let mut from = input.step.clone();
+        let missing: Vec<(String, String)> = names
+            .iter()
+            .filter(|n| !has(has_now, n))
+            .map(|n| (n.clone(), "null".to_string()))
+            .collect();
+        if !missing.is_empty() {
+            let added = format!("{} ({side} missing)", node.name);
+            from = out.after(
+                &from,
+                &added,
+                "calc",
+                &[format!("columns = {}", table(&missing))],
+            );
+        }
+        let ordered = format!("{} ({side})", node.name);
+        out.after(
+            &from,
+            &ordered,
+            "select",
+            &[format!("columns = {}", list(&names))],
+        )
+    };
+    let head = align(&first, &a, "first");
+    let tail = align(&second, &b, "second");
     out.step(
         &node.name,
         "append",
         &[
-            format!("head = {}", quote(&first.step)),
-            format!("tail = {}", quote(&second.step)),
+            format!("head = {}", quote(&head)),
+            format!("tail = {}", quote(&tail)),
         ],
     );
-    out.hop(&first.step, &node.name);
-    out.hop(&second.step, &node.name);
-    Ok((Some(node.name.clone()), first.schema))
+    out.hop(&head, &node.name);
+    out.hop(&tail, &node.name);
+    Ok((Some(node.name.clone()), Some(columns)))
 }
 
 fn node_output(node: &Node, mut inputs: Vec<Input>, out: &mut Pipeline) -> Result<Output, String> {
@@ -1384,6 +1595,11 @@ fn node_output(node: &Node, mut inputs: Vec<Input>, out: &mut Pipeline) -> Resul
         "ConstantValueColumnNodeFactory" | "ConstantValueColumnNodeFactory2" => {
             constant(node, model, input, out)
         }
+        "RuleEngineNodeFactory" => rules::rule_engine(node, model, input, out),
+        "RuleEngineFilterNodeFactory" => rules::rule_filter(node, model, input, out),
+        "ColumnResorterNodeFactory" => rules::resorter(node, model, input, out),
+        "NumberToString2NodeFactory" => rules::number_to_string(node, model, input, out),
+        "StringToNumber2NodeFactory" => rules::string_to_number(node, model, input, out),
         "JEPNodeFactory" => formula(node, model, input, out, false),
         "StringManipulationNodeFactory" => formula(node, model, input, out, true),
         "TableViewNodeFactory" | "TableNodeFactory" => {
@@ -1517,6 +1733,11 @@ fn node_is_unknown(node: &Node) -> bool {
             | "ConstantValueColumnNodeFactory"
             | "ConstantValueColumnNodeFactory2"
             | "JEPNodeFactory"
+            | "RuleEngineNodeFactory"
+            | "RuleEngineFilterNodeFactory"
+            | "ColumnResorterNodeFactory"
+            | "NumberToString2NodeFactory"
+            | "StringToNumber2NodeFactory"
             | "StringManipulationNodeFactory"
             | "TableViewNodeFactory"
             | "TableNodeFactory"
