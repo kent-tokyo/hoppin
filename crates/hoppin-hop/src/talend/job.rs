@@ -11,7 +11,7 @@ pub(super) const DATA: &[&str] = &["FLOW", "FILTER", "REJECT", "UNIQUE", "DUPLIC
 /// Components that only mark where work starts or ends.
 const MARKERS: &[&str] = &["tPrejob", "tPostjob"];
 
-pub(super) fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -95,7 +95,7 @@ enum Action {
     Other(String),
 }
 
-pub(super) fn convert(job: &Parsed, stem: &str) -> Result<TalendJob, String> {
+pub(super) fn convert(job: &Parsed, stem: &str, draft: bool) -> Result<TalendJob, String> {
     let mut notes = Vec::new();
     let mut problems = Vec::new();
     let mut parameters = Parameters::default();
@@ -145,6 +145,7 @@ pub(super) fn convert(job: &Parsed, stem: &str) -> Result<TalendJob, String> {
     for group in &groups {
         let mut build = Build {
             job,
+            draft,
             stem,
             connections: &connections,
             notes: &mut notes,
@@ -158,6 +159,14 @@ pub(super) fn convert(job: &Parsed, stem: &str) -> Result<TalendJob, String> {
         };
         match action {
             Ok(a) => actions.push(Some(a)),
+            Err(e) if draft && group.iter().all(|n| components::is_action(&n.component)) => {
+                let reason = e.join("; ");
+                notes.push(format!("not converted: {reason}"));
+                actions.push(Some(Action::Other(format!(
+                    "type = \"todo\"\n{}\n",
+                    crate::draft::todo(&reason)[0]
+                ))));
+            }
             Err(e) => {
                 problems.extend(e);
                 actions.push(None);
@@ -179,10 +188,15 @@ pub(super) fn convert(job: &Parsed, stem: &str) -> Result<TalendJob, String> {
             "SUBJOB_OK" | "COMPONENT_OK" => "success",
             "SUBJOB_ERROR" | "COMPONENT_ERROR" => "failure",
             other => {
-                problems.push(format!(
+                let problem = format!(
                     "{} -> {}: the {other} trigger is not supported",
                     c.source, c.target
-                ));
+                );
+                if draft {
+                    notes.push(format!("not converted: {problem}"));
+                } else {
+                    problems.push(problem);
+                }
                 continue;
             }
         };

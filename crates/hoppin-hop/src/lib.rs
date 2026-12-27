@@ -5,6 +5,7 @@
 //! ([`analyze::analyze`], `hoppin hop analyze`).
 
 pub mod analyze;
+pub mod draft;
 pub mod catalog;
 mod formula;
 mod hop_flatten;

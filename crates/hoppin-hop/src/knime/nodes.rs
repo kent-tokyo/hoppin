@@ -1614,7 +1614,11 @@ fn node_output(node: &Node, mut inputs: Vec<Input>, out: &mut Pipeline) -> Resul
     }
 }
 
-pub(super) fn convert(workflow: &Workflow, name: &str) -> Result<KnimeWorkflow, String> {
+pub(super) fn convert(
+    workflow: &Workflow,
+    name: &str,
+    draft: bool,
+) -> Result<KnimeWorkflow, String> {
     if workflow.nodes.is_empty() {
         return Err("the workflow has no nodes".into());
     }
@@ -1651,25 +1655,50 @@ pub(super) fn convert(workflow: &Workflow, name: &str) -> Result<KnimeWorkflow, 
                 .any(|n| n.id == c.source && n.factory == "metanode");
             match outputs.get(c.source.as_str()) {
                 _ if meta || node.factory == "metanode" => failed_before = true,
-                _ if c.source_port == 0 || c.target_port == 0 => {
+                _ if !draft && (c.source_port == 0 || c.target_port == 0) => {
                     problem = Some("flow variable connections are not converted");
                 }
                 Some(Some((Some(step), schema))) if c.source_port == 1 => inputs.push(Input {
                     step: step.clone(),
                     schema: schema.clone(),
                 }),
-                Some(Some(_)) => problem = Some("a second output of a node is not converted"),
+                Some(Some(_)) if !draft => {
+                    problem = Some("a second output of a node is not converted");
+                }
+                // A draft keeps every connection.
+                Some(Some((Some(step), schema))) => inputs.push(Input {
+                    step: step.clone(),
+                    schema: schema.clone(),
+                }),
                 _ => failed_before = true,
             }
         }
         let result = match problem {
             Some(p) => Err(p.to_string()),
             // The source failed: its problem is already listed.
-            None if failed_before && !node_is_unknown(node) => {
+            None if !draft && failed_before && !node_is_unknown(node) => {
                 outputs.insert(&node.id, None);
                 continue;
             }
-            None => node_output(node, inputs, &mut out),
+            None => {
+                let sources: Vec<String> = inputs.iter().map(|i| i.step.clone()).collect();
+                let written = out.steps.len();
+                node_output(node, inputs, &mut out).or_else(|e| {
+                    if !draft {
+                        return Err(e);
+                    }
+                    out.notes
+                        .push(format!("{} ({}): not converted: {e}", node.name, node.factory));
+                    // Drop what the failed conversion had added.
+                    out.steps.truncate(written);
+                    let reason = format!("{}: {e}", node.factory);
+                    out.step(&node.name, "todo", &crate::draft::todo(&reason));
+                    for source in &sources {
+                        out.hop(source, &node.name);
+                    }
+                    Ok((Some(node.name.clone()), Schema::default()))
+                })
+            }
         };
         match result {
             Ok(o) => {

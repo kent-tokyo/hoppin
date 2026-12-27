@@ -203,6 +203,18 @@ fn convert_with_year_guards(
         } else {
             step(s, &mut notes, &mut db)
         };
+        // In a draft, a placeholder stands for what cannot be converted.
+        let converted = converted.or_else(|e| {
+            if !file.draft {
+                return Err(e);
+            }
+            notes.push(format!("{} ({}): not converted: {e}", s.name, s.type_id));
+            Ok(vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::Pass,
+                note: Some(format!("{}{e}", crate::draft::UNCONVERTED)),
+            }])
+        });
         match converted.map(split_repeated) {
             Ok(mut v) => {
                 place(s, &v, &mut layout);
@@ -285,7 +297,8 @@ fn convert_with_year_guards(
         },
         notes,
     })
-    .and_then(tidy)
+    // A draft does not run, so its placeholders need no input.
+    .and_then(|i| if file.draft { Ok(i) } else { tidy(i) })
 }
 
 /// `sftp://user:secret@host/x` → `sftp://user@host/x`; `None` when there is

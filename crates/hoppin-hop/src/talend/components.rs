@@ -7,6 +7,8 @@ use super::{Column, Connection, Node, Parsed};
 
 pub(super) struct Build<'a> {
     pub job: &'a Parsed,
+    /// Keep what cannot be converted as `todo` steps.
+    pub draft: bool,
     /// The job's file name, without its extension.
     pub stem: &'a str,
     pub connections: &'a [Connection],
@@ -29,6 +31,12 @@ impl Flow {
             out.push('\n');
         }
         self.steps.push(out);
+    }
+
+    /// Whether a step of this name is there.
+    fn has(&self, name: &str) -> bool {
+        let line = format!("\nname = {}\n", quote(name));
+        self.steps.iter().any(|s| s.contains(&line))
     }
 
     pub fn hop(&mut self, from: &str, to: &str, when: &'static str) {
@@ -279,19 +287,47 @@ pub(super) fn pipeline(group: &[&Node], build: &mut Build) -> Result<Flow, Vec<S
                 }),
                 // The source failed: its problem is already listed.
                 None if !outputs.contains_key(c.source.as_str()) => {}
-                None => problems.push(format!(
-                    "{} -> {}: the {} output of {} is not supported",
-                    c.source, c.target, c.kind, source.component
-                )),
+                None => {
+                    let problem = format!(
+                        "{} -> {}: the {} output of {} is not supported",
+                        c.source, c.target, c.kind, source.component
+                    );
+                    if build.draft {
+                        build.notes.push(format!("not converted: {problem}"));
+                    } else {
+                        problems.push(problem);
+                    }
+                }
             }
         }
         let connected = data.iter().filter(|c| c.target == node.name).count();
-        if inputs.len() < connected {
+        if inputs.len() < connected && !build.draft {
             continue;
         }
         match component(node, &inputs, &mut flow, build) {
             Ok(o) => {
                 outputs.insert(node.name.as_str(), o);
+            }
+            Err(e) if build.draft => {
+                build.notes.push(format!(
+                    "{} ({}): not converted: {e}",
+                    node.name, node.component
+                ));
+                // The failed conversion may have added part of its steps.
+                if !flow.has(&node.name) {
+                    let reason = format!("{}: {e}", node.component);
+                    flow.step(&node.name, "todo", &crate::draft::todo(&reason));
+                    for input in &inputs {
+                        flow.hop(&input.step, &node.name, input.when);
+                    }
+                }
+                let stand_in = build
+                    .connections
+                    .iter()
+                    .filter(|c| c.source == node.name && super::job_data(c))
+                    .map(|c| (c.label.clone(), (node.name.clone(), "")))
+                    .collect();
+                outputs.insert(node.name.as_str(), stand_in);
             }
             Err(e) => problems.push(format!("{} ({}): {e}", node.name, node.component)),
         }

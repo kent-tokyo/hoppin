@@ -18,6 +18,15 @@ pub(in super::super) fn action(t: &Table, i: usize) -> Result<ActionDef, String>
             ));
         }
     };
+    if ty == "todo" {
+        let why = get("note")
+            .and_then(|v| v.as_str())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        return Err(format!(
+            "{what}: this is a draft. Replace the `todo` action with Hoppin actions{why}"
+        ));
+    }
     let allowed: &[&str] = match action_keys(&ty) {
         Some(k) => k,
         None => {

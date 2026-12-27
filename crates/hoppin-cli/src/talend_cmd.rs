@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use hoppin_hop::talend;
 
-const USAGE: &str = "Usage: hoppin talend analyze [--json] <file.item | directory>\n       hoppin talend import <file.item>";
+const USAGE: &str = "Usage: hoppin talend analyze [--json] <file.item | directory>\n       hoppin talend import [--draft] <file.item>";
 
 fn files(path: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
     if path.is_file() {
@@ -148,13 +148,28 @@ fn analyze(args: &[String]) -> Result<u8, String> {
 }
 
 fn import(args: &[String]) -> Result<u8, String> {
-    let input = match args {
+    let draft = args.iter().any(|a| a == "--draft");
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--draft").collect();
+    let input = match rest.as_slice() {
         [one] if !one.starts_with('-') => PathBuf::from(one),
         _ => return Err("give one .item file".into()),
     };
     let bytes =
         std::fs::read(&input).map_err(|e| format!("cannot read {}: {e}", input.display()))?;
-    let job = talend::convert(&bytes, &stem(&input))?;
+    let mut job = if draft {
+        talend::convert_draft(&bytes, &stem(&input))?
+    } else {
+        talend::convert(&bytes, &stem(&input))?
+    };
+    if draft {
+        for (name, text) in &mut job.files {
+            *name = crate::draft_text(name);
+            *text = crate::draft_text(text);
+        }
+        if let Some((_, main)) = job.files.first_mut() {
+            hoppin_hop::draft::guard(main);
+        }
+    }
     let folder = input.parent().unwrap_or(Path::new(""));
     let notes: String = job
         .notes

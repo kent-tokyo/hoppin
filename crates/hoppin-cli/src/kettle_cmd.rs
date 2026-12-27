@@ -275,6 +275,7 @@ pub fn assess(input: &Path, shared: Option<&Element>) -> Result<Assessment, Stri
                     &mut Vec::new(),
                     &mut planned,
                     shared,
+                    false,
                 );
                 let (status, reason, notes) = match assessment {
                     Ok(()) => {
@@ -321,7 +322,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         || args == ["import", "--help"]
     {
         println!(
-            "Usage: hoppin kettle analyze [--json] [--shared-objects FILE] <file.ktr | file.kjb | directory>\n       hoppin kettle import [--shared-objects FILE] [-o FILE] <file.ktr | file.kjb>"
+            "Usage: hoppin kettle analyze [--json] [--shared-objects FILE] <file.ktr | file.kjb | directory>\n       hoppin kettle import [--shared-objects FILE] [--draft | -o FILE] <file.ktr | file.kjb>"
         );
         return Ok(0);
     }
@@ -413,10 +414,12 @@ fn import(args: &[String]) -> Result<u8, String> {
     let mut input = None;
     let mut output = None;
     let mut shared_path = None;
+    let mut draft = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-o" => output = Some(PathBuf::from(iter.next().ok_or("-o needs a file")?)),
+            "--draft" => draft = true,
             "--shared-objects" => {
                 if shared_path
                     .replace(PathBuf::from(
@@ -433,11 +436,30 @@ fn import(args: &[String]) -> Result<u8, String> {
         }
     }
     let input = input.ok_or("give a .ktr or .kjb file")?;
+    if draft && output.is_some() {
+        return Err("a draft is named after its input; leave out -o".into());
+    }
     let output = output.unwrap_or_else(|| crate::hop_cmd::default_output(&input));
     let shared = read_shared(shared_path.as_deref())?;
     let mut planned = Vec::new();
     let mut active = Vec::new();
-    plan_import(&input, &output, &mut active, &mut planned, shared.as_ref())?;
+    plan_import(
+        &input,
+        &output,
+        &mut active,
+        &mut planned,
+        shared.as_ref(),
+        draft,
+    )?;
+    if draft {
+        for (path, text) in &mut planned {
+            *path = crate::draft_name(path);
+            *text = hoppin_hop::draft::mark(&crate::draft_text(text));
+        }
+        if let Some((_, main)) = planned.first_mut() {
+            hoppin_hop::draft::guard(main);
+        }
+    }
     // Create all destinations exclusively. Roll back only files created by this
     // invocation if any destination exists or a write fails.
     let mut created = Vec::new();
@@ -477,6 +499,7 @@ fn plan_import(
     active: &mut Vec<PathBuf>,
     planned: &mut Vec<(PathBuf, String)>,
     shared: Option<&Element>,
+    draft: bool,
 ) -> Result<(), String> {
     let absolute = input
         .canonicalize()
@@ -506,7 +529,11 @@ fn plan_import(
     }
     let bytes = std::fs::read(&absolute).map_err(|e| format!("{}: {e}", input.display()))?;
     let root = xml::parse(&bytes)?;
-    let mut file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
+    let mut file = if draft {
+        hoppin_hop::HopFile::parse_kettle_draft(&bytes)?
+    } else {
+        hoppin_hop::HopFile::parse_kettle(&bytes)?
+    };
     let mut cleared_secrets = Vec::new();
     for parameter in &mut file.parameters {
         if hoppin_hop::import::is_secret(&parameter.name) && parameter.default.take().is_some() {
@@ -659,7 +686,7 @@ fn plan_import(
     planned.push((output, text));
     for child in children {
         let child_output = crate::hop_cmd::default_output(&child);
-        plan_import(&child, &child_output, active, planned, shared)?;
+        plan_import(&child, &child_output, active, planned, shared, draft)?;
     }
     active.pop();
     Ok(())
@@ -687,6 +714,7 @@ mod tests {
             &mut Vec::new(),
             &mut planned,
             None,
+            false,
         )
         .unwrap();
         assert!(planned[0].1.contains("Pentaho groups consecutive rows"));

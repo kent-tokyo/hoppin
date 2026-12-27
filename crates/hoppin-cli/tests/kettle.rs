@@ -1028,3 +1028,46 @@ fn analyze_names_what_is_unsupported_without_values() {
     assert!(!text.contains("hunter2"), "{text}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_draft_marks_unsupported_steps_and_entries() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-draft-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A source step, a step with a setting the importer refuses, and a job
+    // entry with no equivalent.
+    std::fs::write(
+        dir.join("t.ktr"),
+        r#"<transformation><info><name>t</name></info><order><hop><from>read</from><to>keep</to><enabled>Y</enabled></hop></order>
+<step><name>read</name><type>KafkaConsumerInput</type></step>
+<step><name>keep</name><type>Dummy</type></step></transformation>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("j.kjb"),
+        r#"<job><name>j</name><entries>
+<entry><name>Start</name><type>SPECIAL</type><start>Y</start></entry>
+<entry><name>check</name><type>EVAL</type></entry>
+</entries><hops><hop><from>Start</from><to>check</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></job>"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+    for (source, draft) in [("t.ktr", "t.draft.toml"), ("j.kjb", "j.draft.toml")] {
+        let (ok, text) = run(&["kettle", "import", "--draft", source]);
+        assert!(ok, "{text}");
+        let written = std::fs::read_to_string(dir.join(draft)).unwrap();
+        assert!(written.contains("type = \"todo\""), "{written}");
+        let (ok, text) = run(&["run", draft]);
+        assert!(!ok && text.contains("this is a draft"), "{text}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
