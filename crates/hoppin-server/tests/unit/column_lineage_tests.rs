@@ -384,3 +384,89 @@ fn expression_dependencies_are_bounded() {
         .collect();
     assert!(calc_inputs(&columns, "v4999", columns.len(), &mut Vec::new()).is_err());
 }
+
+#[test]
+fn temporal_lookup_tracks_time_version_and_matching_metadata() {
+    let src = r#"
+[[steps]]
+name='sales'
+type='data-grid'
+columns=['id','date']
+rows=[]
+[[steps]]
+name='master'
+type='data-grid'
+columns=['id','price','start','end','version']
+rows=[]
+[[steps]]
+name='lookup'
+type='lookup'
+from='master'
+keys=['id']
+values=['price']
+as-of='date'
+valid-from='start'
+valid-to='end'
+version-column='version'
+reference-version='v1'
+match-count='n'
+[[hops]]
+from='sales'
+to='lookup'
+[[hops]]
+from='master'
+to='lookup'
+"#;
+    for output in ["price", "n"] {
+        let answer = run(src, "lookup", output);
+        assert!(answer.error.is_none());
+        let deps = &answer.nodes[0].dependencies;
+        for (step, col) in [
+            ("sales", "id"),
+            ("sales", "date"),
+            ("master", "id"),
+            ("master", "start"),
+            ("master", "end"),
+            ("master", "version"),
+        ] {
+            assert!(
+                deps.contains(&Key {
+                    step: step.into(),
+                    column: col.into()
+                }),
+                "{deps:?}"
+            );
+        }
+    }
+}
+#[test]
+fn quality_report_and_unit_conversion_trace_their_input_columns() {
+    let src = r#"
+[[steps]]
+name='source'
+type='data-grid'
+columns=['amount','limit']
+rows=[]
+[[steps]]
+name='gate'
+type='quality-gate'
+rules=[{name='within limit',metric='failure-rate',condition='amount <= limit',max='0'}]
+[[steps]]
+name='units'
+type='unit-convert'
+column='amount'
+into='meters'
+from='cm'
+to='m'
+"#;
+    let answer = run(src, "gate", "quality_report");
+    assert_eq!(answer.nodes[0].status, "computed");
+    assert_eq!(answer.nodes[0].dependencies.len(), 2);
+    let answer = run(src, "units", "meters");
+    assert!(
+        answer
+            .nodes
+            .iter()
+            .any(|n| n.step == "source" && n.column == "amount")
+    );
+}

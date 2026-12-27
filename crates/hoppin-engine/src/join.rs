@@ -20,9 +20,30 @@ use crate::transform::{Outcome, Rows, Transform, cast};
 mod append;
 mod diff;
 mod lookup;
+pub const LOOKUP_OPTION_KEYS: &[&str] = &[
+    "mode",
+    "reference-memory",
+    "nulls-equal",
+    "unmatched",
+    "match-status",
+    "match-count",
+    "matched-key",
+    "match-score",
+    "priority",
+    "priority-desc",
+    "as-of",
+    "valid-from",
+    "valid-to",
+    "allow-overlaps",
+    "version-column",
+    "reference-version",
+    "fuzzy-threshold",
+];
+mod lookup_options;
+pub use lookup_options::{LookupOptions, MatchMode, Unmatched};
 mod merge;
 pub use append::Append;
-use append::replay;
+pub(crate) use append::replay;
 pub use diff::Diff;
 pub use lookup::Lookup;
 use merge::{Groups, cmp_keys};

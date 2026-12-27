@@ -746,6 +746,7 @@ export function freeName(p: Pipeline, base: string): string {
 export const STEP_REFS: Record<string, string[]> = {
   join: ['left', 'right'],
   lookup: ['from'],
+  reconcile: ['from'],
   append: ['head', 'tail'],
   diff: ['reference', 'compare'],
   switch: ['default'],

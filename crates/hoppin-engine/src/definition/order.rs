@@ -77,6 +77,7 @@ impl PipelineDef {
                 StepKind::Diff {
                     reference, compare, ..
                 } => Some((Some(reference.as_str()), compare.as_str())),
+                StepKind::Reliability(c) => c.second_input().map(|s| (None, s)),
                 _ => None,
             };
             let Some((first, second)) = second else {

@@ -21,6 +21,7 @@ export interface GridRow {
 }
 
 export interface ExcelPreview {
+  profile?: import("./api").ProfileReport;
   file: string;
   bytes: number;
   format: string;

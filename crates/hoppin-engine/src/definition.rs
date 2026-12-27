@@ -477,6 +477,8 @@ pub enum StepKind {
         how: String,
         memory: Option<String>,
     },
+    /// Dataset quality, analysis and generic extension operations.
+    Reliability(Box<crate::reliability::Definition>),
     /// Adds columns from the rows of another step (a lookup table).
     Lookup {
         /// The step with the lookup table.
@@ -489,6 +491,7 @@ pub enum StepKind {
         defaults: Vec<(String, String)>,
         /// A key found more than once takes its first row (default: last).
         first: bool,
+        options: crate::join::LookupOptions,
         memory: Option<String>,
     },
     /// Sends each row to one next step, chosen by the value of a column.
@@ -871,6 +874,13 @@ pub const STEP_TYPES: &[&str] = &[
     "unique-consecutive",
     "join",
     "lookup",
+    "external-udf",
+    "profile",
+    "quality-gate",
+    "schema-contract",
+    "reconcile",
+    "unit-convert",
+    "hierarchy",
     "switch",
     "append",
     "validate",
@@ -955,6 +965,9 @@ impl StepKind {
             | StepKind::CassandraOutput(_)
             | StepKind::DynamoOutput(_)
             | StepKind::ElasticOutput(_) => true,
+            StepKind::Reliability(c) => {
+                matches!(**c, crate::reliability::Definition::ExternalUdf(_))
+            }
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::ClickHouseInput(c) => c
                 .query
@@ -1034,6 +1047,7 @@ impl StepKind {
             StepKind::UniqueConsecutive { .. } => "unique-consecutive",
             StepKind::Join { .. } => "join",
             StepKind::Lookup { .. } => "lookup",
+            StepKind::Reliability(c) => c.type_name(),
             StepKind::Switch { .. } => "switch",
             StepKind::Append { .. } => "append",
             StepKind::Validate { .. } => "validate",
@@ -1102,6 +1116,7 @@ impl StepKind {
         match self {
             StepKind::Join { right, .. } => Some(right),
             StepKind::Lookup { from, .. } => Some(from),
+            StepKind::Reliability(c) => c.second_input(),
             StepKind::Append { tail, .. } => Some(tail),
             StepKind::Diff { compare, .. } => Some(compare),
             _ => None,

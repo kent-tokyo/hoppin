@@ -155,7 +155,11 @@ pub(crate) fn secrets(p: &Pipeline) -> Vec<String> {
         .flat_map(|s| s.fields.iter().map(move |f| (s, f)))
     {
         // A `notify` action posts to a webhook, whatever the host.
-        let name = if step.ty == "notify" && f.key == "url" {
+        let name = if step.ty == "external-udf"
+            && ["environment", "arguments"].contains(&f.key.as_str())
+        {
+            "secret"
+        } else if step.ty == "notify" && f.key == "url" {
             "webhook"
         } else {
             &f.key

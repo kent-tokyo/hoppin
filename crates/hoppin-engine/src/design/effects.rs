@@ -721,6 +721,14 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             StepKind::DbQuery(q) if q.query_column.is_some() => {
                 e.unknown(&format!("{}: SQL from the rows", s.name));
             }
+            StepKind::Reliability(c)
+                if matches!(**c, crate::reliability::Definition::ExternalUdf(_)) =>
+            {
+                e.unknown(&format!(
+                    "{}: external UDF may have immediate side effects",
+                    s.name
+                ));
+            }
             StepKind::RunEach(r) if r.file_column.is_some() => {
                 e.unknown(&format!("{}: file names from the rows", s.name));
             }
