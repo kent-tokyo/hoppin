@@ -24,6 +24,9 @@ pub struct Lookup {
     bmi: Vec<usize>,
     bli: Vec<usize>,
     reference_ordinal: i64,
+    /// The table of a lookup without any option: only the values to add,
+    /// and no limit but the memory there is.
+    plain: HashMap<String, Vec<Value>, RandomState>,
     complete: bool,
     first: bool,
     options: LookupOptions,
@@ -84,6 +87,7 @@ impl Lookup {
             bmi: vec![],
             bli: vec![],
             reference_ordinal: 0,
+            plain: HashMap::default(),
             complete: false,
             first: false,
             options: LookupOptions::default(),
@@ -105,6 +109,16 @@ impl Lookup {
     }
     pub fn options(&mut self, options: LookupOptions) {
         self.options = options;
+    }
+    /// Whether no option was given, so that a row takes one row's values.
+    fn is_plain(&self) -> bool {
+        self.options == LookupOptions::default()
+    }
+    fn add_plain(&self, mut row: Row) -> Row {
+        let key: Vec<&Value> = self.mi.iter().map(|&i| &row.values[i]).collect();
+        let values = self.plain.get(&key_text(&key)).unwrap_or(&self.fallback);
+        row.values.extend(values.iter().cloned());
+        row
     }
     fn mode(&self) -> MatchMode {
         self.options.mode.unwrap_or(if self.first {
@@ -433,11 +447,17 @@ impl Transform for Lookup {
         self.vi = index(&from, &look, "lookup input")?;
         let mut fields = input.fields.clone();
         self.fallback.clear();
-        let mut push = |name: &str, ty| -> Result<(), DataError> {
+        let mut push = |name: &str, ty, from: Option<&str>| -> Result<(), DataError> {
             if name.is_empty() || fields.iter().any(|f| f.name == name) {
-                return Err(error(format!(
-                    "lookup output column `{name}` is empty or already exists"
-                )));
+                return Err(error(match (name, from) {
+                    ("", _) => "a lookup output column needs a name".to_string(),
+                    (_, Some(from)) => format!(
+                        "the main input already has a column `{name}`; give the looked-up column another name, for example values = {{ \"{from}\" = \"{name}_2\" }}"
+                    ),
+                    (_, None) => format!(
+                        "there is already a column `{name}`; give the lookup's column another name"
+                    ),
+                }));
             }
             fields.push(Field::new(name, ty));
             Ok(())
@@ -458,27 +478,31 @@ impl Transform for Lookup {
                     } else {
                         ty
                     },
+                    Some(&look.fields[i].name),
                 )?;
             }
         }
         for (c, _) in &self.defaults {
             if !to.contains(c) {
-                let known =
-                    Schema::new(to.iter().map(|n| Field::new(n, DataType::String)).collect());
+                let known = Schema::new(
+                    to.iter()
+                        .map(|n| Field::new(n.clone(), DataType::String))
+                        .collect(),
+                );
                 return Err(missing(c, &known, "defaults"));
             }
         }
         if let Some(c) = &self.options.match_status {
-            push(c, DataType::String)?;
+            push(c, DataType::String, None)?;
         }
         if let Some(c) = self.count_column() {
-            push(c, DataType::Integer)?;
+            push(c, DataType::Integer, None)?;
         }
         if let Some(c) = &self.options.matched_key {
-            push(c, DataType::String)?;
+            push(c, DataType::String, None)?;
         }
         if let Some(c) = &self.options.match_score {
-            push(c, DataType::Float)?;
+            push(c, DataType::Float, None)?;
         }
         Ok(Schema::new(fields))
     }
@@ -488,6 +512,9 @@ impl Transform for Lookup {
     }
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
         if self.complete {
+            if self.is_plain() {
+                return Ok(Outcome::Keep(self.add_plain(row)));
+            }
             return Ok(match self.rows(row)? {
                 v if v.is_empty() => Outcome::Skip,
                 mut v if v.len() == 1 => Outcome::Keep(v.remove(0)),
@@ -504,6 +531,15 @@ impl Transform for Lookup {
         Ok(Outcome::Hold)
     }
     fn apply_second(&mut self, mut row: Row) -> Result<(), DataError> {
+        if self.is_plain() {
+            let key: Vec<&Value> = self.li.iter().map(|&i| &row.values[i]).collect();
+            let key = key_text(&key);
+            if !self.first || !self.plain.contains_key(&key) {
+                let values = self.vi.iter().map(|&i| row.values[i].clone()).collect();
+                self.plain.insert(key, values);
+            }
+            return Ok(());
+        }
         if self.version.is_some_and(|i| {
             self.options.reference_version.as_deref() != Some(row.values[i].to_string().as_str())
         }) {
@@ -654,6 +690,9 @@ impl Transform for Lookup {
         let held = std::mem::take(&mut self.held);
         let runs = std::mem::take(&mut self.runs);
         let this = &*self;
+        if this.is_plain() {
+            return Ok(replay(runs, held, move |r| this.add_plain(r)));
+        }
         Ok(Box::new(replay(runs, held, |r| r).flat_map(
             move |r| match r.and_then(|r| this.rows(r)) {
                 Ok(rows) => rows.into_iter().map(Ok).collect::<Vec<_>>(),
