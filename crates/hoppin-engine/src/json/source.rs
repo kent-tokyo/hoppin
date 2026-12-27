@@ -179,7 +179,13 @@ pub struct JsonSource {
     ready: std::collections::VecDeque<Item>,
     /// Why the reading ahead stopped, reported after the rows before it.
     failed: Option<DataError>,
+    /// Keys first seen after the rows the columns were taken from, with the
+    /// row of each; `None` when every key is known or `columns` names them.
+    unseen: Option<Vec<(String, u64)>>,
 }
+
+/// Late keys named in the warning; more would not help.
+const UNSEEN_NAMED: usize = 20;
 
 /// Lines read ahead to be parsed on several threads, and their size.
 const BLOCK_LINES: usize = 4096;
@@ -315,7 +321,9 @@ impl JsonSource {
                 .iter()
                 .enumerate()
                 .all(|(i, f)| schema.fields[..i].iter().all(|g| g.name != f.name));
+        let unseen = (columns.is_empty() && buffered.len() >= SAMPLE).then(Vec::new);
         Ok(JsonSource {
+            unseen,
             ready: std::collections::VecDeque::new(),
             failed: None,
             direct,
@@ -356,7 +364,8 @@ fn next_line<'a>(
 }
 
 /// An object's values by column, parsed without building a map for the row.
-struct Columns<'s>(&'s [Field]);
+/// The flag: an object with a key that is no column is read the general way.
+struct Columns<'s>(&'s [Field], bool);
 
 impl<'de> DeserializeSeed<'de> for Columns<'_> {
     /// `None`: the object has to be read the general way.
@@ -375,7 +384,7 @@ impl<'de> Visitor<'de> for Columns<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let fields = self.0;
+        let Columns(fields, every_key) = self;
         let mut slots: Vec<Option<J>> =
             std::iter::repeat_with(|| None).take(fields.len()).collect();
         let mut general = false;
@@ -396,6 +405,8 @@ impl<'de> Visitor<'de> for Columns<'_> {
             if let Some(at) = at {
                 slots[at] = Some(value);
                 next = at + 1;
+            } else {
+                general |= every_key && !value.is_null();
             }
         }
         Ok((!general).then_some(slots))
@@ -403,12 +414,12 @@ impl<'de> Visitor<'de> for Columns<'_> {
 }
 
 /// `t` read into the columns; `None` when it is not a flat, valid object.
-fn columns_of(t: &str, fields: &[Field]) -> Option<Vec<Option<J>>> {
+fn columns_of(t: &str, fields: &[Field], every_key: bool) -> Option<Vec<Option<J>>> {
     if !t.starts_with('{') {
         return None;
     }
     let mut de = serde_json::Deserializer::from_str(t);
-    let slots = Columns(fields).deserialize(&mut de).ok()?;
+    let slots = Columns(fields, every_key).deserialize(&mut de).ok()?;
     de.end().ok()?;
     slots
 }
@@ -658,11 +669,12 @@ impl JsonSource {
             }
         }
         let (schema, name, text) = (&self.schema, self.name.as_str(), text.as_str());
+        let every_key = self.unseen.is_some();
         // `None`: the line has to be read the general way.
         let parse = |part: &[(u64, std::ops::Range<usize>)]| -> Vec<Option<Item>> {
             part.iter()
                 .map(|(n, at)| {
-                    columns_of(&text[at.clone()], &schema.fields)
+                    columns_of(&text[at.clone()], &schema.fields, every_key)
                         .map(|slots| row_of(schema, name, *n, slots))
                 })
                 .collect()
@@ -708,7 +720,40 @@ impl JsonSource {
         }
     }
 
-    fn item(&self, n: u64, rec: Result<Map<String, J>, String>) -> Item {
+    /// Notes the keys of a row that no column takes.
+    fn note_unseen(&mut self, n: u64, m: &Map<String, J>) {
+        let Some(unseen) = &mut self.unseen else {
+            return;
+        };
+        for (key, value) in m {
+            if unseen.len() < UNSEEN_NAMED
+                && !value.is_null()
+                && !self.schema.fields.iter().any(|f| f.name == *key)
+                && !unseen.iter().any(|(k, _)| k == key)
+            {
+                unseen.push((key.clone(), n));
+            }
+        }
+    }
+
+    /// Says which keys were left out, once the input has been read.
+    fn warn_unseen(&mut self) {
+        let Some(unseen) = self.unseen.take().filter(|u| !u.is_empty()) else {
+            return;
+        };
+        let keys: Vec<String> = unseen
+            .iter()
+            .map(|(k, n)| format!("`{k}` (first in row {n})"))
+            .collect();
+        eprintln!(
+            "warning: {}: values of {} were left out, as the columns are the keys of the first \
+             {SAMPLE} rows; name every column with `columns`",
+            self.name,
+            keys.join(", ")
+        );
+    }
+
+    fn item(&mut self, n: u64, rec: Result<Map<String, J>, String>) -> Item {
         let mut m = match rec {
             Ok(m) => m,
             Err(reason) => {
@@ -719,6 +764,7 @@ impl JsonSource {
                 });
             }
         };
+        self.note_unseen(n, &m);
         // Column names are not repeated here unless `columns` repeats one,
         // so a value can be moved out of the record.
         if !self.direct {
@@ -755,6 +801,7 @@ impl RecordSource for JsonSource {
             };
             self.read_block();
             if self.ready.is_empty() && self.failed.is_none() {
+                self.warn_unseen();
                 return Ok(None);
             }
         }
@@ -765,6 +812,9 @@ impl RecordSource for JsonSource {
                 .next()
                 .map_err(|e| DataError::new(Location::file(&self.name), e))?,
         };
+        if next.is_none() {
+            self.warn_unseen();
+        }
         Ok(next.map(|(n, rec)| self.item(n, rec)))
     }
 

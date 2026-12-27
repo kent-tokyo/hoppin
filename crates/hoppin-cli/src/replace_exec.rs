@@ -655,6 +655,9 @@ impl CsvFiles {
     /// How to read spreadsheet files (`--sheet`, `--header-row`, ...).
     pub fn with_excel_options(mut self, excel: ExcelOptions) -> CsvFiles {
         self.excel = excel;
+        // A code such as `001234` stored as a number keeps the zeros Excel
+        // shows. Numeric columns read it as the same number.
+        self.excel.zero_padded_text = true;
         self
     }
 
@@ -1112,6 +1115,20 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    #[test]
+    fn loads_keep_the_leading_zeros_excel_shows() {
+        let d = tempdir("zero-padded");
+        let x = excel_fixture(&d, "zero_padded.xlsx", "codes.xlsx");
+        let cols = vec!["コード".to_string(), "数量".to_string()];
+        let mut src =
+            CsvFiles::new(vec![x], cols).with_excel_options(crate::excel_cmd::default_options());
+        let mut rows = Vec::new();
+        while let Some(row) = src.next_row().unwrap() {
+            rows.push(row.into_iter().map(Option::unwrap).collect::<Vec<_>>());
+        }
+        assert_eq!(rows, [["000012", "3"], ["000345", "40"], ["1234567", "5"]]);
     }
 
     #[test]

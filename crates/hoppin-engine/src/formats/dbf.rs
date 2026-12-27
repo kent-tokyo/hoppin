@@ -292,7 +292,11 @@ impl Memo {
         let fail = |e: std::io::Error| format!("memo file: {e}");
         let length = self.file.metadata().map_err(fail)?.len();
         self.file
-            .seek(SeekFrom::Start(block * self.block))
+            .seek(SeekFrom::Start(
+                block
+                    .checked_mul(self.block)
+                    .ok_or("memo file: no such block")?,
+            ))
             .map_err(fail)?;
         if self.fox || self.dbase4 {
             let mut head = [0u8; 8];

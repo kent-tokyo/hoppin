@@ -58,6 +58,23 @@ pub fn parse_number(s: &str) -> Option<String> {
     parse_number_with(s, DecimalMark::Point)
 }
 
+/// A number that starts at its decimal point (`.5`, `-.5`), as Oracle and
+/// others write fractions, with the zero put in. Only for explicit
+/// conversions: type detection keeps such values as text.
+pub fn parse_leading_point(s: &str) -> Option<String> {
+    let t = s.trim();
+    let (sign, digits) = match t.strip_prefix('-') {
+        Some(d) => ("-", d),
+        None => ("", t.strip_prefix('+').unwrap_or(t)),
+    };
+    let fraction = digits.strip_prefix('.')?;
+    if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let zero = fraction.bytes().all(|b| b == b'0');
+    Some(format!("{}0.{fraction}", if zero { "" } else { sign }))
+}
+
 /// [`parse_number`] that borrows `s` when it is already a plain number
 /// (most data), so it is not copied.
 pub fn parse_number_cow(s: &str) -> Option<Cow<'_, str>> {

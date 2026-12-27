@@ -36,7 +36,22 @@ pub(super) fn calculation(
             .map(column)
             .ok_or_else(|| format!("calculation `{name}` ({ty}) needs {k}"))
     };
-    let (a, b, cc) = (|| arg("field_a"), || arg("field_b"), || arg("field_c"));
+    let (a, cc) = (|| arg("field_a"), || arg("field_c"));
+    // Hop works in the first field's type: a Number added to, taken from or
+    // multiplied with an Integer is rounded first.
+    let b = || -> Result<String, String> {
+        let b = arg("field_b")?;
+        Ok(
+            if matches!(ty, "ADD" | "SUBTRACT" | "MULTIPLY")
+                && declared(txt(c, "field_a")) == Some("Integer")
+                && matches!(declared(txt(c, "field_b")), Some("Number" | "BigNumber"))
+            {
+                format!("hop_to_integer({b})")
+            } else {
+                b
+            },
+        )
+    };
     let f1 = |f: &str| -> Result<String, String> { Ok(format!("{f}({})", a()?)) };
     let f2 = |f: &str| -> Result<String, String> { Ok(format!("{f}({}, {})", a()?, b()?)) };
     let strip =
@@ -93,10 +108,19 @@ pub(super) fn calculation(
         "PERCENT_3" => format!("{a} + hop_divide({a} * {}, 100)", b()?, a = a()?),
         "COMBINATION_1" => format!("{} + {} * {}", a()?, b()?, cc()?),
         "ADD3" => format!("{} + {} + {}", a()?, b()?, cc()?),
-        "ROUND_1" => f1("hop_round")?,
-        "ROUND_2" => f2("hop_round")?,
-        "ROUND_STD_1" => f1("round")?,
-        "ROUND_STD_2" => f2("round")?,
+        "ROUND_1" | "ROUND_2" | "ROUND_STD_1" | "ROUND_STD_2" => {
+            let rounded = match ty {
+                "ROUND_1" => f1("hop_round")?,
+                "ROUND_2" => f2("hop_round")?,
+                "ROUND_STD_1" => f1("round")?,
+                _ => f2("round")?,
+            };
+            if txt(c, "value_type") == Some("Integer") {
+                format!("to_integer({rounded})")
+            } else {
+                rounded
+            }
+        }
         "CEIL" | "FLOOR" => {
             let rounded = f1(if ty == "CEIL" { "ceil" } else { "floor" })?;
             if txt(c, "value_type") == Some("Integer") {
@@ -181,6 +205,15 @@ pub(super) fn calculation(
                 "calculation `{name}`: {other} is not supported yet"
             ));
         }
+    };
+    // The rounding above must not turn a Number result into a whole one.
+    let expr = if matches!(ty, "ADD" | "SUBTRACT" | "MULTIPLY")
+        && txt(c, "value_type") == Some("Number")
+        && declared(txt(c, "field_a")) == Some("Integer")
+    {
+        format!("to_float({expr})")
+    } else {
+        expr
     };
     Ok(Some((name.to_string(), expr)))
 }

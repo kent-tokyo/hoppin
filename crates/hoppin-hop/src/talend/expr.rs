@@ -81,6 +81,7 @@ struct Parser<'a, 'r> {
     tokens: Vec<Token>,
     at: usize,
     refs: &'a Refs<'r>,
+    depth: usize,
 }
 
 fn quote_text(text: &str) -> Result<String, String> {
@@ -243,6 +244,17 @@ impl Parser<'_, '_> {
     }
 
     fn unary(&mut self) -> Result<Value, String> {
+        // Every nesting (parentheses, signs, arguments) passes through here.
+        self.depth += 1;
+        if self.depth > 100 {
+            return Err("the expression is nested too deeply".into());
+        }
+        let value = self.methods();
+        self.depth -= 1;
+        value
+    }
+
+    fn methods(&mut self) -> Result<Value, String> {
         let mut value = self.atom()?;
         // Methods of Java strings.
         while self.eat('.') {
@@ -262,6 +274,20 @@ impl Parser<'_, '_> {
                 } else {
                     format!("lower({}) = lower({})", value.code, other.code)
                 });
+                continue;
+            }
+            if method == "startsWith" {
+                let other = self.ternary()?;
+                if !self.eat(')') {
+                    return Err("`)` is missing".into());
+                }
+                if !value.text || !other.text {
+                    return Err(format!("`{method}` needs a text value"));
+                }
+                value = truth(format!(
+                    "left({0}, length({1})) = {1}",
+                    value.code, other.code
+                ));
                 continue;
             }
             let function = match method.as_str() {
@@ -315,6 +341,7 @@ impl Parser<'_, '_> {
                     text: false,
                 })
             }
+            Token::Name(first) if first == "true" || first == "false" => Ok(truth(first)),
             Token::Name(first) if first == "null" => Ok(Value {
                 code: "null".into(),
                 text: false,
@@ -355,6 +382,28 @@ impl Parser<'_, '_> {
     /// The Talend routines with an exact equivalent, after their `(`.
     fn routine(&mut self, class: &str, name: &str) -> Result<Value, String> {
         let refused = || format!("`{class}.{name}(...)` is not supported");
+        // Only the parts Java counts as Hoppin does: months start at 0 there.
+        if (class, name) == ("TalendDate", "getPartOfDate") {
+            let Some(Token::Text(part)) = self.take() else {
+                return Err(refused());
+            };
+            let function = match part.as_str() {
+                "YEAR" => "year",
+                "DAY_OF_MONTH" => "day",
+                _ => return Err(refused()),
+            };
+            if !self.eat(',') {
+                return Err(refused());
+            }
+            let argument = self.ternary()?;
+            if !self.eat(')') {
+                return Err(refused());
+            }
+            return Ok(Value {
+                code: format!("{function}({})", argument.code),
+                text: false,
+            });
+        }
         let function = match (class, name) {
             ("StringHandling", "UPCASE") => "upper",
             ("StringHandling", "DOWNCASE") => "lower",
@@ -383,6 +432,7 @@ pub(super) fn convert(src: &str, refs: &Refs) -> Result<String, String> {
         tokens: tokens(src)?,
         at: 0,
         refs,
+        depth: 0,
     };
     let value = parser.ternary()?;
     if parser.at < parser.tokens.len() {

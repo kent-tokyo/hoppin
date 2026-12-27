@@ -70,6 +70,13 @@ class Upload(unittest.TestCase):
             release_pypi.platform('hoppin-1.2.3-cp39-abi3-win_arm64.whl')
 
 
+class Names(unittest.TestCase):
+    def test_only_this_versions_files(self):
+        self.assertEqual(release_pypi.unexpected([*WHEELS, SDIST], V), [])
+        other = [f'hoppin-{V}0.tar.gz', f'hoppin-{V}.post1-cp39-abi3-win_amd64.whl', f'hoppin-{V}.zip', 'x.whl']
+        self.assertEqual(release_pypi.unexpected(other, V), other)
+
+
 class Status(unittest.TestCase):
     def rows(self, files):
         def get(url):

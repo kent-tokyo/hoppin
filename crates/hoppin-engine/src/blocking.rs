@@ -6,6 +6,7 @@ mod aggregate;
 mod group_by;
 mod sort;
 mod unique;
+use crate::missing_column as missing;
 use aggregate::State;
 #[cfg(test)]
 use aggregate::Variance;
@@ -34,13 +35,6 @@ use crate::spill::{
     DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, compact, row_size, sort_rows, value_size,
 };
 use crate::transform::{Outcome, Rows, Transform};
-
-fn missing(name: &str, schema: &Schema) -> DataError {
-    DataError::new(
-        Location::default(),
-        crate::suggest::unknown_column(name, schema),
-    )
-}
 
 #[cfg(test)]
 mod tests {

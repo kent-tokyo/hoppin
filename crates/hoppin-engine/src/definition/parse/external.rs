@@ -559,6 +559,45 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             };
             StepKind::ClickHouseOutput(Box::new(options))
         }
+        "elasticsearch-input" | "elasticsearch-output" => {
+            let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
+            let index = text(req("index")?, "index").map_err(|e| format!("{what}: {e}"))?;
+            crate::elasticsearch::check(&url, &index).map_err(|e| format!("{what}: {e}"))?;
+            let mut options = crate::elasticsearch::ElasticOptions {
+                url,
+                index,
+                ..Default::default()
+            };
+            if f.ty == "elasticsearch-output" {
+                options.id_column = opt("id-column")?;
+                return Ok(StepKind::ElasticOutput(Box::new(options)));
+            }
+            options.query = opt("query")?;
+            if let Some(q) = &options.query
+                && !q.contains("${")
+                && serde_json::from_str::<serde_json::Value>(q).is_err()
+            {
+                return Err(format!(
+                    "{what}: `query` is the search API's query as JSON, for example '{{\"term\": {{\"shop\": \"tokyo\"}}}}'"
+                ));
+            }
+            options.columns = match get("columns") {
+                None => Vec::new(),
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+            };
+            StepKind::ElasticInput(Box::new(options))
+        }
+        "trino-input" => {
+            let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
+            crate::trino::check_url(&url).map_err(|e| format!("{what}: {e}"))?;
+            let (query, table) = (opt("query")?, opt("table")?);
+            if query.is_some() == table.is_some() {
+                return Err(format!(
+                    "{what}: a trino-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
+                ));
+            }
+            StepKind::TrinoInput(Box::new(crate::trino::TrinoOptions { url, query, table }))
+        }
         "neo4j-cypher" => {
             let pairs = |key: &str| -> Result<Vec<(String, String)>, String> {
                 match get(key) {
@@ -581,7 +620,14 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 None => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
             };
             let (param_types, returns) = (pairs("param-types")?, pairs("returns")?);
-            for (name, ty) in param_types.iter().chain(&returns) {
+            for (name, ty) in &param_types {
+                if !crate::neo4j::is_param_type(ty) {
+                    return Err(format!(
+                        "{what}: `{name}`: `{ty}` is not a type; write string, integer, number, boolean, list or vector"
+                    ));
+                }
+            }
+            for (name, ty) in &returns {
                 if crate::neo4j::value_type(ty).is_none() {
                     return Err(format!(
                         "{what}: `{name}`: `{ty}` is not a type; write string, integer, number or boolean"
@@ -619,6 +665,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 query_column,
                 params: pairs("params")?,
                 param_types,
+                name_columns: pairs("name-columns")?,
                 returns,
                 unwind,
                 batch_size,

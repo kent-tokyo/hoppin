@@ -88,6 +88,80 @@ pub(super) fn base64_decode(t: &str) -> Option<Vec<u8>> {
     (bits < 6).then_some(out)
 }
 
+/// A replacement with each group reference in braces, so that `$1x` is
+/// group 1 and then `x` as in Java and Hop, not a group named `1x`. As in
+/// Java, more digits join the number only while there is such a group.
+pub(super) fn group_references<'a>(
+    re: &regex::Regex,
+    to: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, String> {
+    if !to.contains('$') {
+        return Ok(to.into());
+    }
+    let groups = re.captures_len() - 1;
+    let named = |name: &str| re.capture_names().flatten().any(|n| n == name);
+    let missing = |name: &str| {
+        format!(
+            "the replacement refers to group `{name}`, which the pattern does not have (write `$$` \
+             for a dollar sign)"
+        )
+    };
+    let mut out = String::with_capacity(to.len() + 4);
+    let mut rest = to;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('$') {
+            out.push_str("$$");
+            rest = after;
+        } else if let Some((name, after)) = rest.strip_prefix('{').and_then(|r| r.split_once('}')) {
+            if !name
+                .parse()
+                .map_or_else(|_| named(name), |n: usize| n <= groups)
+            {
+                return Err(missing(name));
+            }
+            out.push_str("${");
+            out.push_str(name);
+            out.push('}');
+            rest = after;
+        } else if rest.starts_with(|c: char| c.is_ascii_digit()) {
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let mut take = 1;
+            while take < digits && rest[..=take].parse().is_ok_and(|n: usize| n <= groups) {
+                take += 1;
+            }
+            let (name, after) = rest.split_at(take);
+            if !name.parse().is_ok_and(|n: usize| n <= groups) {
+                return Err(missing(name));
+            }
+            out.push_str("${");
+            out.push_str(name);
+            out.push('}');
+            rest = after;
+        } else {
+            let len = rest.len()
+                - rest
+                    .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    .len();
+            if len == 0 {
+                out.push_str("$$");
+            } else {
+                let (name, after) = rest.split_at(len);
+                if !named(name) {
+                    return Err(missing(name));
+                }
+                out.push_str("${");
+                out.push_str(name);
+                out.push('}');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out.into())
+}
+
 /// Replaces every match like Java and Python do: an empty match right
 /// after another match counts too (`\s*` → " " turns "a b" into " a  b ").
 pub(super) fn replace_all(re: &regex::Regex, t: &str, to: &str, literal: bool) -> String {

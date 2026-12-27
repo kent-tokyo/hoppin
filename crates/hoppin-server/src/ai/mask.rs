@@ -75,7 +75,11 @@ fn inside(s: &str, out: &mut Vec<String>) {
                 out.push(path.into());
             }
         }
-        let host_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+        let host_end = if crate::history::slash_in_password(&rest[..at + 3]) {
+            url.len()
+        } else {
+            url.find(['/', '?', '#']).unwrap_or(url.len())
+        };
         if let Some((auth, _)) = url[..host_end].rsplit_once('@') {
             let pw = auth.split_once(':').map_or(auth, |x| x.1);
             if !open(pw) {

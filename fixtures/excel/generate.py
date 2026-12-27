@@ -245,7 +245,19 @@ def monthly_sheets(path):
     wb.save(path)
 
 
+def zero_padded(path):
+    """Codes stored as numbers with a format that shows leading zeros."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["コード", "数量"])
+    for r, (code, count) in enumerate([(12, 3), (345, 40), (1234567, 5)], 2):
+        ws.append([code, count])
+        ws.cell(r, 1).number_format = "000000"
+    wb.save(path)
+
+
 if __name__ == "__main__":
+    zero_padded("zero_padded.xlsx")
     merged_layout("merged_layout.xlsx")
     monthly_sheets("monthly_sheets.xlsx")
     report_layout("report_layout.xlsx")

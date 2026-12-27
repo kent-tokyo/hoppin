@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use hoppin_engine::runner::read_env_file;
 use hoppin_engine::unit_test;
 
 pub const HELP: &str = "\
@@ -69,18 +68,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--json" => json = true,
-            "--param" | "-p" => {
-                let v = it
-                    .next()
-                    .ok_or("--param needs NAME=VALUE, for example --param YM=202611")?;
-                params.push(crate::run_cmd::split_param(v)?);
-            }
-            "--env-file" => {
-                let f = it
-                    .next()
-                    .ok_or("--env-file needs a file of NAME=VALUE lines")?;
-                env_file.extend(read_env_file(Path::new(f))?);
-            }
+            "--param" | "-p" => params.push(crate::run_cmd::param_arg(it.next())?),
+            "--env-file" => env_file.extend(crate::run_cmd::env_file_arg(it.next())?),
             s if s.starts_with('-') => {
                 return Err(format!("unknown option {s} (see `hoppin test --help`)"));
             }

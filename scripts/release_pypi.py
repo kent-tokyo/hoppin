@@ -12,6 +12,7 @@ $GITHUB_OUTPUT.
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -52,6 +53,13 @@ def plan(built, published):
     return upload, [runner for tag, runner in PLATFORMS.items() if runner and tag in new]
 
 
+def unexpected(names, version):
+    """The names that are not a wheel or the source distribution of `version`."""
+    v = re.escape(version)
+    ours = re.compile(rf'hoppin-{v}(\.tar\.gz|-cp39-abi3-[A-Za-z0-9_.]+\.whl)')
+    return [name for name in names if not ours.fullmatch(name)]
+
+
 def pypi_files(version):
     try:
         request = urllib.request.Request(f'https://pypi.org/pypi/hoppin/{version}/json',
@@ -67,7 +75,7 @@ def pypi_files(version):
 def main():
     version, dist = sys.argv[1], Path(sys.argv[2])
     built = sorted(path.name for path in dist.iterdir())
-    wrong = [name for name in built if not name.startswith(f'hoppin-{version}')]
+    wrong = unexpected(built, version)
     if wrong:
         sys.exit(f'not version {version}: {wrong}')
     upload, runners = plan(built, pypi_files(version))

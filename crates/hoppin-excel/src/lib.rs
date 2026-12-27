@@ -141,6 +141,9 @@ pub struct ExcelOptions {
     /// Read only these cells (`B3:F200`). The header is looked for inside
     /// the range; row numbers stay those of the sheet.
     pub range: Option<CellRange>,
+    /// Read a whole number whose format is only zeros (`000000`) as text
+    /// with the zeros Excel shows (`.xlsx` / `.xlsm`).
+    pub zero_padded_text: bool,
 }
 
 // Written by hand so that `range` shows only when set: `replace` keeps
@@ -165,6 +168,9 @@ impl fmt::Debug for ExcelOptions {
         }
         if let Some(r) = &self.range {
             d.field("range", r);
+        }
+        if self.zero_padded_text {
+            d.field("zero_padded_text", &true);
         }
         d.finish()
     }

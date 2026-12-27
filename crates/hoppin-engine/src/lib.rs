@@ -6,6 +6,7 @@
 //! and kept in the [`RunReport`] (and passed to an optional reject handler),
 //! never silently dropped.
 
+mod archive;
 pub mod blocking;
 pub mod checkpoint;
 pub mod clickhouse;
@@ -18,14 +19,18 @@ pub mod definition;
 pub mod design;
 pub mod dimension;
 pub mod download;
+pub mod elasticsearch;
 pub mod expr;
 pub mod flatten;
 pub mod flow;
 pub mod formats;
+mod ftp;
 pub mod funcs;
 mod graph;
 pub mod hop_field_split;
 mod hop_number_format;
+mod http_service;
+pub mod trino;
 pub use hop_number_format::supports as supports_hop_number_mask;
 pub mod hop_row_status;
 pub mod hop_year_guard;
@@ -75,7 +80,7 @@ pub mod zones;
 use std::time::{Duration, Instant};
 
 use hoppin_core::data::{
-    DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema,
+    DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema, Value,
 };
 
 pub use transform::{Outcome, Transform};
@@ -100,6 +105,20 @@ impl RunReport {
     /// Every row read is accounted for.
     pub fn is_balanced(&self) -> bool {
         self.read == self.written + self.skipped + self.rejected
+    }
+}
+
+/// The error for a column name that the input does not have.
+fn missing_column(name: &str, schema: &Schema) -> DataError {
+    DataError::new(Location::default(), suggest::unknown_column(name, schema))
+}
+
+/// A value as text; `None` for NULL.
+fn text_of(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Text(t) => Some(t.clone()),
+        other => Some(other.to_string()),
     }
 }
 

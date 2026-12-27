@@ -4,6 +4,8 @@
 use std::process::Command;
 
 use crate::common::hoppin;
+#[cfg(feature = "fault-injection")]
+use crate::support::fresh_dir;
 use crate::support::sql;
 
 #[cfg(feature = "fault-injection")]
@@ -140,9 +142,7 @@ table = '{output}'
 #[cfg(feature = "fault-injection")]
 #[test]
 fn sqlite_atomic_incremental_survives_process_kill() {
-    let dir = std::env::temp_dir().join(format!("hoppin-atomic-sqlite-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-atomic-sqlite-{}", std::process::id()));
     let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
     for sequence in 1..=2 {
         atomic_incremental_crash(&url, &dir, true, sequence);
@@ -157,9 +157,7 @@ fn postgres_atomic_incremental_survives_process_kill() {
     let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-atomic-postgres-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-atomic-postgres-{}", std::process::id()));
     for sequence in 1..=2 {
         atomic_incremental_crash(&url, &dir, true, sequence);
         atomic_incremental_crash(&url, &dir, false, sequence);
@@ -173,9 +171,7 @@ fn mysql_atomic_incremental_survives_process_kill() {
     let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!("hoppin-atomic-mysql-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(&format!("hoppin-atomic-mysql-{}", std::process::id()));
     for sequence in 1..=2 {
         atomic_incremental_crash(&url, &dir, true, sequence);
         atomic_incremental_crash(&url, &dir, false, sequence);

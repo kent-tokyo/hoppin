@@ -175,17 +175,18 @@ fn node(e: &Element) -> Node {
             );
         }
     }
-    let schemas = children(e, "metadata")
-        .map(|m| {
-            let key = m.attr("connector").unwrap_or("FLOW");
-            let key = if key == "FLOW" {
-                key.to_string()
-            } else {
-                m.attr("name").unwrap_or(key).to_string()
-            };
-            (key, children(m, "column").map(column).collect())
-        })
-        .collect();
+    // Each schema by its name, and the first flow's also as "FLOW".
+    let mut schemas: BTreeMap<String, Vec<Column>> = BTreeMap::new();
+    for m in children(e, "metadata") {
+        let connector = m.attr("connector").unwrap_or("FLOW");
+        let columns: Vec<Column> = children(m, "column").map(column).collect();
+        if connector == "FLOW" {
+            schemas
+                .entry("FLOW".into())
+                .or_insert_with(|| columns.clone());
+        }
+        schemas.insert(m.attr("name").unwrap_or(connector).to_string(), columns);
+    }
     let position = |k: &str| e.attr(k).and_then(|v| v.parse().ok()).unwrap_or(0);
     Node {
         component: e.attr("componentName").unwrap_or_default().to_string(),

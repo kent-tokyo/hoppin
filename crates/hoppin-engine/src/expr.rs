@@ -37,7 +37,7 @@ use std::fmt::Write as _;
 
 use hoppin_core::data::{DataType, Schema, Value};
 use hoppin_core::date::{Timestamp, parse_date, parse_timestamp};
-use hoppin_core::number::{parse_number, parse_number_cow};
+use hoppin_core::number::{parse_leading_point, parse_number, parse_number_cow};
 use rust_decimal::Decimal;
 
 use crate::funcs::{self, Func};
@@ -185,7 +185,16 @@ const KEYWORDS: &[&str] = &[
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
+    /// How deeply parentheses, `not`, `-` and `case` are nested here.
+    depth: usize,
+    /// `+ - * / %` seen: each makes the tree one level deeper.
+    ops: usize,
 }
+
+/// Deeper expressions are refused: reading and evaluating them recurses, and
+/// a stack overflow would end the whole process.
+const MAX_DEPTH: usize = 200;
+const MAX_OPS: usize = 500;
 
 impl Parser {
     fn peek_kw(&self, kw: &str) -> bool {
@@ -210,6 +219,24 @@ impl Parser {
             self.pos += 1;
         }
         yes
+    }
+
+    fn deeper(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err("the expression is nested too deeply".into());
+        }
+        Ok(())
+    }
+
+    fn operator(&mut self) -> Result<(), String> {
+        self.ops += 1;
+        if self.ops > MAX_OPS {
+            return Err(format!(
+                "the expression has more than {MAX_OPS} arithmetic operators; split it into several steps"
+            ));
+        }
+        Ok(())
     }
 
     fn near(&self) -> String {
@@ -247,10 +274,14 @@ impl Parser {
     }
 
     fn not(&mut self) -> Result<Expr, String> {
-        if self.eat_kw("not") {
-            return Ok(Expr::Not(Box::new(self.not()?)));
-        }
-        self.test()
+        self.deeper()?;
+        let e = if self.eat_kw("not") {
+            Expr::Not(Box::new(self.not()?))
+        } else {
+            self.test()?
+        };
+        self.depth -= 1;
+        Ok(e)
     }
 
     fn test(&mut self) -> Result<Expr, String> {
@@ -358,6 +389,7 @@ impl Parser {
             } else {
                 return Ok(e);
             };
+            self.operator()?;
             e = Expr::Arith(Box::new(e), op, Box::new(self.product()?));
         }
     }
@@ -374,11 +406,19 @@ impl Parser {
             } else {
                 return Ok(e);
             };
+            self.operator()?;
             e = Expr::Arith(Box::new(e), op, Box::new(self.unary()?));
         }
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
+        self.deeper()?;
+        let e = self.signed();
+        self.depth -= 1;
+        e
+    }
+
+    fn signed(&mut self) -> Result<Expr, String> {
         if self.eat_sym("-") {
             return Ok(match self.unary()? {
                 Expr::Lit(Value::Int(i)) => Expr::Lit(Value::Int(-i)),
@@ -495,6 +535,8 @@ pub fn parse(s: &str) -> Result<Expr, String> {
     let mut p = Parser {
         toks: tokenize(s)?,
         pos: 0,
+        depth: 0,
+        ops: 0,
     };
     if p.toks.is_empty() {
         return Err("the expression is empty".into());
@@ -896,7 +938,8 @@ const TOO_SMALL: &str = "the result is too small to keep (28 decimal places at m
 /// The value as a number; `Ok(None)` for NULL; `Err` names the expression.
 pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
     let text = |t: &str| -> Option<Num> {
-        let n = parse_number_cow(t.trim())?;
+        let n = parse_number_cow(t.trim())
+            .or_else(|| parse_leading_point(t).map(std::borrow::Cow::Owned))?;
         if !n.bytes().any(|b| b == b'.')
             && let Ok(i) = n.parse::<i64>()
         {
@@ -1350,6 +1393,34 @@ mod tests {
                 .unwrap_err()
                 .contains("not true or false")
         );
+    }
+
+    #[test]
+    fn expressions_too_deep_to_walk_are_refused() {
+        // On a thread as small as the server's.
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let n = 100_000;
+                for text in [
+                    format!("{}1{}", "(".repeat(n), ")".repeat(n)),
+                    format!("{}true", "not ".repeat(n)),
+                    format!("{}1", "- ".repeat(n)),
+                    vec!["1"; n].join(" + "),
+                    vec!["1"; n].join(" * "),
+                ] {
+                    assert!(parse(&text).is_err());
+                }
+                parse(&format!("{}1{}", "(".repeat(90), ")".repeat(90))).unwrap();
+                let calls = "hop_js('add', ".repeat(95);
+                let calls = parse(&format!("{calls}'a'{}", ", 'b')".repeat(95))).unwrap();
+                assert!(calls.value(&[]).is_ok());
+                let long = parse(&vec!["1"; 500].join(" + ")).unwrap();
+                assert!(long.value(&[]).is_ok());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

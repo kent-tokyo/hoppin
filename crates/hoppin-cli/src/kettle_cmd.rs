@@ -557,6 +557,9 @@ fn plan_import(
                     "requires a database URL; set",
                 );
             }
+            for step in file.steps.iter().filter(|s| s.type_id == "YamlInput") {
+                notes.push(format!("{}: a list inside a YAML document becomes one row per item; Pentaho keeps the list as one value", step.name));
+            }
             for step in file.steps.iter().filter(|s| s.type_id == "TableInput") {
                 notes.push(format!("{}: verify the connection URL, SQL dialect, data types and NULL handling against Pentaho", step.name));
             }

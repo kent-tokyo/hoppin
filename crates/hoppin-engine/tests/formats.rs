@@ -147,3 +147,70 @@ fn dbf_reads_text_numbers_and_skips_deleted_records() {
     let out = std::fs::read_to_string(d.join("out.csv")).unwrap();
     assert_eq!(out.replace('\r', ""), "NAME,AMT\n山田,1234.50\nx,-0.01\n");
 }
+
+#[test]
+fn arrow_round_trip_keeps_every_digit() {
+    let d = dir("arrow");
+    let csv = "id,amount,day\n1,-9999999999999999.99,2026-11-04\n2,0.10,1969-12-31\n";
+    std::fs::write(d.join("in.csv"), csv).unwrap();
+    for compression in ["none", "lz4", "zstd"] {
+        convert(
+            &d,
+            "type = \"csv-input\"\nfile = \"in.csv\"",
+            "id = \"integer\", amount = \"decimal(18,2)\", day = \"date\"",
+            &format!(
+                "type = \"arrow-output\"\nfile = \"a.arrow\"\ncompression = \"{compression}\""
+            ),
+        )
+        .unwrap();
+        convert(
+            &d,
+            "type = \"arrow-input\"\nfile = \"a.arrow\"",
+            "",
+            "type = \"csv-output\"\nfile = \"out.csv\"",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("out.csv")).unwrap(), csv);
+    }
+}
+
+#[test]
+fn regex_input_matches_whole_lines() {
+    let d = dir("regex");
+    std::fs::write(d.join("log.txt"), "GET /a 200\r\n\nPOST /b 500 extra\n").unwrap();
+    let input = |unmatched: &str| {
+        format!(
+            "type = \"regex-input\"\nfile = \"log.txt\"\npattern = '(?<method>\\S+) (?<path>\\S+) (?<status>\\d+)'\n{unmatched}"
+        )
+    };
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let e = convert(&d, &input(""), "", out).unwrap_err();
+    assert!(e.contains("row 3"), "{e}");
+    convert(&d, &input("unmatched = \"skip\""), "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "method,path,status\nGET,/a,200\n"
+    );
+}
+
+#[test]
+fn compressed_inputs_are_unpacked() {
+    use std::io::Write;
+    let d = dir("zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(d.join("two.zip")).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("dir/a.csv", options).unwrap();
+    zip.write_all(b"id\n1\n").unwrap();
+    zip.start_file("b.csv", options).unwrap();
+    zip.write_all(b"id\n2\n").unwrap();
+    zip.finish().unwrap();
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    let read = |file: &str| format!("type = \"csv-input\"\nfile = \"{file}\"");
+    let e = convert(&d, &read("two.zip"), "", out).unwrap_err();
+    assert!(e.contains("dir/a.csv"), "{e}");
+    convert(&d, &read("two.zip!dir/a.csv"), "", out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "id\n1\n"
+    );
+}

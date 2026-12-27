@@ -70,6 +70,7 @@
   import SortEditor from './SortEditor.svelte';
   import { localSignature } from './autoColumns';
   import { readProblem } from './problemText';
+  import { stepNotes } from './stepNotes';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
@@ -2684,6 +2685,9 @@
           {#if nameError}<span class="err">{nameError}</span>{/if}
         </label>
         <h2>{t('pe.settings')} <span class="mono muted small">{s.type}</span></h2>
+        {#each stepNotes(s) as note (note)}
+          <p class="step-note" role="note">{t(note)}</p>
+        {/each}
         {#if inputOf(p, s.name) && s.type !== 'calc' && s.type !== 'join' && s.type !== 'lookup' && !COLUMN_STEPS[s.type]}
           {@const columns = incoming[s.name]}
           <div class="column-pick">
@@ -3323,6 +3327,7 @@
     border-color: var(--line-strong);
   }
 
+  .step-note { margin: 0; padding: 8px 10px; border-left: 3px solid var(--caution); background: var(--raised); font-size: 12px; }
   .problem-detail { margin: -2px 0 0; padding: 0 12px; font-size: 12px; color: var(--muted); }
   .problem-detail p { margin: 4px 0; white-space: pre-wrap; }
   .banner {

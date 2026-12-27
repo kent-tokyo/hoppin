@@ -333,6 +333,19 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
                     out.insert((*target).to_string(), c.clone());
                 }
             }
+            // Fields that are not selected, or removed, carry nothing on.
+            if !renamed.is_empty()
+                && !list(e, "fields", "select_unspecified")
+                    .iter()
+                    .any(|u| u.text.trim() == "Y")
+            {
+                out.retain(|name, _| renamed.iter().any(|(_, target)| target == name));
+            }
+            for r in list(e, "fields", "remove") {
+                if let Some(name) = txt(r, "name") {
+                    out.remove(name);
+                }
+            }
             // A change of type or mask is applied by the step itself. A new
             // Number or BigNumber without a mask is written as its type.
             for m in list(e, "fields", "meta") {

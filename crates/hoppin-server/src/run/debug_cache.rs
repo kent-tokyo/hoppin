@@ -1,5 +1,6 @@
 //! Explicit, bounded input snapshots for rerunning preview steps.
 //! Snapshots are kept in memory only and replaced by the next snapshot.
+use super::preview::route_rows;
 use super::*;
 use hoppin_engine::runner::{BoundedCapture, CachedRows};
 use sha2::{Digest, Sha256};
@@ -407,38 +408,7 @@ fn replay_inner(
         .filter(|r| needed.contains(&r.name))
         .map(Count::from)
         .collect();
-    for (name, to, when) in &original.taps {
-        let columns = plan
-            .steps
-            .iter()
-            .position(|s| &s.name == name)
-            .map(|i| {
-                plan.schemas[i]
-                    .fields
-                    .iter()
-                    .map(|f| Column {
-                        name: f.name.clone(),
-                        ty: f.ty.to_string(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let total = result
-            .steps
-            .iter()
-            .find(|r| &r.name == name)
-            .map_or(0, |r| r.rows_in);
-        let rows = sink_file(&out, name)
-            .map(|f| first_rows(&f))
-            .unwrap_or_default();
-        answer.routes.push(RouteRows {
-            to: to.clone(),
-            when: when.clone(),
-            columns,
-            rows,
-            total,
-        });
-    }
+    answer.routes = route_rows(&original.taps, &plan, &result, &out);
     let current = CACHE.lock().map_err(|_| "cache lock poisoned")?;
     if current.as_ref().is_none_or(|saved| saved.id != id) {
         return Err("the cached rows are no longer available".into());

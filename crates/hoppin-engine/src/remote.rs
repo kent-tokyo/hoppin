@@ -1,6 +1,7 @@
 //! Files elsewhere: `s3://bucket/key`, `az://container/path` (Azure Blob
-//! Storage), `gs://bucket/path` (Google Cloud Storage) and
-//! `sftp://user@host/path` ([`crate::sftp`]) in any file step, and
+//! Storage), `gs://bucket/path` (Google Cloud Storage),
+//! `sftp://user@host/path` ([`crate::sftp`]) and `ftp://` or `ftps://`
+//! (`crate::ftp`) in any file step, and
 //! `https://...` ([`crate::download`]) in input steps.
 //!
 //! An input is downloaded to a temporary folder before the run opens it;
@@ -46,6 +47,8 @@ pub enum Remote {
         key: String,
     },
     Sftp(crate::sftp::SftpFile),
+    /// FTP or FTPS.
+    Ftp(crate::ftp::FtpFile),
     /// Read only.
     Web(crate::download::WebFile),
 }
@@ -56,6 +59,9 @@ impl Remote {
     pub fn parse(s: &str) -> Option<Result<Remote, String>> {
         if let Some(f) = crate::sftp::SftpFile::parse(s) {
             return Some(f.map(Remote::Sftp));
+        }
+        if let Some(f) = crate::ftp::FtpFile::parse(s) {
+            return Some(f.map(Remote::Ftp));
         }
         if let Some(f) = crate::download::WebFile::parse(s) {
             return Some(f.map(Remote::Web));
@@ -101,7 +107,9 @@ impl Remote {
                 (Box::new(azure(container).map_err(|e| self.err(e))?), key)
             }
             Remote::Gcs { bucket, key } => (Box::new(gcs(bucket).map_err(|e| self.err(e))?), key),
-            Remote::Sftp(_) | Remote::Web(_) => return Err(self.err("not an object store")),
+            Remote::Sftp(_) | Remote::Ftp(_) | Remote::Web(_) => {
+                return Err(self.err("not an object store"));
+            }
         };
         Ok((store, self.object_path(key)?))
     }
@@ -113,6 +121,7 @@ impl Remote {
                 key.rsplit('/').next().unwrap_or(key)
             }
             Remote::Sftp(f) => f.file_name(),
+            Remote::Ftp(f) => f.file_name(),
             Remote::Web(f) => f.file_name(),
         }
     }
@@ -129,6 +138,7 @@ impl Remote {
                 })
             }
             Remote::Sftp(f) => f.download(to),
+            Remote::Ftp(f) => f.download(to),
             Remote::Web(f) => f.download(to),
         }
     }
@@ -177,8 +187,9 @@ impl Remote {
                 })
             }
             Remote::Sftp(f) => f.upload(from),
+            Remote::Ftp(f) => f.upload(from),
             Remote::Web(_) => Err(format!(
-                "{self}: writing to a web address is not supported; write to a local file, s3://, az://, gs:// or sftp://, or send rows with an `http` step"
+                "{self}: writing to a web address is not supported; write to a local file, s3://, az://, gs://, sftp:// or ftp://, or send rows with an `http` step"
             )),
         }
     }
@@ -252,6 +263,7 @@ impl Remote {
                 })
             }
             Remote::Sftp(_) => Err(format!("{self}: deleting SFTP files is not supported")),
+            Remote::Ftp(_) => Err(format!("{self}: deleting FTP files is not supported")),
             Remote::Web(_) => Err(format!("{self}: deleting web files is not supported")),
         }
     }
@@ -290,6 +302,7 @@ impl std::fmt::Display for Remote {
             Remote::Azure { container, key } => write!(f, "az://{container}/{key}"),
             Remote::Gcs { bucket, key } => write!(f, "gs://{bucket}/{key}"),
             Remote::Sftp(s) => s.fmt(f),
+            Remote::Ftp(s) => s.fmt(f),
             Remote::Web(w) => w.fmt(f),
         }
     }

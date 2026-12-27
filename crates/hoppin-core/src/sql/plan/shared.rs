@@ -1,6 +1,7 @@
 //! Parts every load plan is built from.
 
 use super::*;
+use crate::sql::months_predicate;
 
 /// The load fingerprint (`--skip-unchanged`), when every file hash is known.
 pub(super) fn fingerprint(
@@ -57,14 +58,6 @@ pub struct Plan {
     /// load into the target replaced the same months from files with the
     /// same contents (`--skip-unchanged`).
     pub unchanged_check: Option<String>,
-}
-
-pub(super) fn or_none(m: &MonthSet) -> String {
-    if m.is_empty() {
-        "(none)".into()
-    } else {
-        m.label()
-    }
 }
 
 /// Shared parts of both plans.
@@ -214,46 +207,15 @@ pub fn table_lock(d: Dialect, table: &str) -> Vec<Step> {
     }]
 }
 
-/// `WHERE` predicate matching the selected months.
-pub(super) fn months_predicate(
+/// The `WHERE` predicate for `months` of this kind of period column.
+pub(super) fn months_where(
     d: Dialect,
     kind: &PeriodColumn,
     col: &str,
     months: &MonthSet,
 ) -> String {
-    match kind {
-        PeriodColumn::YearMonthText(_) => {
-            let list: Vec<String> = months
-                .months()
-                .iter()
-                .map(|m| d.quote_str(&m.to_string()))
-                .collect();
-            if list.len() == 1 {
-                format!("{col} = {}", list[0])
-            } else {
-                format!("{col} IN ({})", list.join(", "))
-            }
-        }
-        PeriodColumn::Date(_) => {
-            // Half-open date ranges keep index use and partition pruning.
-            let parts: Vec<String> = months
-                .ranges()
-                .iter()
-                .map(|(first, last)| {
-                    let (y0, m0, d0) = first.start_date();
-                    let (y1, m1, d1) = last.end_exclusive_date();
-                    format!(
-                        "({col} >= '{y0:04}-{m0:02}-{d0:02}' AND {col} < '{y1:04}-{m1:02}-{d1:02}')"
-                    )
-                })
-                .collect();
-            if parts.len() == 1 {
-                parts[0][1..parts[0].len() - 1].to_string()
-            } else {
-                parts.join(" OR ")
-            }
-        }
-    }
+    let dates = matches!(kind, PeriodColumn::Date(_));
+    months_predicate(dates, col, months, |m| d.quote_str(m))
 }
 
 /// Stage table name (quoted).

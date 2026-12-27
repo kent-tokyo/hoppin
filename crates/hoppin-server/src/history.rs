@@ -515,7 +515,19 @@ pub fn without_passwords(p: &Pipeline) -> Pipeline {
         }
     }
     for s in &mut p.steps {
+        let kind =
+            s.ty.split('-')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
         for f in &mut s.fields {
+            // A password written into a step: asked for on the next run.
+            if f.key == "password"
+                && !["\"\"", ""].contains(&f.value.as_str())
+                && !f.value.contains("${")
+            {
+                f.value = format!("\"${{{kind}_PASSWORD}}\"");
+            }
             f.value = mask_urls(&f.value);
         }
     }
@@ -531,8 +543,9 @@ pub fn mask_urls(s: &str) -> String {
         let (head, tail) = rest.split_at(at + 3);
         out.push_str(head);
         // The user info ends at the last `@` before the host part.
+        let slash = slash_in_password(head);
         let end = tail
-            .find(|c: char| c == '/' || c == '"' || c == '\'' || c.is_whitespace())
+            .find(|c: char| (c == '/' && !slash) || c == '"' || c == '\'' || c.is_whitespace())
             .unwrap_or(tail.len());
         let auth_host = &tail[..end];
         match auth_host.rsplit_once('@') {
@@ -554,6 +567,21 @@ pub fn mask_urls(s: &str) -> String {
     out
 }
 
+/// Whether the URL ending in `head` (`scheme://`) is one whose password may
+/// hold `/`: these are read up to the last `@`.
+pub(crate) fn slash_in_password(head: &str) -> bool {
+    [
+        "clickhouse://",
+        "clickhouses://",
+        "trino://",
+        "trinos://",
+        "neo4j+http://",
+        "neo4j+https://",
+    ]
+    .iter()
+    .any(|s| head.to_ascii_lowercase().ends_with(s))
+}
+
 /// Default history file: `.hoppin/history.sqlite` in `dir`.
 pub fn default_path(dir: &Path) -> PathBuf {
     dir.join(".hoppin").join("history.sqlite")
@@ -563,6 +591,21 @@ pub fn default_path(dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::pipeline::{Field, Step};
+
+    #[test]
+    fn a_password_written_into_a_step_is_not_kept() {
+        let mut p = sample();
+        p.steps = vec![Step {
+            name: "dir".into(),
+            ty: "ldap-input".into(),
+            fields: vec![Field {
+                key: "password".into(),
+                value: "\"s3cret\"".into(),
+            }],
+        }];
+        let kept = without_passwords(&p);
+        assert_eq!(kept.steps[0].fields[0].value, "\"${LDAP_PASSWORD}\"");
+    }
 
     fn sample() -> Pipeline {
         Pipeline {
@@ -637,6 +680,14 @@ mod tests {
             "postgres://app:${DB_PASSWORD}@db/x"
         );
         assert_eq!(mask_urls("sqlite://売上.db"), "sqlite://売上.db");
+        assert_eq!(
+            mask_urls("clickhouse://app:ab/cd@h:8123/db"),
+            "clickhouse://app:***@h:8123/db"
+        );
+        assert_eq!(
+            mask_urls("neo4j+https://neo4j:a/b?c@h/db"),
+            "neo4j+https://neo4j:***@h/db"
+        );
         let p = without_passwords(&sample());
         assert_eq!(p.parameters[0].1, "postgres://app:***@db/sales");
         assert_eq!(

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use hoppin_engine::definition::{self, substitute};
-use hoppin_engine::runner::{RunOptions, Source, read_env_file};
+use hoppin_engine::runner::{RunOptions, Source};
 use hoppin_engine::workflow;
 
 pub const HELP: &str = "\
@@ -48,18 +48,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--json" => json = true,
-            "--param" | "-p" => {
-                let v = it
-                    .next()
-                    .ok_or("--param needs NAME=VALUE, for example --param YM=202611")?;
-                params.push(crate::run_cmd::split_param(v)?);
-            }
-            "--env-file" => {
-                let f = it
-                    .next()
-                    .ok_or("--env-file needs a file of NAME=VALUE lines")?;
-                env_file.extend(read_env_file(std::path::Path::new(f))?);
-            }
+            "--param" | "-p" => params.push(crate::run_cmd::param_arg(it.next())?),
+            "--env-file" => env_file.extend(crate::run_cmd::env_file_arg(it.next())?),
             s if s.starts_with('-') => {
                 return Err(format!("unknown option {s} (see `hoppin vars --help`)"));
             }

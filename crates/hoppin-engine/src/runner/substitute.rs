@@ -292,6 +292,17 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                     r.columns = r.columns.iter().map(|c| f(c)).collect();
                     r.password = o(&r.password, f);
                 }
+                crate::formats::InputFormat::Arrow { columns } => {
+                    *columns = columns.iter().map(|c| f(c)).collect();
+                }
+                crate::formats::InputFormat::Regex(r) => {
+                    r.pattern = f(&r.pattern);
+                    r.encoding = o(&r.encoding, f);
+                }
+                crate::formats::InputFormat::Sas(r) => {
+                    r.columns = r.columns.iter().map(|c| f(c)).collect();
+                    r.encoding = o(&r.encoding, f);
+                }
             }
             StepKind::FormatInput(i)
         }
@@ -300,7 +311,8 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             out.file = f(&out.file);
             match &mut out.format {
                 crate::formats::OutputFormat::FixedWidth(w) => w.encoding = o(&w.encoding, f),
-                crate::formats::OutputFormat::Avro { compression } => {
+                crate::formats::OutputFormat::Avro { compression }
+                | crate::formats::OutputFormat::Arrow { compression } => {
                     *compression = o(compression, f)
                 }
             }
@@ -859,6 +871,25 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 table: c.table.as_deref().map(&mut *f),
             }))
         }
+        StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
+            let options = Box::new(crate::elasticsearch::ElasticOptions {
+                url: f(&e.url),
+                index: f(&e.index),
+                query: e.query.as_deref().map(&mut *f),
+                columns: e.columns.iter().map(|c| f(c)).collect(),
+                id_column: e.id_column.as_deref().map(&mut *f),
+            });
+            if matches!(k, StepKind::ElasticInput(_)) {
+                StepKind::ElasticInput(options)
+            } else {
+                StepKind::ElasticOutput(options)
+            }
+        }
+        StepKind::TrinoInput(t) => StepKind::TrinoInput(Box::new(crate::trino::TrinoOptions {
+            url: f(&t.url),
+            query: t.query.as_deref().map(&mut *f),
+            table: t.table.as_deref().map(&mut *f),
+        })),
         StepKind::MongoDelete(m) => {
             StepKind::MongoDelete(Box::new(crate::mongo::MongoDeleteOptions {
                 target: mongo_target(&m.target, f),

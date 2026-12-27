@@ -24,10 +24,92 @@ pub(super) struct Parser {
     /// Variables assigned so far, with their expressions and whether each
     /// still holds a field (an object, to JavaScript).
     pub(super) vars: Vec<(String, String, bool)>,
+    /// The joined pieces of each variable that is surely text.
+    pub(super) texts: std::collections::HashMap<String, Vec<Piece>>,
     pub(super) notes: Vec<String>,
+    /// Nesting of the expression being read, and its binary operators.
+    pub(super) depth: usize,
+    pub(super) ops: usize,
+}
+
+/// An operand of a text built with `+`, and whether it is surely text.
+pub(super) type Piece = (String, bool);
+
+/// Longer texts are joined as a balanced tree: a call inside a call for each
+/// `+` would be nested deeper than an expression may be.
+const LONG_TEXT: usize = 32;
+
+/// Joins the pieces in order. Joining text is associative, so each half can
+/// be joined first; `'' + x` makes a half text that is not surely so.
+fn join(pieces: &[Piece]) -> Piece {
+    let [one] = pieces else {
+        let (left, right) = pieces.split_at(pieces.len() / 2);
+        let ((mut x, x_text), (y, y_text)) = (join(left), join(right));
+        if !x_text && !y_text {
+            x = format!("hop_js('add', '', {x})");
+        }
+        return (format!("hop_js('add', {x}, {y})"), true);
+    };
+    one.clone()
 }
 
 impl Parser {
+    /// Whether `e` is surely text, whatever the row holds.
+    fn is_text(&self, e: &E) -> bool {
+        match e {
+            E::Str(_) => true,
+            E::Word(w) => self.texts.contains_key(w),
+            E::Bin(o, a, b) if o == "+" => self.is_text(b) || self.is_text(a),
+            _ => false,
+        }
+    }
+
+    /// The pieces of `e` when it is surely text.
+    pub(super) fn pieces(&mut self, e: &E) -> Result<Option<Vec<Piece>>, String> {
+        if !self.is_text(e) {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+        self.collect(e, &mut out)?;
+        Ok(Some(out))
+    }
+
+    fn collect(&mut self, e: &E, out: &mut Vec<Piece>) -> Result<(), String> {
+        match e {
+            E::Bin(o, a, b) if o == "+" && self.is_text(e) => {
+                self.collect(a, out)?;
+                self.collect(b, out)
+            }
+            E::Word(w) if self.texts.contains_key(w) => {
+                out.extend_from_slice(&self.texts[w]);
+                if out.len() > 10_000 {
+                    return Err("the text is joined from too many parts".into());
+                }
+                Ok(())
+            }
+            _ => {
+                let piece = (self.operand(e)?, self.is_text(e));
+                out.push(piece);
+                Ok(())
+            }
+        }
+    }
+
+    /// `e` as a balanced tree when it is a long joined text.
+    fn long_text(&mut self, e: &E) -> Result<Option<String>, String> {
+        fn count(p: &Parser, e: &E) -> usize {
+            match e {
+                E::Bin(o, a, b) if o == "+" => count(p, a) + count(p, b),
+                E::Word(w) => p.texts.get(w).map_or(1, Vec::len),
+                _ => 1,
+            }
+        }
+        if count(self, e) <= LONG_TEXT {
+            return Ok(None);
+        }
+        Ok(self.pieces(e)?.map(|p| join(&p).0))
+    }
+
     pub(super) fn peek(&self) -> Option<&Tok> {
         self.t.get(self.i).map(|(t, _)| t)
     }
@@ -89,6 +171,10 @@ impl Parser {
                 break;
             }
             self.i += 1;
+            self.ops += 1;
+            if self.ops > 2000 {
+                return Err(());
+            }
             let right = self.binary(prec + 1)?;
             left = E::Bin(o, Box::new(left), Box::new(right));
         }
@@ -96,6 +182,16 @@ impl Parser {
     }
 
     pub(super) fn unary(&mut self) -> Result<E, ()> {
+        self.depth += 1;
+        if self.depth > 100 {
+            return Err(());
+        }
+        let e = self.signed();
+        self.depth -= 1;
+        e
+    }
+
+    fn signed(&mut self) -> Result<E, ()> {
         if self.eat_op("!") {
             return Ok(E::Not(Box::new(self.unary()?)));
         }
@@ -168,11 +264,17 @@ impl Parser {
 
     /// The text of `e` as an operand: Hop reads an empty field as null.
     fn operand(&mut self, e: &E) -> Result<String, String> {
-        let (text, _) = self.emit(e)?;
+        Ok(self.typed_operand(e)?.0)
+    }
+
+    /// `operand`, and whether it is text. Emits `e` once: twice at every
+    /// operator would double the work for each one in a chain.
+    fn typed_operand(&mut self, e: &E) -> Result<(String, bool), String> {
+        let (text, is_text) = self.emit(e)?;
         Ok(if self.boxed(e) {
-            format!("hop_empty_to_null({text})")
+            (format!("hop_empty_to_null({text})"), is_text)
         } else {
-            text
+            (text, is_text)
         })
     }
 
@@ -207,6 +309,19 @@ impl Parser {
     /// Hoppin text for `e`, and whether it is text (for `+`). The operators
     /// become `hop_js` calls, which follow JavaScript's rules.
     pub(super) fn emit(&mut self, e: &E) -> Result<(String, bool), String> {
+        // Neither this nor reading the result may recurse without limit.
+        self.depth += 1;
+        if self.depth > 100 {
+            return Err(
+                "the expression is too long to convert; split it into several steps".into(),
+            );
+        }
+        let done = self.emit_one(e);
+        self.depth -= 1;
+        done
+    }
+
+    fn emit_one(&mut self, e: &E) -> Result<(String, bool), String> {
         Ok(match e {
             E::Num(n) => (n.clone(), false),
             E::Str(s) => (quote(s)?, true),
@@ -235,6 +350,11 @@ impl Parser {
                 )
             }
             E::Bin(o, a, b) => {
+                if o == "+"
+                    && let Some(text) = self.long_text(e)?
+                {
+                    return Ok((text, true));
+                }
                 if matches!(o.as_str(), "==" | "!=" | "===" | "!==")
                     && (matches!(**a, E::Lit("null")) || matches!(**b, E::Lit("null")))
                 {
@@ -250,9 +370,8 @@ impl Parser {
                 }
                 let flags = u8::from(self.boxed(a)) + 2 * u8::from(self.boxed(b));
                 let left_boxed = u8::from(self.boxed(a));
-                let (_, xt) = self.emit(a)?;
-                let (_, yt) = self.emit(b)?;
-                let (x, y) = (self.operand(a)?, self.operand(b)?);
+                let (x, xt) = self.typed_operand(a)?;
+                let (y, yt) = self.typed_operand(b)?;
                 let name = match o.as_str() {
                     "+" => "add",
                     "-" => "sub",
@@ -402,6 +521,14 @@ impl Parser {
                             return Err("replace() needs a fixed pattern".into());
                         }
                         (format!("regex_replace({}, {}, {})", a[0], a[1], a[2]), true)
+                    }
+                    // Java's system properties are variables in Hop and Pentaho.
+                    "getVariable"
+                        if matches!(args.first(), Some(E::Str(n)) if ["java.", "os.", "user.", "file."]
+                            .iter()
+                            .any(|p| n.starts_with(p))) =>
+                    {
+                        return Err("getVariable reads a Java system property; rewrite it".into());
                     }
                     "getVariable" => match args.as_slice() {
                         [E::Str(n)] => (quote(&format!("${{{n}}}"))?, true),

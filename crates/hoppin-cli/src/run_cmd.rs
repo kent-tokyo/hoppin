@@ -16,9 +16,11 @@ Usage:
 
 A definition lists steps: inputs (csv-input, excel-input, json-input,
 parquet-input, fixed-width-input, dbf-input, avro-input, access-input,
+arrow-input, regex-input, sas-input, elasticsearch-input, trino-input,
 rest-input, db-input, clickhouse-input), transforms (select, remove, rename,
 constant, cast, filter, pass) and outputs (csv-output, excel-output,
-json-output, parquet-output, fixed-width-output, avro-output, db-output,
+json-output, parquet-output, fixed-width-output, avro-output, arrow-output, db-output,
+elasticsearch-output,
 clickhouse-output), and [[hops]] between them
 for branches, merges, a filter's `false` rows and `error` rows. `hoppin hop
 import` writes one from an Apache Hop pipeline; see docs/pipelines.md.
@@ -199,18 +201,8 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
                 }
             }
             "--json" => {}
-            "--env-file" => {
-                let f = it
-                    .next()
-                    .ok_or("--env-file needs a file of NAME=VALUE lines")?;
-                env_file.extend(runner::read_env_file(std::path::Path::new(f))?);
-            }
-            "--param" | "-p" => {
-                let v = it
-                    .next()
-                    .ok_or("--param needs NAME=VALUE, for example --param YM=202611")?;
-                params.push(split_param(v)?);
-            }
+            "--env-file" => env_file.extend(env_file_arg(it.next())?),
+            "--param" | "-p" => params.push(param_arg(it.next())?),
             s if s.starts_with("--param=") => params.push(split_param(&s["--param=".len()..])?),
             s if s.starts_with('-') => {
                 return Err(format!("unknown option {s} (see `hoppin run --help`)"));
@@ -613,6 +605,17 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         eprintln!("  ... and {} more", n(rep.rejected - 10));
     }
     Ok(if rep.rejected > 0 { 2 } else { 0 })
+}
+
+/// The parameter given by the argument after `--param`.
+pub(crate) fn param_arg(value: Option<&String>) -> Result<(String, String), String> {
+    split_param(value.ok_or("--param needs NAME=VALUE, for example --param YM=202611")?)
+}
+
+/// The values in the file named by the argument after `--env-file`.
+pub(crate) fn env_file_arg(value: Option<&String>) -> Result<Vec<(String, String)>, String> {
+    let f = value.ok_or("--env-file needs a file of NAME=VALUE lines")?;
+    runner::read_env_file(std::path::Path::new(f))
 }
 
 pub(crate) fn split_param(s: &str) -> Result<(String, String), String> {

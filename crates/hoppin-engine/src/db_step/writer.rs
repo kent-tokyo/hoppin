@@ -258,6 +258,7 @@ pub(super) async fn load(
         .collect();
     source.strict_values = how.skip_unchanged;
     source.sqlite_lossless = how.skip_unchanged && d == Dialect::Sqlite;
+    source.postgres = d == Dialect::Postgres;
     if how.skip_unchanged {
         let defs = db
             .column_defs(&table)
