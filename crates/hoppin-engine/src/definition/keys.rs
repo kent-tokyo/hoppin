@@ -4,6 +4,8 @@
 /// `send`; `None` for an unknown type.
 pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
+        "reference-input" => &["file", "reference", "version", "sha256", "columns"],
+        "reference-output" => &["file", "reference", "version"],
         "external-udf" => &[
             "transport",
             "url",

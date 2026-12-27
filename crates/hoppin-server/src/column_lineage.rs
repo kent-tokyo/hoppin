@@ -157,6 +157,12 @@ fn known_schema(
     let result = (|| {
         let step = def.steps.iter().find(|s| s.name == name)?;
         let dynamic = |s: &str| s.contains("${");
+        if let StepKind::ReferenceInput(c) = &step.kind {
+            return (!c.columns.is_empty()
+                && c.columns.len() <= 1024
+                && !c.columns.iter().any(|v| dynamic(&v.name)))
+            .then(|| c.columns.iter().map(|v| v.name.clone()).collect());
+        }
         if let StepKind::DataGrid { columns, .. } = &step.kind {
             return (columns.len() <= 1024 && !columns.iter().any(|n| dynamic(n)))
                 .then(|| columns.clone());
@@ -425,6 +431,9 @@ fn visit(
 ) {
     let mut pending = vec![key];
     while let Some(key) = pending.pop() {
+        if seen.contains(&key) {
+            continue;
+        }
         if seen.len() >= 256 {
             *truncated = true;
             break;

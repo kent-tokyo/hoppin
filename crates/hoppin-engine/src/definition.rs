@@ -140,6 +140,8 @@ pub struct StepDef {
 /// What a step does. Every text setting may use `${PARAMETER}`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepKind {
+    ReferenceInput(Box<crate::reference::Input>),
+    ReferenceOutput(Box<crate::reference::Output>),
     CsvInput {
         file: String,
         /// `None`: detect.
@@ -830,6 +832,8 @@ pub struct PivotColumn {
 
 /// Step types, as written in the file.
 pub const STEP_TYPES: &[&str] = &[
+    "reference-input",
+    "reference-output",
     "csv-input",
     "excel-input",
     "csv-output",
@@ -1013,6 +1017,8 @@ impl StepKind {
 
     pub fn type_name(&self) -> &'static str {
         match self {
+            StepKind::ReferenceInput(_) => "reference-input",
+            StepKind::ReferenceOutput(_) => "reference-output",
             StepKind::CsvInput { .. } => "csv-input",
             StepKind::ExcelInput { .. } => "excel-input",
             StepKind::CsvOutput { .. } => "csv-output",
@@ -1140,6 +1146,8 @@ impl StepKind {
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetOutput { file, .. } => Some(file),
+            StepKind::ReferenceInput(i) => Some(&i.file),
+            StepKind::ReferenceOutput(o) => Some(&o.file),
             StepKind::FormatInput(i) => Some(&i.file),
             StepKind::FormatOutput(o) => Some(&o.file),
             _ => None,
@@ -1193,7 +1201,8 @@ impl StepKind {
     pub fn is_input(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvInput { .. }
+            StepKind::ReferenceInput(_)
+                | StepKind::CsvInput { .. }
                 | StepKind::ExcelInput { .. }
                 | StepKind::JsonInput { .. }
                 | StepKind::ParquetInput { .. }
@@ -1249,7 +1258,8 @@ impl StepKind {
     pub fn is_output(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvOutput { .. }
+            StepKind::ReferenceOutput(_)
+                | StepKind::CsvOutput { .. }
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
                 | StepKind::JsonGroupFile { .. }

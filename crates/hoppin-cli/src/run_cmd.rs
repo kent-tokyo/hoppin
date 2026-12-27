@@ -344,6 +344,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         let def = workflow::parse(&src).map_err(|e| format!("{}: {e}", file.display()))?;
         let opts = RunOptions {
             quality_review: None,
+            reference_trace: None,
             base_dir,
             params,
             use_env: true,
@@ -394,6 +395,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         capture: None,
         fail_on_rejected: false,
         quality_review: None,
+        reference_trace: None,
     };
     if let Some(level) = strict
         && !check
@@ -556,6 +558,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             "outputs": ends(&r.outputs),
             "steps": steps,
             "rejects": rejects,
+            "references": r.references,
             "checkpoints": r.checkpoints.iter().map(|(step, m)| {
                 let mut j = m.to_json();
                 j["step"] = serde_json::json!(step);
@@ -853,6 +856,7 @@ fn run_workflow(
             "seconds": r.elapsed.as_secs_f64(),
             "actions": actions,
             "run_id": r.run_id,
+            "references": r.references,
             "failed_actions": r.actions.iter().filter(|a| !a.ok)
                 .map(|a| serde_json::json!({"name": a.name, "depth": a.depth, "message": a.message}))
                 .collect::<Vec<_>>(),

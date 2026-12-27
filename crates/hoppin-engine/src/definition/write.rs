@@ -130,6 +130,17 @@ impl PipelineDef {
             let _ = writeln!(o, "name = {}", q(&s.name));
             let _ = writeln!(o, "type = {}", q(s.kind.type_name()));
             match &s.kind {
+                StepKind::ReferenceInput(c) => {
+                    for (k, v) in toml::Table::try_from(&**c).expect("reference input serializes") {
+                        let _ = writeln!(o, "{k} = {v}");
+                    }
+                }
+                StepKind::ReferenceOutput(c) => {
+                    for (k, v) in toml::Table::try_from(&**c).expect("reference output serializes")
+                    {
+                        let _ = writeln!(o, "{k} = {v}");
+                    }
+                }
                 StepKind::Reliability(c) => {
                     let mut table =
                         toml::Table::try_from(&**c).expect("reliability definition serializes");

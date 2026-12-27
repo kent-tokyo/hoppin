@@ -57,6 +57,7 @@ mod private;
 pub mod reconcile_snapshot;
 pub mod recovery;
 mod redirect;
+pub mod reference;
 pub mod reliability;
 pub mod remote;
 pub mod repeat;

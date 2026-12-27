@@ -91,6 +91,8 @@ struct Shared {
     bounded_capture: Option<Arc<crate::runner::BoundedCapture>>,
     breakpoint: Option<Arc<crate::debug::Breakpoint>>,
     quality_review: Option<Arc<crate::reliability::QualityReview>>,
+    reference_trace: Arc<crate::reference::ReferenceTrace>,
+    pipeline: String,
 }
 
 /// What a run is watched and steered with from outside.
@@ -105,6 +107,7 @@ pub(crate) struct Watch {
     pub bounded_capture: Option<Arc<crate::runner::BoundedCapture>>,
     pub breakpoint: Option<Arc<crate::debug::Breakpoint>>,
     pub quality_review: Option<Arc<crate::reliability::QualityReview>>,
+    pub reference_trace: Option<Arc<crate::reference::ReferenceTrace>>,
 }
 
 use crate::runner::CANCELLED;
@@ -355,6 +358,8 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     built.shared.bounded_capture = watch.bounded_capture;
     built.shared.breakpoint = watch.breakpoint;
     built.shared.quality_review = watch.quality_review;
+    built.shared.reference_trace = Arc::new(watch.reference_trace.unwrap_or_default().fork());
+    built.shared.pipeline = pipeline.into();
     let durable_rejects = built
         .shared
         .capture
@@ -525,6 +530,9 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
                     let mut transform = built.transforms[u].take();
                     if let Some(t) = &mut transform {
                         t.set_control(built.shared.stop.clone(), built.shared.cancel.clone());
+                        t.set_reference_trace(Arc::new(
+                            built.shared.reference_trace.child(&plan.steps[u].name),
+                        ));
                         if let Some(review) = &built.shared.quality_review {
                             t.set_quality_review(&plan.steps[u].name, review.clone());
                         }
@@ -738,6 +746,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
         .filter_map(|p| p.next().map(|m| (p.step.clone(), m)))
         .collect();
     Ok(RunResult {
+        references: built.shared.reference_trace.snapshot(),
         inputs: plan.inputs.clone(),
         outputs: plan.outputs.clone(),
         report,

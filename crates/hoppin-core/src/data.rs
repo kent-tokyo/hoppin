@@ -271,8 +271,25 @@ impl fmt::Display for DataError {
 
 impl std::error::Error for DataError {}
 
+/// Versioned data read by a source, without row values or credentials.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceVersion {
+    pub reference: String,
+    pub version: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub rows: u64,
+    pub complete: bool,
+    pub verified: bool,
+    pub columns: Vec<(String, String)>,
+}
 /// A reader: CSV file, Excel sheet, ...
 pub trait RecordSource {
+    /// A pinned data version when this reader exposes one.
+    fn reference_version(&self) -> Option<SourceVersion> {
+        None
+    }
+
     /// Columns of every row this source yields.
     fn schema(&self) -> &Schema;
 

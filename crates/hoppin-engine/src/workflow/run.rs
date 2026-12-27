@@ -61,8 +61,14 @@ pub(super) fn snowflake_warehouse_sql(
 /// Runs a workflow. Parameters: `opts.params`, then the environment (with
 /// `use_env`), then the defaults under `[parameters]`.
 pub fn run(def: &WorkflowDef, opts: &RunOptions) -> Result<WorkflowResult, String> {
+    let opts = RunOptions {
+        reference_trace: Some(std::sync::Arc::new(
+            opts.reference_trace.clone().unwrap_or_default().fork(),
+        )),
+        ..opts.clone()
+    };
     let run_id = crate::db_step::load_id();
-    run_at(def, opts, 0, &run_id)
+    run_at(def, &opts, 0, &run_id)
 }
 
 pub(super) fn run_at(
@@ -156,6 +162,11 @@ pub(super) fn run_at(
         values: ctx.values,
         end_repeat: ctx.end_repeat,
         rows: ctx.rows,
+        references: opts
+            .reference_trace
+            .as_ref()
+            .map(|t| t.snapshot())
+            .unwrap_or_default(),
     })
 }
 
@@ -651,6 +662,11 @@ impl Ctx<'_> {
         }
         Ok(RunOptions {
             quality_review: None,
+            reference_trace: self
+                .opts
+                .reference_trace
+                .as_ref()
+                .map(|t| std::sync::Arc::new(t.child(&path.display().to_string()))),
             base_dir: path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())

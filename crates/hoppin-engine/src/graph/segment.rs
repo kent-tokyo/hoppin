@@ -296,6 +296,17 @@ impl Segment {
             }
         };
         let mut sink: Box<dyn FileOut> = match &step.kind {
+            StepKind::ReferenceOutput(c) => {
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                Box::new(super::outputs::ReferenceOut(Some(
+                    crate::reference::SnapshotWriter::new(
+                        file,
+                        c.reference.clone(),
+                        c.version.clone(),
+                    )
+                    .map_err(werr)?,
+                )))
+            }
             StepKind::CsvOutput {
                 quote_all,
                 header,
@@ -685,6 +696,9 @@ pub(super) fn spawn_input(
     let handle = thread::spawn(move || -> Done {
         let mut rep = step_report(&step);
         let source: Result<Box<dyn hoppin_core::data::RecordSource>, String> = match cached {
+            Some(_) if matches!(step.kind, StepKind::ReferenceInput(_)) => {
+                Err("pinned reference input cannot be replaced by unverified cached rows".into())
+            }
             Some(data) => Ok(Box::new(crate::runner::CachedSource::new(
                 step.name.clone(),
                 data,
@@ -704,6 +718,15 @@ pub(super) fn spawn_input(
         let Ok(seg) = go_rx.recv() else {
             // Only checking (`--check`) or another step failed to open.
             return Ok((vec![rep], Vec::new()));
+        };
+        let trace = seg.shared.reference_trace.clone();
+        let reference_id = if let Some(data) = source.reference_version() {
+            match trace.begin(&seg.shared.pipeline, &step.name, data) {
+                Ok(id) => Some(id),
+                Err(e) => return Err((vec![rep], Fail::Real(e))),
+            }
+        } else {
+            None
         };
         if seg.shared.profile_steps {
             rep.processing_ns = Some(0);
@@ -742,6 +765,11 @@ pub(super) fn spawn_input(
             seg.shared.report(&rep);
             Ok(true)
         });
+        if let Some(id) = reference_id
+            && let Some(data) = source.reference_version()
+        {
+            trace.update(id, data);
+        }
         reports.insert(0, rep);
         match result {
             Ok(p) => Ok((reports, p)),

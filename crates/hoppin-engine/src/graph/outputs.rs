@@ -473,3 +473,35 @@ pub(super) fn delimiter(d: &Option<String>, step: &StepDef) -> Result<u8, String
         )),
     }
 }
+
+/// An atomic typed snapshot; a failed or unfinished writer cannot publish.
+pub(super) struct ReferenceOut(pub(super) Option<crate::reference::SnapshotWriter<OutputFile>>);
+impl FileOut for ReferenceOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .as_mut()
+            .expect("open")
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .as_mut()
+            .expect("open")
+            .write(row)
+            .map(|()| None)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .as_mut()
+            .expect("open")
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0
+            .take()
+            .map(|s| Pending::File(s.into_inner().expect("finished snapshot")))
+    }
+}

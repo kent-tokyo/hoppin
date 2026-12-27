@@ -378,8 +378,9 @@ only previewed rows, so execute the full pipeline before relying on their sizes.
 
 `version-column` plus `reference-version` pins a reference subset before indexing
 and period validation. Use immutable master files and existing input hash checks
-to pin the actual content as well as its label. This is version selection, not a
-master-data editing/catalog service. The existing column-lineage API now traces
+to pin the actual content as well as its label. This selects a version within an ordinary input. For immutable files, use the
+[managed catalog and pinned snapshots](#managed-reference-versions-and-execution-provenance).
+The existing column-lineage API now traces
 lookup keys, temporal columns, priority, version and matching metadata, as well
 as the new quality and conversion steps. The definition's version/history stores
 the transformation settings; runtime row-by-row provenance storage is not added.
@@ -470,3 +471,95 @@ recovery/reconciliation facilities before starting a new run. Pending review is
 not an active worker or a held database transaction. Immediate external side
 effects cannot participate; use deferred file/database outputs. The new outcome
 also appears in run history and Prometheus metrics as `awaiting-review`.
+
+## Managed reference versions and execution provenance
+
+The **Reference data** page imports CSV, Excel and `.hoppin-ref` snapshots into
+immutable `(reference, version)` entries. Identical retries return the original
+entry and attribution; different content for an existing version returns HTTP
+409. Versions are explicit text identifiers, never an automatically moving
+"latest". The newest 200 entries are listed, optionally filtered by exact name;
+older entries remain accessible by exact name and version. An administrator can
+preview, download or create a pipeline pinned to an entry. The catalog and its
+values are administrator-only, including in named-user deployments.
+
+CSV imports use the existing reader and keep string columns, including leading
+zeros; NULL follows that reader's configured rules. Excel imports use its
+existing bounded type inference and reject later incompatible cells or row
+widths. For explicit types or other inputs (DB, JSON, REST, etc.), transform the
+stream first and save it with `reference-output`:
+
+```toml
+[[steps]]
+name = "save-master"
+type = "reference-output"
+file = "prices-v1.hoppin-ref"
+reference = "Prices"
+version = "v1"
+```
+
+This is a deferred atomic file output. Set `fail-on-rejected = true` if earlier
+rejected rows must prevent publishing a partial master. The runnable
+[save](../fixtures/reliability/reference-save.hoppin.toml) and
+[consume](../fixtures/reliability/reference-use.hoppin.toml) examples preserve
+leading-zero codes and exact prices. After a successful run, obtain its digest
+with `shasum -a 256 prices-v1.hoppin-ref` (or import it into the catalog). Consume
+it with `reference-input` before an ordinary or temporal lookup:
+
+```toml
+[[steps]]
+name = "master"
+type = "reference-input"
+file = "prices-v1.hoppin-ref"
+reference = "Prices"
+version = "v1"
+sha256 = "${MASTER_SHA256}"
+# Optional expected schema; checked against the typed file header:
+columns = [{name="code",type="string"}, {name="price",type="decimal(12,2)"}]
+```
+
+Names and versions in the input must match the file header. A SHA-256 pin is
+mandatory. These steps use local files; moving a definition also requires moving
+its snapshot and retaining its digest. Catalog-generated definitions contain the
+relative blob path, exact version, digest and expected schema. Changing a catalog
+entry or creating a newer version cannot silently retarget such a pipeline.
+They can run through the CLI without a catalog service. `version-column` and
+`reference-version` still support selecting a subset within an ordinary master.
+
+The NDJSON snapshot format stores a versioned typed header, source row positions,
+string representations of scalar values, explicit NULLs and a required terminal
+row count. NULL, empty text and leading zeros remain distinct. Decimal digits,
+finite floats, booleans, dates and timestamps retain their declared types. Frame
+limits include their newline: 1 MiB for headers and 16 MiB per row. Headers allow
+1–2048 distinct bounded column names. Failed or unfinished writers cannot publish.
+The input hashes the entire file on the same descriptor **before exposing rows**,
+then checks its digest, byte length and terminal row count again as reading ends.
+This adds two sequential reads and also applies when opening inputs for a check.
+Changes detected during the second read fail the run and withhold deferred
+outputs. A cached row substitution cannot replace a pinned reference input.
+
+Pipeline/workflow JSON results and persisted run answers contain `references`:
+workflow/child scope, pipeline, input step, reference name, version, digest,
+bytes, typed columns, rows consumed, `complete` and `verified`. Entries describe
+sources actually opened and started, not row-by-row transformation histories.
+Full-input validation is claimed only when **both** booleans are true. An early
+failure or cancellation retains incomplete provenance; a failure before an input
+starts has no consumed-reference entry. Nested `run-each` and workflow reads are
+included. Reusing a caller-owned `ReferenceTrace` accumulates its history while
+each run's result contains its own group. A run fails before exceeding 10,000 uses
+or the estimated 16 MiB trace budget. The editor/library result view and opened
+history entries expose the recorded versions. Column lineage can use declared
+reference columns without opening data; their source status remains unverified
+until the separate runtime validation succeeds.
+
+The catalog stores metadata in the history SQLite database and content-addressed
+blobs in `.hoppin/references/blobs/` under the server root. Back up **both** the
+database and this directory. Ordinary run retention does not delete versions.
+Private directories reject symlinks; Unix blobs are published without replacing
+existing files and restricted to owner read access. Hash validation remains the
+integrity check when files are copied or permissions change. Uploads are limited
+to 512 MiB; snapshots produced by pipelines can be larger. Preview returns at most
+100 rows/2 MiB of text with long cells shortened, but validates the whole file.
+Concurrent registration is guarded by the database unique key. A crash or a
+conflicting registration after blob publication may leave an unreferenced blob;
+there is no automatic blob deletion or master-data editing/distribution service.

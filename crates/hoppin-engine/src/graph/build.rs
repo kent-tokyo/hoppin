@@ -72,6 +72,8 @@ pub(crate) fn build_cached(
         bounded_capture: None,
         breakpoint: None,
         quality_review: None,
+        reference_trace: Arc::default(),
+        pipeline: String::new(),
     };
     let n = plan.steps.len();
     let mut built = Built {

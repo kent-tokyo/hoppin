@@ -315,6 +315,20 @@ pub(super) fn prepare(
     let mut staged = 0;
     let mut end = |k: &StepKind| -> Result<Endpoint, String> {
         Ok(match k {
+            StepKind::ReferenceInput(c) => {
+                c.validate()?;
+                if crate::remote::Remote::parse(&c.file).is_some() {
+                    return Err("reference snapshots require a local file".into());
+                }
+                Endpoint::File(resolve_path(&c.file, &opts.base_dir))
+            }
+            StepKind::ReferenceOutput(c) => {
+                c.validate()?;
+                if crate::remote::Remote::parse(&c.file).is_some() {
+                    return Err("reference snapshots require a local file".into());
+                }
+                Endpoint::File(resolve_path(&c.file, &opts.base_dir))
+            }
             k if k.data_file().is_some() => {
                 let file = k.data_file().unwrap_or_default();
                 match crate::remote::Remote::parse(file) {

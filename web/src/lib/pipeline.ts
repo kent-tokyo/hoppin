@@ -220,6 +220,7 @@ export interface ActionResult {
 }
 
 export interface RunAnswer {
+  references?: import("./referenceData").ReferenceUse[];
   /** Workflows: each action that ran. */
   actions?: ActionResult[];
   problem: Problem | null;

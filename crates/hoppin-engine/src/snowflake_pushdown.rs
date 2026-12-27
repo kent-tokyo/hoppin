@@ -503,6 +503,7 @@ async fn run_group<E: Executor>(
     EXECUTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     eprintln!("Snowflake pushdown: aggregation executed in Snowflake");
     Ok(Some(RunResult {
+        references: Vec::new(),
         inputs: plan.inputs.clone(),
         outputs: plan.outputs.clone(),
         report: RunReport {
@@ -649,6 +650,7 @@ pub(crate) fn try_run(plan: &Plan, opts: &RunOptions) -> Result<Option<RunResult
         EXECUTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         eprintln!("Snowflake pushdown: projection executed in Snowflake");
         Ok(Some(RunResult {
+            references: Vec::new(),
             inputs: plan.inputs.clone(),
             outputs: plan.outputs.clone(),
             report: RunReport {

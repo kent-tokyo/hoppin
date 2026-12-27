@@ -551,3 +551,7 @@ Web UI では [2 つの UTF-8 テキスト出力を比較](output-comparison.ja.
 保護するローカルCSV入力では `expected-files` にファイル名と正の予定読取行数を指定できる。不足・余分・同名ファイルや件数不一致は失敗する。`min-modified-unix` にはUnix秒の文字列または実行時変数を指定できる。ファイルのロックや出力・COPY件数の照合は行わない。
 
 非圧縮のローカルCSVでは `expected-sha256` に全対象ファイルの生データに対する64桁の16進値を指定でき、`expected-bytes` に一部または全件のバイト数を指定できる。読取中に検査し、EOFで完了するため、出力の確定保留と不良行の保護を併用する。`run --check` は全内容を照合しない。
+
+## 版を固定する参照スナップショット
+
+`reference-input`はローカルの型付きファイルを`reference`・`version`・必須の`sha256`で固定して読みます。任意の`columns`で列の型も照合できます。`reference-output`は任意の型付きストリームを`file`・`reference`・`version`で原子的に保存します。「参照データ」画面では版を変更不可の台帳で管理し、固定した定義を作れます。[形式・検証・実行時の来歴](generic-reliability.ja.md)を参照してください。

@@ -8,6 +8,13 @@ import type { Locale } from '../i18n.svelte';
 type Names = [string, string, string, string, string];
 
 export const SETTING_LABELS: Record<string, Names> = {
+  'reference-input.reference': ["Reference name", "参照データ名", "参照数据名称", "參照資料名稱", "참조 데이터 이름"],
+  'reference-input.version': ["Version", "版", "版本", "版本", "버전"],
+  'reference-output.reference': ["Reference name", "参照データ名", "参照数据名称", "參照資料名稱", "참조 데이터 이름"],
+  'reference-output.version': ["Version", "版", "版本", "版本", "버전"],
+  'reference-input.sha256': ["Pinned SHA-256", "固定するSHA-256", "固定SHA-256", "固定SHA-256", "고정 SHA-256"],
+  'reference-input.columns': ["Expected typed columns (optional)", "想定する型付き列（任意）", "预期类型列（可选）", "預期型別欄（選填）", "예상 형식 열 (선택)"],
+
   'lookup.block-by': ["Exact blocking columns (names or main/reference pairs)", "候補を絞る完全一致列（列名または主入力と参照列の対応）", "精确分组列（列名或主输入/参照列对应）", "精確分組欄（欄名或主輸入/參照欄對應）", "후보를 제한할 정확 일치 열 (이름 또는 주 입력/참조 열 쌍)"],
   'lookup.fuzzy-normalize': ["Normalize case, width and outer spaces for matching", "照合時に大小文字・文字幅・前後空白を統一", "匹配时统一大小写、字符宽度和两侧空格", "比對時統一大小寫、字元寬度和兩側空白", "조회 시 대소문자, 문자 너비 및 앞뒤 공백 정규화"],
   'fuzzy-cluster.columns': ["Text columns to compare", "比較する文字列列", "要比较的文本列", "要比較的文字欄", "비교할 문자열 열"],

@@ -137,6 +137,7 @@ mod allowed;
 mod approval;
 mod audit;
 mod quality;
+mod reference_data;
 mod schema_contracts;
 pub use audit::{forward::start as start_audit_forwarding, from_cli as audit_command};
 pub mod auth;
@@ -313,6 +314,17 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route(
             "/api/schema-contracts/{name}/check",
             post(schema_contracts::check),
+        )
+        .route("/api/reference-data", get(reference_data::list))
+        .route(
+            "/api/reference-data/import",
+            post(reference_data::import).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/api/reference-data/version", get(reference_data::get))
+        .route("/api/reference-data/preview", get(reference_data::preview))
+        .route(
+            "/api/reference-data/download",
+            get(reference_data::download),
         )
         .route("/api/quality-reviews", get(quality::list))
         .route("/api/quality-reviews/{id}", post(quality::decide))

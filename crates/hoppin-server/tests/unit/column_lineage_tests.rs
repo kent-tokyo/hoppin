@@ -545,3 +545,35 @@ to='match'
         }
     }
 }
+#[test]
+fn pinned_reference_columns_remain_unverified_definition_sources() {
+    let src = format!(
+        "[[steps]]\nname='master'\ntype='reference-input'\nfile='not-read.hoppin-ref'\nreference='Prices'\nversion='v1'\nsha256='{}'\ncolumns=[{{name='code',type='string'}},{{name='price',type='decimal(12,2)'}}]\n[[steps]]\nname='orders'\ntype='data-grid'\ncolumns=['code']\nrows=[]\n[[steps]]\nname='lookup'\ntype='lookup'\nfrom='master'\nkeys=['code']\nvalues=['price']\n[[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'\n[[hops]]\nfrom='master'\nto='lookup'\n[[hops]]\nfrom='orders'\nto='lookup'\n[[hops]]\nfrom='lookup'\nto='out'",
+        "0".repeat(64)
+    );
+    let a = run(&src, "out", "price");
+    assert!(a.error.is_none(), "{:?}", a.error);
+    assert!(
+        a.nodes
+            .iter()
+            .any(|n| n.step == "master" && n.column == "price" && n.status == "unverified")
+    );
+}
+#[test]
+fn an_exact_budget_graph_is_not_truncated_by_a_repeated_dependency() {
+    use std::fmt::Write;
+    let mut src =
+        "[[steps]]\nname='source'\ntype='data-grid'\ncolumns=['x']\nrows=[]\n".to_string();
+    for i in 0..254 {
+        writeln!(src, "[[steps]]\nname='pass{i}'\ntype='pass'").unwrap();
+    }
+    src.push_str("[[steps]]\nname='merge'\ntype='pass'\n[[hops]]\nfrom='source'\nto='pass0'\n");
+    for i in 1..254 {
+        writeln!(src, "[[hops]]\nfrom='pass{}'\nto='pass{i}'", i - 1).unwrap();
+    }
+    src.push_str("[[hops]]\nfrom='pass253'\nto='merge'\n[[hops]]\nfrom='source'\nto='merge'\n");
+    let a = run(&src, "merge", "x");
+    assert!(a.error.is_none(), "{:?}", a.error);
+    assert_eq!(a.nodes.len(), 256);
+    assert!(!a.truncated);
+}

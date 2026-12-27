@@ -99,6 +99,8 @@ pub struct RunAnswer {
     pub problem: Option<Problem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality_review: Option<crate::quality::Waiting>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<hoppin_engine::reference::ReferenceUse>,
     pub counts: Vec<Count>,
     /// Output steps and where they wrote.
     pub outputs: Vec<(String, String)>,

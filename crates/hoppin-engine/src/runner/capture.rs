@@ -58,6 +58,7 @@ impl LocalPreview<'_> {
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::PropertiesInput { file, .. } => self.local_input(name, file, base_dir)?,
+            StepKind::ReferenceInput(i) => self.local_input(name, &mut i.file, base_dir)?,
             StepKind::FormatInput(i) => self.local_input(name, &mut i.file, base_dir)?,
             // The preview builder uses CSV sinks in a private temporary
             // directory to collect each route's rows and counts.
