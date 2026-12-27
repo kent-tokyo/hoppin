@@ -8,6 +8,7 @@
 
 mod archive;
 pub mod blocking;
+pub mod cassandra;
 pub mod checkpoint;
 pub mod clickhouse;
 pub mod compare;

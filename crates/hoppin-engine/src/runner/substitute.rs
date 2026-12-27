@@ -899,6 +899,20 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 table: c.table.as_deref().map(&mut *f),
             }))
         }
+        StepKind::CassandraInput(c) => {
+            StepKind::CassandraInput(Box::new(crate::cassandra::CassandraOptions {
+                url: f(&c.url),
+                query: c.query.as_deref().map(&mut *f),
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
+        StepKind::CassandraOutput(c) => {
+            StepKind::CassandraOutput(Box::new(crate::cassandra::CassandraOptions {
+                url: f(&c.url),
+                query: None,
+                table: c.table.as_deref().map(&mut *f),
+            }))
+        }
         StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
             let options = Box::new(crate::elasticsearch::ElasticOptions {
                 url: f(&e.url),

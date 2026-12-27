@@ -629,6 +629,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "clickhouse-output"
         | "firebird-input"
         | "firebird-output"
+        | "cassandra-input"
+        | "cassandra-output"
         | "elasticsearch-input"
         | "elasticsearch-output"
         | "trino-input"

@@ -1054,6 +1054,8 @@ const zhHans: Dict = {
   'st.trino-input': 'Trino 输入',
   'st.firebird-input': 'Firebird 输入',
   'st.firebird-output': 'Firebird 输出',
+  'st.cassandra-input': 'Cassandra 输入',
+  'st.cassandra-output': 'Cassandra 输出',
   'st.clickhouse-input': 'ClickHouse 输入',
   'st.clickhouse-output': 'ClickHouse 输出',
   'st.parquet-input': 'Parquet 输入',

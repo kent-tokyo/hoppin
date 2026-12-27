@@ -411,6 +411,10 @@ pub(super) fn prepare(
                 "firebird:{}",
                 c.table.as_deref().unwrap_or("query")
             )),
+            StepKind::CassandraInput(c) | StepKind::CassandraOutput(c) => Endpoint::Url(format!(
+                "cassandra:{}",
+                c.table.as_deref().unwrap_or("query")
+            )),
             // As above: the url can hold a password.
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
                 Endpoint::Url(format!("elasticsearch:{}", e.index))

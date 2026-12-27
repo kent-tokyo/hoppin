@@ -560,6 +560,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             StepKind::ClickHouseOutput(Box::new(options))
         }
         "firebird-input" | "firebird-output" => firebird_step(f)?,
+        "cassandra-input" | "cassandra-output" => cassandra_step(f)?,
         "elasticsearch-input" | "elasticsearch-output" => {
             let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
             let index = text(req("index")?, "index").map_err(|e| format!("{what}: {e}"))?;
@@ -1025,5 +1026,31 @@ fn firebird_step(f: &Fields) -> Result<StepKind, String> {
         StepKind::FirebirdInput(options)
     } else {
         StepKind::FirebirdOutput(options)
+    })
+}
+
+fn cassandra_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let url = f
+        .opt("url")?
+        .ok_or_else(|| format!("{what}: `url` is missing"))?;
+    crate::cassandra::check_url(&url).map_err(|e| format!("{what}: {e}"))?;
+    let table = f.opt("table")?;
+    let input = f.ty == "cassandra-input";
+    let query = if input { f.opt("query")? } else { None };
+    if query.is_some() == table.is_some() {
+        return Err(if input {
+            format!(
+                "{what}: a cassandra-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
+            )
+        } else {
+            format!("{what}: `table` is missing, for example table = \"sales\"")
+        });
+    }
+    let options = Box::new(crate::cassandra::CassandraOptions { url, query, table });
+    Ok(if input {
+        StepKind::CassandraInput(options)
+    } else {
+        StepKind::CassandraOutput(options)
     })
 }

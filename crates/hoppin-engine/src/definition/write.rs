@@ -187,6 +187,8 @@ impl PipelineDef {
                 | StepKind::ClickHouseOutput(_)
                 | StepKind::FirebirdInput(_)
                 | StepKind::FirebirdOutput(_)
+                | StepKind::CassandraInput(_)
+                | StepKind::CassandraOutput(_)
                 | StepKind::ElasticInput(_)
                 | StepKind::ElasticOutput(_)
                 | StepKind::TrinoInput(_)

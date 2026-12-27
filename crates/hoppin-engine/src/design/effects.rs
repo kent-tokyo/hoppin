@@ -661,6 +661,16 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                     e.push(Act::Read, env.table(&c.url, table), table, step);
                 }
             }
+            StepKind::CassandraOutput(c) => {
+                if let Some(table) = &c.table {
+                    e.push(Act::Append, env.table(&c.url, table), table, step);
+                }
+            }
+            StepKind::CassandraInput(c) => {
+                if let Some(table) = &c.table {
+                    e.push(Act::Read, env.table(&c.url, table), table, step);
+                }
+            }
             StepKind::ElasticOutput(o) => {
                 let act = if o.id_column.is_some() {
                     Act::Change

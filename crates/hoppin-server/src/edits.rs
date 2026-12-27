@@ -102,6 +102,8 @@ const FIXED_STEPS: &[&str] = &[
     "clickhouse-output",
     "firebird-input",
     "firebird-output",
+    "cassandra-input",
+    "cassandra-output",
     "elasticsearch-input",
     "elasticsearch-output",
     "trino-input",

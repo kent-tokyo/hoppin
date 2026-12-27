@@ -1054,6 +1054,8 @@ const zhHant: Dict = {
   'st.trino-input': 'Trino 輸入',
   'st.firebird-input': 'Firebird 輸入',
   'st.firebird-output': 'Firebird 輸出',
+  'st.cassandra-input': 'Cassandra 輸入',
+  'st.cassandra-output': 'Cassandra 輸出',
   'st.clickhouse-input': 'ClickHouse 輸入',
   'st.clickhouse-output': 'ClickHouse 輸出',
   'st.parquet-input': 'Parquet 輸入',

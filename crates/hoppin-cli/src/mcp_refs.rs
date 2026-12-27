@@ -241,6 +241,9 @@ impl Refs {
             StepKind::FirebirdInput(c) | StepKind::FirebirdOutput(c) => {
                 self.database(&c.url, c.query.as_deref(), scope, file);
             }
+            StepKind::CassandraInput(c) | StepKind::CassandraOutput(c) => {
+                self.database(&c.url, c.query.as_deref(), scope, file);
+            }
             StepKind::ElasticInput(e) | StepKind::ElasticOutput(e) => {
                 self.database(&e.url, None, scope, file);
             }

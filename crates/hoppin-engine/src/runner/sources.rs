@@ -82,6 +82,11 @@ pub(crate) fn open_source(
             crate::firebird::Source::open(c).map_err(|e| format!("step `{}`: {e}", step.name))?;
         return Ok(Box::new(source));
     }
+    if let StepKind::CassandraInput(c) = &step.kind {
+        let source =
+            crate::cassandra::Source::open(c).map_err(|e| format!("step `{}`: {e}", step.name))?;
+        return Ok(Box::new(source));
+    }
     if let StepKind::MongoInput(m) = &step.kind {
         let rows = crate::mongo::read(m).map_err(|e| format!("step `{}`: {e}", step.name))?;
         let mut columns: Vec<String> = m.columns.iter().map(|(c, _)| c.clone()).collect();

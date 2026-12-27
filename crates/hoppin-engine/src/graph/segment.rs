@@ -241,6 +241,17 @@ impl Segment {
                 step: step.name.clone(),
             });
         }
+        if let StepKind::CassandraOutput(c) = &step.kind {
+            let mut sink: Box<dyn FileOut> = Box::new(super::outputs::CassandraOut(
+                crate::cassandra::Output::new(&step.name, (**c).clone()),
+            ));
+            sink.begin(&spec.schema)?;
+            return Ok(Sink::File {
+                sink,
+                rep,
+                step: step.name.clone(),
+            });
+        }
         if let StepKind::ElasticOutput(e) = &step.kind {
             let mut sink: Box<dyn FileOut> = Box::new(super::outputs::ElasticOut(
                 crate::elasticsearch::Output::new(&step.name, (**e).clone()),

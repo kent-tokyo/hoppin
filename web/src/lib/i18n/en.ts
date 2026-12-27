@@ -1052,6 +1052,8 @@ const en = {
   'st.trino-input': 'Trino input',
   'st.firebird-input': 'Firebird input',
   'st.firebird-output': 'Firebird output',
+  'st.cassandra-input': 'Cassandra input',
+  'st.cassandra-output': 'Cassandra output',
   'st.clickhouse-input': 'ClickHouse input',
   'st.clickhouse-output': 'ClickHouse output',
   'st.parquet-input': 'Parquet input',

@@ -668,6 +668,10 @@ pub enum StepKind {
     FirebirdInput(Box<crate::firebird::FirebirdOptions>),
     /// Append rows to a Firebird table after the run succeeds.
     FirebirdOutput(Box<crate::firebird::FirebirdOptions>),
+    /// Read a Cassandra table or query.
+    CassandraInput(Box<crate::cassandra::CassandraOptions>),
+    /// Append rows to a Cassandra table after the run succeeds.
+    CassandraOutput(Box<crate::cassandra::CassandraOptions>),
     /// Read an Elasticsearch or OpenSearch index.
     ElasticInput(Box<crate::elasticsearch::ElasticOptions>),
     /// Index rows after the run succeeds.
@@ -916,6 +920,8 @@ pub const STEP_TYPES: &[&str] = &[
     "clickhouse-output",
     "firebird-input",
     "firebird-output",
+    "cassandra-input",
+    "cassandra-output",
     "elasticsearch-input",
     "elasticsearch-output",
     "trino-input",
@@ -940,6 +946,7 @@ impl StepKind {
             | StepKind::MongoDelete(_)
             | StepKind::ClickHouseOutput(_)
             | StepKind::FirebirdOutput(_)
+            | StepKind::CassandraOutput(_)
             | StepKind::ElasticOutput(_) => true,
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::ClickHouseInput(c) => c
@@ -1054,6 +1061,8 @@ impl StepKind {
             StepKind::ClickHouseOutput(_) => "clickhouse-output",
             StepKind::FirebirdInput(_) => "firebird-input",
             StepKind::FirebirdOutput(_) => "firebird-output",
+            StepKind::CassandraInput(_) => "cassandra-input",
+            StepKind::CassandraOutput(_) => "cassandra-output",
             StepKind::ElasticInput(_) => "elasticsearch-input",
             StepKind::ElasticOutput(_) => "elasticsearch-output",
             StepKind::TrinoInput(_) => "trino-input",
@@ -1174,6 +1183,7 @@ impl StepKind {
                 | StepKind::MongoInput(_)
                 | StepKind::ClickHouseInput(_)
                 | StepKind::FirebirdInput(_)
+                | StepKind::CassandraInput(_)
                 | StepKind::ElasticInput(_)
                 | StepKind::TrinoInput(_)
         )
@@ -1222,6 +1232,7 @@ impl StepKind {
                 | StepKind::DbSync { .. }
                 | StepKind::ClickHouseOutput(_)
                 | StepKind::FirebirdOutput(_)
+                | StepKind::CassandraOutput(_)
                 | StepKind::ElasticOutput(_)
         )
     }
