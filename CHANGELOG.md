@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.24] - 2026-12-27
+
 ### Added
 
 - The `hoppin` crate is now also a library: `hoppin::pipeline` and `hoppin::workflow` run definition files (or collect a step's rows in memory), `hoppin::hop` analyzes and imports Apache Hop files, and `hoppin::csv`, `hoppin::excel` and `hoppin::db` read files and databases. Add it with `default-features = false` and the features you need; `cargo install hoppin` is unchanged. [Using Hoppin from Rust](docs/rust.md)
@@ -1435,7 +1437,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.23...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.24...HEAD
+[0.8.24]: https://github.com/kent-tokyo/hoppin/compare/v0.8.23...v0.8.24
 [0.8.23]: https://github.com/kent-tokyo/hoppin/compare/v0.8.22...v0.8.23
 [0.8.22]: https://github.com/kent-tokyo/hoppin/compare/v0.8.21...v0.8.22
 [0.8.21]: https://github.com/kent-tokyo/hoppin/compare/v0.8.20...v0.8.21
