@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.23] - 2026-12-27
+
 ### Added
 
 - `hoppin kettle import --draft`, `hoppin talend import --draft` and `hoppin knime import --draft` write what converts of a file that does not: the rest is a `todo` step with the reason, and a draft does not run while it has one. `hoppin migrate --out` writes these drafts and starts its report with the most common reasons.
@@ -1421,7 +1423,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.22...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.23...HEAD
+[0.8.23]: https://github.com/kent-tokyo/hoppin/compare/v0.8.22...v0.8.23
 [0.8.22]: https://github.com/kent-tokyo/hoppin/compare/v0.8.21...v0.8.22
 [0.8.21]: https://github.com/kent-tokyo/hoppin/compare/v0.8.20...v0.8.21
 [0.8.20]: https://github.com/kent-tokyo/hoppin/compare/v0.8.19...v0.8.20

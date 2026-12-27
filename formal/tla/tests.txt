@@ -29,8 +29,8 @@ SnowflakeReplace no-transaction    crates/hoppin-engine/src/snowflake_staged_rep
 SnowflakeReplace no-delete         crates/hoppin-engine/src/snowflake_staged_replace.rs successful_run_commits_once_and_failed_commit_is_unknown
 SnowflakeReplace says-aborted      crates/hoppin-engine/src/snowflake_staged_replace.rs successful_run_commits_once_and_failed_commit_is_unknown
 
-Approval mark-first                crates/hoppin-server/src/approval/tests.rs      a_change_is_approved_only_once_written
-Approval no-reopen                 crates/hoppin-server/src/approval/tests.rs      a_change_is_approved_only_once_written
-Approval no-version-check          crates/hoppin-server/src/approval/tests.rs      an_approval_does_not_write_over_another_change
+Approval mark-first                crates/hoppin-server/tests/unit/approval_tests.rs a_change_is_approved_only_once_written
+Approval no-reopen                 crates/hoppin-server/tests/unit/approval_tests.rs a_change_is_approved_only_once_written
+Approval no-version-check          crates/hoppin-server/tests/unit/approval_tests.rs an_approval_does_not_write_over_another_change
 
-Promote no-rollback                crates/hoppin-server/src/promote/tests.rs       a_bundle_that_cannot_be_written_whole_changes_nothing
+Promote no-rollback                crates/hoppin-server/tests/unit/promote_tests.rs a_bundle_that_cannot_be_written_whole_changes_nothing
