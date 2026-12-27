@@ -43,3 +43,5 @@ same is the intent, but a minor release may break it and says so in the
 
 Loads into a real Snowflake account are not part of the release tests; they use
 stand-ins. Test your own loads there before relying on them.
+
+`hoppin serve` has not yet been run continuously for 24 or 72 hours.
