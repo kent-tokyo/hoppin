@@ -13,4 +13,5 @@ mod sftp_stand_in;
 mod workflow_data_actions;
 mod workflow_file_actions;
 mod workflow_parse_errors;
+mod write_round_trip;
 mod xml_out_run_each;
