@@ -1046,6 +1046,8 @@ const ja: Dict = {
   'st.arrow-output': 'Arrow / Feather 出力',
   'st.regex-input': '正規表現テキスト入力',
   'st.sas-input': 'SAS 入力',
+  'st.spss-input': 'SPSS 入力',
+  'st.stata-input': 'Stata 入力',
   'st.elasticsearch-input': 'Elasticsearch 入力',
   'st.elasticsearch-output': 'Elasticsearch 出力',
   'st.trino-input': 'Trino 入力',

@@ -299,6 +299,17 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                     r.pattern = f(&r.pattern);
                     r.encoding = o(&r.encoding, f);
                 }
+                crate::formats::InputFormat::Spss(crate::formats::spss::ReadOptions {
+                    columns,
+                    encoding,
+                })
+                | crate::formats::InputFormat::Stata(crate::formats::stata::ReadOptions {
+                    columns,
+                    encoding,
+                }) => {
+                    *columns = columns.iter().map(|c| f(c)).collect();
+                    *encoding = o(encoding, f);
+                }
                 crate::formats::InputFormat::Sas(r) => {
                     r.columns = r.columns.iter().map(|c| f(c)).collect();
                     r.encoding = o(&r.encoding, f);

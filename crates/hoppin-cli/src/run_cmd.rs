@@ -16,7 +16,7 @@ Usage:
 
 A definition lists steps: inputs (csv-input, excel-input, json-input,
 parquet-input, fixed-width-input, dbf-input, avro-input, access-input,
-arrow-input, regex-input, sas-input, elasticsearch-input, trino-input,
+arrow-input, regex-input, sas-input, spss-input, stata-input, elasticsearch-input, trino-input,
 rest-input, db-input, clickhouse-input), transforms (select, remove, rename,
 constant, cast, filter, pass) and outputs (csv-output, excel-output,
 json-output, parquet-output, fixed-width-output, avro-output, arrow-output, db-output,

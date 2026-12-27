@@ -833,6 +833,8 @@ pub const STEP_TYPES: &[&str] = &[
     "arrow-output",
     "regex-input",
     "sas-input",
+    "spss-input",
+    "stata-input",
     "access-input",
     "rest-input",
     "db-input",

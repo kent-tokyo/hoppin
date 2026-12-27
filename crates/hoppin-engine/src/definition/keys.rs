@@ -93,7 +93,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "unmatched",
             "headers",
         ],
-        "sas-input" => &["file", "columns", "encoding", "headers"],
+        "sas-input" | "spss-input" | "stata-input" => &["file", "columns", "encoding", "headers"],
         "access-input" => &["file", "table", "columns", "password", "headers"],
         "rest-input" => &[
             "url",

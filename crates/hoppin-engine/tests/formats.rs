@@ -269,3 +269,26 @@ fields = [
     std::fs::write(d.join("in.dat"), &record[..12]).unwrap();
     assert!(convert(&d, input, "", out).is_err());
 }
+
+#[test]
+fn spss_and_stata_files_are_read() {
+    let d = dir("stats");
+    let out = "type = \"csv-output\"\nfile = \"out.csv\"";
+    // Both written by Python (pyreadstat, pandas).
+    for (kind, name) in [("spss", "small.sav"), ("stata", "small.dta")] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(name);
+        std::fs::copy(from, d.join(name)).unwrap();
+        let input = format!("type = \"{kind}-input\"\nfile = \"{name}\"");
+        convert(&d, &input, "", out).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join("out.csv")).unwrap(),
+            "id,名前,amount,day\n1,山田,-123.45,2026-12-27\n2,,,\n",
+            "{name}"
+        );
+        let whole = std::fs::read(d.join(name)).unwrap();
+        std::fs::write(d.join(name), &whole[..whole.len() / 2]).unwrap();
+        assert!(convert(&d, &input, "", out).is_err(), "{name}");
+    }
+}

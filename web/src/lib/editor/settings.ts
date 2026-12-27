@@ -19,6 +19,8 @@ const MAIN: Record<string, string[]> = {
   'arrow-output': ['file'],
   'regex-input': ['file', 'encoding', 'pattern'],
   'sas-input': ['file'],
+  'spss-input': ['file'],
+  'stata-input': ['file'],
   'elasticsearch-input': ['url', 'index', 'query'],
   'elasticsearch-output': ['url', 'index', 'id-column'],
   'trino-input': ['url', 'query', 'table'],

@@ -14,6 +14,9 @@ pub(crate) mod ebcdic;
 pub(crate) mod fixed;
 pub(crate) mod regex;
 pub(crate) mod sas;
+pub(crate) mod spss;
+pub(crate) mod stata;
+mod stats;
 
 /// A file read by one of these formats.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +42,8 @@ pub enum InputFormat {
     },
     Regex(regex::ReadOptions),
     Sas(sas::ReadOptions),
+    Spss(spss::ReadOptions),
+    Stata(stata::ReadOptions),
 }
 
 /// A file written by one of these formats.
@@ -71,6 +76,8 @@ impl InputFormat {
             InputFormat::Arrow { .. } => "arrow-input",
             InputFormat::Regex(_) => "regex-input",
             InputFormat::Sas(_) => "sas-input",
+            InputFormat::Spss(_) => "spss-input",
+            InputFormat::Stata(_) => "stata-input",
         }
     }
 
@@ -83,6 +90,8 @@ impl InputFormat {
             InputFormat::Arrow { columns } => Box::new(arrow::Source::open(path, columns)?),
             InputFormat::Regex(o) => Box::new(regex::Source::open(path, o)?),
             InputFormat::Sas(o) => Box::new(sas::Source::open(path, o)?),
+            InputFormat::Spss(o) => Box::new(spss::Source::open(path, o)?),
+            InputFormat::Stata(o) => Box::new(stata::Source::open(path, o)?),
         })
     }
 }

@@ -1044,6 +1044,8 @@ const en = {
   'st.arrow-output': 'Arrow / Feather output',
   'st.regex-input': 'Text by regular expression',
   'st.sas-input': 'SAS input',
+  'st.spss-input': 'SPSS input',
+  'st.stata-input': 'Stata input',
   'st.elasticsearch-input': 'Elasticsearch input',
   'st.elasticsearch-output': 'Elasticsearch output',
   'st.trino-input': 'Trino input',

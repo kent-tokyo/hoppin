@@ -1046,6 +1046,8 @@ const zhHant: Dict = {
   'st.arrow-output': 'Arrow / Feather 輸出',
   'st.regex-input': '正規表示式文字輸入',
   'st.sas-input': 'SAS 輸入',
+  'st.spss-input': 'SPSS 輸入',
+  'st.stata-input': 'Stata 輸入',
   'st.elasticsearch-input': 'Elasticsearch 輸入',
   'st.elasticsearch-output': 'Elasticsearch 輸出',
   'st.trino-input': 'Trino 輸入',

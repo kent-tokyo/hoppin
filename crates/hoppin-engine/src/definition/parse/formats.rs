@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::formats::{
-    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas,
+    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas, spss,
+    stata,
 };
 
 const FIELD_KEYS: &[&str] = &["name", "width", "align", "pad", "trim"];
@@ -295,6 +296,14 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 unmatched,
             }))
         }
+        "spss-input" => input(InputFormat::Spss(spss::ReadOptions {
+            columns: columns(f)?,
+            encoding: f.opt("encoding")?,
+        })),
+        "stata-input" => input(InputFormat::Stata(stata::ReadOptions {
+            columns: columns(f)?,
+            encoding: f.opt("encoding")?,
+        })),
         "sas-input" => input(InputFormat::Sas(sas::ReadOptions {
             columns: columns(f)?,
             encoding: f.opt("encoding")?,

@@ -1046,6 +1046,8 @@ const ko: Dict = {
   'st.arrow-output': 'Arrow / Feather 출력',
   'st.regex-input': '정규식 텍스트 입력',
   'st.sas-input': 'SAS 입력',
+  'st.spss-input': 'SPSS 입력',
+  'st.stata-input': 'Stata 입력',
   'st.elasticsearch-input': 'Elasticsearch 입력',
   'st.elasticsearch-output': 'Elasticsearch 출력',
   'st.trino-input': 'Trino 입력',
