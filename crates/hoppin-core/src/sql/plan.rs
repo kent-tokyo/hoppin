@@ -11,14 +11,14 @@ mod replace;
 mod shared;
 pub use append::{plan_append, plan_append_direct};
 
+use super::predicate::months_label;
 pub use merge::{MergeMode, plan_merge, plan_merge_changed};
 pub use replace::plan_replace;
 pub use shared::Plan;
 #[cfg(test)]
 use shared::stage_table_name;
 use shared::{
-    Common, HISTORY_COLS, common, engine_check, fingerprint, months_predicate, or_none,
-    source_total_checks,
+    Common, HISTORY_COLS, common, engine_check, fingerprint, months_where, source_total_checks,
 };
 
 /// How the target table records which month a row belongs to.
@@ -147,8 +147,8 @@ impl Plan {
             format!(
                 "-- Hoppin period replace ({}): load {}, delete {}\n",
                 self.dialect,
-                or_none(&self.months),
-                or_none(&self.deleted)
+                months_label(&self.months),
+                months_label(&self.deleted)
             )
         };
         for step in &self.steps {

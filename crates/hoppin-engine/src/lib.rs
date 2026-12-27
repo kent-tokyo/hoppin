@@ -75,7 +75,7 @@ pub mod zones;
 use std::time::{Duration, Instant};
 
 use hoppin_core::data::{
-    DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema,
+    DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema, Value,
 };
 
 pub use transform::{Outcome, Transform};
@@ -100,6 +100,20 @@ impl RunReport {
     /// Every row read is accounted for.
     pub fn is_balanced(&self) -> bool {
         self.read == self.written + self.skipped + self.rejected
+    }
+}
+
+/// The error for a column name that the input does not have.
+fn missing_column(name: &str, schema: &Schema) -> DataError {
+    DataError::new(Location::default(), suggest::unknown_column(name, schema))
+}
+
+/// A value as text; `None` for NULL.
+fn text_of(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Text(t) => Some(t.clone()),
+        other => Some(other.to_string()),
     }
 }
 

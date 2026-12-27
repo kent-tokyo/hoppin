@@ -1,5 +1,6 @@
 //! Row transforms.
 
+use crate::missing_column as missing;
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use hoppin_core::date::{parse_date, parse_timestamp};
 use hoppin_encoding::normalize::normalize_width;
@@ -119,13 +120,6 @@ pub trait Transform {
 /// Work a step leaves to the end of a successful run.
 pub trait Commit {
     fn commit(self: Box<Self>) -> Result<(), String>;
-}
-
-fn missing(name: &str, schema: &Schema) -> DataError {
-    DataError::new(
-        Location::default(),
-        crate::suggest::unknown_column(name, schema),
-    )
 }
 
 impl<F: FnMut(&Row) -> bool> Filter<F> {

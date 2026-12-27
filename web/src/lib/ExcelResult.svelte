@@ -1,13 +1,11 @@
 <script lang="ts">
+  import PreviewTable from './PreviewTable.svelte';
   import { Workflow } from '@lucide/svelte';
   import { startPipeline } from './starter';
   import { onMount } from 'svelte';
-  import { FileUp, TriangleAlert, CircleCheck, ListFilter, X } from '@lucide/svelte';
+  import { FileUp, TriangleAlert, CircleCheck, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
-  import SortButton from './SortButton.svelte';
-  import FilterRow from './FilterRow.svelte';
-  import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
   import { formatPeriod, humanBytes, type Issue } from './api';
   import { parseRange, rangeText, type ExcelOptions, type ExcelPreview, type Rect } from './excel';
 
@@ -41,21 +39,8 @@
   );
   const range = $derived(parseRange(p?.range ?? null));
 
-  // Sorting and filtering of the rows on screen; a new preview starts over.
-  let sort: SortState = $state(null);
+  // Whether the preview shows its filter boxes; kept from one preview to the next.
   let filtering = $state(false);
-  let filters: string[] = $state([]);
-  $effect(() => {
-    void p;
-    sort = null;
-    filters = [];
-  });
-  const filtered = $derived(filters.some((f) => f?.trim()));
-  const rows = $derived.by(() => {
-    if (!p) return [];
-    const cell = (r: ExcelPreview['sample'][number], c: number) => r.fields[c] ?? '';
-    return sortRows(filterRows(p.sample, filters, cell), sort, cell, i18n.locale);
-  });
   const headerFrom = $derived(p?.header_row ?? 0);
   const headerTo = $derived(p?.header_row ? p.header_row + p.header_rows - 1 : 0);
 
@@ -272,68 +257,18 @@
           {/if}
         </section>
 
-        <section class="panel table-panel" aria-labelledby="read-title">
-          <div class="panel-head">
-            <h2 id="read-title">{t('xl.read.title')}</h2>
-            <span class="count mono tabular">
-              {#if filtered}
-                {t('tbl.matched', { shown: i18n.number(rows.length), total: i18n.number(p.sample.length) })}
-              {:else}
-                {t('preview.count', { shown: i18n.number(p.sample.length), total: i18n.number(p.rows) })}
-              {/if}
-            </span>
-            <div class="table-tools">
-              {#if filtered}
-                <button class="btn ghost sm" onclick={() => (filters = [])}>
-                  <X size={14} strokeWidth={1.5} />{t('tbl.clear')}
-                </button>
-              {/if}
-              <button
-                class="btn sm"
-                class:secondary={filtering}
-                aria-pressed={filtering}
-                title={t('tbl.note')}
-                onclick={() => (filtering = !filtering)}
-              >
-                <ListFilter size={14} strokeWidth={1.5} />{t('tbl.filter')}
-              </button>
-            </div>
-          </div>
-          <div class="scroll">
-            <table class="data">
-              <thead>
-                <tr>
-                  <th class="ln mono" scope="col">{t('preview.line')}</th>
-                  {#each p.headers as h, i (i)}
-                    <th scope="col" class:num={numeric.has(i)} aria-sort={ariaSort(sort, i)}>
-                      <SortButton
-                        name={h}
-                        type={t(`type.${p.columns[i]?.type ?? 'string'}`)}
-                        col={i}
-                        {sort}
-                        onsort={(c) => (sort = nextSort(sort, c))}
-                      />
-                    </th>
-                  {/each}
-                </tr>
-                {#if filtering}
-                  <FilterRow names={p.headers} bind:filters {numeric} />
-                {/if}
-              </thead>
-              <tbody>
-                {#each rows as row (row.line)}
-                  <tr>
-                    <td class="ln mono tabular">{row.line}</td>
-                    {#each p.headers as _, i (i)}
-                      <td class:num={numeric.has(i)}>{row.fields[i] ?? ''}</td>
-                    {/each}
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-            {#if filtered && !rows.length}<p class="no-match">{t('tbl.none')}</p>{/if}
-          </div>
-        </section>
+        <PreviewTable
+          title={t('xl.read.title')}
+          titleId="read-title"
+          headers={p.headers}
+          columns={p.columns}
+          sample={p.sample}
+          total={p.rows}
+          {numeric}
+          cells={(row) => p.headers.map((_, i) => row.fields[i] ?? '')}
+          collate={i18n.locale}
+          bind:filtering
+        />
       </div>
 
       <aside class="side">
@@ -783,74 +718,6 @@
     font-weight: 600;
     background: var(--card);
     border-bottom-color: var(--accent);
-  }
-
-  /* The table as Hoppin reads it. */
-  .data {
-    border-collapse: separate;
-    border-spacing: 0;
-    min-width: 100%;
-    font-size: 13px;
-  }
-
-  .data th,
-  .data td {
-    padding: 0 16px;
-    height: 36px;
-    border-bottom: 1px solid var(--line);
-    white-space: nowrap;
-    text-align: left;
-    max-width: 320px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .data thead th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    height: 52px;
-    background: var(--card);
-    font-weight: 500;
-    vertical-align: middle;
-    border-bottom: 1px solid var(--line-strong);
-  }
-
-  .table-tools {
-    display: flex;
-    gap: 8px;
-  }
-
-  .no-match {
-    padding: 24px 20px;
-    color: var(--muted);
-    font-size: 13px;
-  }
-
-  .data .num {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .data .ln {
-    position: sticky;
-    left: 0;
-    width: 1%;
-    color: var(--muted);
-    font-size: 12px;
-    text-align: right;
-    background: var(--card);
-    border-right: 1px solid var(--line);
-  }
-
-  .data thead .ln {
-    z-index: 2;
-    background: var(--card);
-    font-weight: 400;
-  }
-
-  .data tbody tr:hover td {
-    background: var(--raised);
   }
 
   .side {

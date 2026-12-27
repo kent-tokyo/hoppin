@@ -1,6 +1,7 @@
 //! Steps that number, split, repeat and check rows.
 
 use super::*;
+use crate::text_of;
 
 /// Adds a column with 1, 2, 3, ... (`start`, `increment`). With `max`,
 /// the next number after it starts over at `start`. With `reset`, the
@@ -137,14 +138,6 @@ pub(super) fn split_enclosed(s: &str, sep: &str, q: char) -> Vec<String> {
     }
     parts.push(cur);
     parts
-}
-
-pub(super) fn text_of(v: &Value) -> Option<String> {
-    match v {
-        Value::Null => None,
-        Value::Text(t) => Some(t.clone()),
-        other => Some(other.to_string()),
-    }
 }
 
 /// Splits a column into several text columns (`東京都 千代田区` → `都道府県`,

@@ -331,7 +331,21 @@ pub(super) fn preview_with(
         .filter(|r| cut.keep.contains(&r.name))
         .map(Count::from)
         .collect();
-    for (name, to, when) in &cut.taps {
+    answer.routes = route_rows(&cut.taps, &plan, &result, &cut.pipeline);
+    answer.millis = started.elapsed().as_millis() as u64;
+    answer
+}
+
+/// The first rows that went out on each tapped way, read back from the files
+/// that `sinks` wrote them to.
+pub(super) fn route_rows(
+    taps: &[(String, Option<String>, String)],
+    plan: &runner::Plan,
+    result: &runner::RunResult,
+    sinks: &Pipeline,
+) -> Vec<RouteRows> {
+    let mut routes = Vec::new();
+    for (name, to, when) in taps {
         let columns = plan
             .steps
             .iter()
@@ -352,9 +366,10 @@ pub(super) fn preview_with(
             .iter()
             .find(|r| &r.name == name)
             .map_or(0, |r| r.rows_in);
-        let file = sink_file(&cut.pipeline, name);
-        let rows = file.map(|f| first_rows(&f)).unwrap_or_default();
-        answer.routes.push(RouteRows {
+        let rows = sink_file(sinks, name)
+            .map(|f| first_rows(&f))
+            .unwrap_or_default();
+        routes.push(RouteRows {
             to: to.clone(),
             when: when.clone(),
             columns,
@@ -362,8 +377,7 @@ pub(super) fn preview_with(
             total,
         });
     }
-    answer.millis = started.elapsed().as_millis() as u64;
-    answer
+    routes
 }
 
 pub(super) fn sink_file(p: &Pipeline, name: &str) -> Option<PathBuf> {

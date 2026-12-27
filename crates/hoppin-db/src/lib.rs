@@ -130,6 +130,26 @@ async fn run_count(conn: &mut Conn, sql: &str) -> Result<u64, DbError> {
     .map_err(DbError::from)
 }
 
+/// Decodes the `%XX` escapes of a connection URL part.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// First column of every row, as text (simple / text protocol).
 /// SQL Server error 1205: this session was chosen as a deadlock victim.
 fn is_deadlock_victim(e: &DbError) -> bool {
