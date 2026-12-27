@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-snowflake"
-description = "Snowflake connector for Hoppin ETL, with staged bulk loads, append operations, and period-based replacement"
+description = "Snowflake connector and bulk loader for the Hoppin ETL tool: staged COPY INTO loads, appends, and transactional replacement of chosen months or days, with target column checks before loading."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

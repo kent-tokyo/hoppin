@@ -1,6 +1,6 @@
 # hoppin-excel
 
-Read spreadsheet data and worksheets from Rust.
+An Excel and OpenDocument spreadsheet reader for Rust, part of the [Hoppin](https://crates.io/crates/hoppin) ETL tool.
 
 - Read XLSX, XLSM, XLSB, XLS, and ODS workbooks. Detect files exported as HTML, SpreadsheetML, or delimited text under an `.xls` extension.
 - Stream XLSX and XLSB worksheet cells and infer table headers or use an explicit range.

@@ -1,6 +1,6 @@
 # hoppin-hop
 
-Evaluate and migrate Apache Hop projects to Hoppin.
+Migrate ETL projects from Apache Hop to [Hoppin](https://crates.io/crates/hoppin). Pentaho Data Integration, Talend, and KNIME files can be converted too.
 
 - Read Apache Hop pipeline (`.hpl`), workflow (`.hwf`), and project definitions.
 - Report which transforms and actions are supported and which need attention.

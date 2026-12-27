@@ -1,8 +1,8 @@
 # hoppin-encoding
 
-Detect and convert the text encodings found in multilingual business files.
+Detect and convert the text encodings found in multilingual business files. Part of the [Hoppin](https://crates.io/crates/hoppin) ETL tool.
 
-- Handle UTF-8, UTF-16, and legacy encodings such as CP932, GB18030, Big5, and CP949.
+- Handle UTF-8, UTF-16, and legacy encodings: Shift_JIS (CP932), EUC-JP, GBK, GB18030, Big5, EUC-KR (CP949), and the Windows and ISO code pages used in Europe.
 - Decode incrementally and report invalid byte offsets or unmappable output characters.
 - Flag likely mojibake and optionally normalize full-width and half-width forms.
 
