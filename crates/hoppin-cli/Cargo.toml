@@ -16,40 +16,80 @@ readme = "README.md"
 [lints]
 workspace = true
 
+[package.metadata.docs.rs]
+no-default-features = true
+features = ["full"]
+
 [features]
-ldap = ["hoppin-engine/ldap"]
-mongodb = ["hoppin-engine/mongodb"]
-fault-injection = ["hoppin-engine/fault-injection"]
+# `cargo install hoppin` needs the command line tool. Projects that use the
+# library turn it off (`default-features = false`) and pick from the features
+# below, or take `full`.
+default = ["cli"]
+# The `hoppin` command, with the web UI.
+cli = [
+    "full",
+    "dep:hoppin-server",
+    "dep:hoppin-snowflake",
+    "dep:chrono",
+    "dep:csv",
+    "dep:flate2",
+    "dep:glob",
+    "dep:mimalloc",
+    "dep:percent-encoding",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:tempfile",
+    "dep:tokio",
+    "dep:toml",
+    "dep:toml_edit",
+    "dep:ureq",
+    "dep:zip",
+]
+# Every module of the library, without what only the command needs.
+full = ["pipeline", "csv", "excel", "db", "hop"]
+pipeline = ["dep:hoppin-engine"]
+csv = ["dep:hoppin-csv", "dep:hoppin-encoding"]
+excel = ["dep:hoppin-excel", "dep:hoppin-encoding"]
+db = ["dep:hoppin-db"]
+hop = ["pipeline", "dep:hoppin-hop"]
+# Connectors with their own client libraries.
+ldap = ["pipeline", "hoppin-engine/ldap"]
+mongodb = ["pipeline", "hoppin-engine/mongodb"]
+# For Hoppin's own tests.
+fault-injection = ["pipeline", "hoppin-engine/fault-injection"]
 
 [dependencies]
-zip.workspace = true
-mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
-percent-encoding = "2"
-csv.workspace = true
-chrono = { workspace = true }
-glob.workspace = true
-serde_json.workspace = true
-toml = { version = "1", features = ["preserve_order"] }
-toml_edit = "0.25"
-serde.workspace = true
-tempfile = "3"
-sha2.workspace = true
-flate2.workspace = true
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time"] }
-ureq.workspace = true
+zip = { workspace = true, optional = true }
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"], optional = true }
+percent-encoding = { version = "2", optional = true }
+csv = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+glob = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+toml = { version = "1", features = ["preserve_order"], optional = true }
+toml_edit = { version = "0.25", optional = true }
+serde = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+sha2 = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time"], optional = true }
+ureq = { workspace = true, optional = true }
 hoppin-core.workspace = true
-hoppin-csv.workspace = true
-hoppin-db.workspace = true
-hoppin-encoding.workspace = true
-hoppin-excel.workspace = true
-hoppin-server.workspace = true
-hoppin-snowflake.workspace = true
-hoppin-hop.workspace = true
-hoppin-engine.workspace = true
+hoppin-csv = { workspace = true, optional = true }
+hoppin-db = { workspace = true, optional = true }
+hoppin-encoding = { workspace = true, optional = true }
+hoppin-excel = { workspace = true, optional = true }
+hoppin-server = { workspace = true, optional = true }
+hoppin-snowflake = { workspace = true, optional = true }
+hoppin-hop = { workspace = true, optional = true }
+hoppin-engine = { workspace = true, optional = true }
 
 [[bin]]
 name = "hoppin"
 path = "src/main.rs"
+required-features = ["cli"]
 
 [dev-dependencies]
 rskafka = { version = "0.6", default-features = false }
+tokio = { version = "1", features = ["rt", "net", "time"] }

@@ -186,6 +186,8 @@ df = hoppin.read_excel("sales.xlsx", sheet="Detail").to_pandas()
 
 The rows stay in Hoppin's engine until you ask for them; tables convert to pandas, Polars or Arrow. See [Python](docs/python.md).
 
+Rust projects can run the same definitions with the `hoppin` crate. See [Using Hoppin from Rust](docs/rust.md).
+
 ## Moving from Apache Hop
 
 Follow the [Apache Hop migration tutorial](docs/hop-migration-tutorial.md) to import a sample pipeline and compare its CSV output in Hop and Hoppin.

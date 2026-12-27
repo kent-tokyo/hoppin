@@ -76,16 +76,37 @@ walks through importing a sample and comparing the CSV output with Hop. See the
 [migration reference](https://github.com/kent-tokyo/hoppin/blob/main/docs/hop-migration.md)
 for command options and supported transforms.
 
-## Rust API reference
+## Use Hoppin as a Rust library
 
-The `hoppin` package installs the CLI. For Rust code, depend on the component
-crate for the part you want to use.
+The `hoppin` crate is also the library. Turn off the default feature, which
+builds the command line tool and its web UI, and choose the parts you need:
 
-| Use case | Crates |
-| --- | --- |
-| Read or write CSV and handle legacy text encodings | [hoppin-csv](https://docs.rs/hoppin-csv), [hoppin-encoding](https://docs.rs/hoppin-encoding) |
-| Inspect or convert Excel files | [hoppin-excel](https://docs.rs/hoppin-excel) |
-| Analyze or import Apache Hop definitions | [hoppin-hop](https://docs.rs/hoppin-hop) |
-| Work with pipelines and the shared data model | [hoppin-engine](https://docs.rs/hoppin-engine), [hoppin-core](https://docs.rs/hoppin-core) |
-| Connect to databases or Snowflake | [hoppin-db](https://docs.rs/hoppin-db), [hoppin-snowflake](https://docs.rs/hoppin-snowflake) |
-| Embed the local HTTP API and web UI | [hoppin-server](https://docs.rs/hoppin-server) |
+```toml
+[dependencies]
+hoppin = { version = "0.8", default-features = false, features = ["pipeline"] }
+```
+
+```rust,no_run
+use hoppin::pipeline::{Pipeline, RunOptions};
+
+fn main() -> Result<(), hoppin::Error> {
+    let pipeline = Pipeline::open("sales.hoppin.toml")?;
+    let report = pipeline.run(&RunOptions::new().param("YM", "202611"))?;
+    println!("{} rows written", report.rows_written);
+    Ok(())
+}
+```
+
+| Feature | Modules | Use case |
+| --- | --- | --- |
+| `pipeline` | [`pipeline`](https://docs.rs/hoppin/latest/hoppin/pipeline/), [`workflow`](https://docs.rs/hoppin/latest/hoppin/workflow/) | Check and run definition files, or collect the rows in memory |
+| `csv` | [`csv`](https://docs.rs/hoppin/latest/hoppin/csv/) | Read, inspect and write CSV in legacy text encodings |
+| `excel` | [`excel`](https://docs.rs/hoppin/latest/hoppin/excel/) | Read, inspect and write Excel files |
+| `db` | [`db`](https://docs.rs/hoppin/latest/hoppin/db/) | Query SQL databases and stream the rows |
+| `hop` | [`hop`](https://docs.rs/hoppin/latest/hoppin/hop/) | Analyze or import Apache Hop definitions |
+| `full` | All of the above | |
+| `ldap`, `mongodb` | | Adds these connectors to pipelines |
+
+See the [Rust library guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/rust.md)
+for examples. The `hoppin-*` crates hold the implementation. Their APIs can
+change in any minor release, so prefer `hoppin` when it has what you need.
