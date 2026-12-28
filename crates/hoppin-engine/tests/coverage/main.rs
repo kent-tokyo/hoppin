@@ -6,6 +6,8 @@ mod definition_external_errors;
 mod definition_row_errors;
 mod dimension_sqlite;
 mod expressions;
+mod falkordb_stand_in;
+mod http_stand_ins;
 mod parquet_types;
 mod reject_replay;
 #[cfg(unix)]

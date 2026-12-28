@@ -3,6 +3,7 @@
 
 mod catalog;
 mod database_steps;
+mod graph_stores;
 mod io_steps;
 mod knime_nodes;
 mod row_steps;
