@@ -38,6 +38,11 @@ pub enum Kind {
         scale: usize,
         signed: bool,
     },
+    /// Digits with `+` or `-` as their own byte (from copybooks).
+    Separate {
+        scale: usize,
+        leading: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +62,12 @@ pub struct FixedField {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadOptions {
+    /// Empty when the layout comes from a copybook.
     pub fields: Vec<FixedField>,
+    /// A COBOL copybook that describes the record.
+    pub copybook: Option<String>,
+    /// The record of the copybook to use.
+    pub record: Option<String>,
     pub encoding: Option<String>,
     /// `false`: records follow each other without line breaks.
     pub lines: bool,
@@ -142,6 +152,11 @@ impl Source {
             Some(page) => Codec::Ebcdic(page),
             None => Codec::Text(encoding(opts.encoding.as_deref())?),
         };
+        let mut opts = opts.clone();
+        if let Some(copybook) = &opts.copybook {
+            opts.fields =
+                super::copybook::load(copybook, opts.record.as_deref(), opts.encoding.as_deref())?;
+        }
         if opts.lines && needs_fixed_records(&opts.fields, opts.encoding.as_deref()) {
             return Err(NEEDS_FIXED.into());
         }
@@ -168,13 +183,13 @@ impl Source {
             name: super::file_name(path),
             reader,
             record: opts.fields.iter().map(|f| f.width).sum(),
-            opts: opts.clone(),
+            opts,
             codec,
             schema,
             n: 0,
             held: Default::default(),
         };
-        for _ in 0..opts.skip_header {
+        for _ in 0..source.opts.skip_header {
             if source.read_record().map_err(|e| e.to_string())?.is_none() {
                 break;
             }
@@ -280,6 +295,9 @@ impl Source {
                 Kind::Packed { scale } => Some(("packed", ebcdic::packed(bytes, scale).map(Some))),
                 Kind::Binary { scale, signed } => {
                     Some(("binary", ebcdic::binary(bytes, signed, scale).map(Some)))
+                }
+                Kind::Separate { scale, leading } => {
+                    Some(("signed", ebcdic::separate(bytes, ebcdic, leading, scale)))
                 }
             };
             if let Some((kind, number)) = number {

@@ -142,6 +142,44 @@ fn decimal(negative: bool, digits: &str, scale: usize) -> String {
 
 /// Zoned decimal (`PIC S9(n) DISPLAY`): one digit a byte, the sign in the
 /// last one. `Some(None)` is a field of spaces; `None` is not a number.
+pub(crate) fn separate(
+    bytes: &[u8],
+    ebcdic: bool,
+    leading: bool,
+    scale: usize,
+) -> Option<Option<String>> {
+    let (space, plus, minus, zero) = if ebcdic {
+        (0x40, 0x4E, 0x60, 0xF0)
+    } else {
+        (b' ', b'+', b'-', b'0')
+    };
+    if bytes.iter().all(|b| *b == space) {
+        return Some(None);
+    }
+    let (sign, digits) = if leading {
+        let (first, rest) = bytes.split_first()?;
+        (*first, rest)
+    } else {
+        let (last, rest) = bytes.split_last()?;
+        (*last, rest)
+    };
+    if sign != plus && sign != minus {
+        return None;
+    }
+    // The digits are read as an unsigned zoned number.
+    let digits: Vec<u8> = digits
+        .iter()
+        .map(|b| b.checked_sub(zero).filter(|d| *d <= 9).map(|d| d + b'0'))
+        .collect::<Option<_>>()?;
+    let number = zoned(&digits, false, scale)??;
+    let negative = sign == minus && number.bytes().any(|c| (b'1'..=b'9').contains(&c));
+    Some(Some(if negative {
+        format!("-{number}")
+    } else {
+        number
+    }))
+}
+
 pub(crate) fn zoned(bytes: &[u8], ebcdic: bool, scale: usize) -> Option<Option<String>> {
     let space = if ebcdic { 0x40 } else { b' ' };
     if bytes.iter().all(|b| *b == space) {

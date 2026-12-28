@@ -139,6 +139,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "fixed-width-input" => &[
             "file",
             "fields",
+            "copybook",
+            "record",
             "encoding",
             "records",
             "starts-with",

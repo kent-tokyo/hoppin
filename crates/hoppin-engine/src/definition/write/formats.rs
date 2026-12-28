@@ -20,6 +20,8 @@ fn layout(o: &mut String, fields: &[fixed::FixedField]) {
             fixed::Kind::Zoned { scale } => (Some("zoned"), scale),
             fixed::Kind::Packed { scale } => (Some("packed"), scale),
             fixed::Kind::Binary { scale, .. } => (Some("binary"), scale),
+            // Only copybooks make these, and they are written as the copybook.
+            fixed::Kind::Separate { scale, .. } => (Some("zoned"), scale),
         };
         if let Some(kind) = kind {
             items.push(format!("type = \"{kind}\""));
@@ -62,7 +64,13 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
             if r.allow_short {
                 o.push_str("allow-short = true\n");
             }
-            layout(o, &r.fields);
+            match &r.copybook {
+                Some(_) => {
+                    opt(o, "copybook", &r.copybook);
+                    opt(o, "record", &r.record);
+                }
+                None => layout(o, &r.fields),
+            }
         }
         InputFormat::Dbf(r) => {
             opt(o, "encoding", &r.encoding);

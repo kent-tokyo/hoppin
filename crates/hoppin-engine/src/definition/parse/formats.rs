@@ -159,7 +159,18 @@ fn encoding(f: &Fields) -> Result<Option<String>, String> {
 
 fn fixed_input(f: &Fields) -> Result<fixed::ReadOptions, String> {
     let what = &f.what;
-    let fields = layout(f, INPUT_FIELD_KEYS)?;
+    let copybook = f.opt("copybook")?;
+    if copybook.is_some() && f.get("fields").is_some() {
+        return Err(format!("{what}: give `fields` or `copybook`, not both"));
+    }
+    let record = f.opt("record")?;
+    if record.is_some() && copybook.is_none() {
+        return Err(format!("{what}: `record` goes with `copybook`"));
+    }
+    let fields = match copybook {
+        Some(_) => Vec::new(),
+        None => layout(f, INPUT_FIELD_KEYS)?,
+    };
     let name = f.opt("encoding")?;
     let ebcdic = name.as_deref().and_then(crate::formats::ebcdic::page);
     let encoding = match ebcdic {
@@ -190,6 +201,8 @@ fn fixed_input(f: &Fields) -> Result<fixed::ReadOptions, String> {
     };
     Ok(fixed::ReadOptions {
         fields,
+        copybook,
+        record,
         encoding,
         lines,
         starts_with: f.opt("starts-with")?.filter(|s| !s.is_empty()),

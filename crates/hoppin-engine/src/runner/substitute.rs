@@ -279,6 +279,8 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 crate::formats::InputFormat::FixedWidth(r) => {
                     r.encoding = o(&r.encoding, f);
                     r.starts_with = o(&r.starts_with, f);
+                    r.copybook = o(&r.copybook, f);
+                    r.record = o(&r.record, f);
                 }
                 crate::formats::InputFormat::Dbf(r) => {
                     r.encoding = o(&r.encoding, f);

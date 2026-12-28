@@ -9,6 +9,7 @@ use hoppin_core::output::OutputFile;
 pub(crate) mod access;
 pub(crate) mod arrow;
 pub(crate) mod avro;
+pub(crate) mod copybook;
 pub(crate) mod dbf;
 pub(crate) mod ebcdic;
 pub(crate) mod fixed;

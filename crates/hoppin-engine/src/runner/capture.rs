@@ -59,7 +59,14 @@ impl LocalPreview<'_> {
             | StepKind::ParquetInput { file, .. }
             | StepKind::PropertiesInput { file, .. } => self.local_input(name, file, base_dir)?,
             StepKind::ReferenceInput(i) => self.local_input(name, &mut i.file, base_dir)?,
-            StepKind::FormatInput(i) => self.local_input(name, &mut i.file, base_dir)?,
+            StepKind::FormatInput(i) => {
+                self.local_input(name, &mut i.file, base_dir)?;
+                if let crate::formats::InputFormat::FixedWidth(r) = &mut i.format
+                    && let Some(copybook) = &mut r.copybook
+                {
+                    self.local_input(name, copybook, base_dir)?;
+                }
+            }
             // The preview builder uses CSV sinks in a private temporary
             // directory to collect each route's rows and counts.
             StepKind::CsvOutput { file, .. } if Path::new(file).parent() == Some(self.scratch) => {}

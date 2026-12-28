@@ -288,6 +288,14 @@ pub(super) fn prepare(
                     .to_string_lossy()
                     .into_owned();
             }
+            if let StepKind::FormatInput(i) = &mut s.kind
+                && let crate::formats::InputFormat::FixedWidth(r) = &mut i.format
+                && let Some(copybook) = &mut r.copybook
+            {
+                *copybook = resolve_path(copybook, &opts.base_dir)
+                    .to_string_lossy()
+                    .into_owned();
+            }
             if let StepKind::RunEach(r) = &mut s.kind {
                 r.inherit = inherit.clone();
                 r.base_dir = opts.base_dir.clone();
