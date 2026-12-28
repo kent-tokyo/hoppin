@@ -524,3 +524,31 @@ fn geopackage_reads_every_row() {
     );
     assert_eq!(geopackage_ids(&table).len(), 2001);
 }
+
+#[test]
+fn records_after_the_count_of_the_header_are_not_left_out() {
+    let d = dir("count");
+    std::fs::write(d.join("in.csv"), "id\n1\n2\n3\n").unwrap();
+    let csv = "type = \"csv-input\"\nfile = \"in.csv\"";
+    convert(&d, csv, "", "type = \"dbf-output\"\nfile = \"a.dbf\"").unwrap();
+    let dbf = "type = \"dbf-input\"\nfile = \"a.dbf\"";
+    convert(&d, dbf, "", CSV_OUT).unwrap();
+    assert_eq!(out(&d), "id\n1\n2\n3\n");
+    // The header says 2 records; the third must not vanish.
+    let mut bytes = std::fs::read(d.join("a.dbf")).unwrap();
+    bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
+    std::fs::write(d.join("a.dbf"), bytes).unwrap();
+    let e = convert(&d, dbf, "", CSV_OUT).unwrap_err();
+    assert!(e.contains("more records than the 2"), "{e}");
+
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/small.sav");
+    let mut bytes = std::fs::read(from).unwrap();
+    // The case count of the file header and of the 64-bit record at 534.
+    bytes[80..84].copy_from_slice(&1i32.to_le_bytes());
+    assert_eq!(bytes[558..566], 2i64.to_le_bytes());
+    bytes[558..566].copy_from_slice(&1i64.to_le_bytes());
+    std::fs::write(d.join("a.sav"), bytes).unwrap();
+    let sav = "type = \"spss-input\"\nfile = \"a.sav\"";
+    let e = convert(&d, sav, "", CSV_OUT).unwrap_err();
+    assert!(e.contains("more rows than the 1"), "{e}");
+}
