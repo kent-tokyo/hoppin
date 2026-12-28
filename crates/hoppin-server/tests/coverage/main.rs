@@ -2,4 +2,5 @@
 //! CI links it once.
 
 mod column_lineage_paths;
+mod governance;
 mod users_api_errors;
