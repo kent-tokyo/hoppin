@@ -625,7 +625,8 @@ fn documented_master_change_report() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/generic-reliability.md"
     );
-    let text = std::fs::read_to_string(docs).unwrap();
+    // A Windows checkout may have CRLF line ends.
+    let text = std::fs::read_to_string(docs).unwrap().replace("\r\n", "\n");
     let after = text
         .split("## What a master change affects")
         .nth(1)
