@@ -385,14 +385,14 @@ fn wasm_previews_are_confined_to_allowed_module_roots() {
         base_dir: d.path().into(),
         ..Default::default()
     };
-    let roots = vec![d.path().canonicalize().unwrap()];
+    let roots = vec![hoppin_core::paths::canonicalize(d.path()).unwrap()];
     let preview = LocalPreview {
         roots: &roots,
         scratch: scratch.path(),
     };
     assert_eq!(preview.run(&def, &opts).unwrap().report.written, 1);
     assert!(std::fs::read_to_string(out).unwrap().contains("001"));
-    let roots = vec![scratch.path().canonicalize().unwrap()];
+    let roots = vec![hoppin_core::paths::canonicalize(scratch.path()).unwrap()];
     let blocked = LocalPreview {
         roots: &roots,
         scratch: scratch.path(),
