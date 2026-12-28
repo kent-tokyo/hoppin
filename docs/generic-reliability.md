@@ -106,6 +106,26 @@ Rules have a unique `name`, a `metric`, decimal-text `min` and/or `max`, and
 | `failure-rate` | `condition`; fraction where the existing expression engine returns false |
 | `sum` | One name in `columns`; exact decimal total, ignoring NULL |
 
+Rules used by more than one pipeline can live in their own file, with a
+`version` of their own:
+
+```toml
+# rules/orders.toml
+version = "2"
+
+[[rules]]
+name = "no missing ids"
+metric = "null-rate"
+columns = ["id"]
+max = "0"
+```
+
+The step says `rules-file = "rules/orders.toml"` (relative to the pipeline)
+instead of `rules`, and may say `rules-version = "2"` to fail when the file is
+another version. The version appears as `rules_version` in the quality report.
+An approval of a held result covers the rules themselves, so changing the file
+asks for a new one.
+
 Rates are fractions: `max = "0.01"` means 1%. Cross-column constraints use
 expressions such as `start <= end` or `debit = credit`. Combine lookup's
 `match-count` with `condition = "match_count > 0"` for referential integrity and

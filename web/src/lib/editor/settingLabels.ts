@@ -69,6 +69,8 @@ export const SETTING_LABELS: Record<string, Names> = {
   'profile.sampling': ["Sampling strategy (first / reservoir)","抽出方法（first / reservoir）","抽样方式（first / reservoir）","抽樣方式（first / reservoir）","추출 방법 (first / reservoir)"],
   'profile.seed': ["Sampling seed","抽出シード","抽样种子","抽樣種子","추출 시드"],
   'profile.sample-size': ["Maximum rows to analyze", "分析行数の上限", "最多分析行数", "最多分析列數", "최대 분석 행 수"],
+  'quality-gate.rules-file': ["Rules file", "ルールのファイル", "规则文件", "規則檔案", "규칙 파일"],
+  'quality-gate.rules-version': ["Rules version", "ルールの版", "规则版本", "規則版本", "규칙 버전"],
   'quality-gate.report-column': ["Quality report column", "品質レポートの列", "质量报告列", "品質報告欄", "품질 보고서 열"],
   'schema-contract.optional': ["Optional columns", "任意の列", "可选列", "選用欄", "선택 열"],
   'schema-contract.allow-extra': ["Accept added columns", "追加列を取り込む", "接受新增列", "接受新增欄", "추가 열 허용"],

@@ -173,7 +173,11 @@ impl Transform for Gate {
                     max: def.max.clone(),
                 });
             }
-            reports.push(serde_json::json!({"name":def.name,"metric":def.metric,"value":value.to_string(),"status":if failed {if def.action==Action::Hold {"held"}else{"warning"}}else{"pass"}}));
+            let mut report = serde_json::json!({"name":def.name,"metric":def.metric,"value":value.to_string(),"status":if failed {if def.action==Action::Hold {"held"}else{"warning"}}else{"pass"}});
+            if let Some(version) = &self.config.rules_version {
+                report["rules_version"] = version.clone().into();
+            }
+            reports.push(report);
         }
         if let Some(failure) = failure {
             return Err(err(failure));

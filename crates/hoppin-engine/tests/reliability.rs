@@ -587,3 +587,34 @@ batch-size=1"#,
         assert!(udf.apply(r(1, &["value"])).is_err());
     }
 }
+
+#[test]
+fn quality_gate_rules_come_from_a_versioned_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("in.csv"), "id\n1\n\n3\n").unwrap();
+    std::fs::write(
+        dir.path().join("rules.toml"),
+        "version = '2'\n[[rules]]\nname='rows'\nmetric='row-count'\nmin='1'\n",
+    )
+    .unwrap();
+    let pipeline = |extra: &str| {
+        format!(
+            "[[steps]]\nname='in'\ntype='csv-input'\nfile='in.csv'\n[[steps]]\nname='gate'\ntype='quality-gate'\nrules-file='rules.toml'\n{extra}\n[[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'\n"
+        )
+    };
+    let run_with = |extra: &str| {
+        let def = definition::parse(&pipeline(extra)).map_err(|e| e.to_string())?;
+        let opts = RunOptions {
+            base_dir: dir.path().into(),
+            ..RunOptions::default()
+        };
+        run(&def, &opts).map(|_| ()).map_err(|e| e.to_string())
+    };
+    run_with("rules-version='2'").unwrap();
+    let out = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+    assert!(out.contains("rules_version"), "{out}");
+    let e = run_with("rules-version='3'").unwrap_err();
+    assert!(e.contains("is version 2"), "{e}");
+    let e = run_with("rules=[{name='a',metric='row-count',min='1'}]").unwrap_err();
+    assert!(e.contains("not both"), "{e}");
+}

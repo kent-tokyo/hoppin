@@ -66,6 +66,21 @@ Excelの日付セルとナノ秒精度は別の検証です。Excelの数値に�
 | failure-rate | conditionが偽になる割合 |
 | sum | columnsに指定した1列の合計。NULLは除外 |
 
+複数のパイプラインで使うルールは、版（`version`）を付けた別ファイルに置けます。
+
+```toml
+# rules/orders.toml
+version = "2"
+
+[[rules]]
+name = "id が欠けていない"
+metric = "null-rate"
+columns = ["id"]
+max = "0"
+```
+
+ステップでは `rules` の代わりに `rules-file = "rules/orders.toml"`（パイプラインからの相対パス）を指定します。`rules-version = "2"` を付けると、ファイルの版が違うときに失敗します。版は品質レポートの `rules_version` に出ます。保留した結果の承認はルールの中身に対するものなので、ファイルを変えると再承認が必要です。
+
 割合は0〜1で指定します。`max = "0.01"`は1%です。既存の式処理を使い、`start <= end`や`debit = credit`のような列間の条件を検証できます。Lookupの一致件数と`condition = "match_count > 0"`を組み合わせれば、参照整合性や未一致率を検証できます。前月件数の基準値は通常のパラメーターで渡し、許容する件数の下限・上限を設定します。
 
 `action = "error"`（既定）は停止、`warn`は警告付きで続行、`hold`は「承認が必要」の診断で停止します。hoppin serveでは確認待ちを履歴に保存し、承認画面で理由を記録して承認・再開または却下できます。ユーザー管理を有効にした場合は別の管理者が判断します。ローカルの1人利用では本人が判断できます。続行時は`report-column`（既定`quality_report`）にルールごとのJSONレポートを追加します。

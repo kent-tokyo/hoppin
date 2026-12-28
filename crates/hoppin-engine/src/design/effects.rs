@@ -825,6 +825,7 @@ fn input_file(k: &StepKind) -> Option<&str> {
             {
                 c.module.as_deref()
             }
+            crate::reliability::Definition::QualityGate(c) => c.rules_file.as_deref(),
             _ => None,
         },
         StepKind::CsvInput { file, .. }
