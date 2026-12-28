@@ -326,3 +326,123 @@ fn a_shapefile_is_read_with_its_table() {
         "name,geometry\n皇居,\"POLYGON ((0 0, 0 4, 4 4, 4 0, 0 0), (1 1, 2 1, 2 2, 1 2, 1 1))\"\n"
     );
 }
+
+const CSV_OUT: &str = "type = \"csv-output\"\nfile = \"out.csv\"";
+
+fn out(d: &Path) -> String {
+    std::fs::read_to_string(d.join("out.csv"))
+        .unwrap()
+        .replace("\r\n", "\n")
+}
+
+#[test]
+fn a_copybook_gives_the_layout() {
+    let d = dir("copybook");
+    std::fs::write(
+        d.join("r.cpy"),
+        "01 R.\n 05 CODE PIC 9(3).\n 05 QTY PIC S9(3) COMP-3.\n 05 NAME PIC X(2).\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("in.dat"), b"007\x12\x3dab").unwrap();
+    let input = "type = \"fixed-width-input\"\nfile = \"in.dat\"\ncopybook = \"r.cpy\"\nrecords = \"fixed\"";
+    convert(&d, input, "", CSV_OUT).unwrap();
+    assert_eq!(out(&d), "CODE,QTY,NAME\n007,-123,ab\n");
+    let both = format!("{input}\n{LAYOUT}");
+    assert!(
+        convert(&d, &both, "", CSV_OUT)
+            .unwrap_err()
+            .contains("not both")
+    );
+    let lines = "type = \"fixed-width-input\"\nfile = \"in.dat\"\ncopybook = \"r.cpy\"";
+    assert!(
+        convert(&d, lines, "", CSV_OUT)
+            .unwrap_err()
+            .contains("records = \"fixed\"")
+    );
+}
+
+#[test]
+fn geojson_and_geopackage_give_shapes_as_wkt() {
+    let d = dir("geo");
+    std::fs::write(
+        d.join("a.geojson"),
+        r#"{"type":"FeatureCollection","features":[
+          {"type":"Feature","id":1,"properties":{"name":"東京","n":2,"ok":true},
+           "geometry":{"type":"Point","coordinates":[139.70,35.6,10]}},
+          {"type":"Feature","properties":{"n":1.50,"more":{"a":1}},"geometry":null}]}"#,
+    )
+    .unwrap();
+    convert(
+        &d,
+        "type = \"geojson-input\"\nfile = \"a.geojson\"",
+        "",
+        CSV_OUT,
+    )
+    .unwrap();
+    assert_eq!(
+        out(&d),
+        "id,name,n,ok,more,geometry\n1,東京,2,true,,POINT Z (139.70 35.6 10)\n,,1.50,,\"{\"\"a\"\":1}\",\n"
+    );
+    std::fs::write(d.join("bad.geojson"), r#"{"type":"Topology"}"#).unwrap();
+    let bad = "type = \"geojson-input\"\nfile = \"bad.geojson\"";
+    assert!(
+        convert(&d, bad, "", CSV_OUT)
+            .unwrap_err()
+            .contains("GeoJSON")
+    );
+
+    let db = rusqlite::Connection::open(d.join("a.gpkg")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE gpkg_contents (table_name TEXT, data_type TEXT);
+         CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT);
+         CREATE TABLE t (fid INTEGER PRIMARY KEY, name TEXT, geom BLOB);
+         INSERT INTO gpkg_contents VALUES ('t', 'features');
+         INSERT INTO gpkg_geometry_columns VALUES ('t', 'geom');",
+    )
+    .unwrap();
+    // "GP", version, little-endian without an envelope, SRS, then WKB.
+    let mut point = b"GP\0\x01\0\0\0\0\x01\x01\0\0\0".to_vec();
+    point.extend_from_slice(&1.5f64.to_le_bytes());
+    point.extend_from_slice(&(-2f64).to_le_bytes());
+    db.execute("INSERT INTO t VALUES (1, 'a', ?1)", [&point])
+        .unwrap();
+    db.execute("INSERT INTO t VALUES (2, NULL, NULL)", [])
+        .unwrap();
+    drop(db);
+    let gpkg = "type = \"geopackage-input\"\nfile = \"a.gpkg\"";
+    convert(&d, gpkg, "", CSV_OUT).unwrap();
+    assert_eq!(out(&d), "fid,name,geometry\n1,a,POINT (1.5 -2)\n2,,\n");
+    let none = format!("{gpkg}\ntable = \"x\"");
+    assert!(
+        convert(&d, &none, "", CSV_OUT)
+            .unwrap_err()
+            .contains("no table `x`")
+    );
+}
+
+#[test]
+fn ltsv_dbf_and_ods_are_written_and_read_back() {
+    let d = dir("ltsv");
+    std::fs::write(d.join("in.csv"), "id,name\n1,山田\n2,\n").unwrap();
+    let csv = "type = \"csv-input\"\nfile = \"in.csv\"";
+    convert(&d, csv, "", "type = \"ltsv-output\"\nfile = \"a.ltsv\"").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("a.ltsv")).unwrap(),
+        "id:1\tname:山田\nid:2\tname:\n"
+    );
+    convert(&d, "type = \"ltsv-input\"\nfile = \"a.ltsv\"", "", CSV_OUT).unwrap();
+    assert_eq!(out(&d), "id,name\n1,山田\n2,\n");
+
+    let dbf = "type = \"dbf-output\"\nfile = \"a.dbf\"";
+    let e = convert(&d, csv, "", dbf).unwrap_err();
+    assert!(e.contains("set `encoding`"), "{e}");
+    let sjis = format!("{dbf}\nencoding = \"shift_jis\"");
+    convert(&d, csv, "id = \"integer\"", &sjis).unwrap();
+    convert(&d, "type = \"dbf-input\"\nfile = \"a.dbf\"", "", CSV_OUT).unwrap();
+    assert_eq!(out(&d), "id,name\n1,山田\n2,\n");
+
+    let ods = "type = \"ods-output\"\nfile = \"a.ods\"\nsheet = \"売上\"";
+    convert(&d, csv, "id = \"integer\"", ods).unwrap();
+    convert(&d, "type = \"excel-input\"\nfile = \"a.ods\"", "", CSV_OUT).unwrap();
+    assert_eq!(out(&d), "id,name\n1,山田\n2,\n");
+}

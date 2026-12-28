@@ -189,8 +189,11 @@ pub(super) fn json_cell(v: serde_json::Value) -> Cell {
     }
 }
 
+/// The properties of a feature by name, and its shape.
+type Feature = (Vec<(String, Cell)>, Option<String>);
+
 /// The columns and cells of one feature.
-fn feature(mut v: serde_json::Value) -> Result<(Vec<(String, Cell)>, Option<String>), String> {
+fn feature(mut v: serde_json::Value) -> Result<Feature, String> {
     if v.get("type").and_then(|t| t.as_str()) != Some("Feature") {
         return Err("not a Feature".into());
     }
