@@ -446,3 +446,81 @@ fn ltsv_dbf_and_ods_are_written_and_read_back() {
     convert(&d, "type = \"excel-input\"\nfile = \"a.ods\"", "", CSV_OUT).unwrap();
     assert_eq!(out(&d), "id,name\n1,山田\n2,\n");
 }
+
+/// The `id` column of what reading a GeoPackage table gives, sorted.
+fn geopackage_ids(table: &str) -> Vec<i64> {
+    let d = dir("gpkg-rows");
+    let file = d.join("a.gpkg");
+    let _ = std::fs::remove_file(&file);
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(&format!(
+        "BEGIN;
+         CREATE TABLE gpkg_contents (table_name TEXT, data_type TEXT);
+         CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT);
+         INSERT INTO gpkg_contents VALUES ('t', 'attributes');
+         {table};
+         COMMIT;"
+    ))
+    .unwrap();
+    drop(db);
+    let input = "type = \"geopackage-input\"\nfile = \"a.gpkg\"\ncolumns = [\"id\"]";
+    convert(&d, input, "", CSV_OUT).unwrap();
+    let mut ids: Vec<i64> = out(&d)
+        .lines()
+        .skip(1)
+        .map(|l| l.parse().unwrap())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// `INSERT` for the ids 1 to `n`, with `rest` for the other columns.
+fn numbered(n: i64, rest: &str) -> String {
+    format!(
+        "INSERT INTO t WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < {n})
+         SELECT i{rest} FROM s WHERE i <= {n}"
+    )
+}
+
+#[test]
+fn geopackage_reads_every_row() {
+    // Around the size of the batches the reader hands over.
+    for n in [0, 999, 1000, 1001, 2001] {
+        let table = format!(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY); {}",
+            numbered(n, "")
+        );
+        assert_eq!(geopackage_ids(&table), (1..=n).collect::<Vec<_>>(), "{n}");
+    }
+    // Columns named like SQLite's row id, empty or repeating.
+    for name in ["rowid", "_rowid_", "OID"] {
+        for value in ["NULL", "7"] {
+            let table = format!(
+                "CREATE TABLE t (id INTEGER, {name} INTEGER); {}",
+                numbered(1001, &format!(", {value}"))
+            );
+            assert_eq!(geopackage_ids(&table).len(), 1001, "{name} {value}");
+        }
+    }
+    // All three names taken, so there is no row id to order by.
+    let table = format!(
+        "CREATE TABLE t (id INTEGER, rowid, _rowid_, oid); {}",
+        numbered(1001, ", NULL, NULL, NULL")
+    );
+    assert_eq!(geopackage_ids(&table).len(), 1001);
+    // The smallest and the largest key there is.
+    let table = "CREATE TABLE t (id INTEGER PRIMARY KEY);
+        INSERT INTO t VALUES (-9223372036854775808), (0), (9223372036854775807)";
+    assert_eq!(geopackage_ids(table), [i64::MIN, 0, i64::MAX]);
+    // A table without row ids, and a view.
+    let table = format!(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY) WITHOUT ROWID; {}",
+        numbered(2001, "")
+    );
+    assert_eq!(geopackage_ids(&table).len(), 2001);
+    let table = format!(
+        "CREATE TABLE u (id INTEGER); CREATE VIEW t AS SELECT id FROM u; {}",
+        numbered(2001, "").replace("INTO t", "INTO u")
+    );
+    assert_eq!(geopackage_ids(&table).len(), 2001);
+}

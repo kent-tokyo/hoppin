@@ -525,21 +525,20 @@ fn geopackage_wkt(blob: &[u8]) -> Result<String, String> {
     Ok(wkt(&g, m_only))
 }
 
-/// Rows read from the database at a time.
-const PAGE: i64 = 1000;
+/// Rows handed over at a time.
+const BATCH: usize = 1000;
+
+/// Rows, then `Ok(None)` after the last one: a reader that stops without it
+/// has not read the whole table.
+type Batch = Result<Option<Vec<Vec<Value>>>, String>;
 
 pub struct GeoPackageSource {
     name: String,
-    db: rusqlite::Connection,
-    /// The query of the next page, after a row id or a count.
-    query: String,
-    by_rowid: bool,
-    after: i64,
-    page: std::collections::VecDeque<Vec<Value>>,
+    /// The rows, from the thread that reads the file.
+    batches: std::sync::mpsc::Receiver<Batch>,
+    batch: std::vec::IntoIter<Vec<Value>>,
     done: bool,
     schema: Schema,
-    /// Which column holds the shapes.
-    shape: Option<usize>,
     n: u64,
 }
 
@@ -659,78 +658,155 @@ impl GeoPackageSource {
             fields.push(Field::new(geometry_name(&fields)?, DataType::String));
             list.push(quoted(shape));
         }
-        let list = list.join(", ");
         let from = quoted(table);
-        let by_rowid = db
-            .prepare(&format!("SELECT rowid FROM {from} LIMIT 0"))
-            .is_ok();
-        let query = if by_rowid {
-            format!("SELECT {list}, rowid FROM {from} WHERE rowid > ?1 ORDER BY rowid LIMIT {PAGE}")
-        } else {
-            format!("SELECT {list}, 0 FROM {from} LIMIT {PAGE} OFFSET ?1")
-        };
+        // One query reads the whole table, so no value of a key decides
+        // which rows are read; the order only keeps the output stable.
+        let order = row_id(&db, &from, &columns)
+            .map(|id| format!(" ORDER BY {id}"))
+            .unwrap_or_default();
+        let query = format!("SELECT {} FROM {from}{order}", list.join(", "));
         db.prepare(&query).map_err(sql)?;
-        Ok(GeoPackageSource {
-            name: super::file_name(path),
+        let schema = Schema::new(fields);
+        let (send, batches) = std::sync::mpsc::sync_channel(2);
+        let reader = Reader {
             db,
             query,
-            by_rowid,
-            after: if by_rowid { i64::MIN } else { 0 },
-            page: Default::default(),
-            done: false,
-            schema: Schema::new(fields),
+            count: format!("SELECT COUNT(*) FROM {from}"),
+            fields: schema.fields.clone(),
             shape: shape_at,
+        };
+        std::thread::Builder::new()
+            .name("geopackage".into())
+            .spawn(move || {
+                if let Err(e) = reader.run(&send) {
+                    // Nobody listens when the run stopped early.
+                    let _ = send.send(Err(e));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(GeoPackageSource {
+            name: super::file_name(path),
+            batches,
+            batch: Vec::new().into_iter(),
+            done: false,
+            schema,
             n: 0,
         })
     }
+}
 
-    fn fill(&mut self) -> Result<(), String> {
+/// A name for the row id of a table that none of its columns takes: SQLite
+/// reads a column called `rowid` instead of the row id. `None` for views and
+/// tables without one.
+fn row_id(
+    db: &rusqlite::Connection,
+    from: &str,
+    columns: &[(String, String)],
+) -> Option<&'static str> {
+    ["rowid", "_rowid_", "oid"].into_iter().find(|id| {
+        !columns.iter().any(|(n, _)| n.eq_ignore_ascii_case(id))
+            && db.prepare(&format!("SELECT {id} FROM {from}")).is_ok()
+    })
+}
+
+/// Reads the rows of one table on its own thread.
+struct Reader {
+    db: rusqlite::Connection,
+    query: String,
+    count: String,
+    fields: Vec<Field>,
+    /// Which column holds the shapes.
+    shape: Option<usize>,
+}
+
+impl Reader {
+    fn run(&self, send: &std::sync::mpsc::SyncSender<Batch>) -> Result<(), String> {
         let sql = |e: rusqlite::Error| e.to_string();
+        // The rows and their count come from the same state of the file.
+        self.db.execute_batch("BEGIN").map_err(sql)?;
         let mut statement = self.db.prepare(&self.query).map_err(sql)?;
-        let shape = self.shape;
-        let mut rows = statement.query([self.after]).map_err(sql)?;
-        let mut read = 0;
-        while let Some(row) = rows.next().map_err(sql)? {
+        let mut rows = statement.query([]).map_err(sql)?;
+        let mut read = 0i64;
+        let mut batch = Vec::with_capacity(BATCH);
+        loop {
+            let next = match rows.next() {
+                Ok(Some(row)) => self.values(row),
+                Ok(None) => break,
+                Err(e) => Err(sql(e)),
+            };
+            match next {
+                Ok(values) => batch.push(values),
+                Err(e) => {
+                    // The good rows first, so that the error names its row.
+                    let _ = send.send(Ok(Some(batch)));
+                    return Err(e);
+                }
+            }
             read += 1;
-            let mut values = Vec::with_capacity(self.schema.fields.len());
-            for (i, field) in self.schema.fields.iter().enumerate() {
-                let raw = row.get_ref(i).map_err(sql)?;
-                let wrong = || format!("column `{}`: the value is not of its type", field.name);
-                values.push(match (raw, field.ty) {
-                    (ValueRef::Null, _) => Value::Null,
-                    (ValueRef::Blob(b), _) if shape == Some(i) => Value::Text(geopackage_wkt(b)?),
-                    (_, _) if shape == Some(i) => return Err(wrong()),
-                    (ValueRef::Integer(v), DataType::Integer) => Value::Int(v),
-                    (ValueRef::Integer(v @ (0 | 1)), DataType::Boolean) => Value::Bool(v == 1),
-                    (_, DataType::Integer | DataType::Boolean) => return Err(wrong()),
-                    (ValueRef::Integer(v), _) => Value::Text(v.to_string()),
-                    (ValueRef::Real(v), _) => Value::Text(v.to_string()),
-                    (ValueRef::Text(t), _) => Value::Text(
-                        std::str::from_utf8(t)
-                            .map_err(|_| format!("column `{}`: not UTF-8", field.name))?
-                            .to_string(),
-                    ),
-                    (ValueRef::Blob(b), _) => {
-                        let mut hex = String::with_capacity(b.len() * 2);
-                        for byte in b {
-                            let _ = write!(hex, "{byte:02x}");
-                        }
-                        Value::Text(hex)
-                    }
-                });
+            if batch.len() == BATCH
+                && send
+                    .send(Ok(Some(std::mem::replace(
+                        &mut batch,
+                        Vec::with_capacity(BATCH),
+                    ))))
+                    .is_err()
+            {
+                return Ok(());
             }
-            if self.by_rowid {
-                self.after = row.get(self.schema.fields.len()).map_err(sql)?;
-            }
-            self.page.push_back(values);
         }
-        if !self.by_rowid {
-            self.after += read;
+        if send.send(Ok(Some(batch))).is_err() {
+            return Ok(());
         }
-        // A row id can be the largest number there is.
-        self.done = read < PAGE || self.after == i64::MAX;
+        let stored: i64 = self
+            .db
+            .query_row(&self.count, [], |r| r.get(0))
+            .map_err(sql)?;
+        check_count(read, stored)?;
+        let _ = send.send(Ok(None));
         Ok(())
     }
+
+    fn values(&self, row: &rusqlite::Row) -> Result<Vec<Value>, String> {
+        let shape = self.shape;
+        let mut values = Vec::with_capacity(self.fields.len());
+        for (i, field) in self.fields.iter().enumerate() {
+            let raw = row.get_ref(i).map_err(|e| e.to_string())?;
+            let wrong = || format!("column `{}`: the value is not of its type", field.name);
+            values.push(match (raw, field.ty) {
+                (ValueRef::Null, _) => Value::Null,
+                (ValueRef::Blob(b), _) if shape == Some(i) => Value::Text(geopackage_wkt(b)?),
+                (_, _) if shape == Some(i) => return Err(wrong()),
+                (ValueRef::Integer(v), DataType::Integer) => Value::Int(v),
+                (ValueRef::Integer(v @ (0 | 1)), DataType::Boolean) => Value::Bool(v == 1),
+                (_, DataType::Integer | DataType::Boolean) => return Err(wrong()),
+                (ValueRef::Integer(v), _) => Value::Text(v.to_string()),
+                (ValueRef::Real(v), _) => Value::Text(v.to_string()),
+                (ValueRef::Text(t), _) => Value::Text(
+                    std::str::from_utf8(t)
+                        .map_err(|_| format!("column `{}`: not UTF-8", field.name))?
+                        .to_string(),
+                ),
+                (ValueRef::Blob(b), _) => {
+                    let mut hex = String::with_capacity(b.len() * 2);
+                    for byte in b {
+                        let _ = write!(hex, "{byte:02x}");
+                    }
+                    Value::Text(hex)
+                }
+            });
+        }
+        Ok(values)
+    }
+}
+
+/// Every row of the table was read.
+fn check_count(read: i64, stored: i64) -> Result<(), String> {
+    if read == stored {
+        return Ok(());
+    }
+    Err(format!(
+        "read {read} rows, but the table holds {stored}; the file may be damaged (check it with `PRAGMA integrity_check`)"
+    ))
 }
 
 impl RecordSource for GeoPackageSource {
@@ -740,17 +816,38 @@ impl RecordSource for GeoPackageSource {
 
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
         let row = self.n + 1;
-        if self.page.is_empty() && !self.done {
-            self.fill()
-                .map_err(|e| DataError::new(Location::file(&self.name).with_row(row), e))?;
+        loop {
+            if let Some(values) = self.batch.next() {
+                self.n = row;
+                return Ok(Some(Item::Row(Row { row, values })));
+            }
+            if self.done {
+                return Ok(None);
+            }
+            let error = match self.batches.recv() {
+                Ok(Ok(Some(batch))) => {
+                    self.batch = batch.into_iter();
+                    continue;
+                }
+                Ok(Ok(None)) => {
+                    self.done = true;
+                    continue;
+                }
+                Ok(Err(e)) => e,
+                Err(_) => "the reader stopped before the end of the table".into(),
+            };
+            return Err(DataError::new(
+                Location::file(&self.name).with_row(row),
+                error,
+            ));
         }
-        Ok(self.page.pop_front().map(|values| {
-            self.n = row;
-            Item::Row(Row { row, values })
-        }))
     }
 
     fn name(&self) -> String {
         self.name.clone()
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/geo_tests.rs"]
+mod tests;
