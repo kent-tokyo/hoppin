@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Tests: Bolt, FTP, Cassandra and Firebird values; DBF, Avro and LZH reading; versions, approvals, promotion, reference data and quality reviews over the Web API; `lineage`, `serve`, `hop audit` and the native plugin host.
+
 ## [0.8.28] - 2026-12-28
 
 ### Fixed

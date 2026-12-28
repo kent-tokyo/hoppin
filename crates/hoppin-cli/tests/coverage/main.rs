@@ -3,8 +3,11 @@
 
 mod dynamodb_stand_in;
 mod hop_arguments;
+mod local_commands;
 #[cfg(target_os = "linux")]
 mod mcp_reviewed_load;
+#[cfg(target_os = "linux")]
+mod native_host;
 mod run_arguments;
 mod s3_stand_in;
 #[cfg(target_os = "linux")]
