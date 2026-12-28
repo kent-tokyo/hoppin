@@ -1098,3 +1098,49 @@ fn a_failing_output_stops_every_step_and_writes_nothing() {
     join_fed_twice(&d, "blocker/all.csv").unwrap_err();
     assert!(!d.join("joined.csv").exists());
 }
+
+#[test]
+fn rejected_rows_are_counted_by_reason() {
+    let d = dir("reasons");
+    std::fs::write(d.join("in.csv"), "n,m\n1,1\nx,2\ny,3\n4,z\n").unwrap();
+    let def = r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "types"
+type = "cast"
+columns = { n = "integer", m = "integer" }
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+
+[[hops]]
+from = "in"
+to = "types"
+
+[[hops]]
+from = "types"
+to = "out"
+"#;
+    let def = parse(def).unwrap();
+    let r = run(&def, &opts(&d)).unwrap();
+    let types = r.steps.iter().find(|s| s.name == "types").unwrap();
+    assert_eq!(types.rejected, 3);
+    let counts: Vec<_> = types
+        .reasons
+        .iter()
+        .map(|r| (r.column.as_deref(), r.reason.as_str(), r.rows))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            (Some("n"), "`…` is not a valid integer", 2),
+            (Some("m"), "`…` is not a valid integer", 1),
+        ]
+    );
+}

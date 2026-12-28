@@ -66,7 +66,7 @@ impl Sink {
                 match timed(&mut rep.processing_ns, || sink.write_owned(row))? {
                     None => rep.rows_out += 1,
                     Some((row, reason)) => {
-                        rep.rejected += 1;
+                        rep.reject(None, &reason);
                         shared.reject(
                             step,
                             Rejected {
@@ -600,7 +600,7 @@ pub(super) fn push_through(
                         o.send_error(r.values, u.width, at, &u.step.name, column, reason)?;
                     }
                     _ => {
-                        u.rep.rejected += 1;
+                        u.rep.reject(column.as_deref(), &reason);
                         let mut location = Location::file(&u.step.name).with_row(r.row);
                         location.column = column;
                         shared.reject_with_row(
@@ -756,7 +756,7 @@ pub(super) fn spawn_input(
                             )?;
                         }
                         _ => {
-                            rep.rejected += 1;
+                            rep.reject(r.location.column.as_deref(), &r.reason);
                             seg.shared.reject(&step.name, r);
                         }
                     },

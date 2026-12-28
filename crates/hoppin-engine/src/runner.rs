@@ -360,6 +360,67 @@ pub struct StepReport {
     pub to_false: u64,
     /// Rows sent to the `error` route.
     pub to_error: u64,
+    /// Why rows were rejected, by column and kind of problem.
+    pub reasons: Vec<Reason>,
+}
+
+/// Rows rejected for one kind of problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason {
+    pub column: Option<String>,
+    /// The message with the values taken out; `(other reasons)` after
+    /// [`MAX_REASONS`] kinds.
+    pub reason: String,
+    pub rows: u64,
+}
+
+/// Kinds of problem counted apart in one step.
+pub const MAX_REASONS: usize = 20;
+
+impl StepReport {
+    /// Counts a rejected row.
+    pub(crate) fn reject(&mut self, column: Option<&str>, reason: &str) {
+        self.rejected += 1;
+        let (mut column, mut reason) = (column.map(str::to_string), without_values(reason));
+        let same = |r: &Reason, column: &Option<String>, reason: &str| {
+            r.column == *column && r.reason == reason
+        };
+        if !self.reasons.iter().any(|r| same(r, &column, &reason))
+            && self.reasons.len() >= MAX_REASONS
+        {
+            (column, reason) = (None, "(other reasons)".into());
+        }
+        match self.reasons.iter_mut().find(|r| same(r, &column, &reason)) {
+            Some(r) => r.rows += 1,
+            None => self.reasons.push(Reason {
+                column,
+                reason,
+                rows: 1,
+            }),
+        }
+    }
+}
+
+/// A message with what it quotes (values, mostly) replaced, so that rows
+/// with the same problem count together.
+fn without_values(reason: &str) -> String {
+    let mut out = String::with_capacity(reason.len());
+    let mut chars = reason.chars();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '`' || c == '"' {
+            let mut escaped = false;
+            for d in chars.by_ref() {
+                if d == c && !escaped {
+                    break;
+                }
+                escaped = d == '\\' && !escaped;
+            }
+            out.push('…');
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A checked plan: the steps in run order with every `${...}` replaced, the
