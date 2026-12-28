@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `fixed-width-input` can take its layout from a COBOL copybook (`copybook`, `record`).
+- `geojson-input` and `geopackage-input`: properties as columns, shapes as WKT.
+- `ltsv-input` and `ltsv-output`.
+- `dbf-output` (dBASE III) and `ods-output` (OpenDocument spreadsheets).
+
 ### Changed
 
 - Tests: the KNIME and Talend conversions and the reading back of service and database steps are covered.
