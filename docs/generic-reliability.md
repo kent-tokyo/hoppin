@@ -272,6 +272,19 @@ These summaries describe the sample; rare violations and candidate-key failures
 elsewhere can be missed. Use explicit all-row quality gates, reference lookups and
 reconciliation for acceptance decisions. Profiling never rewrites input values.
 
+To follow a profile from run to run, keep each run's report (for example
+`file = "reports/profile-${run_date}.csv"` on the output after `profile`) and
+compare them, oldest first:
+
+```sh
+hoppin profile-trend --max-null-increase 0.01 --max-row-change 0.2 reports/*.csv
+```
+
+It prints rows, types, NULL and distinct rates for each run. With a limit, it
+exits 2 when a NULL rate rose or the row count moved by more than that between
+two runs, or a column disappeared (`--json` for machines). The rates are those
+of each report's sample.
+
 ## Reconciliation
 
 `reconcile` takes a second input named by `from` and emits report rows, one per

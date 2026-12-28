@@ -39,6 +39,7 @@ mod mcp_load;
 mod mcp_refs;
 mod migrate_cmd;
 mod notify;
+mod profile_trend;
 // The only foreign-code boundary; executed in a dedicated child process.
 #[allow(unsafe_code)]
 mod native_udf;
@@ -89,6 +90,7 @@ Usage:
   hoppin run [--param K=V] <file.toml>       run a pipeline or workflow definition (see `hoppin run --help`)
   hoppin vars [--param K=V] <file.toml>      values a definition would run with (see `hoppin vars --help`)
   hoppin compare-csv [options] BEFORE AFTER  compare CSV outputs by field
+  hoppin profile-trend REPORT REPORT...      compare profile reports across runs
   hoppin compare-runs [--json] BEFORE AFTER compare saved execution reports
   hoppin verify-migration CHECKS.toml        one verdict from run reports and CSV outputs
   hoppin test <file.test.toml | folder>      run pipeline tests (see `hoppin test --help`)";
@@ -258,6 +260,13 @@ fn command(args: &[String]) -> ExitCode {
             }
         },
         Some("compare-csv") => match compare_csv::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("profile-trend") => match profile_trend::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin profile-trend` compares `profile` reports from several runs and can
+  fail on a rising NULL rate, a row-count jump or a missing column.
 - `quality-gate` can take its rules from a file (`rules-file`) shared between
   pipelines; the file has a `version`, `rules-version` pins it, and the report
   shows it.
