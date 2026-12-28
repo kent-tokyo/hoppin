@@ -92,7 +92,7 @@ fn the_host_answers_frames_and_refuses_bad_ones() {
         ("sha256", serde_json::json!("00")),
         ("plugin-id", serde_json::json!("other")),
     ] {
-        assert!(!host(&init(&[change.clone()])).0, "{change:?}");
+        assert!(!host(&init(std::slice::from_ref(&change))).0, "{change:?}");
     }
 
     // Whatever the plugin makes of a row, it stops cleanly or fails.

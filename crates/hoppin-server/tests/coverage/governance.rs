@@ -193,6 +193,57 @@ async fn governance_api() {
     promotion(&boss, &chief).await;
     reference_data(&boss, &staff).await;
     quality(&boss, &chief, &staff).await;
+    past_runs(&boss).await;
+}
+
+async fn past_runs(boss: &Client) {
+    std::fs::write("in.csv", "a\n1\nx\n").unwrap();
+    let pipeline = pipeline_json(boss, PIPELINE).await;
+    let started = boss
+        .ok("POST", "/api/pipeline/run", json!({ "pipeline": pipeline }))
+        .await;
+    let id = started["id"].as_u64().unwrap();
+    for _ in 0..600 {
+        let state = boss
+            .ok("GET", &format!("/api/pipeline/run/{id}"), Value::Null)
+            .await;
+        if state["done"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    for query in ["", "?format=json", "?format=csv"] {
+        let uri = format!("/api/pipeline/runs/export{query}");
+        boss.ok("GET", &uri, Value::Null).await;
+    }
+    boss.status(
+        "GET",
+        "/api/pipeline/runs/export?format=xml",
+        Value::Null,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    boss.ok("GET", "/api/pipeline/runs", Value::Null).await;
+    let run = format!("/api/pipeline/runs/{id}");
+    boss.ok("GET", &run, Value::Null).await;
+    boss.ok("GET", &format!("{run}/repeats"), Value::Null).await;
+    let (status, _) = boss
+        .call("GET", &format!("{run}/rejected"), Value::Null)
+        .await;
+    assert!(!status.is_server_error());
+    boss.ok("POST", &format!("{run}/again"), json!({})).await;
+    let (status, _) = boss.call("POST", &format!("{run}/resume"), json!({})).await;
+    assert!(!status.is_server_error());
+    for path in ["", "/repeats", "/rejected"] {
+        let uri = format!("/api/pipeline/runs/999999{path}");
+        boss.status("GET", &uri, Value::Null, StatusCode::NOT_FOUND)
+            .await;
+    }
+    for path in ["again", "resume"] {
+        let uri = format!("/api/pipeline/runs/999999/{path}");
+        let (status, _) = boss.call("POST", &uri, json!({})).await;
+        assert!(status.is_client_error(), "{path}: {status}");
+    }
 }
 
 async fn create(c: &Client, path: &str, want: StatusCode) -> Value {
