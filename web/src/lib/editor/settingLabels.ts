@@ -120,6 +120,8 @@ export const SETTING_LABELS: Record<string, Names> = {
   'min-modified-unix': ['Modified after (Unix time)', '更新時刻の下限（Unix 時刻）', '最早修改时间（Unix 时间）', '最早修改時間（Unix 時間）', '최소 수정 시각(Unix)'],
   'skip-leading': ['Lines to skip at the start', '先頭で読み飛ばす行数', '开头跳过行数', '開頭略過列數', '앞에서 건너뛸 행 수'],
   'skip-trailing': ['Lines to skip at the end', '末尾で読み飛ばす行数', '末尾跳过行数', '結尾略過列數', '끝에서 건너뛸 행 수'],
+  'copybook': ['COBOL copybook', 'COBOL コピー句', 'COBOL copybook', 'COBOL copybook', 'COBOL 카피북'],
+  'record': ['Record of the copybook', 'コピー句のレコード', 'copybook 中的记录', 'copybook 中的記錄', '카피북의 레코드'],
   'sheet': ['Sheet', 'シート', '工作表', '工作表', '시트'],
   'header-row': ['Header row number', '見出し行の番号', '标题行号', '標題列號', '머리글 행 번호'],
   'range': ['Cell range', 'セル範囲', '单元格范围', '儲存格範圍', '셀 범위'],

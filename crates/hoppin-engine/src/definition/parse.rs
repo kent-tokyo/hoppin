@@ -618,7 +618,10 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "parquet-output" | "data-grid" | "properties-input" | "file-list" => files::step(&f)?,
         "fixed-width-input" | "fixed-width-output" | "dbf-input" | "avro-input" | "avro-output"
         | "access-input" | "arrow-input" | "arrow-output" | "regex-input" | "sas-input"
-        | "spss-input" | "stata-input" | "shapefile-input" => formats::step(&f)?,
+        | "spss-input" | "stata-input" | "shapefile-input" | "geojson-input"
+        | "geopackage-input" | "ltsv-input" | "ltsv-output" | "dbf-output" | "ods-output" => {
+            formats::step(&f)?
+        }
         "rest-input"
         | "db-input"
         | "db-output"

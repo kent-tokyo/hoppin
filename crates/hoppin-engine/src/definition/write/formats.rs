@@ -3,7 +3,7 @@
 use super::*;
 use crate::formats::regex::Unmatched;
 use crate::formats::{
-    FormatInput, FormatOutput, InputFormat, OutputFormat, fixed, shapefile, spss, stata,
+    FormatInput, FormatOutput, InputFormat, OutputFormat, fixed, geo, ltsv, shapefile, spss, stata,
 };
 
 fn layout(o: &mut String, fields: &[fixed::FixedField]) {
@@ -20,6 +20,8 @@ fn layout(o: &mut String, fields: &[fixed::FixedField]) {
             fixed::Kind::Zoned { scale } => (Some("zoned"), scale),
             fixed::Kind::Packed { scale } => (Some("packed"), scale),
             fixed::Kind::Binary { scale, .. } => (Some("binary"), scale),
+            // Only copybooks make these, and they are written as the copybook.
+            fixed::Kind::Separate { scale, .. } => (Some("zoned"), scale),
         };
         if let Some(kind) = kind {
             items.push(format!("type = \"{kind}\""));
@@ -62,7 +64,30 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
             if r.allow_short {
                 o.push_str("allow-short = true\n");
             }
-            layout(o, &r.fields);
+            match &r.copybook {
+                Some(_) => {
+                    opt(o, "copybook", &r.copybook);
+                    opt(o, "record", &r.record);
+                }
+                None => layout(o, &r.fields),
+            }
+        }
+        InputFormat::GeoJson(geo::GeoJsonOptions { columns }) => {
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+        }
+        InputFormat::GeoPackage(geo::GeoPackageOptions { table, columns }) => {
+            opt(o, "table", table);
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+        }
+        InputFormat::Ltsv(ltsv::ReadOptions { columns, encoding }) => {
+            opt(o, "encoding", encoding);
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
         }
         InputFormat::Dbf(r) => {
             opt(o, "encoding", &r.encoding);
@@ -123,6 +148,9 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
 pub(super) fn output(o: &mut String, out: &FormatOutput) {
     let _ = writeln!(o, "file = {}", q(&out.file));
     match &out.format {
+        OutputFormat::Ltsv(w) => opt(o, "encoding", &w.encoding),
+        OutputFormat::Dbf(w) => opt(o, "encoding", &w.encoding),
+        OutputFormat::Ods(w) => opt(o, "sheet", &w.sheet),
         OutputFormat::FixedWidth(w) => {
             opt(o, "encoding", &w.encoding);
             match w.line_ending.as_str() {

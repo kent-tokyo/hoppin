@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::formats::{
-    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, fixed, regex, sas,
-    shapefile, spss, stata,
+    FormatInput, FormatOutput, InputFormat, OutputFormat, access, dbf, dbf_write, fixed, geo, ltsv,
+    ods, regex, sas, shapefile, spss, stata,
 };
 
 const FIELD_KEYS: &[&str] = &["name", "width", "align", "pad", "trim"];
@@ -157,9 +157,32 @@ fn encoding(f: &Fields) -> Result<Option<String>, String> {
     Ok(e)
 }
 
+/// Checks an encoding now unless it holds a variable.
+fn check_encoding(
+    f: &Fields,
+    name: Option<&str>,
+    check: fn(Option<&str>) -> Result<hoppin_encoding::TextEncoding, String>,
+) -> Result<(), String> {
+    if !name.is_some_and(|e| e.contains("${")) {
+        check(name).map_err(|e| format!("{}: {e}", f.what))?;
+    }
+    Ok(())
+}
+
 fn fixed_input(f: &Fields) -> Result<fixed::ReadOptions, String> {
     let what = &f.what;
-    let fields = layout(f, INPUT_FIELD_KEYS)?;
+    let copybook = f.opt("copybook")?;
+    if copybook.is_some() && f.get("fields").is_some() {
+        return Err(format!("{what}: give `fields` or `copybook`, not both"));
+    }
+    let record = f.opt("record")?;
+    if record.is_some() && copybook.is_none() {
+        return Err(format!("{what}: `record` goes with `copybook`"));
+    }
+    let fields = match copybook {
+        Some(_) => Vec::new(),
+        None => layout(f, INPUT_FIELD_KEYS)?,
+    };
     let name = f.opt("encoding")?;
     let ebcdic = name.as_deref().and_then(crate::formats::ebcdic::page);
     let encoding = match ebcdic {
@@ -190,6 +213,8 @@ fn fixed_input(f: &Fields) -> Result<fixed::ReadOptions, String> {
     };
     Ok(fixed::ReadOptions {
         fields,
+        copybook,
+        record,
         encoding,
         lines,
         starts_with: f.opt("starts-with")?.filter(|s| !s.is_empty()),
@@ -304,6 +329,38 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             columns: columns(f)?,
             encoding: f.opt("encoding")?,
         })),
+        "geojson-input" => input(InputFormat::GeoJson(geo::GeoJsonOptions {
+            columns: columns(f)?,
+        })),
+        "geopackage-input" => input(InputFormat::GeoPackage(geo::GeoPackageOptions {
+            table: f.opt("table")?,
+            columns: columns(f)?,
+        })),
+        "ltsv-input" => {
+            let encoding = f.opt("encoding")?;
+            check_encoding(f, encoding.as_deref(), ltsv::encoding)?;
+            input(InputFormat::Ltsv(ltsv::ReadOptions {
+                columns: columns(f)?,
+                encoding,
+            }))
+        }
+        "ltsv-output" => {
+            let encoding = f.opt("encoding")?;
+            check_encoding(f, encoding.as_deref(), ltsv::encoding)?;
+            output(OutputFormat::Ltsv(ltsv::WriteOptions { encoding }))
+        }
+        "dbf-output" => {
+            let encoding = f.opt("encoding")?;
+            check_encoding(f, encoding.as_deref(), dbf_write::encoding)?;
+            output(OutputFormat::Dbf(dbf_write::WriteOptions { encoding }))
+        }
+        "ods-output" => {
+            let sheet = f.opt("sheet")?;
+            if !sheet.as_deref().is_some_and(|s| s.contains("${")) {
+                ods::sheet_name(sheet.as_deref()).map_err(|e| format!("{what}: {e}"))?;
+            }
+            output(OutputFormat::Ods(ods::WriteOptions { sheet }))
+        }
         "shapefile-input" => input(InputFormat::Shapefile(shapefile::ReadOptions {
             columns: columns(f)?,
             encoding: f.opt("encoding")?,
