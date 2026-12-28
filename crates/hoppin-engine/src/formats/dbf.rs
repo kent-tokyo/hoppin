@@ -252,6 +252,23 @@ impl Source {
 }
 
 impl Source {
+    /// Fails when records follow the number the header gives: they would be
+    /// left out without a word. An end mark or padding is not a record.
+    fn nothing_left(&mut self) -> Result<(), String> {
+        let mut next = Vec::new();
+        (&mut self.reader)
+            .take(self.record.len() as u64)
+            .read_to_end(&mut next)
+            .map_err(|e| e.to_string())?;
+        if next.len() == self.record.len() && matches!(next.first(), Some(b' ' | b'*')) {
+            return Err(format!(
+                "the file holds more records than the {} its header gives; open and save it again in the program that wrote it",
+                self.n
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether the record just handed out is marked as deleted.
     pub(super) fn was_deleted(&self) -> bool {
         self.record.first() == Some(&b'*')
@@ -493,6 +510,9 @@ impl RecordSource for Source {
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
         loop {
             if self.remaining == 0 {
+                self.nothing_left().map_err(|e| {
+                    DataError::new(Location::file(&self.name).with_row(self.n + 1), e)
+                })?;
                 return Ok(None);
             }
             self.remaining -= 1;

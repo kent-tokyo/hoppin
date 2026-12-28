@@ -537,6 +537,9 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                     "to_false_route": s.to_false,
                     "to_error_route": s.to_error,
                     "rejected": s.rejected,
+                    "reasons": s.reasons.iter().map(|r| serde_json::json!({
+                        "column": r.column, "reason": r.reason, "rows": r.rows,
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -606,6 +609,13 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                 n(s.rows_in),
                 n(s.rows_out)
             );
+            for r in &s.reasons {
+                let column = r
+                    .column
+                    .as_ref()
+                    .map_or(String::new(), |c| format!("{c}: "));
+                println!("    rejected {}: {column}{}", n(r.rows), r.reason);
+            }
         }
     }
     for rej in rep.rejects.iter().take(10) {

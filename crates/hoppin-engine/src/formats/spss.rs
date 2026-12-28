@@ -576,7 +576,17 @@ impl RecordSource for Source {
 
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
         if self.cases == Some(self.n) {
-            return Ok(None);
+            // Cases after the number the file gives would be left out.
+            return match self.case() {
+                Ok(Some(_)) => Err(DataError::new(
+                    Location::file(&self.name).with_row(self.n + 1),
+                    format!(
+                        "the file holds more rows than the {} it says it has",
+                        self.n
+                    ),
+                )),
+                _ => Ok(None),
+            };
         }
         let case = self.case();
         match case {
