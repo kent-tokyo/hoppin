@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.29] - 2026-12-29
+
 ### Added
 
 - `hoppin profile-trend` compares `profile` reports from several runs and can
   fail on a rising NULL rate, a row-count jump or a missing column.
+- Docs: a tested pipeline that lists the rows a master change affects.
 - `quality-gate` can take its rules from a file (`rules-file`) shared between
   pipelines; the file has a `version`, `rules-version` pins it, and the report
   shows it.
@@ -1510,7 +1513,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.28...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.29...HEAD
+[0.8.29]: https://github.com/kent-tokyo/hoppin/compare/v0.8.28...v0.8.29
 [0.8.28]: https://github.com/kent-tokyo/hoppin/compare/v0.8.27...v0.8.28
 [0.8.27]: https://github.com/kent-tokyo/hoppin/compare/v0.8.26...v0.8.27
 [0.8.26]: https://github.com/kent-tokyo/hoppin/compare/v0.8.25...v0.8.26

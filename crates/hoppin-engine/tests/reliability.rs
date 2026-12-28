@@ -618,3 +618,45 @@ fn quality_gate_rules_come_from_a_versioned_file() {
     let e = run_with("rules=[{name='a',metric='row-count',min='1'}]").unwrap_err();
     assert!(e.contains("not both"), "{e}");
 }
+
+#[test]
+fn documented_master_change_report() {
+    let docs = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/generic-reliability.md"
+    );
+    // A Windows checkout may have CRLF line ends.
+    let text = std::fs::read_to_string(docs).unwrap().replace("\r\n", "\n");
+    let after = text
+        .split("## What a master change affects")
+        .nth(1)
+        .unwrap();
+    let toml = after.split("```toml\n").nth(1).unwrap();
+    let toml = toml.split("```").next().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, data: &str| std::fs::write(dir.path().join(name), data).unwrap();
+    write("master-old.csv", "code,price\nA,10\nB,20\nC,30\n");
+    write("master-new.csv", "code,price\nA,10\nB,25\nD,40\n");
+    write("orders.csv", "order,code\n1,A\n2,B\n3,C\n4,D\n5,B\n");
+    let def = definition::parse(toml).unwrap();
+    let opts = RunOptions {
+        base_dir: dir.path().into(),
+        ..RunOptions::default()
+    };
+    run(&def, &opts).unwrap();
+    let out = std::fs::read_to_string(dir.path().join("affected-orders.csv")).unwrap();
+    let rows: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(rows.len(), 4, "{out}");
+    for (order, flag) in [
+        ("2", "changed"),
+        ("3", "deleted"),
+        ("4", "new"),
+        ("5", "changed"),
+    ] {
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with(&format!("{order},")) && r.contains(flag)),
+            "{out}"
+        );
+    }
+}
