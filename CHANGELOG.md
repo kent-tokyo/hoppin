@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Tests: the KNIME and Talend conversions and the reading back of service and database steps are covered.
+- Tests: Elasticsearch, ClickHouse, Trino, DynamoDB and FalkorDB against local stand-in servers, and the import of Hop's Neo4j, MongoDB and LDAP transforms.
 
 ## [0.8.26] - 2026-12-28
 
