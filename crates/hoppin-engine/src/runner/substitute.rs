@@ -282,6 +282,17 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                     r.copybook = o(&r.copybook, f);
                     r.record = o(&r.record, f);
                 }
+                crate::formats::InputFormat::GeoJson(r) => {
+                    r.columns = r.columns.iter().map(|c| f(c)).collect();
+                }
+                crate::formats::InputFormat::GeoPackage(r) => {
+                    r.table = o(&r.table, f);
+                    r.columns = r.columns.iter().map(|c| f(c)).collect();
+                }
+                crate::formats::InputFormat::Ltsv(r) => {
+                    r.encoding = o(&r.encoding, f);
+                    r.columns = r.columns.iter().map(|c| f(c)).collect();
+                }
                 crate::formats::InputFormat::Dbf(r) => {
                     r.encoding = o(&r.encoding, f);
                     r.columns = r.columns.iter().map(|c| f(c)).collect();
@@ -326,6 +337,9 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             let mut out = out.clone();
             out.file = f(&out.file);
             match &mut out.format {
+                crate::formats::OutputFormat::Ltsv(w) => w.encoding = o(&w.encoding, f),
+                crate::formats::OutputFormat::Dbf(w) => w.encoding = o(&w.encoding, f),
+                crate::formats::OutputFormat::Ods(w) => w.sheet = o(&w.sheet, f),
                 crate::formats::OutputFormat::FixedWidth(w) => w.encoding = o(&w.encoding, f),
                 crate::formats::OutputFormat::Avro { compression }
                 | crate::formats::OutputFormat::Arrow { compression } => {

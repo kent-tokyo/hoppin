@@ -3,7 +3,7 @@
 use super::*;
 use crate::formats::regex::Unmatched;
 use crate::formats::{
-    FormatInput, FormatOutput, InputFormat, OutputFormat, fixed, shapefile, spss, stata,
+    FormatInput, FormatOutput, InputFormat, OutputFormat, fixed, geo, ltsv, shapefile, spss, stata,
 };
 
 fn layout(o: &mut String, fields: &[fixed::FixedField]) {
@@ -72,6 +72,23 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
                 None => layout(o, &r.fields),
             }
         }
+        InputFormat::GeoJson(geo::GeoJsonOptions { columns }) => {
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+        }
+        InputFormat::GeoPackage(geo::GeoPackageOptions { table, columns }) => {
+            opt(o, "table", table);
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+        }
+        InputFormat::Ltsv(ltsv::ReadOptions { columns, encoding }) => {
+            opt(o, "encoding", encoding);
+            if !columns.is_empty() {
+                arr(o, columns);
+            }
+        }
         InputFormat::Dbf(r) => {
             opt(o, "encoding", &r.encoding);
             if !r.columns.is_empty() {
@@ -131,6 +148,9 @@ pub(super) fn input(o: &mut String, i: &FormatInput) {
 pub(super) fn output(o: &mut String, out: &FormatOutput) {
     let _ = writeln!(o, "file = {}", q(&out.file));
     match &out.format {
+        OutputFormat::Ltsv(w) => opt(o, "encoding", &w.encoding),
+        OutputFormat::Dbf(w) => opt(o, "encoding", &w.encoding),
+        OutputFormat::Ods(w) => opt(o, "sheet", &w.sheet),
         OutputFormat::FixedWidth(w) => {
             opt(o, "encoding", &w.encoding);
             match w.line_ending.as_str() {
