@@ -19,6 +19,7 @@ pub(super) fn history_table(table: &str) -> String {
 /// upsert / update / delete by key.
 #[derive(Debug, Clone, Default)]
 pub struct Write {
+    pub sum_columns: Vec<String>,
     pub truncate: bool,
     pub min_rows: u64,
     pub work_table: Option<String>,
@@ -256,6 +257,8 @@ pub(super) async fn load(
                 .map_or(ColumnType::Other, |(_, t)| *t)
         })
         .collect();
+    // Validate every configured total before loading or touching the target.
+    let _ = super::totals::Totals::new(&columns, &source.types, &how.sum_columns)?;
     source.strict_values = how.skip_unchanged;
     source.sqlite_lossless = how.skip_unchanged && d == Dialect::Sqlite;
     source.postgres = d == Dialect::Postgres;
@@ -343,7 +346,7 @@ pub(super) async fn load(
         table: table.clone(),
         columns,
         history_table: history_table(&table),
-        sum_columns: Vec::new(),
+        sum_columns: how.sum_columns.clone(),
         max_change: None,
     };
     let mut meta = LoadMeta::new(load_id());
@@ -399,10 +402,53 @@ pub(super) async fn load(
         replace.push(Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))));
         plan.steps.splice(at + 1..at + 1, replace);
         plan
+    } else if !how.sum_columns.is_empty() {
+        plan_append(d, &target, &meta).map_err(|e| e.to_string())?
     } else {
         plan_append_direct(d, &target, &meta, false).map_err(|e| e.to_string())?
     };
     let mut plan = plan;
+    if how.truncate && !how.sum_columns.is_empty() {
+        let stage = plan
+            .steps
+            .iter()
+            .find_map(|s| {
+                if let Step::LoadStage { stage, .. } = s {
+                    Some(stage.clone())
+                } else {
+                    None
+                }
+            })
+            .ok_or("sum-columns requires a staging plan")?;
+        let at = plan
+            .steps
+            .iter()
+            .position(|s| matches!(s, Step::Commit))
+            .ok_or("sum-columns requires deferred commit")?;
+        let mut checks = vec![Step::ExpectZero {
+            sql: d.zero_if_equal(
+                &format!("(SELECT COUNT(*) FROM {})", d.quote_name(&table)),
+                &format!("(SELECT COUNT(*) FROM {stage})"),
+            ),
+            reason: "published row count differs from staging; output withheld".into(),
+        }];
+        checks.extend(
+            how.sum_columns
+                .iter()
+                .map(|column| Step::ExpectSourceTotal {
+                    column: column.clone(),
+                    sum_sql: format!(
+                        "SELECT SUM({}) FROM {}",
+                        d.quote_ident(column),
+                        d.quote_name(&table)
+                    ),
+                    reason: format!(
+                        "published total for {column} differs from source; output withheld"
+                    ),
+                }),
+        );
+        plan.steps.splice(at..at, checks);
+    }
     if how.unlocked {
         let lock = table_lock(d, &table);
         plan.steps.retain(|s| !lock.contains(s));

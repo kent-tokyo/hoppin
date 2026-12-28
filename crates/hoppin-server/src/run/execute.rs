@@ -157,7 +157,9 @@ pub(super) fn run_with(
     };
     let reject_file = watch.reject_file.clone();
     let progress = watch.progress.clone();
+    let trace = Arc::new(hoppin_engine::reference::ReferenceTrace::default());
     let opts = RunOptions {
+        reference_trace: Some(trace.clone()),
         quality_review: review.clone(),
         progress: watch.progress,
         cancel: watch.cancel,
@@ -184,6 +186,7 @@ pub(super) fn run_with(
             }
         }
     }
+    answer.references = trace.snapshot();
     if answer.problem.as_ref().is_some_and(|p| {
         p.message
             .contains("quality-gate: approval required; output withheld")
@@ -221,7 +224,9 @@ pub(super) fn run_workflow(
             return;
         }
     };
+    let trace = Arc::new(hoppin_engine::reference::ReferenceTrace::default());
     let opts = RunOptions {
+        reference_trace: Some(trace.clone()),
         cancel: watch.cancel,
         resume_from: watch.resume_from,
         result_rows: None,
@@ -256,4 +261,5 @@ pub(super) fn run_workflow(
         }
         Err(e) => answer.problem = Some(Problem::from_engine(e, Some(p))),
     }
+    answer.references = trace.snapshot();
 }

@@ -657,8 +657,29 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "append" | "detect-last-row" | "clone-rows" | "sequence" | "window" | "repeat"
         | "pivot" | "hop-pivot" | "unpivot" | "validate" | "delay" | "delay-fields" | "abort"
         | "log" | "detect-empty" | "to-result" | "from-result" | "set-variables" => rows::step(&f)?,
+        "reference-input" | "reference-output" => {
+            let mut table = Table::new();
+            for key in super::step_keys(&f.ty).unwrap() {
+                if let Some(v) = f.get(key) {
+                    table.insert((*key).into(), v.clone());
+                }
+            }
+            if f.ty == "reference-input" {
+                let c: crate::reference::Input = Value::Table(table)
+                    .try_into()
+                    .map_err(|e| format!("{}: {e}", f.what))?;
+                c.validate()?;
+                StepKind::ReferenceInput(Box::new(c))
+            } else {
+                let c: crate::reference::Output = Value::Table(table)
+                    .try_into()
+                    .map_err(|e| format!("{}: {e}", f.what))?;
+                c.validate()?;
+                StepKind::ReferenceOutput(Box::new(c))
+            }
+        }
         "external-udf" | "profile" | "quality-gate" | "schema-contract" | "reconcile"
-        | "unit-convert" | "hierarchy" => {
+        | "unit-convert" | "hierarchy" | "fuzzy-cluster" => {
             let mut table = Table::new();
             table.insert("type".into(), Value::String(f.ty.clone()));
             for key in super::step_keys(&f.ty).unwrap() {

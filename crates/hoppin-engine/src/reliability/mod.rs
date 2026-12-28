@@ -1,18 +1,23 @@
 //! Industry-neutral dataset checks, contracts and reports.
+mod clustering;
 mod config;
 mod contract;
-mod conversions;
 mod gate;
+mod hierarchy;
 mod profile;
 mod reconcile;
 mod review;
+pub mod schema_drift;
+pub mod units;
 pub use review::{QualityReview, ReviewProof, ReviewRequest, ReviewRule};
+mod native;
 mod udf;
+mod wasm;
 use crate::spill::{DEFAULT_MEMORY, Run, row_size};
 use crate::transform::{Rows, Transform};
 pub use config::*;
 use hoppin_core::data::{DataError, Location, Row, Schema, Value};
-pub use profile::{ColumnProfile, ProfileReport, Profiler};
+pub use profile::{ColumnProfile, Frequency, HistogramBin, ProfileReport, Profiler};
 
 pub fn build(def: &Definition) -> Result<Box<dyn Transform + Send>, String> {
     def.validate()?;
@@ -22,8 +27,9 @@ pub fn build(def: &Definition) -> Result<Box<dyn Transform + Send>, String> {
         Definition::QualityGate(c) => Box::new(gate::Gate::new(c.clone())),
         Definition::SchemaContract(c) => Box::new(contract::Contract::new(c.clone())),
         Definition::Reconcile(c) => Box::new(reconcile::Reconcile::new(c.clone())),
-        Definition::UnitConvert(c) => Box::new(conversions::Units::new(c.clone())),
-        Definition::Hierarchy(c) => Box::new(conversions::Hierarchy::new(c.clone())),
+        Definition::UnitConvert(c) => Box::new(units::Units::new(c.clone())),
+        Definition::FuzzyCluster(c) => Box::new(clustering::Cluster::new(c.clone())),
+        Definition::Hierarchy(c) => Box::new(hierarchy::Hierarchy::new(c.clone())),
     })
 }
 fn err(message: impl Into<String>) -> DataError {

@@ -47,6 +47,7 @@ const ROW_STEPS: &[&str] = &[
     "profile",
     "quality-gate",
     "schema-contract",
+    "fuzzy-cluster",
     "reconcile",
     "unit-convert",
     "hierarchy",

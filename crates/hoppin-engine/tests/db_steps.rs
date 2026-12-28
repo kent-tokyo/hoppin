@@ -940,3 +940,155 @@ file = "out.csv"
         );
     }
 }
+
+#[test]
+fn staged_output_totals_and_failed_reconciliation_preserve_published_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut urls = vec![(
+        "sqlite",
+        format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("totals.db").display()
+        ),
+    )];
+    for (name, key) in [
+        ("postgres", "HOPPIN_TEST_POSTGRES_URL"),
+        ("mysql", "HOPPIN_TEST_MYSQL_URL"),
+        ("mariadb", "HOPPIN_TEST_MARIADB_URL"),
+        ("sqlserver", "HOPPIN_TEST_SQLSERVER_URL"),
+        ("oracle", "HOPPIN_TEST_ORACLE_URL"),
+    ] {
+        if let Ok(url) = std::env::var(key)
+            && !url.is_empty()
+        {
+            urls.push((name, url));
+        }
+    }
+    for (backend, url) in urls {
+        let table = format!("hoppin_totals_{:x}", fastrand::u64(..));
+        let (quoted, id, amount) = block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            let d = db.dialect();
+            let q = d.quote_name(&table);
+            let id = d.quote_ident("id");
+            let amount = d.quote_ident("amount");
+            db.execute(&format!(
+                "CREATE TABLE {q} ({id} INTEGER, {amount} DECIMAL(12,2))"
+            ))
+            .await
+            .unwrap();
+            db.execute(&format!("INSERT INTO {q} ({id},{amount}) VALUES (99,7)"))
+                .await
+                .unwrap();
+            (q, id, amount)
+        });
+        let text = format!(
+            r#"
+name='staged totals'
+[[steps]]
+name='in'
+type='data-grid'
+columns=['id','amount']
+rows=[['1','10.25'],['2','-2.00']]
+[[steps]]
+name='out'
+type='db-output'
+url='${{DB}}'
+table='{table}'
+truncate=true
+sum-columns=['${{TOTAL}}']
+"#
+        );
+        let options = RunOptions {
+            base_dir: dir.path().into(),
+            params: vec![
+                ("DB".into(), url.clone()),
+                ("TOTAL".into(), "amount".into()),
+            ],
+            ..Default::default()
+        };
+        let definition = parse(&text).unwrap();
+        let saved = definition.to_toml();
+        let definition = parse(&saved).unwrap();
+        run(&definition, &options).unwrap_or_else(|e| panic!("{backend}: {e}"));
+        let totals = || {
+            query(
+                &url,
+                &format!("SELECT COUNT(*),SUM({amount}),MIN({id}) FROM {quoted}"),
+            )
+        };
+        let expected = totals();
+        assert_eq!(expected[0][0], Some("2".into()), "{backend}");
+        assert_eq!(
+            expected[0][1].as_deref().unwrap().parse::<f64>().unwrap(),
+            8.25,
+            "{backend}"
+        );
+        for bad in [
+            text.replace("'-2.00'", "'bad'"),
+            text.replace("sum-columns=['${TOTAL}']", "sum-columns=['missing']"),
+            text.replace(
+                "sum-columns=['${TOTAL}']",
+                "sum-columns=['amount','amount']",
+            ),
+        ] {
+            let definition = parse(&bad).unwrap();
+            assert!(run(&definition, &options).is_err(), "{backend}");
+            assert_eq!(totals(), expected, "{backend}");
+        }
+        let append = parse(&text.replace("truncate=true", "truncate=false")).unwrap();
+        run(&append, &options).unwrap();
+        assert_eq!(totals()[0][0], Some("4".into()), "{backend}");
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            db.execute(&format!("DROP TABLE {quoted}")).await.unwrap();
+        });
+    }
+}
+
+#[test]
+fn final_replacement_checks_rollback_trigger_changes_before_commit() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("checks.db");
+    let url = format!("sqlite://{}?mode=rwc", file.display());
+    for action in [
+        "UPDATE result SET amount=amount+1 WHERE id=NEW.id",
+        "DELETE FROM result WHERE id=NEW.id",
+    ] {
+        let connection = rusqlite::Connection::open(&file).unwrap();
+        connection.execute_batch("DROP TABLE IF EXISTS result; CREATE TABLE result(id INTEGER,amount DECIMAL(12,2)); INSERT INTO result VALUES (99,7);").unwrap();
+        connection
+            .execute_batch(&format!(
+                "CREATE TRIGGER change_after_insert AFTER INSERT ON result BEGIN {action}; END;"
+            ))
+            .unwrap();
+        drop(connection);
+        let text = r#"
+[[steps]]
+name='in'
+type='data-grid'
+columns=['id','amount']
+rows=[['1','10.25'],['2','-2.00']]
+[[steps]]
+name='out'
+type='db-output'
+url='${DB}'
+table='result'
+truncate=true
+sum-columns=['amount']
+"#;
+        let result = run(
+            &parse(text).unwrap(),
+            &RunOptions {
+                base_dir: d.path().into(),
+                params: vec![("DB".into(), url.clone())],
+                ..Default::default()
+            },
+        );
+        assert!(result.unwrap_err().contains("published"));
+        assert_eq!(
+            query(&url, "SELECT id,amount FROM result")[0],
+            vec![Some("99".into()), Some("7".into())]
+        );
+    }
+}

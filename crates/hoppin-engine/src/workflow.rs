@@ -643,6 +643,7 @@ pub struct PipelineCounts {
 
 #[derive(Debug, Clone)]
 pub struct WorkflowResult {
+    pub references: Vec<crate::reference::ReferenceUse>,
     pub ok: bool,
     pub run_id: String,
     pub actions: Vec<ActionReport>,

@@ -1,0 +1,26 @@
+format = 1
+name = "Sandboxed typed WASM batches"
+fail-on-rejected = true
+
+[[steps]]
+name = "values"
+type = "data-grid"
+columns = ["id"]
+rows = [["001"], ["002"], ["日本語"]]
+
+[[steps]]
+name = "echo"
+type = "external-udf"
+transport = "wasm"
+module = "echo-udf.wasm"
+module-sha256 = "13c540cb9535ec2ed753a8e54c7646aac91ff83ec6d062b3b21e3a10e3f48a88"
+columns = ["id"]
+outputs = { copied_id = "string" }
+batch-size = 2
+fuel = 1000000
+memory = "16 MiB"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "wasm-output.csv"

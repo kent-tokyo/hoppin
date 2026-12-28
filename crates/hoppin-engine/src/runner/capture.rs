@@ -58,10 +58,20 @@ impl LocalPreview<'_> {
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::PropertiesInput { file, .. } => self.local_input(name, file, base_dir)?,
+            StepKind::ReferenceInput(i) => self.local_input(name, &mut i.file, base_dir)?,
             StepKind::FormatInput(i) => self.local_input(name, &mut i.file, base_dir)?,
             // The preview builder uses CSV sinks in a private temporary
             // directory to collect each route's rows and counts.
             StepKind::CsvOutput { file, .. } if Path::new(file).parent() == Some(self.scratch) => {}
+            StepKind::Reliability(c) if matches!(&**c,crate::reliability::Definition::ExternalUdf(u) if u.transport=="wasm") => {
+                if let crate::reliability::Definition::ExternalUdf(c) = &mut **c {
+                    self.local_input(
+                        name,
+                        c.module.as_mut().ok_or("WASM module is required")?,
+                        base_dir,
+                    )?;
+                }
+            }
             StepKind::Reliability(c)
                 if !matches!(**c, crate::reliability::Definition::ExternalUdf(_)) => {}
             StepKind::DataGrid { .. }

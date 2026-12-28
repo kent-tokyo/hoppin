@@ -84,3 +84,22 @@ fn a_secret_line_cannot_be_copied() {
         &format!("{before}password = \"__HOPPIN_SECRET_1__\"\n")
     ));
 }
+
+#[test]
+fn opaque_native_initialization_is_masked_and_restored() {
+    let p = Pipeline {
+        steps: vec![Step {
+            name: "native".into(),
+            ty: "external-udf".into(),
+            fields: vec![Field {
+                key: "plugin-config".into(),
+                value: r#"'{"business-option":"opaque-private-value"}'"#.into(),
+            }],
+        }],
+        ..Pipeline::default()
+    };
+    let text = r#"plugin-config = '{"business-option":"opaque-private-value"}'"#;
+    let (mask, masked) = Mask::new(&p, text);
+    assert!(!masked.contains("opaque-private-value"));
+    assert_eq!(mask.restore(&masked), text);
+}

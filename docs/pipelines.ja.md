@@ -93,6 +93,7 @@ file = "out/売上_${YM}.csv"
 | `unique-consecutive` | `columns = ["伝票番号"]`（省略時は全列）: 連続する同じ値の行から最初の 1 行を残す。`count = "件数"` で連続する行数を追加できる。Hop の Unique Rows の取り込みに使う。 |
 | `join` | `left`・`right`（ステップ名）、`keys = ["商品コード"]`。`right-keys`（右側の列名が違うとき）、`how`（既定は `inner`。`left`・`right`・`full`。`cross` は `keys` なし）、`memory`。[結合とルックアップ](#結合とルックアップ) を参照 |
 | `lookup` | `from`（ルックアップ表のステップ）、`keys = { "商品コード" = "コード" }`（メインの列 = ルックアップ表の列。同じ名前なら `["コード"]`）、`values = ["商品名"]` または `{ "名前" = "商品名" }`（ルックアップ表の列 = 追加する列）、`defaults = { "商品名" = "不明" }`、`keep = "first"`（同じキーが複数あるとき最初の行を使う。既定は `"last"`）、`memory`。一致の扱い、期間、似た文字の照合は[汎用ETLの信頼性](generic-reliability.ja.md)を参照 |
+| `fuzzy-cluster` | `columns`、`block-by`、`threshold`、`normalize`、`nulls-equal`、出力列名、`memory`。元の行を保持して連結した重複候補のID・件数を付ける（[詳細](generic-reliability.ja.md#重複候補のクラスタリング)） |
 | `db-lookup` | `url` と `table`（または `query`）、ほかは `from` を除いて `lookup` と同じ。表は実行の最初に 1 回だけ読む。[結合とルックアップ](#結合とルックアップ) を参照 |
 | `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い |
 | `ldap-input` | `url`（`ldap://host:389` か `ldaps://host:636`）、`user`、`password`（匿名検索では `user` を省く）、`base`、`filter`、`scope`（`subtree`、`one`、`object`）、`attributes`（`{ 列 = "属性" }`。`dn` はエントリー名）。1 エントリーを文字列の 1 行にする。複数の値は `separator`（`;`）でつなぐ。`hex` は 16 進の文字列にする列。`page-size`、`limit`、`time-limit`。`--features ldap` を付けたビルドが必要である。サーバーが 60 秒応答しなければ実行を終える |
@@ -146,7 +147,7 @@ file = "out/売上_${YM}.csv"
 | `dynamodb-output` | `url`。`table`(既存の表。行にはキーの列が必要)。実行が成功してから書く。同じキーの項目は丸ごと置き換わる。数値の列は数値(38 桁まで)、`boolean` は BOOL、ほかは文字列(JSON の文字列も文字列のまま)で書き、空の値は省く。トランザクションはないので、途中で失敗したら書けた行数を表示する(再実行すれば書き直す) |
 | `clickhouse-output` | `url`。`table`（既存の表。列は名前で対応させる）。追加のみ。行は一時ファイルにためて、実行が成功してから 1 回のリクエストで送るので、失敗した実行は何も送らない。ClickHouse にはトランザクションがないため、そのリクエスト自体が途中で失敗した場合は表を確認する。値は列の型に合わせて先に変換し、ClickHouse が切り捨てや変更をする値（小数桁の超過、範囲外の日付、`Nullable` でない列の欠損）はエラーにする |
 | `elasticsearch-output` | `url` は入力と同じ。`index`（存在している必要があります）、`id-column`（既定は、行に `_id` があればそれ）。ID があれば文書を置き換えるので、再実行しても重複しません。行は一時ファイルに保持し、実行の成功後に送ります。トランザクションはないため、拒否された文書があれば、登録済みの件数を示して止まります |
-| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)） |
+| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)）。`sum-columns`（[ステージング合計の検証](generic-reliability.ja.md#db出力のステージング検証)） |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
 **LDAP と MongoDB。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが含まれる。`cargo install` では `--features ldap,mongodb` を付けた場合だけ使える。
@@ -550,3 +551,7 @@ Web UI では [2 つの UTF-8 テキスト出力を比較](output-comparison.ja.
 保護するローカルCSV入力では `expected-files` にファイル名と正の予定読取行数を指定できる。不足・余分・同名ファイルや件数不一致は失敗する。`min-modified-unix` にはUnix秒の文字列または実行時変数を指定できる。ファイルのロックや出力・COPY件数の照合は行わない。
 
 非圧縮のローカルCSVでは `expected-sha256` に全対象ファイルの生データに対する64桁の16進値を指定でき、`expected-bytes` に一部または全件のバイト数を指定できる。読取中に検査し、EOFで完了するため、出力の確定保留と不良行の保護を併用する。`run --check` は全内容を照合しない。
+
+## 版を固定する参照スナップショット
+
+`reference-input`はローカルの型付きファイルを`reference`・`version`・必須の`sha256`で固定して読みます。任意の`columns`で列の型も照合できます。`reference-output`は任意の型付きストリームを`file`・`reference`・`version`で原子的に保存します。「参照データ」画面では版を変更不可の台帳で管理し、固定した定義を作れます。[形式・検証・実行時の来歴](generic-reliability.ja.md)を参照してください。

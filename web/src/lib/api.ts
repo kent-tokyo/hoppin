@@ -17,13 +17,26 @@ export interface ColumnStats {
   first_type_error_line: number | null;
 }
 
+export interface ProfileOptions {profileSampling?: 'first'|'reservoir'; profileSize?:number; profileSeed?:number|string}
+export interface ProfileColumn {
+  column:string;inferred_type:string;null_rate:number;unique_rate:number;anomalies:number;primary_key_candidate:boolean;findings:string[];
+  min:number|null;max:number|null;q1:number|null;median:number|null;q3:number|null;mean:number|null;stddev:number|null;
+  numeric_count:number;null_count:number;distinct_count:number;
+  histogram:{lower:number;upper:number;count:number}[];
+  top_values:{value:string;count:number;truncated:boolean}[];other_count:number;
+}
 export interface ProfileReport {
-  rows_seen: number; sampled_rows: number; complete: boolean; duplicate_rows: number;
-  columns: { column: string; inferred_type: string; null_rate: number; unique_rate: number;
-    anomalies: number; primary_key_candidate: boolean; findings: string[]; min: number | null; max: number | null }[];
+  rows_seen:number;sampled_rows:number;complete:boolean;duplicate_rows:number;columns:ProfileColumn[];
+  sampling:'first'|'reservoir';seed:string;memory_limited:boolean;sample_limit:number;
+}
+export function profileParams(q:URLSearchParams,o:ProfileOptions) {
+  if(o.profileSampling) q.set('profile_sampling',o.profileSampling);
+  if(o.profileSize!==undefined) q.set('profile_size',String(o.profileSize));
+  if(o.profileSeed!==undefined) q.set('profile_seed',String(o.profileSeed));
 }
 
 export interface Preview {
+  schema?: import("./schemaDrift").InputSchema;
   profile?: ProfileReport;
   file: string;
   bytes: number;
@@ -55,7 +68,7 @@ export interface Issue {
   text: string;
 }
 
-export interface ReadOptions {
+export interface ReadOptions extends ProfileOptions {
   encoding: string; // '' = detect
   delimiter: string; // '' = detect
 }
@@ -136,6 +149,7 @@ export async function post<T>(url: string, file: File): Promise<T> {
 
 export async function inspectFile(file: File, opts: ReadOptions, lang: string): Promise<Preview> {
   const q = new URLSearchParams({ name: file.name, lang });
+  profileParams(q,opts);
   if (opts.encoding) q.set('encoding', opts.encoding);
   if (opts.delimiter) q.set('delimiter', DELIMITER_PARAM[opts.delimiter] ?? opts.delimiter);
   return post<Preview>(`/api/inspect?${q}`, file);

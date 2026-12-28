@@ -97,6 +97,7 @@ pub(super) fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                 d.steps.push(StepDef {
                     name: out.clone(),
                     kind: StepKind::DbOutput {
+                        sum_columns: Vec::new(),
                         url: url.clone(),
                         table: table.clone(),
                         truncate: false,
@@ -278,6 +279,15 @@ pub(super) fn prepare(
         .map(|s| {
             let mut s = s.clone();
             s.kind = map_text(&s.kind, &mut sub);
+            if let StepKind::Reliability(c) = &mut s.kind
+                && let crate::reliability::Definition::ExternalUdf(c) = &mut **c
+                && ["wasm", "native"].contains(&c.transport.as_str())
+                && let Some(module) = &mut c.module
+            {
+                *module = resolve_path(module, &opts.base_dir)
+                    .to_string_lossy()
+                    .into_owned();
+            }
             if let StepKind::RunEach(r) = &mut s.kind {
                 r.inherit = inherit.clone();
                 r.base_dir = opts.base_dir.clone();
@@ -314,6 +324,20 @@ pub(super) fn prepare(
     let mut staged = 0;
     let mut end = |k: &StepKind| -> Result<Endpoint, String> {
         Ok(match k {
+            StepKind::ReferenceInput(c) => {
+                c.validate()?;
+                if crate::remote::Remote::parse(&c.file).is_some() {
+                    return Err("reference snapshots require a local file".into());
+                }
+                Endpoint::File(resolve_path(&c.file, &opts.base_dir))
+            }
+            StepKind::ReferenceOutput(c) => {
+                c.validate()?;
+                if crate::remote::Remote::parse(&c.file).is_some() {
+                    return Err("reference snapshots require a local file".into());
+                }
+                Endpoint::File(resolve_path(&c.file, &opts.base_dir))
+            }
             k if k.data_file().is_some() => {
                 let file = k.data_file().unwrap_or_default();
                 match crate::remote::Remote::parse(file) {

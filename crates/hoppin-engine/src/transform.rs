@@ -87,6 +87,8 @@ pub trait Transform {
     ) {
     }
 
+    /// Propagate reference provenance to nested pipeline executors.
+    fn set_reference_trace(&mut self, _trace: std::sync::Arc<crate::reference::ReferenceTrace>) {}
     /// The authenticated caller's content-bound quality exception decisions.
     fn set_quality_review(
         &mut self,

@@ -183,6 +183,7 @@ pub struct CsvReader {
     detection: Detection,
     delimiter: u8,
     has_header: bool,
+    header_line: Option<u64>,
     headers: Vec<String>,
     renamed: Vec<(String, String)>,
     options: CsvOptions,
@@ -198,6 +199,7 @@ struct Prepared<S: TextSource> {
     detection: Detection,
     delimiter: u8,
     has_header: bool,
+    header_line: Option<u64>,
     headers: Vec<String>,
     renamed: Vec<(String, String)>,
     parser: Parser<lines::Lines<WithEnd<S>>>,
@@ -257,7 +259,8 @@ impl CsvReader {
             p.renamed,
             options,
             RowStream::inline(p.parser),
-        ))
+        )
+        .with_header_line(p.header_line))
     }
 
     /// Like [`CsvReader::from_reader`], but decodes and parses on a
@@ -286,7 +289,8 @@ impl CsvReader {
             p.renamed,
             options,
             stream,
-        ))
+        )
+        .with_header_line(p.header_line))
     }
 
     fn assemble(
@@ -302,12 +306,23 @@ impl CsvReader {
             detection,
             delimiter,
             has_header,
+            header_line: None,
             headers,
             renamed,
             options,
             rows,
             done: false,
         }
+    }
+
+    fn with_header_line(mut self, line: Option<u64>) -> Self {
+        self.header_line = line;
+        self
+    }
+
+    /// Physical 1-based line where the header record begins; no header: None.
+    pub fn header_line(&self) -> Option<u64> {
+        self.header_line
     }
 
     pub fn detection(&self) -> &Detection {
@@ -465,8 +480,10 @@ fn prepare<R: Read, S: TextSource>(
     }
 
     let width = sample_rows.first().map_or(0, Vec::len);
+    let mut header_line = None;
     let (headers, renamed) = if has_header {
         if next(&mut inner, &mut record)? {
+            header_line = Some(record.line);
             let raw = record
                 .fields()
                 .map(|f| utf8(f).map(str::to_string))
@@ -501,6 +518,7 @@ fn prepare<R: Read, S: TextSource>(
         detection,
         delimiter,
         has_header,
+        header_line,
         headers,
         renamed,
         parser,

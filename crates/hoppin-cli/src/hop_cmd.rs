@@ -1067,6 +1067,7 @@ fn compare(args: &[String]) -> Result<u8, String> {
         .unwrap_or_default();
     let opts = RunOptions {
         quality_review: None,
+        reference_trace: None,
         base_dir,
         params: params.clone(),
         use_env: true,

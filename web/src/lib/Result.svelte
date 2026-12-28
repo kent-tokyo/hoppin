@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SchemaDrift from './SchemaDrift.svelte';
   import DataProfile from './DataProfile.svelte';
   import PreviewTable from './PreviewTable.svelte';
   import { Workflow } from '@lucide/svelte';
@@ -54,6 +55,7 @@
 
   // Whether the preview shows its filter boxes; kept from one preview to the next.
   let filtering = $state(false);
+  let contract = $state<Record<string, unknown>|null>(null);
 
   /** The issue in the UI language, or its English text when the code is new. */
   function issueText(i: Issue): string {
@@ -94,7 +96,7 @@
         class="btn primary"
         title={t('result.makeHint')}
         onclick={() =>
-          startPipeline('csv-input', t('st.csv-input'), { file: file.name, encoding: p.encoding, delimiter: p.delimiter_char, header: p.header }, () => confirm(t('pe.newConfirm')))}
+          startPipeline('csv-input', t('st.csv-input'), { file: file.name, encoding: p.encoding, delimiter: p.delimiter_char, header: p.header }, () => confirm(t('pe.newConfirm')), contract)}
       >
         <Workflow size={16} strokeWidth={1.5} />{t('result.make')}
       </button>
@@ -137,7 +139,8 @@
           </div>
         </dl>
 
-        {#if p.profile}<DataProfile report={p.profile} />{/if}
+        {#if p.schema}<SchemaDrift schema={p.schema} oncontract={v=>contract=v} />{/if}
+        {#if p.profile}<DataProfile report={p.profile} onresample={profile=>onreread({...options,...profile})} />{/if}
 <PreviewTable
           title={t('preview.title')}
           titleId="preview-title"

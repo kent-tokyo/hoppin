@@ -107,6 +107,7 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
     };
     let target = match &plan.steps.last()?.kind {
         StepKind::DbOutput {
+            sum_columns,
             url,
             table,
             truncate: false,
@@ -119,6 +120,7 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
             stage_url: None,
             replace_by,
         } if Some(url) == input_url(plan)
+            && sum_columns.is_empty()
             && keys.is_empty()
             && update.is_empty()
             && replace_by.is_empty() =>
@@ -501,6 +503,7 @@ async fn run_group<E: Executor>(
     EXECUTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     eprintln!("Snowflake pushdown: aggregation executed in Snowflake");
     Ok(Some(RunResult {
+        references: Vec::new(),
         inputs: plan.inputs.clone(),
         outputs: plan.outputs.clone(),
         report: RunReport {
@@ -647,6 +650,7 @@ pub(crate) fn try_run(plan: &Plan, opts: &RunOptions) -> Result<Option<RunResult
         EXECUTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         eprintln!("Snowflake pushdown: projection executed in Snowflake");
         Ok(Some(RunResult {
+            references: Vec::new(),
             inputs: plan.inputs.clone(),
             outputs: plan.outputs.clone(),
             report: RunReport {

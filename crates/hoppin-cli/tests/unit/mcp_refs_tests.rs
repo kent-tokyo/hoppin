@@ -182,4 +182,23 @@ fn finds_steps_that_start_a_program() {
     assert!(r.shell[0].contains("step `call`"), "{:?}", r.shell);
     let r = walk_with("transport = \"rest\"\nurl = \"https://example.com/\"");
     assert!(r.shell.is_empty() && r.unresolved.is_empty());
+    let r = walk_with(&format!(
+        r#"transport = "wasm"
+module = "logic.wasm"
+module-sha256 = "{}""#,
+        "0".repeat(64)
+    ));
+    assert!(r.shell.is_empty() && r.unresolved.is_empty());
+    assert_eq!(r.paths, [dir.path().join("logic.wasm")]);
+    let r = walk_with(&format!(
+        r#"transport = "native"
+module = "plugin.dylib"
+module-sha256 = "{}"
+plugin-id = "hoppin.echo"
+plugin-version = "1.0.0""#,
+        "0".repeat(64)
+    ));
+    assert_eq!(r.shell.len(), 1);
+    assert!(r.unresolved.is_empty());
+    assert_eq!(r.paths, [dir.path().join("plugin.dylib")]);
 }

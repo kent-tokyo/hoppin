@@ -85,6 +85,8 @@ pub struct RunOptions {
     /// Collect content-bound quality holds, or recheck previously approved
     /// exceptions. The caller authenticates and persists its decisions.
     pub quality_review: Option<std::sync::Arc<crate::reliability::QualityReview>>,
+    /// Typed, pinned reference inputs actually consumed, including failed reads.
+    pub reference_trace: Option<std::sync::Arc<crate::reference::ReferenceTrace>>,
 }
 
 /// Message of the error a cancelled run ends with.
@@ -320,6 +322,7 @@ impl Endpoint {
 /// What a run did.
 #[derive(Debug, Clone)]
 pub struct RunResult {
+    pub references: Vec<crate::reference::ReferenceUse>,
     /// Input steps and where they read.
     pub inputs: Vec<(String, Endpoint)>,
     /// Output steps and where they wrote.
@@ -617,6 +620,7 @@ fn run_cached_inner(
             bounded_capture: capture.clone(),
             breakpoint: breakpoint.clone(),
             quality_review: opts.quality_review.clone(),
+            reference_trace: opts.reference_trace.clone(),
         },
     )?;
     // Every output has committed: copy the staged files to their places.

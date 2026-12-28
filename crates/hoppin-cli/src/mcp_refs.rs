@@ -199,6 +199,28 @@ impl Refs {
             | StepKind::PropertiesInput { file: f, .. } => {
                 self.path(f, base, scope, file);
             }
+            StepKind::Reliability(c) => {
+                if let Reliability::ExternalUdf(c) = &**c {
+                    if ["wasm", "native"].contains(&c.transport.as_str())
+                        && let Some(module) = &c.module
+                    {
+                        self.path(module, base, scope, file);
+                    }
+                    // Import-free WASM does not start a program. REST has no
+                    // local file dependency; every other transport requires
+                    // the same explicit shell permission as a shell action.
+                    if c.transport != "wasm" && c.transport != "rest" {
+                        self.shell
+                            .push(format!("{}: step `{name}`", file.display()));
+                    }
+                }
+            }
+            StepKind::ReferenceInput(i) => {
+                self.path(&i.file, base, scope, file);
+            }
+            StepKind::ReferenceOutput(o) => {
+                self.path(&o.file, base, scope, file);
+            }
             StepKind::FormatInput(i) => {
                 self.path(&i.file, base, scope, file);
             }
@@ -264,14 +286,6 @@ impl Refs {
                 self.database(&q.url, Some(&q.query), scope, file);
             }
             StepKind::Dimension(d) => self.database(&d.url, None, scope, file),
-            StepKind::Reliability(c) => {
-                if let Reliability::ExternalUdf(u) = &**c
-                    && u.transport != "rest"
-                {
-                    self.shell
-                        .push(format!("{}: step `{name}`", file.display()));
-                }
-            }
             // No local files: the network, or rows already read.
             StepKind::RestInput { .. }
             | StepKind::Http(_)

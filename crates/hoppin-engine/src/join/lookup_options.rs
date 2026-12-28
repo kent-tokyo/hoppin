@@ -43,6 +43,10 @@ pub struct LookupOptions {
     pub version_column: Option<String>,
     pub reference_version: Option<String>,
     pub fuzzy_threshold: Option<f64>,
+    /// Exact blocking columns (same names on both streams).
+    #[serde(deserialize_with = "block_keys", serialize_with = "write_block_keys")]
+    pub block_by: Vec<(String, String)>,
+    pub fuzzy_normalize: bool,
 }
 impl LookupOptions {
     pub fn validate(&self) -> Result<(), String> {
@@ -50,6 +54,19 @@ impl LookupOptions {
             && !m.contains("${")
         {
             crate::spill::parse_memory(m)?;
+        }
+        if (!self.block_by.is_empty() || self.fuzzy_normalize) && self.fuzzy_threshold.is_none() {
+            return Err("block-by and fuzzy-normalize require fuzzy-threshold".into());
+        }
+        if self.block_by.len() > 32
+            || self
+                .block_by
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != self.block_by.len()
+        {
+            return Err("block-by needs at most 32 distinct column names".into());
         }
         if self.fuzzy_threshold.is_some() && self.as_of.is_some() {
             return Err("combine fuzzy and temporal matching in separate lookup steps".into());
@@ -96,6 +113,29 @@ impl LookupOptions {
         {
             *v = f(v);
         }
+        o.block_by = o.block_by.iter().map(|(a, b)| (f(a), f(b))).collect();
         o
+    }
+}
+
+fn block_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Keys {
+        Columns(Vec<String>),
+        Pairs(Vec<(String, String)>),
+        Mapped(std::collections::BTreeMap<String, String>),
+    }
+    Ok(match Keys::deserialize(d)? {
+        Keys::Columns(v) => v.into_iter().map(|n| (n.clone(), n)).collect(),
+        Keys::Pairs(v) => v,
+        Keys::Mapped(v) => v.into_iter().collect(),
+    })
+}
+fn write_block_keys<S: serde::Serializer>(v: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
+    if v.iter().all(|(a, b)| a == b) {
+        v.iter().map(|(a, _)| a).collect::<Vec<_>>().serialize(s)
+    } else {
+        v.serialize(s)
     }
 }

@@ -66,6 +66,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             }
         }
         StepKind::DbOutput {
+            sum_columns,
             url,
             table,
             truncate,
@@ -80,6 +81,17 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
         } => {
             let _ = writeln!(o, "url = {}", q(url));
             let _ = writeln!(o, "table = {}", q(table));
+            if !sum_columns.is_empty() {
+                let _ = writeln!(
+                    o,
+                    "sum-columns = [{}]",
+                    sum_columns
+                        .iter()
+                        .map(|v| q(v))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             opt(o, "stage", stage);
             opt(o, "stage-url", stage_url);
             opt(o, "work-table", work_table);

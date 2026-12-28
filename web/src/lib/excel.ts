@@ -1,10 +1,10 @@
 // Spreadsheets: types and calls for `POST /api/excel`, and A1 cell ranges.
 
-import { post, type ColumnStats, type Issue } from './api';
+import { post, profileParams, type ProfileOptions, type ColumnStats, type Issue } from './api';
 
 export const EXCEL_NAME = /\.(xlsx|xlsm|xltx|xltm|xlsb|xls|ods)$/i;
 
-export interface ExcelOptions {
+export interface ExcelOptions extends ProfileOptions {
   sheet: string; // '' = the first sheet
   header: string; // '' = find automatically, 'none' or a 1-based row
   headerRows: number;
@@ -21,6 +21,7 @@ export interface GridRow {
 }
 
 export interface ExcelPreview {
+  schema?: import("./schemaDrift").InputSchema;
   profile?: import("./api").ProfileReport;
   file: string;
   bytes: number;
@@ -48,6 +49,7 @@ export interface ExcelPreview {
 
 export async function inspectExcel(file: File, o: ExcelOptions, lang: string): Promise<ExcelPreview> {
   const q = new URLSearchParams({ name: file.name, lang });
+  profileParams(q,o);
   if (o.sheet) q.set('sheet', o.sheet);
   if (o.header) q.set('header', o.header);
   if (o.headerRows > 1) q.set('header_rows', String(o.headerRows));

@@ -1,0 +1,46 @@
+format = 1
+name = "Use pinned product prices"
+fail-on-rejected = true
+
+[parameters]
+MASTER_SHA256 = ""
+
+[[steps]]
+name = "master"
+type = "reference-input"
+file = "reference-prices.hoppin-ref"
+reference = "Product prices"
+version = "v1"
+sha256 = "${MASTER_SHA256}"
+columns = [{name="code",type="string"}, {name="price",type="decimal(12,2)"}]
+
+[[steps]]
+name = "orders"
+type = "data-grid"
+columns = ["code"]
+rows = [["002"], ["001"]]
+
+[[steps]]
+name = "price"
+type = "lookup"
+from = "master"
+keys = ["code"]
+values = ["price"]
+mode = "unique-only"
+unmatched = "error"
+match-count = "price_matches"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "reference-orders.csv"
+
+[[hops]]
+from = "master"
+to = "price"
+[[hops]]
+from = "orders"
+to = "price"
+[[hops]]
+from = "price"
+to = "out"

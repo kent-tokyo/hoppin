@@ -73,6 +73,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     };
     let opts = RunOptions {
         quality_review: None,
+        reference_trace: None,
         base_dir: PathBuf::from("."),
         params,
         use_env: true,

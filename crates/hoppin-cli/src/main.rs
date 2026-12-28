@@ -39,6 +39,9 @@ mod mcp_load;
 mod mcp_refs;
 mod migrate_cmd;
 mod notify;
+// The only foreign-code boundary; executed in a dedicated child process.
+#[allow(unsafe_code)]
+mod native_udf;
 mod rejects_cmd;
 mod replace_exec;
 mod replace_plan;
@@ -103,6 +106,13 @@ fn draft_name(path: &std::path::Path) -> std::path::PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["__udf-native-host"] {
+        return if native_udf::run().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let note = audit_cmd::note(&args);
     let code = command(&args);
     if let Some(n) = note {

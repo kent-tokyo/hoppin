@@ -27,6 +27,8 @@ pub const GRID_COLS: usize = 40;
 /// Query of `POST /api/excel`. Empty or `auto` values mean "default".
 #[derive(Debug, Default, Deserialize)]
 pub struct ExcelQuery {
+    #[serde(flatten)]
+    pub profile: crate::data_api::ProfileQuery,
     pub name: Option<String>,
     /// Sheet name or 1-based position; the first sheet when left out.
     pub sheet: Option<String>,
@@ -51,6 +53,7 @@ pub struct ExcelPreview {
     /// First data rows; `line` is the row in the sheet.
     pub sample: Vec<crate::SampleRow>,
     pub profile: hoppin_engine::reliability::ProfileReport,
+    pub schema: hoppin_engine::reliability::schema_drift::InputSchema,
     pub grid: Grid,
     pub issues: Vec<Issue>,
 }
@@ -225,23 +228,59 @@ pub fn preview_excel(
     options: ExcelOptions,
     display_name: &str,
 ) -> Result<ExcelPreview, ExcelFailure> {
+    preview_excel_profile(
+        path,
+        options,
+        display_name,
+        &crate::data_api::ProfileQuery::default()
+            .settings()
+            .expect("default profile"),
+    )
+}
+pub(crate) fn preview_excel_profile(
+    path: &Path,
+    options: ExcelOptions,
+    display_name: &str,
+    config: &hoppin_engine::reliability::ProfileOptions,
+) -> Result<ExcelPreview, ExcelFailure> {
     let mut inspection = hoppin_excel::inspect(path, options.clone())?;
     inspection.file = display_name.to_string();
     let mut reader = ExcelReader::open(path, options.clone())?;
     let headers = reader.headers().to_vec();
     let mut sample = Vec::new();
-    while sample.len() < PREVIEW_ROWS {
-        let Some(r) = reader.next_row()? else { break };
+    let mut profiler = crate::data_api::new_profiler(&headers, config);
+    let mut seen = 0usize;
+    while let Some(r) = reader.next_row()? {
         let mut fields: Vec<String> = r.cells.iter().map(Cell::to_text).collect();
         fields.resize(headers.len().max(fields.len()), String::new());
-        sample.push(crate::SampleRow {
+        let row = crate::SampleRow {
             line: u64::from(r.row),
             fields,
-        });
+        };
+        profiler.observe(&crate::data_api::profile_row(&row, headers.len()));
+        seen += 1;
+        if sample.len() < PREVIEW_ROWS {
+            sample.push(row);
+        }
+        if config.sampling == hoppin_engine::reliability::Sampling::First
+            && seen >= PREVIEW_ROWS.max(config.sample_size)
+        {
+            break;
+        }
     }
     let grid = read_grid(path, &options, &inspection.sheet)?;
-    let profile = crate::data_api::sample_profile(&headers, &sample, inspection.rows);
+    let profile = crate::data_api::finish_profile(profiler, inspection.rows);
     Ok(ExcelPreview {
+        schema: hoppin_engine::reliability::schema_drift::InputSchema {
+            version: 1,
+            source: display_name.into(),
+            format: format_code(inspection.format),
+            sheet: Some(inspection.sheet.clone()),
+            sheets: inspection.sheets.clone(),
+            header_row: inspection.header_row.map(u64::from),
+            header_rows: options.header_rows.max(1),
+            columns: crate::schema_contracts::columns(&inspection.columns),
+        },
         profile,
         issues: issues(&inspection),
         range: options.range.map(|r| r.to_string()),

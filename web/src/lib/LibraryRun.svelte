@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ReferenceUses from './ReferenceUses.svelte';
   import { onDestroy, onMount } from 'svelte';
   import { CircleCheck, FileDown, FolderOpen, Play, Square, TriangleAlert, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
@@ -135,6 +136,7 @@
       <button class="btn ghost sm close" aria-label={t('pe.close')} title={t('pe.close')} onclick={onclose}><X size={16} strokeWidth={1.5} /></button>
     </div>
   {/if}
+  {#if answer}<ReferenceUses references={answer.references}/>{/if}
   {#if error}<p class="bad" role="alert">{error}</p>{/if}
 </div>
 

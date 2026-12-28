@@ -68,6 +68,7 @@ pub struct RunEach {
     names: Vec<String>,
     /// The rows of the group being collected.
     batch: Vec<Row>,
+    reference_trace: Option<std::sync::Arc<crate::reference::ReferenceTrace>>,
 }
 
 impl RunEach {
@@ -82,6 +83,7 @@ impl RunEach {
             group_at: Vec::new(),
             names: Vec::new(),
             batch: Vec::new(),
+            reference_trace: None,
         }
     }
 
@@ -149,6 +151,10 @@ impl RunEach {
         }
         let opts = RunOptions {
             quality_review: None,
+            reference_trace: self
+                .reference_trace
+                .as_ref()
+                .map(|t| std::sync::Arc::new(t.child(file))),
             base_dir: path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -202,6 +208,9 @@ impl RunEach {
 }
 
 impl Transform for RunEach {
+    fn set_reference_trace(&mut self, trace: std::sync::Arc<crate::reference::ReferenceTrace>) {
+        self.reference_trace = Some(trace);
+    }
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
         self.columns.clear();
         for (k, c) in &self.o.params {

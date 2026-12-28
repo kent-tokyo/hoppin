@@ -35,6 +35,13 @@ pub(crate) fn open_source(
     input: &Endpoint,
     point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
+    if let StepKind::ReferenceInput(c) = &step.kind {
+        return crate::reference::Source::open(
+            input.path().ok_or("reference input needs a local path")?,
+            c,
+        )
+        .map(|s| Box::new(s) as Box<dyn RecordSource>);
+    }
     if let StepKind::DbInput {
         url, query, table, ..
     } = &step.kind

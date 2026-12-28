@@ -34,6 +34,7 @@ cli = [
     "dep:csv",
     "dep:flate2",
     "dep:glob",
+    "dep:libloading",
     "dep:mimalloc",
     "dep:percent-encoding",
     "dep:serde",
@@ -60,6 +61,7 @@ mongodb = ["pipeline", "hoppin-engine/mongodb"]
 fault-injection = ["pipeline", "hoppin-engine/fault-injection"]
 
 [dependencies]
+libloading = { version = "0.9.1", optional = true }
 zip = { workspace = true, optional = true }
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"], optional = true }
 percent-encoding = { version = "2", optional = true }

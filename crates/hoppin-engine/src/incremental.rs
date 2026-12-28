@@ -117,6 +117,7 @@ fn run_inner(
         return Err("atomic lookback requires a timestamp duration".into());
     }
     let StepKind::DbOutput {
+        sum_columns,
         url: output_url,
         table: output_table,
         mode,
@@ -153,6 +154,7 @@ fn run_inner(
         return Err("the recovery ledger cannot be an output table".into());
     }
     let write = Write {
+        sum_columns: sum_columns.clone(),
         mode: mode.map(|mode| match mode {
             crate::definition::MergeMode::Upsert => MergeMode::Upsert,
             crate::definition::MergeMode::Update => MergeMode::Update,

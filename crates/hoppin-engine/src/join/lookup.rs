@@ -5,6 +5,7 @@ use foldhash::fast::RandomState;
 struct Entry {
     rows: Vec<Row>,
     count: usize,
+    terms: Vec<Option<String>>,
 }
 
 /// A bounded reference index; early main rows spill to disk. The legacy
@@ -19,6 +20,10 @@ pub struct Lookup {
     vi: Vec<usize>,
     fallback: Vec<Value>,
     table: HashMap<String, Entry, RandomState>,
+    blocks: HashMap<String, HashMap<String, Entry, RandomState>, RandomState>,
+    bmi: Vec<usize>,
+    bli: Vec<usize>,
+    reference_ordinal: i64,
     /// The table of a lookup without any option: only the values to add,
     /// and no limit but the memory there is.
     plain: HashMap<String, Vec<Value>, RandomState>,
@@ -61,28 +66,6 @@ fn instant(v: &Value) -> Result<Value, DataError> {
     }
     cast(v, DataType::Timestamp).map_err(|e| error(format!("temporal lookup: {e}")))
 }
-/// Unicode scalar edit similarity; bounded so a single cell cannot monopolize the worker.
-fn similarity(a: &str, b: &str) -> Result<f64, DataError> {
-    let a: Vec<_> = a.chars().collect();
-    let b: Vec<_> = b.chars().collect();
-    if a.len().max(b.len()) > 512 {
-        return Err(error("fuzzy lookup keys exceed 512 characters"));
-    }
-    if a.is_empty() && b.is_empty() {
-        return Ok(1.0);
-    }
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.iter().enumerate() {
-        let mut next = vec![i + 1; b.len() + 1];
-        for (j, y) in b.iter().enumerate() {
-            next[j + 1] = (next[j] + 1)
-                .min(prev[j + 1] + 1)
-                .min(prev[j] + usize::from(x != y));
-        }
-        prev = next;
-    }
-    Ok(1.0 - prev[b.len()] as f64 / a.len().max(b.len()) as f64)
-}
 impl Lookup {
     pub fn new(
         keys: Vec<(String, String)>,
@@ -100,6 +83,10 @@ impl Lookup {
             vi: vec![],
             fallback: vec![],
             table: HashMap::default(),
+            blocks: HashMap::default(),
+            bmi: vec![],
+            bli: vec![],
+            reference_ordinal: 0,
             plain: HashMap::default(),
             complete: false,
             first: false,
@@ -148,7 +135,6 @@ impl Lookup {
     }
     fn compact(&self) -> bool {
         self.at.is_none()
-            && self.options.fuzzy_threshold.is_none()
             && matches!(
                 self.mode(),
                 MatchMode::First
@@ -161,52 +147,62 @@ impl Lookup {
     fn matches<'a>(&'a self, row: &Row) -> Result<(Vec<&'a Row>, usize, f64), DataError> {
         let key: Vec<_> = self.mi.iter().map(|&i| &row.values[i]).collect();
         // Preserve Hop stream lookup equality by default; callers can disable NULL matches.
-        if self.options.nulls_equal == Some(false) && key.iter().any(|v| v.is_null()) {
+        if self.options.nulls_equal == Some(false)
+            && (key.iter().any(|v| v.is_null())
+                || self.bmi.iter().any(|&i| row.values[i].is_null()))
+        {
             return Ok((vec![], 0, 0.0));
         }
         let mut candidates = vec![];
         let mut count = 0;
         let mut best = 0.0;
-        let mut work = 0usize;
         if let Some(threshold) = self.options.fuzzy_threshold {
-            if self.table.len() > 10_000 {
-                return Err(error(
-                    "fuzzy lookup supports at most 10000 reference keys; partition the reference input",
-                ));
+            let mut remaining = crate::fuzzy::WORK;
+            let block = lookup_key(&self.bmi.iter().map(|&i| &row.values[i]).collect::<Vec<_>>());
+            if block.len() > 65536 {
+                return Err(error("lookup blocking key exceeds 64 KiB"));
             }
-            for entry in self.table.values() {
-                let r = &entry.rows[0];
-                let mut score: f64 = 1.0;
-                for (&i, &j) in self.mi.iter().zip(&self.li) {
-                    let a = row.values[i].to_string();
-                    let b = r.values[j].to_string();
-                    work = work.saturating_add(a.chars().count().saturating_mul(b.chars().count()));
-                    if work > 4_000_000 {
-                        return Err(error(
-                            "fuzzy lookup comparison budget exceeded; partition the reference input",
-                        ));
+            let terms = crate::fuzzy::terms(
+                self.mi.iter().map(|&i| {
+                    if row.values[i].is_null() {
+                        None
+                    } else {
+                        Some(row.values[i].to_string())
                     }
-                    score = score.min(similarity(&a, &b)?);
-                }
-                if score >= threshold {
-                    if score > best {
-                        candidates.clear();
-                        count = 0;
-                        best = score;
-                    }
-                    if score == best {
-                        candidates.extend(entry.rows.iter());
-                        count += entry.count;
+                }),
+                self.options.fuzzy_normalize,
+            )
+            .map_err(error)?;
+            if let Some(entries) = self.blocks.get(&block) {
+                if let Some(exact) = entries.get(&serde_json::to_string(&terms).unwrap()) {
+                    candidates.extend(exact.rows.iter());
+                    count = exact.count;
+                    best = 1.0;
+                } else if threshold < 1.0 {
+                    for entry in entries.values() {
+                        let Some(score) = crate::fuzzy::score(&terms, &entry.terms, &mut remaining)
+                            .map_err(error)?
+                        else {
+                            continue;
+                        };
+                        if score >= threshold {
+                            if score > best {
+                                candidates.clear();
+                                count = 0;
+                                best = score;
+                            }
+                            if score == best {
+                                candidates.extend(entry.rows.iter());
+                                count += entry.count;
+                            }
+                        }
                     }
                 }
             }
-            // Stable order across hash seeds and execution interleavings.
-            candidates.sort_by_cached_key(|r| {
-                (
-                    lookup_key(&self.li.iter().map(|&i| &r.values[i]).collect::<Vec<_>>()),
-                    r.row,
-                )
-            });
+            // First/last and priority ties follow actual eligible reference order,
+            // including streams whose row numbers restart in each source file.
+            candidates
+                .sort_by(|a, b| cmp_values(a.values.last().unwrap(), b.values.last().unwrap()));
         } else if let Some(entry) = self.table.get(&lookup_key(&key)) {
             candidates.extend(entry.rows.iter());
             count = entry.count;
@@ -314,9 +310,25 @@ impl Lookup {
                 })
                 .sum::<usize>()
         };
+        let metadata = if self.options.matched_key.is_some() {
+            selected
+                .iter()
+                .flatten()
+                .map(|r| {
+                    self.li
+                        .iter()
+                        .map(|&i| crate::spill::value_size(&r.values[i]).saturating_mul(6))
+                        .fold(64usize, usize::saturating_add)
+                })
+                .fold(0usize, usize::saturating_add)
+        } else {
+            0
+        };
         let estimated = row_size(&row)
             .saturating_mul(selected.len())
-            .saturating_add(projected);
+            .saturating_add(projected)
+            .saturating_add(metadata)
+            .saturating_add(selected.len().saturating_mul(128));
         if estimated > DEFAULT_MEMORY {
             return Err(error(
                 "lookup expansion exceeds 256 MiB; use a join or partition the input",
@@ -406,6 +418,17 @@ impl Transform for Lookup {
         {
             return Err(error("fuzzy lookup keys must be strings"));
         }
+        let (main_block, reference_block): (Vec<_>, Vec<_>) =
+            self.options.block_by.iter().cloned().unzip();
+        self.bmi = index(&main_block, input, "main blocking input")?;
+        self.bli = index(&reference_block, &look, "reference blocking input")?;
+        same_types(
+            input,
+            &self.bmi,
+            &look,
+            &self.bli,
+            ("main block", "reference block"),
+        )?;
         let idx = |s: &Option<String>, schema: &Schema| -> Result<Option<usize>, DataError> {
             s.as_ref()
                 .map(|s| {
@@ -523,7 +546,8 @@ impl Transform for Lookup {
             return Ok(());
         }
         if self.options.nulls_equal == Some(false)
-            && self.li.iter().any(|&i| row.values[i].is_null())
+            && (self.li.iter().any(|&i| row.values[i].is_null())
+                || self.bli.iter().any(|&i| row.values[i].is_null()))
         {
             return Ok(());
         }
@@ -543,13 +567,59 @@ impl Transform for Lookup {
             row.values.push(start);
             row.values.push(end);
         }
-        let key = lookup_key(&self.li.iter().map(|&i| &row.values[i]).collect::<Vec<_>>());
+        let fuzzy = self.options.fuzzy_threshold.is_some();
+        let terms = if fuzzy {
+            crate::fuzzy::terms(
+                self.li.iter().map(|&i| {
+                    if row.values[i].is_null() {
+                        None
+                    } else {
+                        Some(row.values[i].to_string())
+                    }
+                }),
+                self.options.fuzzy_normalize,
+            )
+            .map_err(error)?
+        } else {
+            vec![]
+        };
+        let key = if fuzzy {
+            serde_json::to_string(&terms).unwrap()
+        } else {
+            lookup_key(&self.li.iter().map(|&i| &row.values[i]).collect::<Vec<_>>())
+        };
+        let block = lookup_key(&self.bli.iter().map(|&i| &row.values[i]).collect::<Vec<_>>());
+        if block.len() > 65536 {
+            return Err(error("lookup blocking key exceeds 64 KiB"));
+        }
+        if fuzzy {
+            self.reference_ordinal = self
+                .reference_ordinal
+                .checked_add(1)
+                .ok_or_else(|| error("reference row ordinal overflow"))?;
+            row.values.push(Value::Int(self.reference_ordinal));
+        }
         let compact = self.compact();
         let mode = self.mode();
         let bytes = row_size(&row);
-        let mut delta = bytes + key.len() + 64;
-        if let Some(entry) = self.table.get_mut(&key) {
-            entry.count += 1;
+        let mut delta = bytes
+            + key.len()
+            + 128
+            + terms.len() * std::mem::size_of::<Option<String>>()
+            + terms.iter().flatten().map(String::len).sum::<usize>();
+        let table = if fuzzy {
+            if !self.blocks.contains_key(&block) {
+                delta = delta.saturating_add(block.len() + 96);
+            }
+            self.blocks.entry(block).or_default()
+        } else {
+            &mut self.table
+        };
+        if let Some(entry) = table.get_mut(&key) {
+            entry.count = entry
+                .count
+                .checked_add(1)
+                .ok_or_else(|| error("lookup match count overflow"))?;
             if compact {
                 if mode == MatchMode::Last {
                     self.index_size = self.index_size.saturating_sub(row_size(&entry.rows[0]));
@@ -563,11 +633,20 @@ impl Transform for Lookup {
                 delta = bytes;
             }
         } else {
-            self.table.insert(
+            if fuzzy
+                && self.options.fuzzy_threshold.is_some_and(|v| v < 1.0)
+                && table.len() >= crate::fuzzy::MAX_KEYS
+            {
+                return Err(error(
+                    "fuzzy lookup block exceeds 10000 reference keys; use narrower block-by groups",
+                ));
+            }
+            table.insert(
                 key,
                 Entry {
                     rows: vec![row],
                     count: 1,
+                    terms,
                 },
             );
         }

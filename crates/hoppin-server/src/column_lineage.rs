@@ -157,6 +157,12 @@ fn known_schema(
     let result = (|| {
         let step = def.steps.iter().find(|s| s.name == name)?;
         let dynamic = |s: &str| s.contains("${");
+        if let StepKind::ReferenceInput(c) = &step.kind {
+            return (!c.columns.is_empty()
+                && c.columns.len() <= 1024
+                && !c.columns.iter().any(|v| dynamic(&v.name)))
+            .then(|| c.columns.iter().map(|v| v.name.clone()).collect());
+        }
         if let StepKind::DataGrid { columns, .. } = &step.kind {
             return (columns.len() <= 1024 && !columns.iter().any(|n| dynamic(n)))
                 .then(|| columns.clone());
@@ -262,6 +268,8 @@ fn known_schema(
                             "tolerance",
                             "status",
                             "exclusion_reason",
+                            "expected",
+                            "excluded",
                         ]
                         .iter()
                         .map(|s| (*s).into())
@@ -278,9 +286,17 @@ fn known_schema(
                 }
                 R::QualityGate(c) => schema.push(c.report_column.clone()),
                 R::UnitConvert(c) => schema.push(c.into.clone()),
-                R::Hierarchy(_) => {
+                R::FuzzyCluster(c) => schema.extend([
+                    c.cluster_column.clone(),
+                    c.size_column.clone(),
+                    c.key_column.clone(),
+                ]),
+                R::Hierarchy(c) => {
                     schema.push("hierarchy_path".into());
                     schema.push("hierarchy_depth".into());
+                    if c.mode == hoppin_engine::reliability::HierarchyMode::Ancestors {
+                        schema.extend([c.ancestor_column.clone(), c.distance_column.clone()]);
+                    }
                 }
                 R::ExternalUdf(c) => schema.extend(c.outputs.keys().cloned()),
             }
@@ -416,6 +432,27 @@ fn visit(
     nodes: &mut Vec<Node>,
     truncated: &mut bool,
 ) {
+    let mut pending = vec![key];
+    while let Some(key) = pending.pop() {
+        if seen.contains(&key) {
+            continue;
+        }
+        if seen.len() >= 256 {
+            *truncated = true;
+            break;
+        }
+        visit_one(definition, key, seen, nodes, truncated, &mut pending);
+    }
+}
+
+fn visit_one(
+    definition: &PipelineDef,
+    key: Key,
+    seen: &mut HashSet<Key>,
+    nodes: &mut Vec<Node>,
+    truncated: &mut bool,
+    pending: &mut Vec<Key>,
+) {
     if seen.contains(&key) {
         return;
     }
@@ -536,6 +573,12 @@ fn visit(
                                     add(&hop.from, main);
                                 }
                             }
+                            for (main, reference) in &options.block_by {
+                                add(from, reference);
+                                for hop in incoming.iter().filter(|h| &h.from != from) {
+                                    add(&hop.from, main);
+                                }
+                            }
                             for reference in [
                                 &options.valid_from,
                                 &options.valid_to,
@@ -583,8 +626,23 @@ fn visit(
                             status = "computed";
                             input_columns.push(c.column.clone());
                         }
+                        R::FuzzyCluster(c)
+                            if [&c.cluster_column, &c.size_column, &c.key_column]
+                                .contains(&column) =>
+                        {
+                            status = "computed";
+                            input_columns.extend(c.columns.clone());
+                            input_columns.extend(c.block_by.clone());
+                        }
                         R::Hierarchy(c)
-                            if ["hierarchy_path", "hierarchy_depth"].contains(&column.as_str()) =>
+                            if ["hierarchy_path", "hierarchy_depth"].contains(&column.as_str())
+                                || (c.mode
+                                    == hoppin_engine::reliability::HierarchyMode::Ancestors
+                                    && [
+                                        c.ancestor_column.as_str(),
+                                        c.distance_column.as_str(),
+                                    ]
+                                    .contains(&column.as_str())) =>
                         {
                             status = "computed";
                             input_columns.extend([c.id.clone(), c.parent.clone()]);
@@ -800,9 +858,8 @@ fn visit(
         status,
         dependencies: dependencies.clone(),
     });
-    for dependency in dependencies {
-        visit(definition, dependency, seen, nodes, truncated);
-    }
+    // An explicit DFS stack keeps instrumented Linux runs independent of graph depth.
+    pending.extend(dependencies.into_iter().rev());
 }
 
 #[cfg(test)]

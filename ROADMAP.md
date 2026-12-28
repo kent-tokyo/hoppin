@@ -26,25 +26,26 @@ Compatibility, Usability and Extensibility.
 
 This R1–R10 track is separate from the existing Hop phase numbers. See
 [implemented settings, limits and runnable examples](docs/generic-reliability.md).
-The entries below distinguish the initial implementation from remaining work;
-they are not a claim that all ten phases are complete.
+The accepted R1–R10 follow-ups now have local acceptance coverage within the
+limits below. Live Snowflake verification remains deferred by user request;
+this does not replace the separate Apache Hop migration roadmap.
 
-| Order | Theme | Initial implementation | Remaining acceptance/work |
+| Order | Theme | Implementation | Acceptance and limits |
 |---|---|---|---|
-| R1 | Advanced Lookup | Eight match modes, metadata, unmatched policies | Large-workload performance baselines |
-| R2 | Temporal processing | Stream temporal/as-of lookup, half-open intervals, overlap validation | Broader timestamp/interchange corpus |
+| R1 | Advanced Lookup | Eight match modes, metadata, unmatched policies | Measured: [1M-row release baseline](benchmarks/reliability-lookup-2026-12-27.md), 100k keys, 3 repetitions; all 27M output rows verified |
+| R2 | Temporal processing | Stream temporal/as-of lookup, half-open intervals, overlap validation | Implemented: nanosecond/date/UTC-offset corpus and CSV, SQLite, both Excel epochs and pinned-reference parity |
 | R3 | Data quality | Cross-column expressions, referential checks, dataset gates and persistent reviewed resume | Implemented; restart, concurrency, input-change and browser checks cover reviewed resume |
-| R4 | Schema drift | Name-based contracts, type/addition/missing/length checks | Sheet rename/header movement suggestions, cross-run snapshots |
-| R5 | Profiling | Stream reports and five-language CSV/Excel preview | Larger-data distribution visualizations and optional sampling strategies |
-| R6 | Reconciliation | Count/sum/null/distinct/duplicate comparison, decimal tolerances, explained exclusions | Live destination-specific staging acceptance |
-| R7 | Matching | Bounded fuzzy lookup and candidate inspection | Scalable blocking and clustering |
-| R8 | Traceability | Extended column dependencies and pinned reference versions | Managed reference catalog and runtime provenance |
-| R9 | Extensions | Typed REST/process batches; Python and user-selected WASM runtime protocol | Embedded WASM sandbox and native plugin lifecycle |
-| R10 | Advanced transforms | Bounded parent traversal and generic unit conversion | Ancestor row expansion and broader unit catalog |
+| R4 | Schema drift | Name-based runtime contracts; immutable input snapshots with explicit revision updates; CSV/Excel drift UI, confirmed sheet/header suggestions, embedded pipeline enforcement | Implemented; candidates cover the bounded preview grid and require confirmation |
+| R5 | Profiling | Bounded first/reservoir sampling, reproducible seed, numeric statistics/histograms and top-value distributions; configurable five-language CSV/Excel analysis | Implemented; sample scope, memory limitations and approximate display statistics are explicit |
+| R6 | Reconciliation | Aggregate adjustments with reasons and expected/excluded reports; opt-in staged DB totals; before-COMMIT target checks for full/scoped replacement | Local acceptance implemented; live Snowflake acceptance deferred by user request |
+| R7 | Matching | Exact blocked fuzzy indices with compact duplicate counts, optional normalization, and spillable connected-component candidate clusters | Implemented; explicit per-block work/memory bounds and preview scope |
+| R8 | Traceability | Column dependencies, immutable reference catalog, typed pinned snapshots and scoped runtime provenance | Implemented; full-read/checksum flags, bounded metadata and old-version retention are explicit |
+| R9 | Extensions | Typed REST/process/Python batches and checksum-pinned, import-free embedded WASM with fuel/memory/deadline limits | Implemented: persistent native C ABI worker, pinned identity, owned-buffer release and pre-commit shutdown; native code remains trusted |
+| R10 | Advanced transforms | Validated lazy ancestor expansion with cardinality limits; dimensioned unit catalog, exact rational arithmetic and explicit output rounding | Implemented; forest/index memory remains bounded and in-memory; recursive workflow execution is outside this step |
 
 ## Status
 
-Current version: 0.8.25 ([releases](https://github.com/kent-tokyo/hoppin/releases), crates.io and PyPI: `hoppin`). Hoppin reads CSV (CJK encodings), Excel, JSON, XML, Parquet, databases and REST APIs; runs pipelines and workflows with a graph engine; reloads chosen periods safely into Snowflake and databases; imports Apache Hop (and, for a limited set of steps, Pentaho) files; and offers a web editor with users and roles, schedules, a Python package and an MCP server. See the [README](README.md) and the [documentation index](docs/README.md).
+Current version: 0.8.26 ([releases](https://github.com/kent-tokyo/hoppin/releases), crates.io and PyPI: `hoppin`). Hoppin reads CSV (CJK encodings), Excel, JSON, XML, Parquet, databases and REST APIs; runs pipelines and workflows with a graph engine; reloads chosen periods safely into Snowflake and databases; imports Apache Hop (and, for a limited set of steps, Pentaho) files; and offers a web editor with users and roles, schedules, a Python package and an MCP server. See the [README](README.md) and the [documentation index](docs/README.md).
 
 Next: 0.9.0 Apache Hop compatibility (Phase 9) → 0.9.1 Pentaho `.ktr` / `.kjb` import (Phase 10) → 0.9.2 visual column mapping (Phase 11) → 0.9.3 step debugging and partial runs in the GUI (Phase 12) → 1.0.0 stability and production operations (Phase 13). 0.8.x patch releases keep improving accuracy, speed and memory use. The web GUI (Phase 6) keeps shipping in every release. The main tools Hoppin is compared with are Apache Hop, Pentaho Data Integration (Kettle), Talend Studio and KNIME.
 

@@ -96,6 +96,7 @@ pub struct Reconcile {
     budget: usize,
     absolute: Vec<Decimal>,
     relative: Vec<Decimal>,
+    excluded: Vec<Decimal>,
 }
 impl Reconcile {
     pub fn new(config: ReconcileOptions) -> Self {
@@ -113,6 +114,7 @@ impl Reconcile {
             budget,
             absolute: vec![],
             relative: vec![],
+            excluded: vec![],
         }
     }
 }
@@ -138,6 +140,9 @@ impl Transform for Reconcile {
             .iter()
             .map(|m| Metric::new(m, second))
             .collect::<Result<_, _>>()?;
+        self.absolute.clear();
+        self.relative.clear();
+        self.excluded.clear();
         for m in &self.config.metrics {
             let abs = self
                 .config
@@ -156,6 +161,25 @@ impl Transform for Reconcile {
             if abs < Decimal::ZERO || rel < Decimal::ZERO {
                 return Err(err("reconciliation tolerances must be nonnegative"));
             }
+            let excluded = self
+                .config
+                .excluded
+                .get(m)
+                .map(|v| numeric(&Value::Text(v.clone())))
+                .transpose()?
+                .unwrap_or_else(|| {
+                    if m == "count" {
+                        Decimal::from(self.config.excluded_rows)
+                    } else {
+                        Decimal::ZERO
+                    }
+                });
+            if !m.starts_with("sum:") && (excluded < Decimal::ZERO || !excluded.fract().is_zero()) {
+                return Err(err(
+                    "excluded count/cardinality metrics must be nonnegative integers",
+                ));
+            }
+            self.excluded.push(excluded);
             self.absolute.push(abs);
             self.relative.push(rel);
         }
@@ -168,6 +192,8 @@ impl Transform for Reconcile {
                 "tolerance",
                 "status",
                 "exclusion_reason",
+                "expected",
+                "excluded",
             ]
             .iter()
             .map(|s| Field::new(*s, DataType::String))
@@ -188,15 +214,13 @@ impl Transform for Reconcile {
     }
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         let mut rows = vec![];
+        let mut failures = Vec::new();
         for (i, (a, b)) in self.left.iter().zip(&self.right).enumerate() {
-            let expected = if a.op == "count" {
-                crate::expr::exact_add(a.value, -Decimal::from(self.config.excluded_rows))
-                    .ok_or_else(|| err("exclusion count overflow"))?
-            } else {
-                a.value
-            };
-            if expected < Decimal::ZERO && a.op == "count" {
-                return Err(err("excluded-rows exceeds input count"));
+            let excluded = self.excluded[i];
+            let expected = crate::expr::exact_add(a.value, -excluded)
+                .ok_or_else(|| err("exclusion adjustment overflow"))?;
+            if expected < Decimal::ZERO && a.op != "sum" {
+                return Err(err("excluded adjustment exceeds input metric"));
             }
             let diff = crate::expr::exact_add(b.value, -expected)
                 .ok_or_else(|| err("reconciliation difference overflow"))?;
@@ -205,19 +229,8 @@ impl Transform for Reconcile {
                     .ok_or_else(|| err("reconciliation tolerance overflow"))?,
             );
             let failed = diff.abs() > tol;
-            if failed && self.config.action != Action::Warn {
-                return Err(err(format!(
-                    "reconcile {}: input {}, output {}, excluded {}, difference {diff}; {}",
-                    a.name,
-                    a.value,
-                    b.value,
-                    self.config.excluded_rows,
-                    if self.config.action == Action::Hold {
-                        "approval required; output withheld"
-                    } else {
-                        "output withheld"
-                    }
-                )));
+            if failed {
+                failures.push(format!("{}: input {}, excluded {excluded}, expected {expected}, output {}, difference {diff}, tolerance {tol}",a.name,a.value,b.value));
             }
             rows.push(Row {
                 row: i as u64 + 1,
@@ -233,11 +246,24 @@ impl Transform for Reconcile {
                         "pass".into()
                     },
                     self.config.exclusion_reason.clone().unwrap_or_default(),
+                    expected.to_string(),
+                    excluded.to_string(),
                 ]
                 .into_iter()
                 .map(Value::Text)
                 .collect(),
             });
+        }
+        if !failures.is_empty() && self.config.action != Action::Warn {
+            return Err(err(format!(
+                "reconcile {}; {}",
+                failures.join("; "),
+                if self.config.action == Action::Hold {
+                    "approval required; output withheld"
+                } else {
+                    "output withheld"
+                }
+            )));
         }
         Ok(Box::new(rows.into_iter().map(Ok)))
     }

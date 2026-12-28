@@ -400,6 +400,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             delete_when: f(delete_when),
         },
         StepKind::DbOutput {
+            sum_columns,
             url,
             table,
             truncate,
@@ -412,6 +413,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             stage,
             stage_url,
         } => StepKind::DbOutput {
+            sum_columns: sum_columns.iter().map(|v| f(v)).collect(),
             url: f(url),
             table: f(table),
             truncate: *truncate,
@@ -553,6 +555,21 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             how: f(how),
             memory: o(memory, f),
         },
+        StepKind::ReferenceInput(c) => {
+            let mut c = (*c).clone();
+            c.file = f(&c.file);
+            c.reference = f(&c.reference);
+            c.version = f(&c.version);
+            c.sha256 = f(&c.sha256);
+            StepKind::ReferenceInput(c)
+        }
+        StepKind::ReferenceOutput(c) => {
+            let mut c = (*c).clone();
+            c.file = f(&c.file);
+            c.reference = f(&c.reference);
+            c.version = f(&c.version);
+            StepKind::ReferenceOutput(c)
+        }
         StepKind::Reliability(c) => StepKind::Reliability(Box::new(c.substitute(f))),
         StepKind::Lookup {
             from,

@@ -19,7 +19,7 @@ for (const [locale, title, key] of [
     const profile = page.getByRole('region', { name: title, exact: true });
     await expect(profile.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(profile.getByText(key, { exact: true }).first()).toBeVisible();
-    await expect(profile.locator('tbody tr')).toHaveCount(3);
+    await expect(profile.locator('table.summary tbody tr')).toHaveCount(3);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (locale === "ja") await page.screenshot({ path: testInfo.outputPath("profile.png"), fullPage: true, animations: "disabled" });
   });
@@ -50,5 +50,5 @@ test('Excel preview displays its profile and API sample scope', async ({ page, r
   await page.locator('input[type=file]').setInputFiles({name:'report_layout.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer});
   const profile = page.getByRole('region',{name:'データ分析',exact:true});
   await expect(profile).toBeVisible();
-  await expect(profile.locator('tbody tr')).toHaveCount(data.headers.length);
+  await expect(profile.locator('table.summary tbody tr')).toHaveCount(data.headers.length);
 });

@@ -10,6 +10,7 @@ pub enum Definition {
     Reconcile(ReconcileOptions),
     UnitConvert(UnitOptions),
     Hierarchy(HierarchyOptions),
+    FuzzyCluster(ClusterOptions),
 }
 fn batch() -> usize {
     128
@@ -23,7 +24,7 @@ fn max_bytes() -> usize {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct UdfOptions {
-    /// rest or process; process programs are trusted code, never a sandbox.
+    /// REST, trusted process, or import-free sandboxed WASM.
     pub transport: String,
     pub url: Option<String>,
     pub program: Option<String>,
@@ -41,7 +42,39 @@ pub struct UdfOptions {
     pub timeout_ms: u64,
     #[serde(default = "max_bytes")]
     pub max_bytes: usize,
+    pub plugin_id: Option<String>,
+    pub plugin_version: Option<String>,
+    #[serde(
+        default = "plugin_config",
+        skip_serializing_if = "default_plugin_config"
+    )]
+    pub plugin_config: String,
+    pub module: Option<String>,
+    pub module_sha256: Option<String>,
+    #[serde(default = "wasm_fuel", skip_serializing_if = "default_wasm_fuel")]
+    pub fuel: u64,
+    #[serde(default = "wasm_memory", skip_serializing_if = "default_wasm_memory")]
+    pub memory: String,
 }
+fn plugin_config() -> String {
+    "{}".into()
+}
+fn default_plugin_config(s: &str) -> bool {
+    s == "{}"
+}
+fn wasm_fuel() -> u64 {
+    10_000_000
+}
+fn wasm_memory() -> String {
+    "16 MiB".into()
+}
+fn default_wasm_fuel(n: &u64) -> bool {
+    *n == wasm_fuel()
+}
+fn default_wasm_memory(n: &str) -> bool {
+    n == "16 MiB"
+}
+
 fn report() -> String {
     "quality_report".into()
 }
@@ -56,7 +89,22 @@ fn depth() -> usize {
 pub struct ProfileOptions {
     #[serde(default = "sample")]
     pub sample_size: usize,
+    #[serde(default)]
+    pub sampling: Sampling,
+    #[serde(default = "sample_seed")]
+    pub seed: u64,
 }
+pub fn sample_seed() -> u64 {
+    42
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sampling {
+    #[default]
+    First,
+    Reservoir,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {
@@ -117,6 +165,9 @@ pub struct ReconcileOptions {
     /// Rows intentionally excluded, used only for the count metric.
     #[serde(default)]
     pub excluded_rows: u64,
+    /// Explicit aggregate adjustments for explained exclusions, by metric.
+    #[serde(default)]
+    pub excluded: BTreeMap<String, String>,
     pub exclusion_reason: Option<String>,
     pub memory: Option<String>,
 }
@@ -130,6 +181,10 @@ pub struct UnitOptions {
     /// Optional user-defined affine conversion: output = input * factor + offset.
     pub factor: Option<String>,
     pub offset: Option<String>,
+    #[serde(default = "unit_scale")]
+    pub scale: u8,
+    #[serde(default)]
+    pub rounding: UnitRounding,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -138,6 +193,74 @@ pub struct HierarchyOptions {
     pub parent: String,
     #[serde(default = "depth")]
     pub max_depth: usize,
+    pub memory: Option<String>,
+    #[serde(default)]
+    pub mode: HierarchyMode,
+    #[serde(default)]
+    pub include_self: bool,
+    #[serde(default = "hierarchy_rows")]
+    pub max_rows: u64,
+    #[serde(default = "ancestor_column")]
+    pub ancestor_column: String,
+    #[serde(default = "distance_column")]
+    pub distance_column: String,
+}
+fn unit_scale() -> u8 {
+    18
+}
+fn hierarchy_rows() -> u64 {
+    1_000_000
+}
+fn ancestor_column() -> String {
+    "hierarchy_ancestor".into()
+}
+fn distance_column() -> String {
+    "hierarchy_distance".into()
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HierarchyMode {
+    #[default]
+    Paths,
+    Ancestors,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnitRounding {
+    #[default]
+    HalfEven,
+    Error,
+}
+fn threshold() -> f64 {
+    0.8
+}
+fn cluster_column() -> String {
+    "cluster_id".into()
+}
+fn size_column() -> String {
+    "cluster_size".into()
+}
+fn key_column() -> String {
+    "cluster_key".into()
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ClusterOptions {
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub block_by: Vec<String>,
+    #[serde(default = "threshold")]
+    pub threshold: f64,
+    #[serde(default)]
+    pub normalize: bool,
+    #[serde(default)]
+    pub nulls_equal: bool,
+    #[serde(default = "cluster_column")]
+    pub cluster_column: String,
+    #[serde(default = "size_column")]
+    pub size_column: String,
+    #[serde(default = "key_column")]
+    pub key_column: String,
     pub memory: Option<String>,
 }
 impl Definition {
@@ -150,6 +273,7 @@ impl Definition {
             Self::Reconcile(_) => "reconcile",
             Self::UnitConvert(_) => "unit-convert",
             Self::Hierarchy(_) => "hierarchy",
+            Self::FuzzyCluster(_) => "fuzzy-cluster",
         }
     }
     pub fn second_input(&self) -> Option<&str> {
@@ -163,6 +287,7 @@ impl Definition {
             Self::QualityGate(c) => c.memory.as_deref(),
             Self::Reconcile(c) => c.memory.as_deref(),
             Self::Hierarchy(c) => c.memory.as_deref(),
+            Self::FuzzyCluster(c) => c.memory.as_deref(),
             _ => None,
         };
         if let Some(m) = mem
@@ -172,8 +297,8 @@ impl Definition {
         }
         match self {
             Self::ExternalUdf(c) => {
-                if !["rest", "process"].contains(&c.transport.as_str()) {
-                    return Err("UDF transport must be rest or process".into());
+                if !["rest", "process", "wasm", "native"].contains(&c.transport.as_str()) {
+                    return Err("UDF transport must be rest, process, wasm or native".into());
                 }
                 if c.batch_size == 0
                     || c.batch_size > 10000
@@ -187,8 +312,97 @@ impl Definition {
                             .into(),
                     );
                 }
-                if c.columns.is_empty() || c.outputs.is_empty() {
-                    return Err("UDF needs input columns and typed outputs".into());
+                if c.columns.is_empty()
+                    || c.outputs.is_empty()
+                    || c.columns.len() > 2048
+                    || c.outputs.len() > 2048
+                    || c.columns
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != c.columns.len()
+                    || c.columns
+                        .iter()
+                        .chain(c.outputs.keys())
+                        .any(|s| s.is_empty() || s.len() > 4096)
+                {
+                    return Err("UDF needs 1..2048 distinct input columns and typed outputs with names up to 4096 bytes".into());
+                }
+                if c.transport != "native"
+                    && (c.plugin_id.is_some()
+                        || c.plugin_version.is_some()
+                        || c.plugin_config != "{}")
+                {
+                    return Err(
+                        "plugin-id, plugin-version and plugin-config require native transport"
+                            .into(),
+                    );
+                }
+                if ["wasm", "native"].contains(&c.transport.as_str()) {
+                    if c.url.is_some()
+                        || (c.transport == "wasm" && c.program.is_some())
+                        || !c.arguments.is_empty()
+                        || !c.headers.is_empty()
+                        || (c.transport == "wasm" && !c.environment.is_empty())
+                    {
+                        return Err(
+                            "WASM/native UDF does not accept REST or custom argument settings"
+                                .into(),
+                        );
+                    }
+                    if c.module.as_ref().is_none_or(|v| {
+                        v.trim().is_empty() || crate::remote::Remote::parse(v).is_some()
+                    }) {
+                        return Err("WASM/native UDF needs a local module file".into());
+                    }
+                    let digest = c
+                        .module_sha256
+                        .as_deref()
+                        .ok_or("WASM/native UDF needs module-sha256")?;
+                    if !digest.contains("${") {
+                        crate::reference::digest_bytes(digest)?;
+                    }
+                    if c.fuel == 0 || c.fuel > 100_000_000 {
+                        return Err("WASM fuel must be 1..100000000".into());
+                    }
+                    if !c.memory.contains("${") {
+                        let n = crate::spill::parse_memory(&c.memory)?;
+                        if !(65536..=256 * 1024 * 1024).contains(&n) {
+                            return Err("WASM memory must be 64 KiB..256 MiB".into());
+                        }
+                    }
+                } else if c.module.is_some() || c.module_sha256.is_some() {
+                    return Err("module and module-sha256 require wasm or native transport".into());
+                }
+                if c.transport == "native" {
+                    for value in [&c.plugin_id, &c.plugin_version] {
+                        if value.as_ref().is_none_or(|s| {
+                            s.is_empty()
+                                || s.len() > 128
+                                || !s
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
+                        }) {
+                            return Err("native UDF needs plugin-id and plugin-version (1..128 ASCII identifier characters)".into());
+                        }
+                    }
+                    if c.program.as_ref().is_some_and(|p| {
+                        !p.contains("${") && !std::path::Path::new(p).is_absolute()
+                    }) {
+                        return Err("native UDF program must be an absolute Hoppin CLI path".into());
+                    }
+                    if c.fuel != wasm_fuel() || c.memory != wasm_memory() {
+                        return Err("native code does not support WASM fuel/memory limits".into());
+                    }
+                    if c.plugin_config.len() > 65536 {
+                        return Err("native plugin-config exceeds 64 KiB".into());
+                    }
+                    if !c.plugin_config.contains("${")
+                        && !serde_json::from_str::<serde_json::Value>(&c.plugin_config)
+                            .is_ok_and(|v| v.is_object())
+                    {
+                        return Err("plugin-config must be a JSON object".into());
+                    }
                 }
                 if c.transport == "rest" {
                     if c.program.is_some() || !c.arguments.is_empty() || !c.environment.is_empty() {
@@ -199,7 +413,7 @@ impl Definition {
                     }) {
                         return Err("REST UDF needs an HTTP(S) url".into());
                     }
-                } else {
+                } else if c.transport == "process" {
                     if c.url.is_some() || !c.headers.is_empty() {
                         return Err("process UDF does not accept REST settings".into());
                     }
@@ -266,15 +480,30 @@ impl Definition {
                 }
             }
             Self::Reconcile(c) => {
-                if c.metrics.is_empty() {
-                    return Err("reconcile needs metrics".into());
+                if c.metrics.is_empty() || c.metrics.len() > 128 {
+                    return Err("reconcile needs 1..128 metrics".into());
                 }
-                if c.excluded_rows > 0
+                if (c.excluded_rows > 0 || !c.excluded.is_empty())
                     && c.exclusion_reason
                         .as_ref()
                         .is_none_or(|s| s.trim().is_empty())
                 {
-                    return Err("excluded-rows needs an exclusion-reason".into());
+                    return Err("exclusions need an exclusion-reason".into());
+                }
+                if (c.excluded_rows > 0
+                    && (!c.metrics.iter().any(|m| m == "count")
+                        || c.excluded.contains_key("count")))
+                    || c.excluded.keys().any(|k| !c.metrics.contains(k))
+                {
+                    return Err("excluded metrics must appear in metrics; use excluded-rows or excluded.count, not both".into());
+                }
+                if c.metrics
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != c.metrics.len()
+                {
+                    return Err("reconcile metrics must be unique".into());
                 }
                 if c.tolerance
                     .keys()
@@ -284,8 +513,49 @@ impl Definition {
                     return Err("tolerance names must appear in metrics".into());
                 }
             }
-            Self::Hierarchy(c) if c.max_depth == 0 || c.max_depth > 10000 => {
-                return Err("max-depth must be 1..10000".into());
+            Self::FuzzyCluster(c) => {
+                if c.columns.is_empty()
+                    || c.columns.len() > 16
+                    || c.block_by.len() > 32
+                    || c.columns
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != c.columns.len()
+                    || c.block_by
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != c.block_by.len()
+                {
+                    return Err("fuzzy-cluster needs 1..16 distinct text columns and at most 32 distinct blocking columns".into());
+                }
+                if !c.threshold.is_finite() || !(0.0..=1.0).contains(&c.threshold) {
+                    return Err("fuzzy-cluster threshold must be 0..1".into());
+                }
+            }
+            Self::UnitConvert(c) if c.scale > 28 => {
+                return Err("unit-convert scale must be 0..28".into());
+            }
+            Self::Hierarchy(c) => {
+                if c.max_depth == 0 || c.max_depth > 10000 {
+                    return Err("max-depth must be 1..10000".into());
+                }
+                if c.max_rows == 0 {
+                    return Err("hierarchy max-rows must be positive".into());
+                }
+                if c.mode == HierarchyMode::Ancestors
+                    && (c.ancestor_column.is_empty()
+                        || c.distance_column.is_empty()
+                        || c.ancestor_column == c.distance_column)
+                {
+                    return Err(
+                        "ancestor and distance columns must be nonempty and distinct".into(),
+                    );
+                }
+                if c.mode == HierarchyMode::Paths && c.include_self {
+                    return Err("include-self requires hierarchy mode=ancestors".into());
+                }
             }
             _ => {}
         }

@@ -1,0 +1,21 @@
+format = 1
+name = "Save typed product prices v1"
+fail-on-rejected = true
+
+[[steps]]
+name = "prices"
+type = "data-grid"
+columns = ["code", "price"]
+rows = [["001", "100.00"], ["002", "120.50"]]
+
+[[steps]]
+name = "types"
+type = "cast"
+columns = {price = "decimal(12,2)"}
+
+[[steps]]
+name = "snapshot"
+type = "reference-output"
+file = "reference-prices.hoppin-ref"
+reference = "Product prices"
+version = "v1"

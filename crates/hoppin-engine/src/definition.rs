@@ -140,6 +140,8 @@ pub struct StepDef {
 /// What a step does. Every text setting may use `${PARAMETER}`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepKind {
+    ReferenceInput(Box<crate::reference::Input>),
+    ReferenceOutput(Box<crate::reference::Output>),
     CsvInput {
         file: String,
         /// `None`: detect.
@@ -327,6 +329,8 @@ pub enum StepKind {
     },
     /// Add the rows to a table, in one transaction: all rows or none.
     DbOutput {
+        /// Verify exact source totals against staged numeric values before publication.
+        sum_columns: Vec<String>,
         url: String,
         table: String,
         /// Delete the table's rows first (in the same transaction).
@@ -830,6 +834,8 @@ pub struct PivotColumn {
 pub const STEP_TYPES: &[&str] = &[
     "csv-input",
     "excel-input",
+    "reference-input",
+    "reference-output",
     "csv-output",
     "excel-output",
     "json-input",
@@ -877,6 +883,7 @@ pub const STEP_TYPES: &[&str] = &[
     "external-udf",
     "profile",
     "quality-gate",
+    "fuzzy-cluster",
     "schema-contract",
     "reconcile",
     "unit-convert",
@@ -966,7 +973,7 @@ impl StepKind {
             | StepKind::DynamoOutput(_)
             | StepKind::ElasticOutput(_) => true,
             StepKind::Reliability(c) => {
-                matches!(**c, crate::reliability::Definition::ExternalUdf(_))
+                matches!(&**c, crate::reliability::Definition::ExternalUdf(u) if u.transport!="wasm")
             }
             StepKind::DbQuery(d) => d.may_write(),
             StepKind::ClickHouseInput(c) => c
@@ -1010,6 +1017,8 @@ impl StepKind {
 
     pub fn type_name(&self) -> &'static str {
         match self {
+            StepKind::ReferenceInput(_) => "reference-input",
+            StepKind::ReferenceOutput(_) => "reference-output",
             StepKind::CsvInput { .. } => "csv-input",
             StepKind::ExcelInput { .. } => "excel-input",
             StepKind::CsvOutput { .. } => "csv-output",
@@ -1137,6 +1146,8 @@ impl StepKind {
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetOutput { file, .. } => Some(file),
+            StepKind::ReferenceInput(i) => Some(&i.file),
+            StepKind::ReferenceOutput(o) => Some(&o.file),
             StepKind::FormatInput(i) => Some(&i.file),
             StepKind::FormatOutput(o) => Some(&o.file),
             _ => None,
@@ -1190,7 +1201,8 @@ impl StepKind {
     pub fn is_input(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvInput { .. }
+            StepKind::ReferenceInput(_)
+                | StepKind::CsvInput { .. }
                 | StepKind::ExcelInput { .. }
                 | StepKind::JsonInput { .. }
                 | StepKind::ParquetInput { .. }
@@ -1246,7 +1258,8 @@ impl StepKind {
     pub fn is_output(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvOutput { .. }
+            StepKind::ReferenceOutput(_)
+                | StepKind::CsvOutput { .. }
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
                 | StepKind::JsonGroupFile { .. }

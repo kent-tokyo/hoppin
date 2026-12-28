@@ -20,6 +20,8 @@ ldap = ["dep:ldap3"]
 mongodb = ["dep:mongodb", "dep:bson"]
 
 [dependencies]
+wasmparser = { version = "0.228", default-features = false, features = ["std"] }
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "deterministic", "portable-dispatch"] }
 foldhash.workspace = true
 simdutf8.workspace = true
 flate2.workspace = true
@@ -93,6 +95,7 @@ nix = { version = "0.31", default-features = false, features = ["signal"] }
 process-wrap = { version = "9.1", default-features = false, features = ["std", "job-object"] }
 
 [dev-dependencies]
+wat = "1"
 hoppin-csv.workspace = true
 
 [lints]
