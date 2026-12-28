@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
-- CI: the nightly macOS and Windows run no longer cancels the run of a merge into main, and the weekly benchmark neither compares a release with itself nor fails on a single noisy measurement.
+- Tests: the KNIME and Talend conversions and the reading back of service and database steps are covered.
 
 ## [0.8.26] - 2026-12-28
 
