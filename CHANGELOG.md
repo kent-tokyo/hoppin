@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Tests: Elasticsearch, ClickHouse, Trino, DynamoDB and FalkorDB against local stand-in servers, and the import of Hop's Neo4j, MongoDB and LDAP transforms.
+- Tests: Bolt, FTP, Cassandra and Firebird values; DBF, Avro and LZH reading; versions, approvals, promotion, reference data and quality reviews over the Web API; `lineage`, `serve`, `hop audit` and the native plugin host.
 
 ## [0.8.27] - 2026-12-28
 
