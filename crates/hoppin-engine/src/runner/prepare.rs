@@ -322,6 +322,17 @@ pub(super) fn prepare(
             preview.check(step, &opts.base_dir)?;
         }
     }
+    // Read after the preview check, which keeps the path inside its folders.
+    for step in &mut steps {
+        if let StepKind::Reliability(c) = &mut step.kind
+            && let crate::reliability::Definition::QualityGate(c) = &mut **c
+            && let Some(file) = &c.rules_file
+        {
+            let path = resolve_path(file, &opts.base_dir);
+            c.load_rules(&path)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        }
+    }
     if !steps.iter().any(|s| s.kind.is_input()) {
         return Err(
             "the pipeline has no input: add an input step such as csv-input, excel-input, json-input, parquet-input, rest-input or db-input"

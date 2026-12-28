@@ -80,7 +80,14 @@ impl LocalPreview<'_> {
                 }
             }
             StepKind::Reliability(c)
-                if !matches!(**c, crate::reliability::Definition::ExternalUdf(_)) => {}
+                if !matches!(**c, crate::reliability::Definition::ExternalUdf(_)) =>
+            {
+                if let crate::reliability::Definition::QualityGate(c) = &mut **c
+                    && let Some(file) = &mut c.rules_file
+                {
+                    self.local_input(name, file, base_dir)?;
+                }
+            }
             StepKind::DataGrid { .. }
             | StepKind::Select { .. }
             | StepKind::Remove { .. }

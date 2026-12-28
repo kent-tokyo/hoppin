@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `quality-gate` can take its rules from a file (`rules-file`) shared between
+  pipelines; the file has a `version`, `rules-version` pins it, and the report
+  shows it.
 - `hoppin run` counts the rejected rows of each step by column and kind of problem (`reasons` in `--json`).
 
 ### Changed

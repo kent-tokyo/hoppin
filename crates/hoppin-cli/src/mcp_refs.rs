@@ -200,6 +200,11 @@ impl Refs {
                 self.path(f, base, scope, file);
             }
             StepKind::Reliability(c) => {
+                if let Reliability::QualityGate(c) = &**c
+                    && let Some(rules) = &c.rules_file
+                {
+                    self.path(rules, base, scope, file);
+                }
                 if let Reliability::ExternalUdf(c) = &**c {
                     if ["wasm", "native"].contains(&c.transport.as_str())
                         && let Some(module) = &c.module

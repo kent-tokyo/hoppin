@@ -38,7 +38,13 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "memory",
         ],
         "profile" => &["sample-size", "sampling", "seed"],
-        "quality-gate" => &["rules", "report-column", "memory"],
+        "quality-gate" => &[
+            "rules",
+            "rules-file",
+            "rules-version",
+            "report-column",
+            "memory",
+        ],
         "schema-contract" => &[
             "columns",
             "optional",

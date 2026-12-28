@@ -130,7 +130,14 @@ pub struct GateRule {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct GateOptions {
+    #[serde(default)]
     pub rules: Vec<GateRule>,
+    /// A TOML file of rules shared between pipelines, instead of `rules`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules_file: Option<String>,
+    /// The version the rules file must have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules_version: Option<String>,
     #[serde(default = "report")]
     pub report_column: String,
     pub memory: Option<String>,
@@ -431,42 +438,16 @@ impl Definition {
             Self::Profile(c) if c.sample_size == 0 || c.sample_size > 1_000_000 => {
                 return Err("sample-size must be 1..1000000".into());
             }
-            Self::QualityGate(c) => {
-                if c.rules.is_empty() {
-                    return Err("quality-gate requires rules".into());
+            Self::QualityGate(c) => match &c.rules_file {
+                Some(_) if !c.rules.is_empty() => {
+                    return Err("quality-gate takes rules or rules-file, not both".into());
                 }
-                let mut names = std::collections::HashSet::new();
-                for r in &c.rules {
-                    if r.name.is_empty() || !names.insert(&r.name) {
-                        return Err("quality-gate rule names must be nonempty and unique".into());
-                    }
-                    if ![
-                        "row-count",
-                        "null-rate",
-                        "duplicate-count",
-                        "failure-rate",
-                        "sum",
-                    ]
-                    .contains(&r.metric.as_str())
-                    {
-                        return Err(format!("unknown quality metric {}", r.metric));
-                    }
-                    if r.min.is_none() && r.max.is_none() {
-                        return Err(format!("rule {} needs min or max", r.name));
-                    }
-                    if r.metric == "failure-rate" && r.condition.is_none() {
-                        return Err("failure-rate needs a condition (true means valid)".into());
-                    }
-                    if ["null-rate", "duplicate-count", "sum"].contains(&r.metric.as_str())
-                        && r.columns.is_empty()
-                    {
-                        return Err(format!("{} needs columns", r.metric));
-                    }
-                    if r.metric == "sum" && r.columns.len() != 1 {
-                        return Err("sum needs one column".into());
-                    }
+                Some(_) => {}
+                None if c.rules_version.is_some() && c.rules.is_empty() => {
+                    return Err("rules-version needs rules-file".into());
                 }
-            }
+                None => check_rules(&c.rules)?,
+            },
             Self::SchemaContract(c) => {
                 if c.columns.is_empty() {
                     return Err("schema-contract needs columns".into());
@@ -584,5 +565,83 @@ impl Definition {
         walk(&mut v, f);
         v.try_into()
             .expect("substitution preserves the definition shape")
+    }
+}
+
+/// The rules of a quality gate, written in the step or read from a file.
+fn check_rules(rules: &[GateRule]) -> Result<(), String> {
+    if rules.is_empty() {
+        return Err("quality-gate requires rules".into());
+    }
+    let mut names = std::collections::HashSet::new();
+    for r in rules {
+        if r.name.is_empty() || !names.insert(&r.name) {
+            return Err("quality-gate rule names must be nonempty and unique".into());
+        }
+        if ![
+            "row-count",
+            "null-rate",
+            "duplicate-count",
+            "failure-rate",
+            "sum",
+        ]
+        .contains(&r.metric.as_str())
+        {
+            return Err(format!("unknown quality metric {}", r.metric));
+        }
+        if r.min.is_none() && r.max.is_none() {
+            return Err(format!("rule {} needs min or max", r.name));
+        }
+        if r.metric == "failure-rate" && r.condition.is_none() {
+            return Err("failure-rate needs a condition (true means valid)".into());
+        }
+        if ["null-rate", "duplicate-count", "sum"].contains(&r.metric.as_str())
+            && r.columns.is_empty()
+        {
+            return Err(format!("{} needs columns", r.metric));
+        }
+        if r.metric == "sum" && r.columns.len() != 1 {
+            return Err("sum needs one column".into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulesFile {
+    version: String,
+    rules: Vec<GateRule>,
+}
+
+impl GateOptions {
+    /// Puts the rules of `rules-file` in their place; `path` is where it is.
+    /// The version of the file stays in `rules-version` for the report.
+    pub fn load_rules(&mut self, path: &std::path::Path) -> Result<(), String> {
+        use std::io::Read;
+        const MAX: u64 = 1 << 20;
+        let what = path.display();
+        let mut text = String::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX + 1).read_to_string(&mut text))
+            .map_err(|e| format!("rules file {what}: {e}"))?;
+        if text.len() as u64 > MAX {
+            return Err(format!("rules file {what}: larger than 1 MiB"));
+        }
+        let file: RulesFile =
+            toml::from_str(&text).map_err(|e| format!("rules file {what}: {e}"))?;
+        if let Some(want) = &self.rules_version
+            && *want != file.version
+        {
+            return Err(format!(
+                "rules file {what} is version {}, the step asks for {want}",
+                file.version
+            ));
+        }
+        check_rules(&file.rules).map_err(|e| format!("rules file {what}: {e}"))?;
+        self.rules = file.rules;
+        self.rules_version = Some(file.version);
+        self.rules_file = None;
+        Ok(())
     }
 }
