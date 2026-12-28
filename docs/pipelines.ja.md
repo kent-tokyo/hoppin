@@ -63,7 +63,7 @@ file = "out/売上_${YM}.csv"
 | `shapefile-input` | `file`(`.shp`。同じ名前の `.dbf` を並べて置く。まとめた zip も可)。`columns`、`encoding`(属性の文字コード。`dbf-input` と同じ)。行は属性と、図形を WKT にした `geometry` 列(表に `geometry` 列があれば `geometry_wkt`)。座標は保存されたままで、`.prj` の投影は適用しない。マルチパッチは読めない |
 | `dbf-input` | `file`（dBase III / IV、Visual FoxPro。メモファイルも読む）。`encoding`（省略時は `.cpg` ファイルかヘッダーの言語バイトから）、`columns`、`include-deleted`。数値は正確に読む。NULL 可の列を持つ VFP の表は非対応 |
 | `geojson-input` | `file`(FeatureCollection または Feature)。`columns`。各行は properties(と `id`)の列と、図形を WKT で持つ `geometry` 列になる。整数だけの列は `integer`、`true` / `false` は `boolean`、ほかは文字列(入れ子は JSON) |
-| `geopackage-input` | `file`(`.gpkg`)。`table`(表が複数あるときは必須)。`columns`。図形は `geometry` 列の WKT(座標は格納値のまま)。`INTEGER` は `integer`、`BOOLEAN` は `boolean`、ほかは文字列(バイナリは 16 進)。曲線の図形は読めない |
+| `geopackage-input` | `file`(`.gpkg`)。`table`(表が複数あるときは必須)。`columns`。図形は `geometry` 列の WKT(座標は格納値のまま)。`INTEGER` は `integer`、`BOOLEAN` は `boolean`、ほかは文字列(バイナリは 16 進)。表の全行を読み、読んだ件数が表の件数と違えば実行は失敗する。曲線の図形は読めない |
 | `ltsv-input` | `file`(1 行 1 レコード、タブ区切りの `ラベル:値`)。`encoding`(既定は `utf-8`)、`columns`。列はいずれかの行にあるラベルで、すべて文字列 |
 | `avro-input` | `file`（Avro のオブジェクトコンテナー）。`columns`。小数は正確に読み、入れ子のレコード・配列・マップは JSON 文字列になる |
 | `access-input` | `file`（`.mdb` / `.accdb`）。`table`。`columns`、`password`。読み込み専用 |
