@@ -9,9 +9,15 @@ use hoppin_core::output::OutputFile;
 pub(crate) mod access;
 pub(crate) mod arrow;
 pub(crate) mod avro;
+pub(crate) mod copybook;
 pub(crate) mod dbf;
+pub(crate) mod dbf_write;
 pub(crate) mod ebcdic;
 pub(crate) mod fixed;
+pub(crate) mod geo;
+pub(crate) mod ltsv;
+pub(crate) mod ods;
+mod records;
 pub(crate) mod regex;
 pub(crate) mod sas;
 pub(crate) mod shapefile;
@@ -46,6 +52,9 @@ pub enum InputFormat {
     Spss(spss::ReadOptions),
     Stata(stata::ReadOptions),
     Shapefile(shapefile::ReadOptions),
+    GeoJson(geo::GeoJsonOptions),
+    GeoPackage(geo::GeoPackageOptions),
+    Ltsv(ltsv::ReadOptions),
 }
 
 /// A file written by one of these formats.
@@ -66,6 +75,9 @@ pub enum OutputFormat {
     Arrow {
         compression: Option<String>,
     },
+    Ltsv(ltsv::WriteOptions),
+    Dbf(dbf_write::WriteOptions),
+    Ods(ods::WriteOptions),
 }
 
 impl InputFormat {
@@ -81,6 +93,9 @@ impl InputFormat {
             InputFormat::Spss(_) => "spss-input",
             InputFormat::Stata(_) => "stata-input",
             InputFormat::Shapefile(_) => "shapefile-input",
+            InputFormat::GeoJson(_) => "geojson-input",
+            InputFormat::GeoPackage(_) => "geopackage-input",
+            InputFormat::Ltsv(_) => "ltsv-input",
         }
     }
 
@@ -96,6 +111,9 @@ impl InputFormat {
             InputFormat::Spss(o) => Box::new(spss::Source::open(path, o)?),
             InputFormat::Stata(o) => Box::new(stata::Source::open(path, o)?),
             InputFormat::Shapefile(o) => Box::new(shapefile::Source::open(path, o)?),
+            InputFormat::GeoJson(o) => Box::new(geo::GeoJsonSource::open(path, o)?),
+            InputFormat::GeoPackage(o) => Box::new(geo::GeoPackageSource::open(path, o)?),
+            InputFormat::Ltsv(o) => Box::new(ltsv::Source::open(path, o)?),
         })
     }
 }
@@ -106,6 +124,9 @@ impl OutputFormat {
             OutputFormat::FixedWidth(_) => "fixed-width-output",
             OutputFormat::Avro { .. } => "avro-output",
             OutputFormat::Arrow { .. } => "arrow-output",
+            OutputFormat::Ltsv(_) => "ltsv-output",
+            OutputFormat::Dbf(_) => "dbf-output",
+            OutputFormat::Ods(_) => "ods-output",
         }
     }
 
@@ -118,6 +139,9 @@ impl OutputFormat {
             OutputFormat::Arrow { compression } => {
                 Box::new(arrow::Writer::new(file, compression.as_deref())?)
             }
+            OutputFormat::Ltsv(o) => Box::new(ltsv::Writer::new(file, o)?),
+            OutputFormat::Dbf(o) => Box::new(dbf_write::Writer::new(file, o)?),
+            OutputFormat::Ods(o) => Box::new(ods::Writer::new(file, o)?),
         })
     }
 }

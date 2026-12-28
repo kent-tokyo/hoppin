@@ -16,7 +16,8 @@ Usage:
 
 A definition lists steps: inputs (csv-input, excel-input, json-input,
 parquet-input, fixed-width-input, dbf-input, avro-input, access-input,
-arrow-input, regex-input, sas-input, spss-input, stata-input, shapefile-input,
+arrow-input, regex-input, sas-input, spss-input, stata-input, shapefile-input, geojson-input,
+geopackage-input, ltsv-input, ltsv-output, dbf-output, ods-output,
 elasticsearch-input, trino-input, rest-input, db-input, clickhouse-input,
 firebird-input,
 cassandra-input,

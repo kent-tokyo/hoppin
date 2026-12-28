@@ -223,6 +223,11 @@ impl Refs {
             }
             StepKind::FormatInput(i) => {
                 self.path(&i.file, base, scope, file);
+                if let hoppin_engine::formats::InputFormat::FixedWidth(r) = &i.format
+                    && let Some(copybook) = &r.copybook
+                {
+                    self.path(copybook, base, scope, file);
+                }
             }
             StepKind::FormatOutput(o) => {
                 self.path(&o.file, base, scope, file);

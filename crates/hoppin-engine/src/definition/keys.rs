@@ -139,6 +139,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "fixed-width-input" => &[
             "file",
             "fields",
+            "copybook",
+            "record",
             "encoding",
             "records",
             "starts-with",
@@ -161,6 +163,12 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "unmatched",
             "headers",
         ],
+        "geojson-input" => &["file", "columns", "headers"],
+        "geopackage-input" => &["file", "table", "columns", "headers"],
+        "ltsv-input" => &["file", "columns", "encoding", "headers"],
+        "ltsv-output" => &["file", "encoding"],
+        "dbf-output" => &["file", "encoding"],
+        "ods-output" => &["file", "sheet"],
         "sas-input" | "spss-input" | "stata-input" | "shapefile-input" => {
             &["file", "columns", "encoding", "headers"]
         }
