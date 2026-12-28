@@ -4,6 +4,8 @@
 mod catalog;
 mod database_steps;
 mod io_steps;
+mod knime_nodes;
 mod row_steps;
 mod standard_steps;
+mod talend_components;
 mod workflow_actions;
