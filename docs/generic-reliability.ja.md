@@ -167,6 +167,77 @@ hoppin profile-trend --max-null-increase 0.01 --max-row-change 0.2 reports/*.csv
 
 各回の行数、型、NULL 率、一意率を表示します。上限を指定すると、NULL 率の上昇や行数の増減が上限を超えた場合と、列が消えた場合に終了コード 2 になります（機械処理には `--json`）。率は各レポートの標本に対する値です。
 
+## マスタ変更の影響を調べる
+
+新しいマスタを取り込む前に、旧版と `diff` で比較し、`identical` 以外の行を、そのキーを使うデータに結合します。
+
+```toml
+[[steps]]
+name = "old master"
+type = "csv-input"
+file = "master-old.csv"
+
+[[steps]]
+name = "new master"
+type = "csv-input"
+file = "master-new.csv"
+
+[[steps]]
+name = "compare"
+type = "diff"
+reference = "old master"
+compare = "new master"
+keys = ["code"]
+
+[[steps]]
+name = "changes"
+type = "filter"
+condition = "flag != 'identical'"
+
+[[steps]]
+name = "orders"
+type = "csv-input"
+file = "orders.csv"
+
+[[steps]]
+name = "affected"
+type = "join"
+left = "orders"
+right = "changes"
+keys = ["code"]
+
+[[steps]]
+name = "report"
+type = "csv-output"
+file = "affected-orders.csv"
+
+[[hops]]
+from = "old master"
+to = "compare"
+
+[[hops]]
+from = "new master"
+to = "compare"
+
+[[hops]]
+from = "compare"
+to = "changes"
+
+[[hops]]
+from = "orders"
+to = "affected"
+
+[[hops]]
+from = "changes"
+to = "affected"
+
+[[hops]]
+from = "affected"
+to = "report"
+```
+
+出力の各行は、商品が変更・追加・削除された注文です。フラグも付きます。件数は `flag` の `group-by` で出せます。
+
 ## データ突合
 
 `reconcile`は`from`で第2入力を指定し、指標ごとの検証レポートを出力します。

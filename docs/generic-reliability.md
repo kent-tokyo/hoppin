@@ -285,6 +285,79 @@ exits 2 when a NULL rate rose or the row count moved by more than that between
 two runs, or a column disappeared (`--json` for machines). The rates are those
 of each report's sample.
 
+## What a master change affects
+
+Before loading a new master, `diff` it against the old one and join the rows
+that are not `identical` to the data that uses the keys:
+
+```toml
+[[steps]]
+name = "old master"
+type = "csv-input"
+file = "master-old.csv"
+
+[[steps]]
+name = "new master"
+type = "csv-input"
+file = "master-new.csv"
+
+[[steps]]
+name = "compare"
+type = "diff"
+reference = "old master"
+compare = "new master"
+keys = ["code"]
+
+[[steps]]
+name = "changes"
+type = "filter"
+condition = "flag != 'identical'"
+
+[[steps]]
+name = "orders"
+type = "csv-input"
+file = "orders.csv"
+
+[[steps]]
+name = "affected"
+type = "join"
+left = "orders"
+right = "changes"
+keys = ["code"]
+
+[[steps]]
+name = "report"
+type = "csv-output"
+file = "affected-orders.csv"
+
+[[hops]]
+from = "old master"
+to = "compare"
+
+[[hops]]
+from = "new master"
+to = "compare"
+
+[[hops]]
+from = "compare"
+to = "changes"
+
+[[hops]]
+from = "orders"
+to = "affected"
+
+[[hops]]
+from = "changes"
+to = "affected"
+
+[[hops]]
+from = "affected"
+to = "report"
+```
+
+Each output row is an order whose product was changed, added or deleted,
+with the flag beside it. A `group-by` on `flag` gives the counts.
+
 ## Reconciliation
 
 `reconcile` takes a second input named by `from` and emits report rows, one per
