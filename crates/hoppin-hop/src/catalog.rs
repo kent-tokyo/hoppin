@@ -77,6 +77,7 @@ pub fn transform(type_id: &str) -> Support {
         "JsonNormalizeInput" => eq("json-input"),
         "ExecSqlRow" => eq("db-query (query-column)"),
         "ParquetFileInput" => eq("parquet-input"),
+        "PgVectorUpsert" => eq("db-query (SQL per row)"),
         "AvroFileInput" => eq("avro-input"),
         "AvroDecode" => eq("cast, select and rename"),
         "AvroOutput" => eq("avro-output"),

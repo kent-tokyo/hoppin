@@ -12,6 +12,7 @@ pub(super) fn step(
         "DBJoin" => db_join_step(s, notes, db),
         "ExecSql" | "ExecSQL" => exec_sql_step(s, notes, db),
         "ExecSqlRow" => exec_sql_row_step(s, notes, db),
+        "PgVectorUpsert" => pgvector_upsert_step(s, notes, db),
         "DBLookup" => db_lookup_step(s, notes, db),
         "CombinationLookup" => combination_lookup_step(s, notes, db),
         "DimensionLookup" => dimension_lookup_step(s, notes, db),
@@ -1318,4 +1319,119 @@ fn named_columns(
         push("column names", StepKind::Rename { columns: rename });
     }
     out
+}
+
+/// pgvector upsert runs as SQL for each row: the table and index are made
+/// if asked, a chunk is inserted or updated by its id, and a row without
+/// text or embedding is passed on unwritten.
+fn pgvector_upsert_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let get = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let conn = s
+        .connection
+        .as_deref()
+        .or_else(|| get("connection"))
+        .ok_or("no database connection is set")?;
+    if yes(e, "deleteDocumentBeforeUpsert") == Some(true) {
+        return Err("deleting a document's chunks before writing is not supported yet".into());
+    }
+    if get("idField").is_some()
+        || e.child("columnMappings")
+            .is_some_and(|m| !m.children.is_empty())
+    {
+        return Err("an id field and extra columns are not supported yet".into());
+    }
+    let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let name = get("tableName").ok_or("no table name")?;
+    let table = match get("schemaName") {
+        Some(schema) => format!("{}.{}", quoted(schema), quoted(name)),
+        None => quoted(name),
+    };
+    let content = get("contentField").ok_or("no content field")?;
+    let embedding = get("embeddingField").ok_or("no embedding field")?;
+    let document = get("documentIdField").ok_or("no document id field")?;
+    let mut sql = String::new();
+    if yes(e, "createTableIfMissing") == Some(true) {
+        let size = get("embeddingDimensions").unwrap_or("768");
+        sql.push_str(&format!(
+            "CREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE IF NOT EXISTS {table} (\"id\" TEXT PRIMARY KEY, \"document_id\" TEXT, \"chunk_index\" INTEGER, \"content\" TEXT NOT NULL, \"embedding\" vector({size}));\n"
+        ));
+    }
+    if yes(e, "createHnswIndex") == Some(true) {
+        let ops = match get("indexMetric") {
+            Some("L2") => "vector_l2_ops",
+            Some("INNER_PRODUCT") => "vector_ip_ops",
+            _ => "vector_cosine_ops",
+        };
+        let index = format!(
+            "{}_embedding_hnsw_idx",
+            table.replace('"', "").replace('.', "_")
+        );
+        sql.push_str(&format!(
+            "CREATE INDEX IF NOT EXISTS {} ON {table} USING hnsw (\"embedding\" {ops});\n",
+            quoted(&index)
+        ));
+    }
+    sql.push_str(&format!(
+        "INSERT INTO {table} (\"id\", \"document_id\", \"chunk_index\", \"content\", \"embedding\") SELECT CAST(? AS text), CAST(? AS text), CAST(? AS integer), CAST(? AS text), CAST(NULLIF(CAST(? AS text), '') AS vector) WHERE COALESCE(CAST(? AS text), '') <> '' AND COALESCE(CAST(? AS text), '') <> '' ON CONFLICT (\"id\") DO UPDATE SET \"document_id\" = EXCLUDED.\"document_id\", \"chunk_index\" = EXCLUDED.\"chunk_index\", \"content\" = EXCLUDED.\"content\", \"embedding\" = EXCLUDED.\"embedding\""
+    ));
+    let url = db.url(conn, notes)?;
+    let index = match get("chunkIndexField") {
+        Some(field) => format!("coalesce(null_if(trim({}), ''), '0')", column(field)),
+        None => "'0'".to_string(),
+    };
+    // Without a document id the row has no id, which the table refuses, as
+    // Hop refuses it.
+    let id = format!(
+        "if(coalesce({doc}, '') = '', null, concat({doc}, '_', {index}))",
+        doc = column(document)
+    );
+    notes.push(format!(
+        "{}: each row is written and committed by itself (Hop commits in batches); compare the table with Hop's once",
+        s.name
+    ));
+    let step = |name: String, kind: StepKind| StepDef {
+        name,
+        kind,
+        note: None,
+    };
+    Ok(vec![
+        step(
+            s.name.clone(),
+            StepKind::Calc {
+                columns: vec![("hop_pg_id".into(), id), ("hop_pg_chunk".into(), index)],
+            },
+        ),
+        step(
+            named(&s.name, "upsert"),
+            StepKind::DbQuery(Box::new(hoppin_engine::db_query::DbQueryOptions {
+                url,
+                query: sql,
+                execute: true,
+                params: [
+                    "hop_pg_id",
+                    document,
+                    "hop_pg_chunk",
+                    content,
+                    embedding,
+                    content,
+                    embedding,
+                ]
+                .iter()
+                .map(|c| c.to_string())
+                .collect(),
+                ..Default::default()
+            })),
+        ),
+        step(
+            named(&s.name, "columns"),
+            StepKind::Remove {
+                columns: vec!["hop_pg_id".into(), "hop_pg_chunk".into()],
+            },
+        ),
+    ])
 }

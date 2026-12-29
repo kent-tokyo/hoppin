@@ -610,6 +610,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "ExecSql"
         | "ExecSQL"
         | "ExecSqlRow"
+        | "PgVectorUpsert"
         | "DBLookup"
         | "DimensionLookup"
         | "CombinationLookup"
