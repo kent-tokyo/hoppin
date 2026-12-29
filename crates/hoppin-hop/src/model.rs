@@ -295,6 +295,7 @@ const KETTLE_STEPS: &[&str] = &[
     "NullIf",
     "NumberRange",
     "RandomValue",
+    "Fake",
     "RegexEval",
     "ReplaceString",
     "RowGenerator",

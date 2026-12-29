@@ -84,6 +84,7 @@ pub fn transform(type_id: &str) -> Support {
         "Constant" => eq("add constant"),
         "Dummy" => eq("no-op"),
         "RandomValue" => eq("calc (random(), uuid(), ...)"),
+        "Fake" => eq("calc (fake())"),
         "RepeatFields" => eq("repeat"),
         "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
         | "NullIf" | "RegexEval" => eq("calc (expressions)"),

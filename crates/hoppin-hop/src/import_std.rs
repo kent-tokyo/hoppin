@@ -13,7 +13,7 @@ pub(crate) use calc::calculator;
 use calc::formula;
 pub(crate) use fields::concat_fields;
 use fields::{
-    checksum, coalesce, field_splitter, if_null, random_value, repeat_fields, sequence,
+    checksum, coalesce, fake, field_splitter, if_null, random_value, repeat_fields, sequence,
     value_mapper, without_leading_zeros,
 };
 use grid::grid;
@@ -233,6 +233,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
         "RandomValue" => random_value(s, notes),
+        "Fake" => fake(s, notes),
         "FileExists" => (|| {
             if flag(e, "addresultfilenames") {
                 return Err("adding existing files to result filenames is not supported".into());

@@ -124,6 +124,7 @@ impl Func {
                     .collect(),
             ),
             F::Uuid => Value::Text(uuid()),
+            F::Fake => Value::Text(super::fake::value(&c.arg(0)?.to_string())?),
             F::Mod => {
                 let e = Expr::Arith(
                     Box::new(args[0].clone()),

@@ -9,6 +9,7 @@ mod eval_encoding;
 mod eval_numbers;
 mod eval_patterns;
 mod eval_strings;
+mod fake;
 mod hop_js_ops;
 mod hop_js_string;
 
@@ -124,6 +125,7 @@ enum F {
     RandomInt,
     RandomText,
     Uuid,
+    Fake,
     MakeDate,
     Floor,
     Ceil,
@@ -275,6 +277,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("random_int", &[], F::RandomInt, 0, 0),
     ("random_text", &[], F::RandomText, 0, 0),
     ("uuid", &["uuid4"], F::Uuid, 0, 0),
+    ("fake", &[], F::Fake, 1, 1),
     ("make_date", &["date"], F::MakeDate, 3, 3),
     ("floor", &[], F::Floor, 1, 1),
     ("ceil", &["ceiling"], F::Ceil, 1, 1),
@@ -642,7 +645,7 @@ impl Func {
             F::Now | F::ZonedTime => DataType::Timestamp,
             F::Random => DataType::Float,
             F::RandomInt => DataType::Integer,
-            F::RandomText | F::Uuid | F::VectorText | F::HexBytes => DataType::String,
+            F::RandomText | F::Uuid | F::Fake | F::VectorText | F::HexBytes => DataType::String,
             F::Mod => {
                 let (x, y) = (numeric(a()), numeric(args[1].data_type()));
                 if x == y { x } else { numeric(DataType::String) }
@@ -795,6 +798,7 @@ impl Func {
             | F::RandomInt
             | F::RandomText
             | F::Uuid
+            | F::Fake
             | F::Mod
             | F::HopCompare => self.eval_numbers(&c),
             F::Today
