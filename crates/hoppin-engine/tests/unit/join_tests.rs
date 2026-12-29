@@ -303,3 +303,60 @@ fn join_with_a_large_key_group() {
     assert_eq!(rows.len(), 100 * 500);
     assert_eq!(texts(vec![rows[501].clone()]), ["x,a1,x,b1"]);
 }
+
+/// What the Lean model of `formal/join/` is compared with. Keys are the
+/// numbers 0 (empty) to 4, so that they sort in that order.
+#[test]
+fn join_cases() {
+    use std::fmt::Write as _;
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut below = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let mut cases = String::new();
+    for _ in 0..3000 {
+        let how = [
+            JoinType::Inner,
+            JoinType::Left,
+            JoinType::Right,
+            JoinType::Full,
+        ][below(4) as usize];
+        let memory = [None, Some(64), Some(1000)][below(3) as usize];
+        let mut side = || -> Vec<u64> { (0..below(9)).map(|_| below(5)).collect() };
+        let (left, right) = (side(), side());
+        let key = |k: u64| if k == 0 { String::new() } else { k.to_string() };
+        let mut j = Join::new(how, vec!["k".into()], vec!["k".into()], memory);
+        j.second_input(&schema(&["k", "b"])).unwrap();
+        j.output_schema(&schema(&["k", "a"])).unwrap();
+        for (i, k) in left.iter().enumerate() {
+            j.apply(row(i as u64, &[&key(*k), &i.to_string()])).unwrap();
+        }
+        for (i, k) in right.iter().enumerate() {
+            j.apply_second(row(0, &[&key(*k), &i.to_string()])).unwrap();
+        }
+        let rows: Vec<Row> = j.finish().unwrap().map(Result::unwrap).collect();
+        let pairs: Vec<String> = texts(rows)
+            .iter()
+            .map(|line| {
+                let v: Vec<&str> = line.split(',').collect();
+                format!("{}:{}", v[1], v[3])
+            })
+            .collect();
+        let list = |v: &[u64]| v.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        writeln!(
+            cases,
+            "{}\t{}\t{}\t{}",
+            how.name(),
+            list(&left),
+            list(&right),
+            pairs.join(" ")
+        )
+        .unwrap();
+    }
+    if let Ok(file) = std::env::var("HOPPIN_JOIN_CASES") {
+        std::fs::write(file, cases).unwrap();
+    }
+}

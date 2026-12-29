@@ -37,6 +37,8 @@
     Diff,
     Save,
   } from '@lucide/svelte';
+  import FlowArt from './FlowArt.svelte';
+  import StepIcon from './StepIcon.svelte';
   import AiChat from './AiChat.svelte';
   import DesignCheck from './DesignCheck.svelte';
   import { checkDesign } from './designCheck';
@@ -2211,7 +2213,7 @@
           {#each shown as ty (ty.type)}
             <li>
               <button type="button" draggable="true" ondragstart={(e) => e.dataTransfer?.setData(STEP_DRAG, ty.type)} onclick={() => { addStep(ty.type); paletteOpen = false; }} data-role={role}>
-                <Plus size={14} strokeWidth={1.5} />
+                <StepIcon type={ty.type} {kind} />
                 <span>{label(ty.type)}</span>
               </button>
             </li>
@@ -2344,8 +2346,9 @@
                 if (e.key === 'Enter') sel = { kind: 'step', name: s.name };
               }}
             >
+              <StepIcon type={s.type} {kind} size={26} />
               <span class="node-type">{label(s.type)}</span>
-              <span class="node-name">{s.name}</span>
+              <span class="node-name" title={s.name}>{s.name}</span>
               {#if stoppedAt === s.name && !actionResults.get(s.name)}
                 <span class="count mono neg" title={runResult?.problem?.message ?? preview?.problem?.message ?? ''}>
                   {t('pe.stoppedHere')}
@@ -2381,6 +2384,7 @@
         </div>
         {#if !p.steps.length && !(p.canvas_notes ?? []).length}
           <div class="empty">
+            <FlowArt />
             <h2>{isWf ? t('pe.empty.wfTitle') : t('pe.empty.title')}</h2>
             <p>{isWf ? t('pe.empty.wfBody') : t('pe.empty.body')}</p>
             {#if !file}
@@ -3449,9 +3453,14 @@
     flex: none;
     color: var(--muted);
   }
-  .palette button[data-role='input'] :global(svg),
-  .palette button[data-role='output'] :global(svg) {
-    color: var(--accent);
+  .palette button :global(.step-icon) {
+    color: var(--text-2);
+  }
+  .palette button[data-role='input'],
+  .palette button[data-role='output'],
+  .node[data-role='input'],
+  .node[data-role='output'] {
+    --icon-mark: var(--accent);
   }
 
   .stage {
@@ -3599,11 +3608,11 @@
     position: absolute;
     width: 184px;
     height: 64px;
-    padding: 10px 14px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 2px;
+    padding: 10px 14px 10px 12px;
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    align-content: center;
+    gap: 2px 10px;
     border-radius: var(--r-card);
     border: 1px solid var(--line-strong);
     background: var(--card);
@@ -3611,6 +3620,11 @@
     cursor: grab;
     user-select: none;
     transition: border-color var(--fast) var(--ease);
+  }
+  .node > :global(.step-icon) {
+    grid-row: 1 / span 2;
+    align-self: center;
+    color: var(--text-2);
   }
   .node:active {
     cursor: grabbing;
@@ -3828,6 +3842,10 @@
     white-space: nowrap;
   }
 
+  .empty > :global(.flow-art) {
+    justify-self: center;
+    margin-bottom: 16px;
+  }
   .empty h2 {
     font-size: 20px;
     font-weight: 600;

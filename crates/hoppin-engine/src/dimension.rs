@@ -13,6 +13,7 @@ use crate::text_of;
 use std::collections::HashMap;
 
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+use hoppin_core::date::{parse_date, parse_timestamp};
 use hoppin_core::number::parse_leading_point;
 use hoppin_core::sql::canonical;
 use hoppin_core::sql::{ColumnType, Dialect, Session};
@@ -71,9 +72,17 @@ fn error(reason: String) -> DataError {
     DataError::new(Location::default(), reason)
 }
 
-/// A value as compared with the table: numbers by value, text trimmed.
-fn norm(s: Option<&str>) -> Option<String> {
+/// A value as compared with the table: trimmed, and as a number (`1.50` is
+/// `1.5`) unless the column holds text, where `001` and `1` differ. NULL and
+/// empty text differ too, except where the database stores one as the other.
+fn norm(s: Option<&str>, column: Compare) -> Option<String> {
     let t = s?.trim();
+    if t.is_empty() && column.empty_is_null {
+        return None;
+    }
+    if column.text {
+        return Some(t.to_string());
+    }
     // Digit by digit: a parsed decimal would round after 28 places and hide
     // a change.
     let plain = match Value::decimal(t) {
@@ -81,6 +90,30 @@ fn norm(s: Option<&str>) -> Option<String> {
         _ => parse_leading_point(t),
     };
     Some(plain.map_or_else(|| t.to_string(), |d| canonical(&d)))
+}
+
+/// How the values of one table column are compared.
+#[derive(Debug, Clone, Copy, Default)]
+struct Compare {
+    /// The column holds text.
+    text: bool,
+    /// Oracle: empty text is stored as NULL.
+    empty_is_null: bool,
+}
+
+/// Whether a declared column type holds text.
+fn is_text(declared: &str) -> bool {
+    let d = declared.to_ascii_lowercase();
+    ["char", "text", "clob", "string", "enum"]
+        .iter()
+        .any(|t| d.contains(t))
+}
+
+/// Whether `from <= date <= end`. Text that is no date or time is not judged.
+fn in_order(from: &str, date: &str, end: &str) -> bool {
+    let at = |s: &str| parse_timestamp(s).or_else(|| parse_date(s).map(crate::funcs::midnight));
+    let Some(date) = at(date) else { return true };
+    at(from).is_none_or(|from| from <= date) && at(end).is_none_or(|end| date <= end)
 }
 
 /// One version of a natural key.
@@ -115,6 +148,8 @@ pub struct Dimension {
     key_idx: Vec<usize>,
     field_idx: Vec<usize>,
     date_idx: Option<usize>,
+    /// How the natural key columns, then the compared ones, are compared.
+    compare: Vec<Compare>,
     /// Versions of each natural key, oldest first.
     current: Option<HashMap<String, Vec<Current>>>,
     next_key: i64,
@@ -134,6 +169,7 @@ impl Dimension {
             key_idx: Vec::new(),
             field_idx: Vec::new(),
             date_idx: None,
+            compare: Vec::new(),
             current: None,
             next_key: 0,
             key_column: None,
@@ -231,13 +267,35 @@ impl Dimension {
                     ))
                     .await
                     .map_err(|e| format!("cannot read {}: {e}", spec.table))?;
-                Ok((max, rows, date_only))
+                let defs = db
+                    .column_defs(&spec.table)
+                    .await
+                    .map_err(|e| format!("cannot read the columns of {}: {e}", spec.table))?;
+                let empty_is_null = d == Dialect::Oracle;
+                // The natural keys and compared columns end `wanted`.
+                let from = wanted.len()
+                    - spec.keys.len()
+                    - spec.fields.len()
+                    - spec.update.len()
+                    - spec.update_all.len();
+                let compare: Vec<Compare> = wanted[from..]
+                    .iter()
+                    .map(|c| Compare {
+                        text: defs
+                            .iter()
+                            .find(|def| def.name == *c)
+                            .or_else(|| defs.iter().find(|def| def.name.eq_ignore_ascii_case(c)))
+                            .is_some_and(|def| is_text(&def.declared)),
+                        empty_is_null,
+                    })
+                    .collect();
+                Ok((max, rows, date_only, compare))
             })
         })
         .join()
         .map_err(|_| error("the database side crashed".into()))?
         .map_err(error)?;
-        let (max, rows, date_only) = loaded;
+        let (max, rows, date_only, compare) = loaded;
         let int = |s: &Option<String>| -> i64 {
             s.as_deref()
                 .and_then(|t| {
@@ -270,7 +328,12 @@ impl Dimension {
         let nk = self.spec.keys.len();
         let mut current: HashMap<String, Vec<Current>> = HashMap::new();
         for r in rows {
-            let natural = natural_key(r[base..base + nk].iter().map(|v| norm(v.as_deref())));
+            let normalized: Vec<Option<String>> = r[base..]
+                .iter()
+                .zip(&compare)
+                .map(|(v, c)| norm(v.as_deref(), *c))
+                .collect();
+            let natural = natural_key(&normalized[..nk]);
             current.entry(natural).or_default().push(Current {
                 key: tk(&r[0]),
                 version: if has_version { int(&r[1]) } else { 0 },
@@ -284,7 +347,7 @@ impl Dimension {
                 } else {
                     r[base - 1].clone().unwrap_or_default()
                 },
-                values: r[base + nk..].iter().map(|v| norm(v.as_deref())).collect(),
+                values: normalized[nk..].to_vec(),
                 pending: None,
             });
         }
@@ -297,6 +360,7 @@ impl Dimension {
                 (a.version, &a.from, order(&a.key)).cmp(&(b.version, &b.from, order(&b.key)))
             });
         }
+        self.compare = compare;
         self.current = Some(current);
         Ok(())
     }
@@ -326,10 +390,10 @@ fn table_columns(spec: &DimensionSpec) -> Vec<String> {
     c
 }
 
-fn natural_key(values: impl Iterator<Item = Option<String>>) -> String {
-    // Quoted, so that no value can pass for the border between two.
-    serde_json::to_string(&values.map(Option::unwrap_or_default).collect::<Vec<_>>())
-        .expect("strings serialize")
+fn natural_key(values: &[Option<String>]) -> String {
+    // Quoted, so that no value can pass for the border between two; NULL is
+    // `null`, not `""`.
+    serde_json::to_string(values).expect("strings serialize")
 }
 
 impl Transform for Dimension {
@@ -373,16 +437,15 @@ impl Transform for Dimension {
         if self.current.is_none() {
             self.load()?;
         }
-        let natural = natural_key(
-            self.key_idx
-                .iter()
-                .map(|&i| norm(text_of(&row.values[i]).as_deref())),
-        );
-        let values: Vec<Option<String>> = self
-            .field_idx
-            .iter()
-            .map(|&i| norm(text_of(&row.values[i]).as_deref()))
-            .collect();
+        let normalized = |idx: &[usize], compare: &[Compare]| -> Vec<Option<String>> {
+            idx.iter()
+                .zip(compare)
+                .map(|(&i, c)| norm(text_of(&row.values[i]).as_deref(), *c))
+                .collect()
+        };
+        let (of_keys, of_values) = self.compare.split_at(self.key_idx.len());
+        let natural = natural_key(&normalized(&self.key_idx, of_keys));
+        let values = normalized(&self.field_idx, of_values);
         let date = match self.date_idx {
             Some(i) => match text_of(&row.values[i]) {
                 Some(d) => d,
@@ -479,6 +542,20 @@ impl Transform for Dimension {
                 let versioned = differs(0, nf);
                 let updated = differs(nf, nf + nu);
                 let updated_all = differs(nf + nu, values.len());
+                // A change dated before the current version began would end
+                // that version before it starts, and the new one would cover
+                // older ones.
+                if versioned && !in_order(&cur.from, &date, &end) {
+                    let reason = format!(
+                        "the change is dated {date}, outside the current version (from {} to {end})",
+                        cur.from
+                    );
+                    return Ok(Outcome::Reject {
+                        column: self.spec.date.clone(),
+                        reason,
+                        row,
+                    });
+                }
                 if updated_all {
                     let all = compared[nf + nu..].to_vec();
                     for ins in &mut self.changes.inserts {
@@ -684,3 +761,7 @@ impl Commit for DimensionWrite {
 #[cfg(test)]
 #[path = "../tests/unit/dimension_compare_tests.rs"]
 mod compare_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/dimension_history_tests.rs"]
+mod history_tests;

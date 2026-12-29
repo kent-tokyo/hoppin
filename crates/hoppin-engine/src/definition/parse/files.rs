@@ -297,6 +297,11 @@ fn csv_output_step(f: &Fields) -> Result<StepKind, String> {
                 ));
             }
         },
+        header_when_empty: match get("header-when-empty") {
+            None => false,
+            Some(Value::Boolean(b)) => *b,
+            Some(_) => return Err(format!("{what}: `header-when-empty` must be true or false")),
+        },
         validate_csv: match get("validate-csv") {
             None => false,
             Some(Value::Boolean(b)) => *b,

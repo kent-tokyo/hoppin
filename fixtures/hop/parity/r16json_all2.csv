@@ -1,0 +1,4 @@
+id,js
+2,{"rows\/1":[{"big":12345678901234567890.5,"flag":true,"num":1.5,"id":1,"text":"x\/y \"q\" \\ z"},{"big":0.1,"flag":false,"num":-1.2E-5,"id":2,"text":null}]}
+4,{"rows\/1":[{"big":null,"flag":null,"num":1.23456785E7,"id":3,"text":"東京　  é"},{"big":5,"flag":true,"num":100.0,"id":4,"text":"tab\there"}]}
+5,{"rows\/1":[{"big":null,"flag":false,"num":null,"id":5,"text":"z"}]}

@@ -168,6 +168,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             null_tokens,
             hop_compat,
             hop_enclosure_fix_disabled,
+            header_when_empty,
             validate_csv,
             quote_all,
             min_rows,
@@ -185,6 +186,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             null_tokens: null_tokens.clone(),
             hop_compat: *hop_compat,
             hop_enclosure_fix_disabled: *hop_enclosure_fix_disabled,
+            header_when_empty: *header_when_empty,
             validate_csv: *validate_csv,
             quote_all: *quote_all,
             min_rows: *min_rows,
@@ -735,6 +737,8 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             columns: columns.iter().map(|v| f(v)).collect(),
             header: *header,
         },
+        // A script keeps its `${...}` as written.
+        StepKind::JavaScript(config) => StepKind::JavaScript(config.clone()),
         StepKind::JsonGroup(config) => {
             StepKind::JsonGroup(Box::new(crate::json_group::JsonGroupConfig {
                 output: f(&config.output),

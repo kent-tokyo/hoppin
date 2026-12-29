@@ -814,6 +814,7 @@ const en = {
   'dc.warning': "Warning",
   'dc.note': "Note",
   'dc.same-output': "“{a}” and “{b}” both write {target}, so only the rows of one of them may be left. Lead both to one output step.",
+  'dc.rows-stay': "Each row's statement is committed at once. If the run fails later, the rows already written to {table} stay.",
   'dc.adds-again': "Every run adds rows to {table}. Running it again with the same input adds the same rows twice. An update by key, emptying the table first, or an incremental input prevents that.",
   'dc.incremental-adds-again': "If the run stops after adding rows to {table} and before the position is saved, the next run adds them again. An update by key, or --atomic-incremental, prevents that.",
   'dc.never-runs': "“{action}” never runs, because no hop that can be followed leads to it.",

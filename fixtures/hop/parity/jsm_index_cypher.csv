@@ -1,0 +1,8 @@
+id,a,n,i,d,b,cypher
+10,alpha beta,3.75,5,2026-05-17 08:09:10,Y,DROP VECTOR INDEX FOR (n:`alpha beta`) ON (n.`5`)
+11,Beta,-0.125,-1,2025-01-01 00:00:00,N,DROP INDEX x
+12,gamma-delta,1000.0,0,2024-12-29 23:00:00,Y,DROP INDEX FOR (n:`gamma-delta`) ON (n.`0`)
+13,  padded  ,0.0,12,2026-02-28 13:14:15,,DROP INDEX x
+14,,,,,N,DROP INDEX x
+15,ALPHA BETA,3.75,5,2026-05-17 08:09:10,Y,DROP INDEX FOR (n:`ALPHA BETA`) ON (n.`5`)
+16,x1y2z3,-99.5,1000000,1980-06-15 06:30:00,N,DROP INDEX x

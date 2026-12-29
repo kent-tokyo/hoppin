@@ -77,6 +77,11 @@ pub fn transform(type_id: &str) -> Support {
         "JsonNormalizeInput" => eq("json-input"),
         "ExecSqlRow" => eq("db-query (query-column)"),
         "ParquetFileInput" => eq("parquet-input"),
+        "PgVectorUpsert" => eq("db-query (SQL per row)"),
+        "CrateDBBulkLoader" => eq("db-query (insert per row)"),
+        "AvroFileInput" => eq("avro-input"),
+        "AvroDecode" => eq("cast, select and rename"),
+        "AvroOutput" => eq("avro-output"),
         "ParquetFileOutput" => eq("parquet-output"),
         "InsertUpdate" | "Update" | "Delete" => eq("db-output upsert / update / delete"),
         "SelectValues" => eq("select, rename, cast"),
@@ -84,6 +89,7 @@ pub fn transform(type_id: &str) -> Support {
         "Constant" => eq("add constant"),
         "Dummy" => eq("no-op"),
         "RandomValue" => eq("calc (random(), uuid(), ...)"),
+        "Fake" => eq("calc (fake())"),
         "RepeatFields" => eq("repeat"),
         "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
         | "NullIf" | "RegexEval" => eq("calc (expressions)"),
@@ -94,6 +100,9 @@ pub fn transform(type_id: &str) -> Support {
         "GroupBy" | "MemoryGroupBy" => eq("group-by"),
         "MergeJoin" => eq("join"),
         "StreamLookup" => eq("lookup"),
+        "FuzzyMatch" => eq("fuzzy-lookup"),
+        "TextChunker" => eq("text-chunk"),
+        "JsonOutput" => eq("json-block"),
         "SwitchCase" => eq("switch"),
         "Append" => eq("append"),
         "Validator" => eq("validate"),
@@ -163,7 +172,7 @@ pub fn transform(type_id: &str) -> Support {
         | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
-        "JsonOutput" | "XMLInputStream" | "AddXML" | "OraBulkLoader" | "RedshiftBulkLoader"
+        "XMLInputStream" | "AddXML" | "OraBulkLoader" | "RedshiftBulkLoader"
         | "GoogleSheetsInput" | "GoogleSheetsOutput" | "SQLFileOutput" | "TableExists"
         | "ColumnExists" | "GetTableNames" | "TableCompare" | "DynamicSqlRow" => phase(5),
 
@@ -210,6 +219,7 @@ pub fn action(type_id: &str) -> Support {
         "WRITE_TO_FILE" => eq("write-file"),
         "SET_VARIABLES" => eq("set-variables"),
         "SIMPLE_EVAL" => eq("check"),
+        "TABLE_EXISTS" | "COLUMNS_EXIST" => eq("row-count"),
         "FOLDER_IS_EMPTY" => eq("folder-empty"),
         "EVAL_FILES_METRICS" => eq("file-metrics"),
         "EVAL_TABLE_CONTENT" => eq("row-count"),
@@ -219,8 +229,9 @@ pub fn action(type_id: &str) -> Support {
         "HTTP" => eq("download"),
         "Repeat" => eq("repeat"),
         "EndRepeat" => eq("end-repeat"),
-        "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "ZIP_FILE"
-        | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" => phase(4),
+        "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "ZIP_FILE" | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" => {
+            phase(4)
+        }
         "SFTP" => eq("sftp-get"),
         "SFTPPUT" => eq("sftp-put"),
         "NEO4J_CYPHER_SCRIPT" | "NEO4J_INDEX" | "NEO4J_CONSTRAINT" => eq("sql"),

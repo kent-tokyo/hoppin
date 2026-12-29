@@ -654,7 +654,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "select" | "remove" | "copy-field" | "set-constant" | "rename" | "constant" | "cast"
         | "calc" | "map" | "if-null" | "flatten" | "split" | "split-rows" | "file-exists"
         | "json-explode" | "yaml-fields" | "hop-field-split" | "csv-fields" | "json-group"
-        | "mask" | "if-null-type" => fields::step(&f)?,
+        | "javascript" | "mask" | "if-null-type" => fields::step(&f)?,
         "filter" | "hop-row-status" | "hop-year-guard" | "sort" | "group-by" | "group-by-all"
         | "unique" | "unique-consecutive" | "join" | "lookup" | "db-lookup" | "switch"
         | "append" | "detect-last-row" | "clone-rows" | "sequence" | "window" | "repeat"
@@ -682,7 +682,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             }
         }
         "external-udf" | "profile" | "quality-gate" | "schema-contract" | "reconcile"
-        | "unit-convert" | "hierarchy" | "fuzzy-cluster" => {
+        | "unit-convert" | "hierarchy" | "fuzzy-cluster" | "fuzzy-lookup" | "text-chunk"
+        | "json-block" => {
             let mut table = Table::new();
             table.insert("type".into(), Value::String(f.ty.clone()));
             for key in super::step_keys(&f.ty).unwrap() {

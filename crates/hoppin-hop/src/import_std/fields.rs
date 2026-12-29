@@ -37,7 +37,29 @@ pub(super) fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>
         .iter()
         .map(|n| format!("hop_to_string({n}, 'java')"))
         .collect();
-    let mut expr = format!("{func}({})", values.join(", "));
+    // Hop hashes the prefix, the values that are not NULL with the separator
+    // between them, and the suffix.
+    let raw = |key: &str| e.raw_text_of(key).filter(|v| !v.is_empty());
+    let (prefix, separator, suffix) = (raw("prefix"), raw("separator"), raw("suffix"));
+    let mut parts: Vec<String> = prefix.map(text).into_iter().collect();
+    for (i, value) in values.iter().enumerate() {
+        if let Some(separator) = separator.filter(|_| i > 0) {
+            parts.push(format!(
+                "if(coalesce({}) is null or {value} is null, '', {})",
+                [&values[..i], &["null".to_string()][..]]
+                    .concat()
+                    .join(", "),
+                text(separator)
+            ));
+        }
+        parts.push(value.clone());
+    }
+    parts.extend(suffix.map(text));
+    let mut expr = format!("{func}({})", parts.join(", "));
+    // The separator's `''` alone is not a value: nothing gives NULL, as in Hop.
+    if separator.is_some() && values.len() > 1 && prefix.is_none() && suffix.is_none() {
+        expr = format!("if(coalesce({}) is null, null, {expr})", values.join(", "));
+    }
     if !matches!(func, "crc32" | "adler32") {
         match txt(e, "resultType").unwrap_or("hexadecimal") {
             "hexadecimal" => {}
@@ -347,6 +369,73 @@ pub(super) fn random_value(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Step
             note: None,
         }]);
     }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }])
+}
+
+/// Hop's Fake makes up values with the Java faker library; Hoppin has its own
+/// short English lists for the common topics.
+pub(super) fn fake(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let locale = txt(e, "locale").unwrap_or("en");
+    if !locale.starts_with("en") {
+        return Err(format!(
+            "made-up values in locale `{locale}` are not supported yet"
+        ));
+    }
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let (ty, topic) = (txt(f, "type").unwrap_or(""), txt(f, "topic").unwrap_or(""));
+        let range: Vec<i64> = f
+            .child("arguments")
+            .map(|a| {
+                a.children_named("argument")
+                    .filter_map(|a| a.text_of("value")?.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ty.eq_ignore_ascii_case("number")
+            && topic == "numberBetween"
+            && let [low, high] = range[..]
+            && low < high
+        {
+            columns.push((name.to_string(), format!("fake('number:{low}:{high}')")));
+            continue;
+        }
+        let kind = match (ty.to_ascii_lowercase().as_str(), topic) {
+            ("name", "firstName") => "first_name",
+            ("name", "lastName") => "last_name",
+            ("name", "fullName" | "name") => "full_name",
+            ("name", "username") => "username",
+            ("book", "author") => "author",
+            ("book", "title") => "title",
+            ("book", "genre") => "genre",
+            ("book", "publisher") => "publisher",
+            ("company", "name") => "company",
+            ("company", "industry") => "industry",
+            ("phonenumber", "phoneNumber") => "phone_number",
+            ("number", "randomDigit") => "digit",
+            ("number", "randomNumber") => "number",
+            ("crypto", "md5") => "md5",
+            _ => {
+                return Err(format!(
+                    "field `{name}`: made-up `{ty}` `{topic}` is not supported yet"
+                ));
+            }
+        };
+        columns.push((name.to_string(), format!("fake('{kind}')")));
+    }
+    if columns.is_empty() {
+        return Err("no fields to make up".into());
+    }
+    notes.push(format!(
+        "{}: made-up values come from Hoppin's own lists and differ from Hop's",
+        s.name
+    ));
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::Calc { columns },

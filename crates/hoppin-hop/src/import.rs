@@ -600,6 +600,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "ExcelInput"
         | "ParquetFileOutput"
         | "ParquetFileInput"
+        | "AvroFileInput"
+        | "AvroDecode"
+        | "AvroOutput"
         | "TypeExitExcelWriterTransform" => files::step(s, notes),
         "Constant" | "Delay" | "KafkaProducerOutput" => other::step(s),
         "TableInput"
@@ -607,6 +610,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "ExecSql"
         | "ExecSQL"
         | "ExecSqlRow"
+        | "PgVectorUpsert"
+        | "CrateDBBulkLoader"
         | "DBLookup"
         | "DimensionLookup"
         | "CombinationLookup"
@@ -666,6 +671,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
 fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
+    // `['First name']` is the key `.First name`.
+    let dotted = dot_keys(path)?;
+    let path = dotted.as_str();
     // `$.data.*.name` reads array elements, as `[*]`; over an object the
     // run stops with an error instead.
     let normal;
@@ -701,6 +709,25 @@ fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
         None => (None, column.to_string()),
     };
     (ok(prefix) && ok(&column) && !column.is_empty()).then(|| (prefix.to_string(), explode, column))
+}
+
+/// `a.['b c']` and `a['b c']` written as `a.b c`; `None` for a key that
+/// cannot be written that way.
+fn dot_keys(path: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some((before, after)) = rest.split_once("['") {
+        let (key, after) = after.split_once("']")?;
+        if key.is_empty() || key.contains(['.', '[', ']', '*', '?', '(', '@', '\'', '\\']) {
+            return None;
+        }
+        out.push_str(before.strip_suffix('.').unwrap_or(before));
+        out.push('.');
+        out.push_str(key);
+        rest = after;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// The file a Hop file input reads: one file, or one folder with a file
@@ -997,3 +1024,18 @@ mod get_file_names_tests;
 #[cfg(test)]
 #[path = "../tests/unit/import_delay_import_tests.rs"]
 mod delay_import_tests;
+
+#[cfg(test)]
+mod dot_keys_tests {
+    use super::dot_keys;
+
+    #[test]
+    fn quoted_keys_become_dotted() {
+        assert_eq!(
+            dot_keys("$.c.*.['First name']").as_deref(),
+            Some("$.c.*.First name")
+        );
+        assert_eq!(dot_keys("$['a b'].x").as_deref(), Some("$.a b.x"));
+        assert_eq!(dot_keys("$.c.['a.b']"), None);
+    }
+}

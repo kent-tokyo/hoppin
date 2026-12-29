@@ -1,0 +1,417 @@
+content,chunk_text,ci,cp,cd,ct
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,The quick ,0,0,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,brown fox ,1,10,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,jumps over ,2,20,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,the lazy ,3,31,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,dog and ,4,40,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,keeps ,5,48,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,running far ,6,54,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,away from ,7,66,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,the hunter ,8,76,0_0,10
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,who waits.,9,87,0_0,10
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,First ,0,0,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,paragraph ,1,6,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,is short.
+
+,2,16,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,Second one ,3,27,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,is a little ,4,38,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,longer than ,5,50,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,the first ,6,62,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,one.
+
+
+,7,72,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,Third.
+ 
+,8,79,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,Fourth ,9,88,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,paragraph ,10,95,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,here, quite ,11,105,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,long indeed ,12,117,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,so that it ,13,129,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,must be ,14,140,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,split by ,15,148,0_1,17
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,characters.,16,157,0_1,17
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,# Title
+
+,0,0,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Intro text.
+,1,9,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,
+## Part A
+
+,2,21,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Alpha body ,3,33,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,with ,4,44,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,several ,5,49,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,words to be ,6,57,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,split when ,7,69,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,small.
+
+### ,8,80,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Deep
+
+Deep ,9,92,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,body.
+
+## ,10,103,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Part B
+
+,11,113,0_2,13
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Beta.,12,121,0_2,13
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,preamble
+# ,0,0,0_3,4
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,H1
+#nospace
+,1,11,0_3,4
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,## H2
+x
+# ,2,23,0_3,4
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,Other
+y,3,33,0_3,4
+# only
+## headings,# only
+## ,0,0,0_4,2
+# only
+## headings,headings,1,10,0_4,2
+nowhitespaceatallinthisverylongtokenwhichmustbecutanyway,nowhitespace,0,0,0_5,5
+nowhitespaceatallinthisverylongtokenwhichmustbecutanyway,atallinthisv,1,12,0_5,5
+nowhitespaceatallinthisverylongtokenwhichmustbecutanyway,erylongtoken,2,24,0_5,5
+nowhitespaceatallinthisverylongtokenwhichmustbecutanyway,whichmustbec,3,36,0_5,5
+nowhitespaceatallinthisverylongtokenwhichmustbecutanyway,utanyway,4,48,0_5,5
+,,0,0,0_6,0
+one<PARA>two<PARA><PARA>three three three three three,one<PARA>two,0,0,0_7,4
+one<PARA>two<PARA><PARA>three three three three three,three three ,1,24,0_7,4
+one<PARA>two<PARA><PARA>three three three three three,three three ,2,36,0_7,4
+one<PARA>two<PARA><PARA>three three three three three,three,3,48,0_7,4
+日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀,日本語の長い文章です。こ,0,0,0_8,5
+日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀,れは分割されるべきです。,1,12,0_8,5
+日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀, ,2,24,0_8,5
+日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀,絵文字😀も含みます。?,3,25,0_8,5
+日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀,?😀😀😀😀😀,4,37,0_8,5

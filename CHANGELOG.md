@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.33] - 2026-12-29
+
+### Added
+
+- `db check --table` on SQLite warns about columns holding more than one type
+  of value (numbers and text).
+- Incremental loads warn when the key does not tell the last rows apart, so
+  rows added later with the same value and key would be missed.
+- Web UI: each step has an icon on the canvas and in the step list, by family
+  (text file, table, database, filter, join, aggregate, and so on). The map
+  of connections uses the same icons, and the empty canvas shows a picture of
+  a flow. All follow the light and dark
+  themes.
+- Hop JSON Input paths that write a key as `['First name']` are imported.
+- `json-block` step and Hop's JSON Output into a field: every block of rows becomes one row with the JSON text, keys ordered and text escaped as Hop writes them. Writing the JSON file is not supported yet.
+- `db-query` with `execute` can run all rows in one transaction
+  (`transaction = true`, PostgreSQL and SQLite), and `run --check` notes
+  when rows written by a `db-query` stay after a failed run.
+- Hop import of the CrateDB bulk loader, as an insert per row over CrateDB's PostgreSQL protocol (slower than Hop's bulk load). CrateDB has no transactions, so a failed run leaves the rows already inserted. The Hop 2.20 client has no such transform; loads were checked on a real CrateDB.
+- Hop import of pgvector upsert, as SQL run for each row. The Hop 2.20 client has no such transform; the tables were checked on a real pgvector server. All rows are committed together when the run succeeds; deleting a document's chunks first, an id field and extra columns are not supported yet.
+- Hop import of Avro File Input, Avro Decode and Avro file output. The released Hop 2.20 client lacks these transforms, so outputs were checked with Hop's own integration test workflow, not against a running Hop. A schema file's names are not written, and Avro Decode does not keep the whole record as a column.
+- A `text-chunk` step (by characters, paragraphs or Markdown sections), and Hop import of Text Chunker.
+- A `fuzzy-lookup` step (Levenshtein distance or Soundex), and Hop import of Fuzzy match with those algorithms.
+- A `javascript` step (cargo feature `javascript`, on in released binaries) that runs a script for each row with QuickJS, limited to 256 MB of memory and 10 seconds per row. Hop import uses it for Modified Java Script Value scripts that cannot be converted to other steps. Hop runs them with Rhino, so results can differ; scripts that call Java or Hop internals stay unsupported.
+- Hop import: the Fake transform is converted to `calc` with the new `fake(kind)` function (names, books, companies, phone and random numbers, `en` locale). The values come from Hoppin's own lists, so they differ from Hop's.
+- Hop import: the Table exists and Columns exist actions are converted to a `row-count` action that reads the table or the columns.
+- Hop import: Metadata Injection into Execute row SQL script, including an injected connection name.
+- Hop import: Metadata Injection into MongoDB Input, Insert/Update, Get data from XML and Repeat Fields settings.
+- 619 more outputs compared with Apache Hop 2.20 (1,221 in all).
+
+### Changed
+
+- Lean 4 checks added for decimals, `dimension` history, grouping on disk, CSV
+  round trips, join row counts, upserts and quality-gate rate limits.
+
+### Fixed
+
+- `dimension`: a NULL natural key and an empty one were taken as the same
+  member, and so were `001` and `1` in a text column, so one row could get the
+  other's technical key or overwrite it. They are now different (Oracle, which
+  stores empty text as NULL, still has one member for both). A table whose text
+  keys relied on the old matching gets new members.
+- Hop import: the formula `POWER` of a blank field is 0, and the calculator's NVL into a String writes a true/false value as Y or N, as Hop does.
+- Hop import: an SQLite connection with an absolute database path became a relative one.
+- Loading text into a date and time column with fewer decimal places of a
+  second than the value rounded it without saying so (MySQL `DATETIME` made
+  `23:59:59.7` the next day). It now stops the load, like a rounded amount.
+  SQL Server `datetime2` columns are not checked yet and still round.
+- A rejected row no longer shows an empty file name (`at , row 2`).
+- `dimension`: a change dated before the current version of its key ended that
+  version before it began and added one covering older versions. Such a row is
+  now rejected.
+- `group-by` on disk, `sort`, `join` and `unique-consecutive` took `-0.0` and
+  `0.0` as different values; a grouping larger than `memory` could give one
+  group more than a smaller one.
+- Hop import: the CheckSum prefix, separator and suffix were left out, so the
+  hashes differed from Hop's.
+- Hop import: two transforms whose names differ only by a trailing space can be
+  imported.
+- Hop import: `LEN` and the Calculator's string length count UTF-16 units as Hop
+  does (an emoji is 2).
+- Hop import: a Text File Output with a header writes it even when no row comes,
+  as Hop does.
+- Hop import: a whole-word Replace In String treats only ASCII letters and digits as
+  words unless the step is set to Unicode, as Hop does.
+
 ## [0.8.32] - 2026-12-29
 
 ### Added
@@ -1566,7 +1632,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.32...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.33...HEAD
+[0.8.33]: https://github.com/kent-tokyo/hoppin/compare/v0.8.32...v0.8.33
 [0.8.32]: https://github.com/kent-tokyo/hoppin/compare/v0.8.31...v0.8.32
 [0.8.31]: https://github.com/kent-tokyo/hoppin/compare/v0.8.30...v0.8.31
 [0.8.30]: https://github.com/kent-tokyo/hoppin/compare/v0.8.29...v0.8.30

@@ -234,7 +234,7 @@ pub(super) fn check_lookback_target(
             timezone_columns.push(field.name.clone());
             continue;
         }
-        if field.ty != hoppin_core::sql::ColumnType::Timestamp {
+        if !matches!(field.ty, hoppin_core::sql::ColumnType::Timestamp { .. }) {
             continue;
         }
         let precision = if output_dialect == Dialect::Sqlite {

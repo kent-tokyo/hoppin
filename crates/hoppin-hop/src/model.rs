@@ -1,7 +1,7 @@
 //! Apache Hop pipelines (`.hpl`) and workflows (`.hwf`), as far as Hoppin
 //! needs them to analyse and later import them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Serialize;
@@ -295,6 +295,7 @@ const KETTLE_STEPS: &[&str] = &[
     "NullIf",
     "NumberRange",
     "RandomValue",
+    "Fake",
     "RegexEval",
     "ReplaceString",
     "RowGenerator",
@@ -310,6 +311,14 @@ const KETTLE_STEPS: &[&str] = &[
     "SortRows",
     "SplitFieldToRows3",
     "StreamLookup",
+    "FuzzyMatch",
+    "PgVectorUpsert",
+    "CrateDBBulkLoader",
+    "AvroFileInput",
+    "AvroDecode",
+    "AvroOutput",
+    "TextChunker",
+    "JsonOutput",
     "StringOperations",
     "SwitchCase",
     "SystemInfo",
@@ -351,6 +360,8 @@ const KETTLE_ENTRIES: &[&str] = &[
     "SET_VARIABLES",
     "SHELL",
     "SIMPLE_EVAL",
+    "TABLE_EXISTS",
+    "COLUMNS_EXIST",
     "SQL",
     "SUCCESS",
     "WRITE_TO_FILE",
@@ -410,18 +421,52 @@ fn params(e: Option<&Element>) -> Vec<Param> {
     .unwrap_or_default()
 }
 
+/// Hop tells `Rest` and `Rest ` apart; Hoppin trims names. Such a step gets
+/// a number, and the result maps its name as written to that.
+fn rename_spaced(root: &Element, steps: &mut [Step]) -> BTreeMap<String, String> {
+    let written: Vec<&str> = root
+        .children_named("transform")
+        .filter(|e| e.text_of("name").is_some())
+        .filter_map(|e| e.raw_text_of("name"))
+        .collect();
+    let mut used: BTreeSet<String> = written.iter().map(|w| w.trim().to_string()).collect();
+    let mut renamed = BTreeMap::new();
+    let count = |name: &str| written.iter().filter(|w| w.trim() == name).count();
+    for (step, written) in steps.iter_mut().zip(&written) {
+        if *written == step.name || count(&step.name) < 2 {
+            continue;
+        }
+        let name = (2..)
+            .map(|n| format!("{} ({n})", step.name))
+            .find(|n| !used.contains(n))
+            .unwrap_or_default();
+        used.insert(name.clone());
+        renamed.insert(written.to_string(), name.clone());
+        step.name = name;
+    }
+    renamed
+}
+
 fn pipeline(root: &Element) -> HopFile {
     let info = root.child("info");
     let name = info.and_then(|i| i.text_of("name")).unwrap_or_default();
-    let steps = root.children_named("transform").filter_map(step).collect();
+    let mut steps: Vec<Step> = root.children_named("transform").filter_map(step).collect();
+    let renamed = rename_spaced(root, &mut steps);
+    let end = |h: &Element, tag: &str| {
+        let written = h.raw_text_of(tag)?;
+        Some(match renamed.get(written) {
+            Some(name) => name.clone(),
+            None => h.text_of(tag)?.to_string(),
+        })
+    };
     let hops = root
         .child("order")
         .map(|o| {
             o.children_named("hop")
                 .filter_map(|h| {
                     Some(Hop {
-                        from: h.text_of("from")?.to_string(),
-                        to: h.text_of("to")?.to_string(),
+                        from: end(h, "from")?,
+                        to: end(h, "to")?,
                         enabled: yes(h, "enabled", true),
                         condition: Condition::Always,
                     })

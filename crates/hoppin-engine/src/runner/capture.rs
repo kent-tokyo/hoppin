@@ -113,6 +113,7 @@ impl LocalPreview<'_> {
             | StepKind::Validate { .. }
             | StepKind::Sequence { .. }
             | StepKind::Mask(_)
+            | StepKind::JavaScript(_)
             | StepKind::Split { .. }
             | StepKind::SplitRows { .. }
             | StepKind::Flatten { .. }

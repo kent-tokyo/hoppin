@@ -34,7 +34,12 @@ fn types_across_databases() {
         ),
         col("備考", ColumnType::Other, "text", None),
         col("済", ColumnType::Other, "boolean", None),
-        col("日時", ColumnType::Timestamp, "timestamp", None),
+        col(
+            "日時",
+            ColumnType::Timestamp { fraction: None },
+            "timestamp",
+            None,
+        ),
     ];
     let keys = ["伝票番号".to_string()];
     let my = create_table(Dialect::MySql, "db.売上", &cols, &keys);

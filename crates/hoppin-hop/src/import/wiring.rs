@@ -73,6 +73,11 @@ pub(super) fn feed_from_last_steps(steps: &mut [StepDef], spans: &Spans) {
                 last(right);
             }
             StepKind::Lookup { from, .. } => last(from),
+            StepKind::Reliability(c) => {
+                if let hoppin_engine::reliability::Definition::FuzzyLookup(c) = &mut **c {
+                    last(&mut c.from);
+                }
+            }
             StepKind::Diff {
                 reference, compare, ..
             } => {

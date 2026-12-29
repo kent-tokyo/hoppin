@@ -33,6 +33,7 @@ mimalloc = { version = "0.1", default-features = false, features = ["no_thp", "v
 
 [features]
 ldap = ["hoppin-engine?/ldap"]
+javascript = ["hoppin-engine?/javascript"]
 mongodb = ["hoppin-engine?/mongodb"]
 # The Python module (maturin turns it on).
 python = ["dep:hoppin-core", "dep:hoppin-engine", "dep:hoppin-hop", "dep:serde_json", "dep:pyo3", "dep:arrow-array", "dep:arrow-schema", "dep:mimalloc"]

@@ -1324,3 +1324,37 @@ async fn formal_replace_multiset_and_rerun() {
         std::fs::write(path, cases).unwrap();
     }
 }
+
+/// A fraction of a second the column would round is refused, so the column's
+/// precision has to be read from the database.
+#[tokio::test]
+async fn second_fractions_of_date_time_columns_are_known() {
+    use hoppin_core::sql::ColumnType;
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let declared = match db.dialect() {
+            Dialect::MySql => "DATETIME(3)",
+            Dialect::Postgres => "TIMESTAMP(3)",
+            // SQL Server's `datetime2` is loaded as text (it keeps the clock
+            // time of a value with an offset), so its fraction is not checked.
+            _ => continue,
+        };
+        db.execute("DROP TABLE IF EXISTS hoppin_fraction")
+            .await
+            .unwrap();
+        db.execute(&format!("CREATE TABLE hoppin_fraction (at {declared})"))
+            .await
+            .unwrap();
+        let types = db.column_types("hoppin_fraction").await.unwrap();
+        assert_eq!(
+            types,
+            [(
+                "at".to_string(),
+                ColumnType::Timestamp { fraction: Some(3) }
+            )],
+            "{name}"
+        );
+        db.execute("DROP TABLE hoppin_fraction").await.unwrap();
+    }
+}

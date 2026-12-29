@@ -111,6 +111,8 @@ fn javascript_import_diagnostics_do_not_expose_notification_content() {
         <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[
           payload = "secret-notification-body";
           if (payload) { payload = "https://secret.example/hook"; }
+          // A Java call keeps the script unsupported, so it gets a diagnostic.
+          java.lang.System.out.println(payload);
         ]]></jsScript_script></jsScript></jsScripts>
         <fields><field><name>payload</name><type>String</type><replace>Y</replace></field></fields>
       </transform></pipeline>"#;

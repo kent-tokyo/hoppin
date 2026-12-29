@@ -13,9 +13,9 @@ Website: [hoppin-data.com](https://hoppin-data.com/)
 
 **A lightweight, fast Rust ETL tool in a single binary.** Hoppin is also a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It is built to prevent lost and duplicated rows, with its critical logic checked by [formal methods](docs/data-integrity.md) (TLA+ and Lean 4). It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
 
-![The Hoppin pipeline editor after a run: a sales CSV file is filtered, totaled by branch and written to CSV files, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
+![The Hoppin pipeline editor after a run: a sales CSV file is filtered and totaled by branch, the totals go to Excel and the returns to CSV, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
 
-> Hoppin is in development (0.x; the current release is 0.8.32). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.8.33). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Moving from another tool
 

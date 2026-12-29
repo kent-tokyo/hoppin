@@ -77,7 +77,7 @@ fn replace_in_string() {
     );
     assert_eq!(
         replace_string(&f).unwrap().1,
-        r#"regex_replace(`a b`, "\b(?:(\d+)-(\d+))\b", "${2}${1}x")"#
+        r#"regex_replace(`a b`, "(?-u:\b)(?:(\d+)-(\d+))(?-u:\b)", "${2}${1}x")"#
     );
 }
 

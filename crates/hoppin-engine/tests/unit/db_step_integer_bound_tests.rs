@@ -30,7 +30,7 @@ fn atomic_typed_values_require_compatible_families() {
         assert!(strict_input_compatible(numeric, &Value::Text("1".into())));
         assert!(strict_input_compatible(numeric, &Value::Null));
     }
-    for temporal in [ColumnType::Date, ColumnType::Timestamp] {
+    for temporal in [ColumnType::Date, ColumnType::Timestamp { fraction: None }] {
         assert!(!strict_input_compatible(temporal, &Value::Int(20261220)));
         assert!(!strict_input_compatible(temporal, &Value::Bool(true)));
         assert!(strict_input_compatible(temporal, &date));

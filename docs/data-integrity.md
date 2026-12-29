@@ -27,6 +27,13 @@ engine. Read [the limits](#limits) with them.
 | One scheduled time starts twice, or is skipped with no record | `hoppin serve` schedules | TLA+ `Scheduler` |
 | A step graph writes some outputs although a step failed | Pipeline execution | TLA+ `Graph` |
 | Rounding changes an amount | `round` and related functions | Lean 4 [rounding](../formal/rounding/README.md) |
+| A written CSV file reads back differently | Pipeline execution | Lean 4 [CSV](../formal/csv/README.md) |
+| A join loses or repeats rows | Pipeline execution | Lean 4 [join](../formal/join/README.md) |
+| Loading the same input again adds rows twice | `mode = "upsert"` | Lean 4 [upsert](../formal/upsert/README.md) |
+| A rate at the limit is judged wrongly | `quality-gate` | Lean 4 [quality gate](../formal/gate/README.md) |
+| Values that differ only far behind the decimal point count as one | Pipeline execution | Lean 4 [decimals](../formal/decimal/README.md) |
+| A change dated before the current version leaves a `dimension` history that overlaps | On by default; the row is rejected | Lean 4 [dimension](../formal/dimension/README.md) |
+| A grouping too large for memory gives other results than one that fits | Pipeline execution | Lean 4 [spill](../formal/spill/README.md) |
 
 Related checks on who may change what, approval and transfer between
 environments are listed in [formal/](../formal/README.md).
@@ -49,6 +56,8 @@ warns about designs that add rows twice on a retry.
   output or `--atomic-incremental`.
 - An incremental load does not read a row added later that sorts before the
   saved position. Use `lookback` for late data.
+- An upsert, run again, adds a row with an empty key once more: an empty key
+  matches nothing. Filter such rows out or fill the key in.
 - Outputs of one pipeline are committed one after another, so a failed commit
   can leave earlier outputs written.
 - External effects (REST calls, shell actions, file moves) are not covered.

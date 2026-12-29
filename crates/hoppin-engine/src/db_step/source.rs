@@ -10,7 +10,7 @@ pub(super) fn strict_input_compatible(ty: ColumnType, value: &Value) -> bool {
             value,
             Value::Null | Value::Text(_) | Value::Int(_) | Value::Decimal(_) | Value::Float(_)
         ),
-        ColumnType::Date | ColumnType::Timestamp => matches!(
+        ColumnType::Date | ColumnType::Timestamp { .. } => matches!(
             value,
             Value::Null | Value::Text(_) | Value::Date(_) | Value::Timestamp(_)
         ),

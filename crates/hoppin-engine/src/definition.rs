@@ -202,6 +202,8 @@ pub enum StepKind {
         null_tokens: Vec<(String, String)>,
         hop_compat: bool,
         hop_enclosure_fix_disabled: bool,
+        /// With `hop-compat`: the header is written when there are no rows.
+        header_when_empty: bool,
         validate_csv: bool,
         quote_all: bool,
         min_rows: u64,
@@ -625,6 +627,8 @@ pub enum StepKind {
     },
     /// Generate a JSON value per group of consecutive rows.
     JsonGroup(Box<crate::json_group::JsonGroupConfig>),
+    /// A script run for each row (Hop's Modified JavaScript).
+    JavaScript(Box<crate::javascript::JavaScriptConfig>),
     /// Rows to columns: one row per group, a column per key value.
     Pivot {
         /// The column whose value picks the new column.
@@ -890,6 +894,9 @@ pub const STEP_TYPES: &[&str] = &[
     "profile",
     "quality-gate",
     "fuzzy-cluster",
+    "fuzzy-lookup",
+    "text-chunk",
+    "json-block",
     "schema-contract",
     "reconcile",
     "unit-convert",
@@ -911,6 +918,7 @@ pub const STEP_TYPES: &[&str] = &[
     "csv-fields",
     "hop-field-split",
     "json-group",
+    "javascript",
     "pivot",
     "hop-pivot",
     "unpivot",
@@ -1017,6 +1025,7 @@ impl StepKind {
             {
                 Some("mongodb")
             }
+            StepKind::JavaScript(_) if !cfg!(feature = "javascript") => Some("javascript"),
             _ => None,
         }
     }
@@ -1080,6 +1089,7 @@ impl StepKind {
             StepKind::CsvFields { .. } => "csv-fields",
             StepKind::HopFieldSplit { .. } => "hop-field-split",
             StepKind::JsonGroup(_) => "json-group",
+            StepKind::JavaScript(_) => "javascript",
             StepKind::Pivot { .. } => "pivot",
             StepKind::HopPivot { .. } => "hop-pivot",
             StepKind::Unpivot { .. } => "unpivot",

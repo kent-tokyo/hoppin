@@ -218,7 +218,12 @@ pub(super) fn replace_string(f: &Element) -> Result<(String, String), String> {
         escape(search)
     };
     if flag(f, "whole_word") {
-        pattern = format!(r"\b(?:{pattern})\b");
+        // Java's `\b` sees ASCII letters only unless the step asks for Unicode.
+        pattern = if flag(f, "is_unicode") {
+            format!(r"\b(?:{pattern})\b")
+        } else {
+            format!(r"(?-u:\b)(?:{pattern})(?-u:\b)")
+        };
     }
     if !flag(f, "case_sensitive") {
         pattern = format!("(?i){pattern}");

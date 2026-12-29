@@ -56,7 +56,7 @@ Values are converted to the target's column types before they are loaded (types 
 |---|---|---|
 | `DECIMAL(p,s)` / `NUMERIC` | `1,234.00`, `▲234`, `△5`, `(234)`, `¥1,234`, `1234-` | text that is not a number; more decimal places than `s` (`1.005` into `DECIMAL(16,2)`, which PostgreSQL and MySQL would round); more digits than `p - s` |
 | integer types | the same, without decimal places | `1.5` |
-| `DATE` / `DATETIME` / `TIMESTAMP` | `2026-11-04`, `2026/11/04`, `20261104`, `2026年11月4日`, `令和8年11月4日`, `R8.11.4` | anything else |
+| `DATE` / `DATETIME` / `TIMESTAMP` | `2026-11-04`, `2026/11/04`, `20261104`, `2026年11月4日`, `令和8年11月4日`, `R8.11.4` | anything else; more decimal places of a second than the column keeps (`23:59:59.7` into MySQL `DATETIME`, which would round it to the next day; SQL Server `datetime2` is not checked and rounds) |
 | text and other types | loaded as is (`0001` keeps its zeros) | — |
 
 The error names the file, row and column, and nothing has been changed yet. Every digit of a CSV value counts: trailing zeros past the scale are dropped (`12345678901234.560` → `12345678901234.56`), anything else that would be rounded is refused (`12345678901234.567`, `0.30000000000000004`). Excel number cells are read as Excel shows them (15 significant digits). `--encoding ENC` and `--null VALUE` (repeatable) set how CSV files are read.
@@ -95,6 +95,7 @@ Same steps on every database:
 - **Silent truncation**: MySQL without strict mode cuts a 21-character name into `VARCHAR(20)` or turns 𠮷 into `?` with only a warning. Hoppin turns strict mode on for its session, so these are errors and the load rolls back.
 - **Loose collations**: `utf8mb4_0900_ai_ci` (MySQL default), `utf8mb4_uca1400_ai_ci` (MariaDB default) and `utf8mb4_unicode_ci` treat ハ = パ, あ = ア and ｱ = ア as equal; `general_ci` / `unicode_ci` on MySQL also treat 🍣 = 🍺. Period replace compares `YYYYMM` digits and is not affected, but UNIQUE keys and lookups on Japanese text are; use `utf8mb4_bin` (or `utf8mb4_ja_0900_as_cs_ks` on MySQL) where exact matches matter.
 - **PostgreSQL encodings**: a `SQL_ASCII` database accepts any bytes, so mixed Shift_JIS and UTF-8 goes in unnoticed; `EUC_JP` cannot store Korean or 𠮷. `hoppin db check` warns about both.
+- **SQLite column types**: a column can hold numbers and text side by side, and `1` and `'1'` then compare as different. `hoppin db check --table` lists such columns.
 - **Identifier length**: PostgreSQL allows 63 bytes (21 Japanese characters), MySQL 64 characters. Stage tables use a short hashed name so long Japanese table names still work.
 - **Literals**: PostgreSQL strings keep backslashes (`C:\data\売上.csv`); MySQL doubles them. Hoppin sets `standard_conforming_strings = on` and turns MySQL's `NO_BACKSLASH_ESCAPES` off so its quoting is always right.
 

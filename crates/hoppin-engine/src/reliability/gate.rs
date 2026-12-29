@@ -217,3 +217,7 @@ impl Transform for Gate {
         })))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/gate_boundary_tests.rs"]
+mod boundary_tests;

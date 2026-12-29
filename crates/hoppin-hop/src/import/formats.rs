@@ -198,7 +198,7 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
                 out.remove(target);
             }
         }
-        "StreamLookup" => {
+        "StreamLookup" | "FuzzyMatch" => {
             // The stream keeps its formats; looked-up values bring theirs.
             let from = txt(e, "from").unwrap_or_default();
             let lookup = inputs

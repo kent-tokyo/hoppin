@@ -66,7 +66,7 @@ fn coerce_in_format() {
         Value::Date(Date::new(2026, 12, 16).unwrap())
     );
     assert!(matches!(
-        de.coerce(ColumnType::Timestamp, "16.12.2026 14:30")
+        de.coerce(ColumnType::Timestamp { fraction: None }, "16.12.2026 14:30")
             .unwrap(),
         Value::Timestamp(_)
     ));

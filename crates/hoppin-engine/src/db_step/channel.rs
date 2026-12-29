@@ -168,7 +168,10 @@ impl RecordSource for RecvSource {
                         }
                         Some(value @ (Value::Date(_) | Value::Timestamp(_)))
                             if self.strict_values
-                                && matches!(ty, ColumnType::Date | ColumnType::Timestamp) =>
+                                && matches!(
+                                    ty,
+                                    ColumnType::Date | ColumnType::Timestamp { .. }
+                                ) =>
                         {
                             Some(value.to_string())
                         }
@@ -230,7 +233,7 @@ impl RecordSource for RecvSource {
 /// Values PostgreSQL writes that only it reads back.
 fn postgres_special(ty: ColumnType, raw: &str) -> bool {
     match ty {
-        ColumnType::Date | ColumnType::Timestamp => {
+        ColumnType::Date | ColumnType::Timestamp { .. } => {
             matches!(raw, "infinity" | "-infinity")
                 || raw.ends_with(" BC")
                 // A year of five digits or more.

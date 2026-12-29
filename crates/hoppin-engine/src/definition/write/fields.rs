@@ -193,6 +193,22 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 toml::Value::try_from(config.as_ref()).expect("JSON group config serializes");
             let _ = writeln!(o, "config = {config}");
         }
+        StepKind::JavaScript(config) => {
+            let _ = writeln!(o, "script = {}", q(&config.script));
+            if !config.start.is_empty() {
+                let _ = writeln!(o, "start = {}", q(&config.start));
+            }
+            let outputs: Vec<String> = config
+                .outputs
+                .iter()
+                .map(|output| {
+                    toml::Value::try_from(output)
+                        .expect("a script output serializes")
+                        .to_string()
+                })
+                .collect();
+            let _ = writeln!(o, "outputs = [{}]", outputs.join(", "));
+        }
         StepKind::Mask(columns) => {
             o.push_str(&crate::mask::to_toml(columns, q));
         }

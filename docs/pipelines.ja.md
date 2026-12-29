@@ -97,8 +97,11 @@ file = "out/売上_${YM}.csv"
 | `join` | `left`・`right`（ステップ名）、`keys = ["商品コード"]`。`right-keys`（右側の列名が違うとき）、`how`（既定は `inner`。`left`・`right`・`full`。`cross` は `keys` なし）、`memory`。[結合とルックアップ](#結合とルックアップ) を参照 |
 | `lookup` | `from`（ルックアップ表のステップ）、`keys = { "商品コード" = "コード" }`（メインの列 = ルックアップ表の列。同じ名前なら `["コード"]`）、`values = ["商品名"]` または `{ "名前" = "商品名" }`（ルックアップ表の列 = 追加する列）、`defaults = { "商品名" = "不明" }`、`keep = "first"`（同じキーが複数あるとき最初の行を使う。既定は `"last"`）、`memory`。一致の扱い、期間、似た文字の照合は[汎用ETLの信頼性](generic-reliability.ja.md)を参照 |
 | `fuzzy-cluster` | `columns`、`block-by`、`threshold`、`normalize`、`nulls-equal`、出力列名、`memory`。元の行を保持して連結した重複候補のID・件数を付ける（[詳細](generic-reliability.ja.md#重複候補のクラスタリング)） |
+| `fuzzy-lookup` | `from`（参照テーブルのステップ）、`column`、`lookup-column`、`algorithm`（`levenshtein`: 編集距離が `min`〜`max`（既定 0〜5）、`soundex`: US Soundex の符号が同じ）、`mode`（`closest` は既定、`all` は一致ごとに 1 行、`concat` は `separator` で連結）、`max-matches`（10、最大 100）、`case-sensitive`、`match-column`（`match`）、`score-column`、`values = [{ column = "name", name = "新しい名前" }]`（`concat` では使わない）。一致がない行は空の列になる。Hop の Fuzzy match と同じ |
+| `json-block` | `fields`（`[{ element = "id", column = "id" }]`）、`key`（既定 `data`）、`size`（0 は全行）、`column`（既定 `json`）。`size` 行ごとに、その最後の行へ JSON `{"data":[{…}]}` を足した 1 行を出す（Hop の JSON Output と同じ形）。日付は先に文字列にする |
+| `text-chunk` | `column` のテキストを最大 `size` 文字（1000）に分け、1 個を 1 行にする。`strategy` は `character`（空白で切る、`overlap` 200）、`paragraph`（空行か `separator` で切る）、`markdown`（見出しの並びを付けた節ごと）。`chunk-column`（`chunk_text`）のほか、必要なら `index-column`、`position-column`、`id-column`（`source-id-column` の値、なければ連番）、`count-column`。空のテキストは空の 1 行になる。Hop の Text Chunker と同じ |
 | `db-lookup` | `url` と `table`（または `query`）、ほかは `from` を除いて `lookup` と同じ。表は実行の最初に 1 回だけ読む。[結合とルックアップ](#結合とルックアップ) を参照 |
-| `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い |
+| `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い。`transaction = true`（`execute` と併用、PostgreSQL と SQLite）は全行を 1 つのトランザクションにし、実行が成功したときにコミットする |
 | `ldap-input` | `url`（`ldap://host:389` か `ldaps://host:636`）、`user`、`password`（匿名検索では `user` を省く）、`base`、`filter`、`scope`（`subtree`、`one`、`object`）、`attributes`（`{ 列 = "属性" }`。`dn` はエントリー名）。1 エントリーを文字列の 1 行にする。複数の値は `separator`（`;`）でつなぐ。`hex` は 16 進の文字列にする列。`page-size`、`limit`、`time-limit`。`--features ldap` を付けたビルドが必要である。サーバーが 60 秒応答しなければ実行を終える |
 | `ldap-output` | `url`、`user`、`password` は同じ。`operation`（`insert`、`upsert`、`update`、`add`、`delete`、`remove-attribute`、`rename`）、`dn`（列）、`attributes`（`{ 列 = "属性" }`。値は `separator` で複数に分ける）、`update`（`upsert` が既存のエントリーに書く列）、名前の変更では `new-dn` と `delete-old-rdn`、`fail-if-missing`。行は 1 件ずつ書き込み、トランザクションはない |
 | `mongodb-input` | `url`（`mongodb://host:27017` か `mongodb+srv://…`）、`user`、`password`、`auth-database`、`database`、`collection`、`query`（絞り込み条件。`pipeline = true` なら集計ステージの並び）、`projection`、`columns`（`{ 列 = "items[0].name" }`）、`document`（ドキュメント全体を JSON で入れる列）。`--features mongodb` を付けたビルドが必要である |
@@ -137,7 +140,7 @@ file = "out/売上_${YM}.csv"
 | `properties-input` | `file`。`required`（true。`false` ならファイルがないとき行なし）: Java の `.properties` ファイルの 1 項目を 1 行とし、`key` と `value` を送る（コメント、`=`・`:`・空白の区切り、継続行、`\uXXXX` は Java と同じに読む。同じキーが 2 回あれば後の値）（入力） |
 | `kafka-input` | `servers`（`"host:9092"`。カンマ区切り）、`topic`。`from`（`"earliest"`（既定）または `"latest"`）、`idle-ms`（新しいレコードが来ないままこの時間が過ぎたら終わる。既定 5000）、`max-ms`、`max-rows`。トピックの全パーティションのレコードを読む。列は `key`、`message`（テキスト）、`topic`、`partition`、`offset`、`timestamp`（ミリ秒）。コンシューマーグループはなく、毎回最初（または最新）のレコードから読み、何もコミットしない。平文の接続のみ（TLS / SASL は未対応） |
 | `kafka-output` | `servers`、`topic`（または行ごとのトピックを表す列 `topic-column`）、`message`（レコードの値として送る列）、`key`（任意。同じキーのレコードは同じパーティションへ）。行ごとにレコードを送り（1,000 件ずつまとめて）、行はそのまま次へ渡す。レコードは実行の最後ではなく、行が流れるたびに送られる。ブランチの終点にできる |
-| `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
+| `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`）。`header-when-empty = true`（`hop-compat` と併用）は行がなくても見出しを書く |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
 | `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |
@@ -156,7 +159,9 @@ file = "out/売上_${YM}.csv"
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)）。`sum-columns`（[ステージング合計の検証](generic-reliability.ja.md#db出力のステージング検証)） |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
-**LDAP と MongoDB。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが含まれる。`cargo install` では `--features ldap,mongodb` を付けた場合だけ使える。
+**LDAP、MongoDB、JavaScript。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが入っている。`cargo install` では `--features ldap,mongodb,javascript` を付けないと入らない。
+
+**`javascript`。** `script` は行ごとに、`start` は最初の行の前に一度だけ実行する。スクリプトに現れる列は変数になる。`outputs` は変数から取り出す列を並べる: `{ variable = "r", column = "name", type = "string", replace = false }`（`string`、`integer`、`number`、`boolean`、`date`、`timestamp`。`column` を省くと変数名になる）。`replace(テキスト, 正規表現, 置換, …)` と `truncDate(日付, レベル)` は Hop と同じように使える。スクリプトはファイルの読み書きもネットワークも使えない。メモリは 256 MB まで、1 行あたり 10 秒までである。エンジンは Hop の Rhino ではなく QuickJS で、Java のクラスと Hop 独自の関数は使えない。
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 
@@ -315,7 +320,7 @@ WHERE 更新日時 > '2026-12-02 09:30:00'
 
 | キー | 意味 |
 | --- | --- |
-| `incremental-key` | 同じ値の行を区別する列（`"id"` や `["店舗", "伝票番号"]`）。省略時は `table` の主キー。`query` には主キーがないので指定する。キーがないと、より後の値の行だけを読むため、最後の行と同じ値で後から追加された行は読まれない（そのときは毎回警告を表示する）。 |
+| `incremental-key` | 同じ値の行を区別する列（`"id"` や `["店舗", "伝票番号"]`）。省略時は `table` の主キー。`query` には主キーがないので指定する。キーがないと、より後の値の行だけを読むため、最後の行と同じ値で後から追加された行は読まれない（そのときは毎回警告を表示する）。キーは一意にする。最後に読んだ行と値もキーも同じ行が複数あると警告する。 |
 | `lookback` | 毎回、最後の値よりこの分だけ前からの行を読み直す。日時・日付の列は `"30m"`、`"2h"`、`"3d"`（s、m、h、d）、数値の列は数値。古い時刻で遅れて書かれる行（長いトランザクションや遅れた時計）のため。同じ行を 2 回読むので、`db-output` は `mode = "upsert"` か `"insert-new"` にする（そうでなければ止まる）。 |
 | `incremental-nulls` | 列が空（NULL）の行は初回だけ読む（`"first-run"`、既定）。`"every-run"` は毎回読む（`lookback` と同じく upsert の出力が必要）。 |
 
@@ -363,7 +368,7 @@ Hop の String Operations を取り込むと、XML 1.0 のエスケープに `ho
 | 種類 | 関数 |
 |---|---|
 | 空の値 | `coalesce(a, b, ...)`（`nvl`、`if_null` も可）、`null_if(a, b)`、`if(条件, a, b)`、`if_error(a, b)`（`a` がその行で失敗したら `b`） |
-| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換[, そのまま])`（グループは `$1`。4 番目に `true` を渡すと置換文字列をそのまま使う）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に）、`md5(...)`・`sha1`・`sha256`・`sha384`・`sha512`（値を順につないだものの 16 進ダイジェスト。NULL は空として扱い、すべて NULL なら NULL）、`crc32(...)`・`adler32(...)`（数値）、`uuid()`（ランダムな UUID、バージョン 4）、`random_text()`（0-9 と a-v のランダムな 26 文字）、`vector_text(s)`（`[1, 2.5]` のようなベクトルを `[1.0,2.5]` と書く）、`hex_bytes(s)`（16 進の文字列をバイトごとの 10 進数にして `-` でつなぐ: `e3b0` → `227-176`）、`base64_encode(s)`（UTF-8 のバイト列、`=` で埋める）、`base64_decode(s)`（標準形・URL 用、`=` の有無を問わない。結果は UTF-8 の文字列であること） |
+| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換[, そのまま])`（グループは `$1`。4 番目に `true` を渡すと置換文字列をそのまま使う）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に）、`md5(...)`・`sha1`・`sha256`・`sha384`・`sha512`（値を順につないだものの 16 進ダイジェスト。NULL は空として扱い、すべて NULL なら NULL）、`crc32(...)`・`adler32(...)`（数値）、`uuid()`（ランダムな UUID、バージョン 4）、`fake(種類)`（作り物の値: `first_name`、`last_name`、`full_name`、`username`、`author`、`title`、`genre`、`publisher`、`company`、`industry`、`phone_number`、`digit`、`number`、`number:下限:上限`、`md5`）、`random_text()`（0-9 と a-v のランダムな 26 文字）、`vector_text(s)`（`[1, 2.5]` のようなベクトルを `[1.0,2.5]` と書く）、`hex_bytes(s)`（16 進の文字列をバイトごとの 10 進数にして `-` でつなぐ: `e3b0` → `227-176`）、`base64_encode(s)`（UTF-8 のバイト列、`=` で埋める）、`base64_decode(s)`（標準形・URL 用、`=` の有無を問わない。結果は UTF-8 の文字列であること） |
 | 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`round_up(x[, 桁])`（切り上げ。0 から遠ざける）、`round_down(x[, 桁])`（切り捨て。0 に近づける）、`floor`、`ceil`、`abs`、`mod(a, b)`、`power(a, b)`（べき乗。`b` が式に書いた 0〜64 の整数なら正確: `power(1.1, 2)` は `1.21`。それ以外は浮動小数点）、`random()`（0 以上 1 未満の乱数。行ごとに変わる）、`random_int()`（ランダムな整数） |
 | 日付 | `today()`、`now()`（式を評価した時点、ローカル時刻）、`make_date(年, 月, 日)`、`year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`workdays_between(開始, 終了)`（月〜金の日数。両端を含み、終了が前なら負）、`first_day`、`last_day` |
 | 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text(x[, 小数桁数])`（桁数を指定すると数値をちょうどその桁数で書く: `to_text(60, 1)` は `60.0`）、`to_number`（業務表記と、`1.5E+05` のような指数表記を読む）、`to_integer`（小数はリジェクト）、`to_boolean`（true/false、Y/N、1/0）、`to_float`（浮動小数点数） |
@@ -485,6 +490,7 @@ rules = [
 - 最初の行が来たときに、テーブルのすべての版を 1 回だけ読む。
 - テーブルにないナチュラルキーは、次のテクニカルキー（テーブルの最大値 + 1）、版 1、有効期間 `start`〜`end` で追加する。
 - `fields` の列が現在の版と違うと、現在の版を変更日で終わらせ、そこから新しい版を始める。`update` の列は現在の版を、`update-all` の列はそのキーのすべての版を上書きする。
+- 文字列の列では `001` と `1` は別の値で、NULL と空文字も別の値（空文字を NULL として保存する Oracle は除く）。それ以外の列の数値は値で比べる（`1.50` と `1.5` は同じ）。前後の空白は無視する。
 - `date` が古い版の期間に入り、値も同じ行は何も変えない。同じファイルをもう一度読み込んでも版は増えない。
 - 各行には、その版のテクニカルキーを `output` に入れる。
 - 変更は実行が成功したときに出力と一緒に 1 つのトランザクションで書き込む。失敗した実行は何も書き込まない。

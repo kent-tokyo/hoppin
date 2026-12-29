@@ -82,12 +82,18 @@ pub fn cmp_values(a: &Value, b: &Value) -> Ordering {
     match (a, b) {
         (Value::Null, Value::Null) => Ordering::Equal,
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-        (Value::Float(x), Value::Float(y)) => x.total_cmp(y),
-        (Value::Float(x), other) => x.total_cmp(&float(other)),
-        (other, Value::Float(y)) => float(other).total_cmp(y),
+        (Value::Float(x), Value::Float(y)) => float_cmp(*x, *y),
+        (Value::Float(x), other) => float_cmp(*x, float(other)),
+        (other, Value::Float(y)) => float_cmp(float(other), *y),
         (Value::Date(_) | Value::Timestamp(_), _) => ts(a).cmp(&ts(b)),
         _ => decimal_cmp(&a.to_string(), &b.to_string()),
     }
+}
+
+/// Floats in order. `-0.0` is `0.0`, as they are one value for grouping (and
+/// for SQL); only NaN needs the total order.
+fn float_cmp(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b))
 }
 
 fn float(v: &Value) -> f64 {
