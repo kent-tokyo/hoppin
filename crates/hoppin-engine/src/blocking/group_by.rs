@@ -401,3 +401,7 @@ impl Transform for GroupBy {
         })))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/spill_equivalence_tests.rs"]
+mod spill_equivalence_tests;

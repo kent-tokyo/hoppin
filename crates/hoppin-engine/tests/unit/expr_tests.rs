@@ -236,3 +236,51 @@ fn decimals() {
         Ordering::Greater
     );
 }
+
+/// What the Lean model of `formal/decimal/` is compared with: the normal form
+/// and the order of two plain decimals of any length.
+#[test]
+fn decimal_cases() {
+    use hoppin_core::sql::canonical;
+    use std::fmt::Write as _;
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let mut number = move || {
+        let sign = ["", "", "-", "+"][below(4) as usize];
+        // Few digits, so that equal and neighbouring numbers are common,
+        // and now and then far more than any decimal type holds.
+        let long = if below(5) == 0 { 60 } else { 3 };
+        let mut digits = |least: u64| -> String {
+            (0..least + below(long))
+                .map(|_| char::from(b"0001259"[below(7) as usize]))
+                .collect()
+        };
+        let int = digits(1);
+        let frac = digits(0);
+        let point = if frac.is_empty() { "" } else { "." };
+        format!("{sign}{int}{point}{frac}")
+    };
+    let mut cases = String::new();
+    for _ in 0..20000 {
+        let (a, b) = (number(), number());
+        // `decimal_cmp` reads what Hoppin writes, which has no `+`.
+        let plain = |s: &str| s.trim_start_matches('+').to_string();
+        let order = decimal_cmp(&plain(&a), &plain(&b)) as i8;
+        assert_eq!(order == 0, canonical(&a) == canonical(&b), "{a} and {b}");
+        writeln!(
+            cases,
+            "{a}\t{b}\t{}\t{}\t{order}",
+            canonical(&a),
+            canonical(&b)
+        )
+        .unwrap();
+    }
+    if let Ok(file) = std::env::var("HOPPIN_DECIMAL_CASES") {
+        std::fs::write(file, cases).unwrap();
+    }
+}

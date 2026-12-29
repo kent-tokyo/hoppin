@@ -13,6 +13,7 @@ use crate::text_of;
 use std::collections::HashMap;
 
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+use hoppin_core::date::{parse_date, parse_timestamp};
 use hoppin_core::number::parse_leading_point;
 use hoppin_core::sql::canonical;
 use hoppin_core::sql::{ColumnType, Dialect, Session};
@@ -106,6 +107,13 @@ fn is_text(declared: &str) -> bool {
     ["char", "text", "clob", "string", "enum"]
         .iter()
         .any(|t| d.contains(t))
+}
+
+/// Whether `from <= date <= end`. Text that is no date or time is not judged.
+fn in_order(from: &str, date: &str, end: &str) -> bool {
+    let at = |s: &str| parse_timestamp(s).or_else(|| parse_date(s).map(crate::funcs::midnight));
+    let Some(date) = at(date) else { return true };
+    at(from).is_none_or(|from| from <= date) && at(end).is_none_or(|end| date <= end)
 }
 
 /// One version of a natural key.
@@ -534,6 +542,20 @@ impl Transform for Dimension {
                 let versioned = differs(0, nf);
                 let updated = differs(nf, nf + nu);
                 let updated_all = differs(nf + nu, values.len());
+                // A change dated before the current version began would end
+                // that version before it starts, and the new one would cover
+                // older ones.
+                if versioned && !in_order(&cur.from, &date, &end) {
+                    let reason = format!(
+                        "the change is dated {date}, outside the current version (from {} to {end})",
+                        cur.from
+                    );
+                    return Ok(Outcome::Reject {
+                        column: self.spec.date.clone(),
+                        reason,
+                        row,
+                    });
+                }
                 if updated_all {
                     let all = compared[nf + nu..].to_vec();
                     for ins in &mut self.changes.inserts {
@@ -739,3 +761,7 @@ impl Commit for DimensionWrite {
 #[cfg(test)]
 #[path = "../tests/unit/dimension_compare_tests.rs"]
 mod compare_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/dimension_history_tests.rs"]
+mod history_tests;

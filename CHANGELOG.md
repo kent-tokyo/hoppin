@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second than the value rounded it without saying so (MySQL `DATETIME` made
   `23:59:59.7` the next day). It now stops the load, like a rounded amount.
 - A rejected row no longer shows an empty file name (`at , row 2`).
+- `dimension`: a change dated before the current version of its key ended that
+  version before it began and added one covering older versions. Such a row is
+  now rejected.
+- `group-by` on disk, `sort`, `join` and `unique-consecutive` took `-0.0` and
+  `0.0` as different values; a grouping larger than `memory` could give one
+  group more than a smaller one.
 
 ## [0.8.32] - 2026-12-29
 
