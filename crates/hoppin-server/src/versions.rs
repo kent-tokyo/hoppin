@@ -203,6 +203,8 @@ pub struct Changes {
     /// The links between steps.
     pub links: bool,
     pub parameters: bool,
+    /// The functions, or the files they come from.
+    pub functions: bool,
     /// Name, description or tags.
     pub about: bool,
 }
@@ -219,6 +221,7 @@ fn changes(old: &Pipeline, new: &Pipeline) -> Changes {
     let mut c = Changes {
         links: old.hops != new.hops,
         parameters: old.parameters != new.parameters,
+        functions: old.functions != new.functions || old.function_files != new.function_files,
         about: old.name != new.name || old.description != new.description || old.tags != new.tags,
         ..Changes::default()
     };

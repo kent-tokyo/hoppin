@@ -90,7 +90,7 @@ pub enum TextOp {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+pub(crate) enum Tok {
     Word(String),
     Quoted(String),
     Str(String),
@@ -103,7 +103,23 @@ const BREAK: &str = "=<>!(),\"'`";
 /// Operators; inside a name they are part of it (`数量/箱`).
 const OPERATORS: &str = "+-*/%|";
 
-fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
+/// Whether an operator is part of the name (`数量/箱`).
+pub(crate) fn has_operator(name: &str) -> bool {
+    name.contains(|c| OPERATORS.contains(c))
+}
+
+/// Words that are never a column or a function.
+pub(crate) fn reserved(word: &str) -> bool {
+    let w = word.to_ascii_lowercase();
+    KEYWORDS.contains(&w.as_str()) || matches!(w.as_str(), "true" | "false" | "null" | "case")
+}
+
+pub(crate) fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
+    Ok(tokenize_at(s)?.into_iter().map(|(t, _)| t).collect())
+}
+
+/// The tokens and where each one is in the text.
+pub(crate) fn tokenize_at(s: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
     let mut out = Vec::new();
     let mut it = s.char_indices().peekable();
     while let Some(&(i, c)) = it.peek() {
@@ -116,7 +132,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             .into_iter()
             .find(|t| *t == two)
         {
-            out.push(Tok::Sym(sym));
+            out.push((Tok::Sym(sym), i..i + 2));
             it.next();
             it.next();
             continue;
@@ -125,7 +141,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             .into_iter()
             .find(|t| t.starts_with(c))
         {
-            out.push(Tok::Sym(sym));
+            out.push((Tok::Sym(sym), i..i + 1));
             it.next();
             continue;
         }
@@ -148,11 +164,13 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             if !closed {
                 return Err(format!("{c}{text} is missing its closing {c}"));
             }
-            out.push(if c == '`' {
+            let end = it.peek().map_or(s.len(), |p| p.0);
+            let tok = if c == '`' {
                 Tok::Quoted(text)
             } else {
                 Tok::Str(text)
-            });
+            };
+            out.push((tok, i..end));
             continue;
         }
         let mut word = String::new();
@@ -168,11 +186,15 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
         }
         let numeric = word.chars().all(|d| d.is_ascii_digit() || d == '.')
             && word.chars().any(|d| d.is_ascii_digit());
-        out.push(if numeric {
-            Tok::Num(word)
-        } else {
-            Tok::Word(word)
-        });
+        let at = i..i + word.len();
+        out.push((
+            if numeric {
+                Tok::Num(word)
+            } else {
+                Tok::Word(word)
+            },
+            at,
+        ));
     }
     Ok(out)
 }
@@ -602,6 +624,44 @@ impl Expr {
                 }
             }
         }
+    }
+
+    /// The names of the columns used, each once.
+    pub(crate) fn columns(&self) -> Vec<String> {
+        fn walk(e: &Expr, out: &mut Vec<String>) {
+            match e {
+                Expr::Lit(_) => {}
+                Expr::Col(n) | Expr::Idx(_, n, _) => {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+                Expr::Neg(a) | Expr::Not(a) | Expr::IsNull(a, _) => walk(a, out),
+                Expr::Arith(a, _, b) | Expr::Compare(a, _, b) | Expr::Text(a, _, b, _) => {
+                    walk(a, out);
+                    walk(b, out);
+                }
+                Expr::Concat(v) | Expr::And(v) | Expr::Or(v) | Expr::Call(_, v) => {
+                    v.iter().for_each(|e| walk(e, out));
+                }
+                Expr::In(a, v, _) => {
+                    walk(a, out);
+                    v.iter().for_each(|e| walk(e, out));
+                }
+                Expr::Case(arms, other) => {
+                    for (c, v) in arms {
+                        walk(c, out);
+                        walk(v, out);
+                    }
+                    if let Some(e) = other {
+                        walk(e, out);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
     }
 
     /// The type of the values (after [`Expr::resolve`]).

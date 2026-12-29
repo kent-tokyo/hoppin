@@ -53,7 +53,9 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         "calc" => {
             let columns = columns_pairs()?;
             for (c, e) in &columns {
-                crate::expr::parse(e).map_err(|err| format!("{what}: column `{c}`: {err}"))?;
+                f.functions
+                    .check(e)
+                    .map_err(|err| format!("{what}: column `{c}`: {err}"))?;
             }
             StepKind::Calc { columns }
         }

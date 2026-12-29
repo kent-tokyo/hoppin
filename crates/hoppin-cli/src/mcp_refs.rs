@@ -167,6 +167,9 @@ impl Refs {
             env_file,
             defaults: def.parameters.clone(),
         };
+        for f in &def.function_files {
+            self.path(f, &base, &scope, file);
+        }
         for s in &def.steps {
             self.step(&s.name, &s.kind, &base, &scope, file, env_file, depth);
         }
@@ -318,6 +321,7 @@ impl Refs {
             | StepKind::HopRowStatus { .. }
             | StepKind::HopYearGuard { .. }
             | StepKind::Calc { .. }
+            | StepKind::Sql(_)
             | StepKind::Map { .. }
             | StepKind::IfNull { .. }
             | StepKind::Sort { .. }

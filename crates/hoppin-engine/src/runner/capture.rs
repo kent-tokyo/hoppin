@@ -49,6 +49,11 @@ impl LocalPreview<'_> {
         Ok(())
     }
 
+    pub(super) fn function_file(&self, file: &mut String, base_dir: &Path) -> Result<(), String> {
+        self.local_input("functions", file, base_dir)
+            .map_err(|e| e.replacen("step `functions`", "function-files", 1))
+    }
+
     pub(super) fn check(&self, step: &mut StepDef, base_dir: &Path) -> Result<(), String> {
         let name = &step.name;
         match &mut step.kind {
@@ -128,6 +133,7 @@ impl LocalPreview<'_> {
             | StepKind::HopPivot { .. }
             | StepKind::Unpivot { .. }
             | StepKind::Window { .. }
+            | StepKind::Sql(_)
             | StepKind::Repeat { .. }
             | StepKind::IfNullType { .. }
             | StepKind::Diff { .. }

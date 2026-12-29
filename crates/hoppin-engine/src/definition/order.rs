@@ -78,6 +78,7 @@ impl PipelineDef {
                     reference, compare, ..
                 } => Some((Some(reference.as_str()), compare.as_str())),
                 StepKind::Reliability(c) => c.second_input().map(|s| (None, s)),
+                StepKind::Sql(o) => o.with.as_deref().map(|s| (None, s)),
                 _ => None,
             };
             let Some((first, second)) = second else {
@@ -120,8 +121,10 @@ impl PipelineDef {
                 None => {
                     if froms.len() < 2 {
                         return Err(format!(
-                            "step `{}` (lookup) needs main rows besides the lookup table from `{second}`; add a hop from the main step:\n\n{}",
+                            "step `{}` ({}) needs main rows besides the {} from `{second}`; add a hop from the main step:\n\n{}",
                             s.name,
+                            if ty == "sql" { "sql" } else { "lookup" },
+                            if ty == "sql" { "rows" } else { "lookup table" },
                             hop("...")
                         ));
                     }

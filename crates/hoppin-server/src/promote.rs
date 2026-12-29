@@ -121,6 +121,16 @@ pub fn export(base: &Path, paths: &[String]) -> Result<Exported, String> {
     if files.len() > MAX_FILES {
         return Err(format!("a bundle holds up to {MAX_FILES} files"));
     }
+    // A function file is no definition, so it is not carried along.
+    for (path, text) in &files {
+        let root: toml::Table = text.parse().unwrap_or_default();
+        let listed = root.get("function-files").and_then(toml::Value::as_array);
+        for f in listed.into_iter().flatten().filter_map(toml::Value::as_str) {
+            left_out.push(format!(
+                "{path}: its function file {f} is not in the bundle; copy it yourself"
+            ));
+        }
+    }
     left_out.sort();
     left_out.dedup();
     Ok(Exported {
@@ -166,7 +176,9 @@ fn missing(p: &Pipeline) -> Vec<String> {
     let texts = p.parameters.iter().map(|(_, v)| v.as_str()).chain(
         p.steps
             .iter()
-            .flat_map(|s| s.fields.iter().map(|f| f.value.as_str())),
+            .flat_map(|s| s.fields.iter().map(|f| f.value.as_str()))
+            .chain(p.functions.iter().map(|f| f.1.as_str()))
+            .chain(p.function_files.iter().map(String::as_str)),
     );
     let mut names: Vec<String> = p
         .parameters

@@ -190,6 +190,78 @@ pub(super) fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
     std::borrow::Cow::Owned(d)
 }
 
+/// The functions of the definition itself, parameters filled in.
+pub(super) fn own_functions(
+    def: &PipelineDef,
+    sub: &mut impl FnMut(&str) -> String,
+) -> Vec<(String, String)> {
+    def.functions
+        .iter()
+        .map(|(k, v)| (k.clone(), sub(v)))
+        .collect()
+}
+
+/// Adds the functions of `files`.
+pub(super) fn with_files(
+    mut functions: Vec<(String, String)>,
+    files: &[String],
+    base_dir: &Path,
+    values: &Values,
+) -> Result<Vec<(String, String)>, String> {
+    for file in files {
+        let path = resolve_path(file, base_dir);
+        for (signature, body) in crate::user_functions::read_file(&path)? {
+            let body = substitute(&body, &|name| values.get(name, 0)).map_err(|names| {
+                format!(
+                    "function file {}: `{signature}`: no value for ${{{}}}",
+                    path.display(),
+                    names.join("}, ${")
+                )
+            })?;
+            functions.push((signature, body));
+        }
+    }
+    Ok(functions)
+}
+
+/// Replaces the calls of the pipeline's functions in its expressions.
+pub(super) fn write_out_functions(
+    steps: &mut [StepDef],
+    functions: &[(String, String)],
+) -> Result<(), String> {
+    if functions.is_empty() {
+        return Ok(());
+    }
+    let all = crate::user_functions::Functions::new(functions)?;
+    for step in steps {
+        let name = &step.name;
+        let write = |text: &mut String| -> Result<(), String> {
+            *text = all
+                .expand(text)
+                .map_err(|e| format!("step `{name}`: {e}"))?;
+            Ok(())
+        };
+        match &mut step.kind {
+            StepKind::Filter { condition } => write(condition)?,
+            StepKind::Calc { columns } => {
+                for (_, text) in columns {
+                    write(text)?;
+                }
+            }
+            StepKind::Repeat { columns, .. } => {
+                for c in columns {
+                    if let crate::repeat::Take::When(text) = &mut c.take {
+                        write(text)?;
+                    }
+                }
+            }
+            StepKind::Sql(o) => o.functions = functions.to_vec(),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Replaces parameters, orders the steps and checks the shape of the graph.
 pub(super) fn prepare(
     def: &PipelineDef,
@@ -304,6 +376,8 @@ pub(super) fn prepare(
             s
         })
         .collect();
+    let functions = own_functions(def, &mut sub);
+    let mut function_files: Vec<String> = def.function_files.iter().map(|f| sub(f)).collect();
     for m in inner_missing.take() {
         if !missing.contains(&m) {
             missing.push(m);
@@ -321,7 +395,12 @@ pub(super) fn prepare(
         for step in &mut steps {
             preview.check(step, &opts.base_dir)?;
         }
+        for file in &mut function_files {
+            preview.function_file(file, &opts.base_dir)?;
+        }
     }
+    let functions = with_files(functions, &function_files, &opts.base_dir, &values)?;
+    write_out_functions(&mut steps, &functions)?;
     // Read after the preview check, which keeps the path inside its folders.
     for step in &mut steps {
         if let StepKind::Reliability(c) = &mut step.kind
@@ -568,6 +647,7 @@ pub(super) fn prepare(
     Ok(Plan {
         steps,
         base_dir: opts.base_dir.clone(),
+        functions,
         links: def.links(),
         distribute,
         inputs,

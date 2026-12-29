@@ -711,11 +711,13 @@
   function addStep(ty: string, at?: [number, number], into?: number) {
     if (locked(ty)) return;
     const name = freeName(p, label(ty));
+    // `input` stands for the rows of the step before, whatever its name.
+    const fields = ty === 'sql' && !isWf ? [{ key: 'sql', value: tomlString('SELECT *\nFROM input') }] : [];
     const hop = into ?? (!at && sel?.kind === 'hop' ? sel.index : undefined);
     // Only a step with an input and an output fits into a hop.
     const fits = hop !== undefined && p.hops[hop] && roleOf(ty) !== 'input' && roleOf(ty) !== 'output';
     const after = at ? null : selectedStep;
-    let next: Pipeline = { ...p, steps: [...p.steps, { name, type: ty, fields: [] }], layout: { ...layout } };
+    let next: Pipeline = { ...p, steps: [...p.steps, { name, type: ty, fields }], layout: { ...layout } };
     if (fits) {
       const [mx, my] = middle(p.hops[hop].from, p.hops[hop].to);
       next.layout[name] = at ?? free(next.layout, Math.max(0, Math.round((mx - NODE_W / 2) / 8) * 8), Math.round((my - NODE_H / 2) / 8) * 8);
@@ -2818,6 +2820,11 @@
                 const text = e.currentTarget.value;
                 setField(s.name, k, text ? tomlString(text) : '');
               }}></textarea>
+            {:else if k === 'sql' && s.type === 'sql' && !isWf && (plain !== null || !v.trim())}
+              <textarea class="input mono" rows="8" spellcheck="false" value={plain ?? ''} onchange={(e) => {
+                const text = e.currentTarget.value;
+                setField(s.name, k, text ? tomlString(text) : '');
+              }}></textarea>
             {:else if choices(s.type, k) && (plain !== null || !v.trim())}
               {@const options = choices(s.type, k)!}
               <select
@@ -2945,6 +2952,7 @@
               ></textarea>
             {/if}
           </label>
+          {#if k === 'sql' && s.type === 'sql' && !isWf}<p class="muted small">{t('pe.sql.hint')}</p>{/if}
           {#if k !== 'note'}
             <details class="setting-note" data-setting-key={k} open={!!settingNote(s.name, k)}>
               <summary title={t('pe.settingDescription', { key: k })}>
@@ -3182,6 +3190,58 @@
           <Plus size={14} strokeWidth={1.5} />{t('pe.param.add')}
         </button>
         </fieldset>
+        {#if !isWf}
+          {@const functions = p.functions ?? []}
+          {@const files = p.function_files ?? []}
+          <fieldset class="step-settings" disabled={readOnly}>
+            <h2>{t('pe.fn.title')}</h2>
+            <p class="muted small">{t('pe.fn.hint')}</p>
+            {#each functions as [name, body], i (i)}
+              <div class="param">
+                <input
+                  class="input mono"
+                  aria-label={t('pe.fn.name')}
+                  placeholder="tax(amount)"
+                  value={name}
+                  onchange={(e) => (p.functions = functions.map((f, j) => (j === i ? [e.currentTarget.value, body] : f)))}
+                />
+                <input
+                  class="input mono"
+                  aria-label={t('pe.fn.body')}
+                  placeholder="round(amount * 1.1)"
+                  value={body}
+                  onchange={(e) => (p.functions = functions.map((f, j) => (j === i ? [name, e.currentTarget.value] : f)))}
+                />
+                <button class="icon" aria-label={t('pe.fn.remove', { name })} onclick={() => (p.functions = functions.filter((_, j) => j !== i))}>
+                  <X size={16} strokeWidth={1.5} />
+                </button>
+              </div>
+            {/each}
+            <button class="link" onclick={() => (p.functions = [...functions, ['', '']])}>
+              <Plus size={14} strokeWidth={1.5} />{t('pe.fn.add')}
+            </button>
+          </fieldset>
+          <fieldset class="step-settings" disabled={readOnly || (!!file && !file.trusted)}>
+            <p class="muted small">{t('pe.fn.files')}</p>
+            {#each files as path, i (i)}
+              <div class="param one">
+                <input
+                  class="input mono"
+                  aria-label={t('pe.fn.file')}
+                  placeholder="../common/functions.toml"
+                  value={path}
+                  onchange={(e) => (p.function_files = files.map((f, j) => (j === i ? e.currentTarget.value : f)))}
+                />
+                <button class="icon" aria-label={t('pe.fn.fileRemove', { name: path })} onclick={() => (p.function_files = files.filter((_, j) => j !== i))}>
+                  <X size={16} strokeWidth={1.5} />
+                </button>
+              </div>
+            {/each}
+            <button class="link" onclick={() => (p.function_files = [...files, ''])}>
+              <Plus size={14} strokeWidth={1.5} />{t('pe.fn.fileAdd')}
+            </button>
+          </fieldset>
+        {/if}
         {#if answer && !problem}
           <p class="muted small run">{t('pe.run', { file: fileName(p) })}</p>
         {/if}
@@ -4422,6 +4482,10 @@
     display: grid;
     grid-template-columns: 1fr 1fr auto;
     gap: 4px;
+  }
+
+  .param.one {
+    grid-template-columns: 1fr auto;
   }
 
   /* shadcn ghost button, small. */

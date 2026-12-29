@@ -33,6 +33,12 @@ pub struct Pipeline {
     pub accept_findings: Vec<String>,
     #[serde(default)]
     pub parameters: Vec<(String, String)>,
+    /// `税込(金額)` → its expression.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<(String, String)>,
+    /// Files of functions shared with other pipelines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub function_files: Vec<String>,
     #[serde(default)]
     pub steps: Vec<Step>,
     /// Every link, also when the file relies on the order written.
@@ -242,6 +248,12 @@ fn model(root: &Table) -> Pipeline {
     if let Some(Value::Table(t)) = root.get("parameters") {
         p.parameters = t.iter().map(|(k, v)| (k.clone(), text_of(v))).collect();
     }
+    if let Some(Value::Table(t)) = root.get("functions") {
+        p.functions = t.iter().map(|(k, v)| (k.clone(), text_of(v))).collect();
+    }
+    if let Some(Value::Array(a)) = root.get("function-files") {
+        p.function_files = a.iter().map(text_of).collect();
+    }
     if let Some(Value::Array(a)) = root.get(if wf { "actions" } else { "steps" }) {
         for (i, s) in a.iter().enumerate() {
             let Some(t) = s.as_table() else { continue };
@@ -450,12 +462,14 @@ pub fn compose(p: &Pipeline) -> Answer {
     }
     definition::write_tags(&mut o, &p.tags);
     definition::write_accept_findings(&mut o, &p.accept_findings);
+    definition::write_functions(&mut o, &p.function_files, &[]);
     if !p.parameters.is_empty() {
         let _ = writeln!(o, "\n[parameters]");
         for (k, v) in &p.parameters {
             let _ = writeln!(o, "{} = {}", key(k), quote(v));
         }
     }
+    definition::write_functions(&mut o, &[], &p.functions);
     let mut first_problem = None;
     let wf = p.is_workflow();
     for s in &p.steps {

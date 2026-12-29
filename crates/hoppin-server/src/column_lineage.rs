@@ -46,10 +46,11 @@ pub fn analyze(request: Request) -> Answer {
     if let Some(problem) = composed.problem {
         return empty(problem.message);
     }
-    let definition = match hoppin_engine::definition::parse(&composed.toml) {
+    let mut definition = match hoppin_engine::definition::parse(&composed.toml) {
         Ok(definition) => definition,
         Err(error) => return empty(error),
     };
+    write_out_functions(&mut definition);
     if !definition.steps.iter().any(|s| s.name == request.step) {
         return empty("step not found".into());
     }
@@ -104,6 +105,23 @@ fn expr_columns(expr: &Expr, out: &mut Vec<String>) {
             }
             if let Some(other) = other {
                 expr_columns(other, out);
+            }
+        }
+    }
+}
+
+// Calls of the pipeline's own functions become what they stand for. One that
+// cannot be (it is in a file) stays, and its column is not resolved.
+fn write_out_functions(definition: &mut PipelineDef) {
+    let Ok(functions) = hoppin_engine::user_functions::Functions::new(&definition.functions) else {
+        return;
+    };
+    for step in &mut definition.steps {
+        if let StepKind::Calc { columns } = &mut step.kind {
+            for (_, text) in columns {
+                if let Ok(written) = functions.expand(text) {
+                    *text = written;
+                }
             }
         }
     }

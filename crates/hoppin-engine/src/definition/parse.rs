@@ -130,6 +130,8 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "fail-on-rejected",
         "accept-findings",
         "parameters",
+        "functions",
+        "function-files",
         "steps",
         "hops",
         "layout",
@@ -167,6 +169,17 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         .map(|v| pairs(v, "parameters"))
         .transpose()?
         .unwrap_or_default();
+    let functions = root
+        .get("functions")
+        .map(crate::user_functions::parse_table)
+        .transpose()?
+        .unwrap_or_default();
+    let function_files = root
+        .get("function-files")
+        .map(|v| list(v, "function-files"))
+        .transpose()?
+        .unwrap_or_default();
+    let known = crate::user_functions::Known::new(&functions, !function_files.is_empty())?;
 
     let steps_v = root.get("steps").ok_or(
         "no steps: add a [[steps]] section for each step (an input, transforms, an output)",
@@ -181,7 +194,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         let Value::Table(t) = s else {
             return Err(format!("step {} is not a [[steps]] section", i + 1));
         };
-        let step = parse_step(t, i + 1)?;
+        let step = parse_step(t, i + 1, &known)?;
         match t
             .get("send")
             .map(|v| text(v, "send"))
@@ -281,6 +294,8 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
             .transpose()?
             .unwrap_or(false),
         parameters,
+        functions,
+        function_files,
         steps,
         hops,
         distribute,
@@ -471,6 +486,7 @@ pub(super) struct Fields<'a> {
     what: String,
     /// The step type, lower case with `-`.
     ty: String,
+    functions: &'a crate::user_functions::Known,
 }
 
 impl<'a> Fields<'a> {
@@ -569,7 +585,11 @@ impl<'a> Fields<'a> {
     }
 }
 
-fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
+fn parse_step(
+    t: &Table,
+    n: usize,
+    functions: &crate::user_functions::Known,
+) -> Result<StepDef, String> {
     let name = match t.get("name") {
         Some(v) => text(v, "name")?,
         None => return Err(format!("step {n} needs a `name`")),
@@ -611,7 +631,12 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             ));
         }
     }
-    let f = Fields { t, what, ty };
+    let f = Fields {
+        t,
+        what,
+        ty,
+        functions,
+    };
     let kind = match f.ty.as_str() {
         "csv-input" | "excel-input" | "csv-output" | "excel-output" | "json-input"
         | "json-output" | "json-group-output" | "xml-output" | "xml-input" | "parquet-input"
@@ -657,9 +682,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         | "javascript" | "mask" | "if-null-type" => fields::step(&f)?,
         "filter" | "hop-row-status" | "hop-year-guard" | "sort" | "group-by" | "group-by-all"
         | "unique" | "unique-consecutive" | "join" | "lookup" | "db-lookup" | "switch"
-        | "append" | "detect-last-row" | "clone-rows" | "sequence" | "window" | "repeat"
-        | "pivot" | "hop-pivot" | "unpivot" | "validate" | "delay" | "delay-fields" | "abort"
-        | "log" | "detect-empty" | "to-result" | "from-result" | "set-variables" => rows::step(&f)?,
+        | "append" | "detect-last-row" | "clone-rows" | "sequence" | "window" | "sql"
+        | "repeat" | "pivot" | "hop-pivot" | "unpivot" | "validate" | "delay" | "delay-fields"
+        | "abort" | "log" | "detect-empty" | "to-result" | "from-result" | "set-variables" => {
+            rows::step(&f)?
+        }
         "reference-input" | "reference-output" => {
             let mut table = Table::new();
             for key in super::step_keys(&f.ty).unwrap() {

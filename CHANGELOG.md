@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A `sql` step transforms the rows of the step before with a `SELECT` (grouping, joins with a second step, subqueries, window functions). Decimals stay exact: calculations are those of the `calc` step, and a value with more than 15 significant digits is an error instead of being rounded.
+- Functions of your own: a `[functions]` section gives an expression a name, to call from `calc`, `filter`, `repeat` and `sql` steps. `function-files` shares them between pipelines. Both can be edited in the web UI.
+
 ## [0.8.33] - 2026-12-29
 
 ### Added
