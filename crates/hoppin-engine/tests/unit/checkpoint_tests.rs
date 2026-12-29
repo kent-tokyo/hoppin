@@ -461,3 +461,20 @@ fn checkpoint_cases() {
         std::fs::write(file, cases).unwrap();
     }
 }
+
+#[test]
+fn a_key_shared_by_the_last_rows_is_pointed_out() {
+    let point = Point::new("orders", settings("version", &["id"]), None);
+    let v = |n: i64| Value::Int(n);
+    point.see(&v(1), vec![v(1)]);
+    point.see(&v(1), vec![v(1)]);
+    assert!(point.shared_key_warning().is_some());
+    // A later row: only the last one decides where the next run starts.
+    point.see(&v(2), vec![v(1)]);
+    assert!(point.shared_key_warning().is_none());
+    point.see(&v(2), vec![v(2)]);
+    assert!(point.shared_key_warning().is_none());
+    point.see(&v(2), vec![v(2)]);
+    let why = point.shared_key_warning().unwrap();
+    assert!(why.contains("`id`"), "{why}");
+}

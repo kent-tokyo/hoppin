@@ -740,6 +740,13 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     if let [(name, _)] = &plan.outputs[..] {
         report.schema = built.inputs[plan.index(name)].clone();
     }
+    for warning in plan
+        .checkpoints
+        .iter()
+        .filter_map(|p| p.shared_key_warning())
+    {
+        eprintln!("warning: {warning}");
+    }
     let checkpoints = plan
         .checkpoints
         .iter()

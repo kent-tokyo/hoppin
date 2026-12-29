@@ -319,7 +319,7 @@ So a row written after the run with the same time as the last row is still read.
 
 | Key | Meaning |
 | --- | --- |
-| `incremental-key` | Columns that tell rows with the same value apart (`"id"` or `["店舗", "伝票番号"]`). Default: the primary key of `table`. A `query` has no primary key, so name it there; without a key, only rows with a later value are read, and rows added later with the same value as the last row are missed (each run then prints a warning). |
+| `incremental-key` | Columns that tell rows with the same value apart (`"id"` or `["店舗", "伝票番号"]`). Default: the primary key of `table`. A `query` has no primary key, so name it there; without a key, only rows with a later value are read, and rows added later with the same value as the last row are missed (each run then prints a warning). The key should be unique: when several rows share the value and key of the last row read, the run warns. |
 | `lookback` | Read again the rows from this long before the last value, on every run: `"30m"`, `"2h"`, `"3d"` (s, m, h, d) for a timestamp or date column, or a number for a number column. For rows that are written late with an older time (a slow transaction, a clock that lags). Rows are read twice, so a `db-output` must use `mode = "upsert"` or `"insert-new"`; Hoppin stops otherwise. |
 | `incremental-nulls` | Rows with no value (NULL) in the column are read by the first run only (`"first-run"`, the default). `"every-run"` reads them on every run (needs an upsert output, like `lookback`). |
 

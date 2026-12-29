@@ -325,6 +325,8 @@ struct State {
     key: Vec<String>,
     /// The last row so far: column value and key values.
     max: Option<(Value, Vec<Value>)>,
+    /// More than one row has the value and key of `max`.
+    shared: bool,
     /// Text compares by UTF-16 code units (the database's binary order),
     /// not by code points.
     utf16: bool,
@@ -356,6 +358,7 @@ impl Point {
         let state = State {
             key: settings.key.clone(),
             max: None,
+            shared: false,
             utf16: false,
             zoned: Vec::new(),
             free_form: Vec::new(),
@@ -526,17 +529,37 @@ impl Point {
         let utf16 = st.utf16;
         let zoned = st.is_zoned(&self.settings.column);
         let zoned_key: Vec<bool> = st.key.iter().map(|k| st.is_zoned(k)).collect();
-        let later = match &st.max {
-            None => true,
-            Some((mv, mk)) => match compare_as(v, mv, zoned, utf16) {
-                Ordering::Greater => true,
-                Ordering::Less => false,
-                Ordering::Equal => compare_keys(&key, mk, &zoned_key, utf16) == Ordering::Greater,
-            },
-        };
-        if later {
-            st.max = Some((v.clone(), key));
+        let order = st.max.as_ref().map(|(mv, mk)| {
+            compare_as(v, mv, zoned, utf16).then_with(|| compare_keys(&key, mk, &zoned_key, utf16))
+        });
+        match order {
+            None | Some(Ordering::Greater) => {
+                st.max = Some((v.clone(), key));
+                st.shared = false;
+            }
+            Some(Ordering::Equal) if !key.is_empty() => st.shared = true,
+            _ => {}
         }
+    }
+
+    /// Why rows can be missed although there is a key: the last row's value
+    /// and key are not its own (`None`: they are, as far as this run saw).
+    pub fn shared_key_warning(&self) -> Option<String> {
+        let st = self.state.lock().expect("not poisoned");
+        if !st.shared || self.settings.lookback.is_some() {
+            return None;
+        }
+        Some(format!(
+            "step `{}`: several rows have the same `{}` and {} as the last row read, so the key does not tell rows apart; \
+             a row added later with those values is missed. Name a unique key (incremental-key) or read the last stretch again (lookback)",
+            self.step,
+            self.settings.column,
+            st.key
+                .iter()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
     }
 
     /// The mark to save: this run's last row, or the old mark when no row
