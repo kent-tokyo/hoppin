@@ -211,6 +211,7 @@ pub fn action(type_id: &str) -> Support {
         "WRITE_TO_FILE" => eq("write-file"),
         "SET_VARIABLES" => eq("set-variables"),
         "SIMPLE_EVAL" => eq("check"),
+        "TABLE_EXISTS" | "COLUMNS_EXIST" => eq("row-count"),
         "FOLDER_IS_EMPTY" => eq("folder-empty"),
         "EVAL_FILES_METRICS" => eq("file-metrics"),
         "EVAL_TABLE_CONTENT" => eq("row-count"),
@@ -220,8 +221,9 @@ pub fn action(type_id: &str) -> Support {
         "HTTP" => eq("download"),
         "Repeat" => eq("repeat"),
         "EndRepeat" => eq("end-repeat"),
-        "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "ZIP_FILE"
-        | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" => phase(4),
+        "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "ZIP_FILE" | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" => {
+            phase(4)
+        }
         "SFTP" => eq("sftp-get"),
         "SFTPPUT" => eq("sftp-put"),
         "NEO4J_CYPHER_SCRIPT" | "NEO4J_INDEX" | "NEO4J_CONSTRAINT" => eq("sql"),

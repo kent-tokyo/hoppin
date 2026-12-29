@@ -387,6 +387,7 @@ pub(super) fn action(
         "SET_VARIABLES" => set_variables_step(s, notes)?,
         "SIMPLE_EVAL" => return simple_eval(e),
         "EVAL_TABLE_CONTENT" => eval_table_content_step(s, notes, db)?,
+        "TABLE_EXISTS" | "COLUMNS_EXIST" => table_exists_step(s, notes, db)?,
         "CHECK_DB_CONNECTIONS" => check_db_connections_step(s, notes, db)?,
         "RunPipelineTests" => run_pipeline_tests_step(s, notes)?,
         "SHELL" => shell_step(s, notes)?,
@@ -1033,6 +1034,61 @@ fn eval_table_content_step(
                     })?
             },
         }
+    })
+}
+
+/// Hop's Table exists and Columns exist: reading the table (or the columns
+/// of it) fails when one is missing.
+fn table_exists_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let conn = s
+        .connection
+        .as_deref()
+        .ok_or("the action has no database connection")?;
+    let t = required(e, "tablename")?;
+    let table = match e.text_of("schemaname").map(str::trim) {
+        Some(sc) if !sc.is_empty() => format!("{sc}.{t}"),
+        _ => t,
+    };
+    let url = db.url(conn, notes)?;
+    let columns: Vec<String> = e
+        .child("fields")
+        .map(|f| {
+            f.children_named("field")
+                .filter_map(|f| f.text_of("name").map(|n| n.trim().to_string()))
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let columns = if s.type_id == "TABLE_EXISTS" {
+        vec!["*".to_string()]
+    } else {
+        columns
+    };
+    if columns.is_empty() {
+        return Err("no column to look for".into());
+    }
+    // Names are written as they are, so anything but a plain name is refused.
+    let plain = |n: &str| {
+        n.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    };
+    if !plain(&table) || !columns.iter().all(|c| c == "*" || plain(c)) {
+        return Err("table or column names that need quoting are not supported yet".into());
+    }
+    Ok(ActionKind::RowCount {
+        url,
+        table: None,
+        query: Some(format!(
+            "SELECT {} FROM {table} WHERE 1 = 0",
+            columns.join(", ")
+        )),
+        is: Compare::Equal,
+        to: 0,
     })
 }
 

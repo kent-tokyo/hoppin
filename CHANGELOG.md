@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Hop import: the Fake transform is converted to `calc` with the new `fake(kind)` function (names, books, companies, phone and random numbers, `en` locale). The values come from Hoppin's own lists, so they differ from Hop's.
+- Hop import: the Table exists and Columns exist actions are converted to a `row-count` action that reads the table or the columns.
+
+### Fixed
+
+- Hop import: an SQLite connection with an absolute database path became a relative one.
 
 ## [0.8.31] - 2026-12-29
 

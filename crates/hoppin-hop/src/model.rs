@@ -352,6 +352,8 @@ const KETTLE_ENTRIES: &[&str] = &[
     "SET_VARIABLES",
     "SHELL",
     "SIMPLE_EVAL",
+    "TABLE_EXISTS",
+    "COLUMNS_EXIST",
     "SQL",
     "SUCCESS",
     "WRITE_TO_FILE",

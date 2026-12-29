@@ -143,7 +143,8 @@ impl DbCtx<'_> {
         // Hop writes Oracle service names as `/SERVICE`.
         let db = get("databaseName").trim_start_matches('/').to_string();
         let url = if scheme == "sqlite" {
-            format!("sqlite://{db}")
+            // The leading slash of an absolute path stays.
+            format!("sqlite://{}", get("databaseName"))
         } else if manual.as_ref().is_some_and(|m| m.contains('@')) {
             // Credentials written in the URL are not copied into the file.
             notes.push(format!(
