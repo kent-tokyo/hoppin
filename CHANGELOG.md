@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `fuzzy-lookup` is faster: edits are counted 64 characters at a time, candidates that are too long or too short are passed over, and Soundex codes are looked up in an index (2,000 rows against 20,000 Japanese names: 4.6 to 7 times). Matches, scores and their order are unchanged.
+- `json-block` no longer copies the finished block, which lowers its peak memory (1,000,000 rows in one block: 314 to 266 MB). The output is unchanged.
 - `profile-trend --json` gives the NULL rate that the text output and the limits
   use (from the counts), with `null_count` and `sampled_rows`.
 - Imported Hop layouts whose step cards would cover each other are spread

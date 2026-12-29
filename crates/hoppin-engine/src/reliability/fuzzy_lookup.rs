@@ -1,7 +1,9 @@
 //! Finds the closest rows of a second input, as Hop's Fuzzy match does.
 use super::{FuzzyAlgorithm, FuzzyLookupOptions, FuzzyMode, add, column, err};
+use crate::edit_distance::Pattern;
 use crate::transform::{Outcome, Rows, Transform};
 use hoppin_core::data::{DataError, DataType, Row, Schema, Value};
+use std::collections::HashMap;
 
 /// The most matches `all` and `concat` keep, as in Hop.
 const MAX_MATCHES: usize = 100;
@@ -86,6 +88,8 @@ pub struct FuzzyLookup {
     key: usize,
     values: Vec<usize>,
     entries: Vec<Entry>,
+    /// Soundex: the entries of each code, in the order read.
+    codes: HashMap<Vec<u16>, Vec<usize>>,
     held: Vec<Row>,
     complete: bool,
 }
@@ -99,6 +103,7 @@ impl FuzzyLookup {
             key: 0,
             values: Vec::new(),
             entries: Vec::new(),
+            codes: HashMap::new(),
             held: Vec::new(),
             complete: false,
         }
@@ -137,24 +142,42 @@ impl FuzzyLookup {
         let mut heap = Heap::default();
         // Hop takes the last of the equal phonetic matches as the closest.
         let mut last = None;
-        for (i, entry) in self.entries.iter().enumerate() {
-            let score = if phonetic {
-                if entry.compared != wanted {
+        if phonetic {
+            for &i in self.codes.get(&wanted).map_or(&[][..], Vec::as_slice) {
+                let code = String::from_utf16_lossy(&self.entries[i].compared);
+                let found = Found {
+                    entry: i,
+                    score: Score::Code(code),
+                };
+                if self.options.mode == FuzzyMode::Closest {
+                    last = Some(found);
+                } else {
+                    heap.offer(found, keep);
+                }
+            }
+        } else {
+            let pattern = Pattern::new(&wanted);
+            for (i, entry) in self.entries.iter().enumerate() {
+                // Only a smaller distance than the worst kept one gets in.
+                let max = match heap.0.first() {
+                    Some(worst) if heap.0.len() >= keep => self.options.max.min(worst.rank() - 1),
+                    _ => self.options.max,
+                };
+                // The lengths alone differ by this many edits.
+                if entry.compared.len().abs_diff(wanted.len()) as i64 > max {
                     continue;
                 }
-                Score::Code(String::from_utf16_lossy(&entry.compared))
-            } else {
-                let d = distance(&entry.compared, &wanted) as i64;
-                if d < self.options.min || d > self.options.max {
+                let d = pattern.distance_within(&entry.compared, max.max(0) as usize) as i64;
+                if d < self.options.min || d > max {
                     continue;
                 }
-                Score::Distance(d)
-            };
-            let found = Found { entry: i, score };
-            if phonetic && self.options.mode == FuzzyMode::Closest {
-                last = Some(found);
-            } else {
-                heap.offer(found, keep);
+                heap.offer(
+                    Found {
+                        entry: i,
+                        score: Score::Distance(d),
+                    },
+                    keep,
+                );
             }
         }
         let mut found = match last {
@@ -202,23 +225,6 @@ impl FuzzyLookup {
         }
         Ok(out)
     }
-}
-
-/// The number of edits between two texts.
-fn distance(a: &[u16], b: &[u16]) -> usize {
-    let mut line: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.iter().enumerate() {
-        let mut diagonal = line[0];
-        line[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let next = (diagonal + usize::from(x != y))
-                .min(line[j] + 1)
-                .min(line[j + 1] + 1);
-            diagonal = line[j + 1];
-            line[j + 1] = next;
-        }
-    }
-    line[b.len()]
 }
 
 /// US English Soundex, as Apache Commons Codec computes it.
@@ -300,8 +306,13 @@ impl Transform for FuzzyLookup {
 
     fn apply_second(&mut self, row: Row) -> Result<(), DataError> {
         let key = row.values[self.key].to_string();
+        let compared = self.compared(&key)?;
+        if self.options.algorithm == FuzzyAlgorithm::Soundex {
+            let entry = self.entries.len();
+            self.codes.entry(compared.clone()).or_default().push(entry);
+        }
         self.entries.push(Entry {
-            compared: self.compared(&key)?,
+            compared,
             values: self.values.iter().map(|&i| row.values[i].clone()).collect(),
             key,
         });
