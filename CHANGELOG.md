@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `db check --table` on SQLite warns about columns holding more than one type
+  of value (numbers and text).
 - Incremental loads warn when the key does not tell the last rows apart, so
   rows added later with the same value and key would be missed.
 - Web UI: each step has an icon on the canvas and in the step list, by family

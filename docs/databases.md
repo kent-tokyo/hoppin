@@ -95,6 +95,7 @@ Same steps on every database:
 - **Silent truncation**: MySQL without strict mode cuts a 21-character name into `VARCHAR(20)` or turns 𠮷 into `?` with only a warning. Hoppin turns strict mode on for its session, so these are errors and the load rolls back.
 - **Loose collations**: `utf8mb4_0900_ai_ci` (MySQL default), `utf8mb4_uca1400_ai_ci` (MariaDB default) and `utf8mb4_unicode_ci` treat ハ = パ, あ = ア and ｱ = ア as equal; `general_ci` / `unicode_ci` on MySQL also treat 🍣 = 🍺. Period replace compares `YYYYMM` digits and is not affected, but UNIQUE keys and lookups on Japanese text are; use `utf8mb4_bin` (or `utf8mb4_ja_0900_as_cs_ks` on MySQL) where exact matches matter.
 - **PostgreSQL encodings**: a `SQL_ASCII` database accepts any bytes, so mixed Shift_JIS and UTF-8 goes in unnoticed; `EUC_JP` cannot store Korean or 𠮷. `hoppin db check` warns about both.
+- **SQLite column types**: a column can hold numbers and text side by side, and `1` and `'1'` then compare as different. `hoppin db check --table` lists such columns.
 - **Identifier length**: PostgreSQL allows 63 bytes (21 Japanese characters), MySQL 64 characters. Stage tables use a short hashed name so long Japanese table names still work.
 - **Literals**: PostgreSQL strings keep backslashes (`C:\data\売上.csv`); MySQL doubles them. Hoppin sets `standard_conforming_strings = on` and turns MySQL's `NO_BACKSLASH_ESCAPES` off so its quoting is always right.
 

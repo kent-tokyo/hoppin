@@ -95,6 +95,7 @@ PostgreSQL・SQLite・MySQL の対応構成では、中断したパイプライ�
 - **黙った切り捨て**: strict モードでない MySQL は 21 文字の名前を `VARCHAR(20)` に切り詰め、𠮷 を `?` にして警告だけ出す。Hoppin は自分のセッションで strict モードを有効にするので、これらはエラーになりロールバックされる。
 - **ゆるい照合順序**: `utf8mb4_0900_ai_ci`（MySQL の既定）、`utf8mb4_uca1400_ai_ci`（MariaDB の既定）、`utf8mb4_unicode_ci` では ハ = パ、あ = ア、ｱ = ア が等しい。MySQL の `general_ci` / `unicode_ci` では 🍣 = 🍺（いわゆる寿司ビール問題）。期間指定の洗い替えは `YYYYMM` の数字で比較するので影響しないが、日本語の UNIQUE キーや検索は影響を受ける。完全一致が必要な列は `utf8mb4_bin`（MySQL なら `utf8mb4_ja_0900_as_cs_ks`）を使う。
 - **PostgreSQL のエンコーディング**: `SQL_ASCII` のデータベースはどんなバイト列も受け入れるため、Shift_JIS と UTF-8 の混在に気づけない。`EUC_JP` は韓国語や 𠮷 を保存できない。`hoppin db check` はどちらも警告する。
+- **SQLite の列の型**: 1 つの列に数値と文字列が混在でき、`1` と `'1'` は別の値として比較される。`hoppin db check --table` はそういう列を一覧にする。
 - **識別子の長さ**: PostgreSQL は 63 バイト（日本語 21 文字）、MySQL は 64 文字まで。ステージ表は短いハッシュ名を使うので、長い日本語テーブル名でも動く。
 - **文字列リテラル**: PostgreSQL はバックスラッシュをそのまま保持し（`C:\data\売上.csv`）、MySQL は二重にする。Hoppin は `standard_conforming_strings = on` を設定し、MySQL の `NO_BACKSLASH_ESCAPES` を外すので、常に正しく引用される。
 

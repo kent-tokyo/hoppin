@@ -95,6 +95,45 @@ async fn sqlite(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Res
         } else {
             Finding::new(Level::Ok, format!("table {t}: {n} columns"))
         });
+        sqlite_types(db, t, out).await?;
+    }
+    Ok(())
+}
+
+/// SQLite lets one column hold numbers and text side by side, which then
+/// sort and compare as different values.
+async fn sqlite_types(db: &mut Db, t: &str, out: &mut Vec<Finding>) -> Result<(), DbError> {
+    let d = Dialect::Sqlite;
+    let table = d.quote_name(t);
+    let name = d.quote_str(t.rsplit('.').next().unwrap_or(t));
+    let columns = db
+        .query_text(&format!("SELECT name FROM pragma_table_info({name})"))
+        .await?;
+    let mut mixed = Vec::new();
+    for column in columns.iter().filter_map(|r| r.first().cloned().flatten()) {
+        let c = d.quote_ident(&column);
+        // Integers and reals are both numbers.
+        let r = db
+            .query_text(&format!(
+                "SELECT group_concat(kind, ', ') FROM (SELECT DISTINCT \
+                 CASE typeof({c}) WHEN 'integer' THEN 'number' WHEN 'real' THEN 'number' \
+                 ELSE typeof({c}) END AS kind FROM {table} WHERE {c} IS NOT NULL ORDER BY 1)"
+            ))
+            .await?;
+        let kinds = one(&r).first().cloned().unwrap_or_default();
+        if kinds.contains(", ") {
+            mixed.push(format!("{column} ({kinds})"));
+        }
+    }
+    if !mixed.is_empty() {
+        out.push(Finding::new(
+            Level::Warn,
+            format!(
+                "table {t}: columns holding more than one type of value: {}; 1 and '1' \
+                 compare as different, so lookups, keys and sorting can give surprising results",
+                mixed.join(", ")
+            ),
+        ));
     }
     Ok(())
 }
