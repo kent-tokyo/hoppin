@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop import: the Table exists and Columns exist actions are converted to a `row-count` action that reads the table or the columns.
 - Hop import: Metadata Injection into Execute row SQL script, including an injected connection name.
 - Hop import: Metadata Injection into MongoDB Input, Insert/Update, Get data from XML and Repeat Fields settings.
-- 211 more outputs compared with Apache Hop 2.20 (813 in all).
+- 619 more outputs compared with Apache Hop 2.20 (1,221 in all).
 
 ### Changed
 
