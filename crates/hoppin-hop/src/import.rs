@@ -691,6 +691,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "XMLOutput" => crate::import_xml::plain(s, notes),
         "Neo4jCypherOutput" => graph::cypher(s, notes, db),
+        "GraphVectorSearch" => graph::vector_search(s, notes, db),
         "Neo4jCypherBuilder" => graph::builder(s, notes, db),
         "Neo4JOutput" => graph::output(s, notes, db),
         "LDAPInput" => directory::input(s, notes),

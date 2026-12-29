@@ -1015,7 +1015,17 @@ impl Ctx<'_> {
         let mut failed = Vec::new();
         for f in files {
             let p = self.path(f)?;
-            let r = crate::unit_test::run_file(&p, &[], &self.opts.env_file);
+            // The workflow's values reach the pipeline under test, as
+            // Hop's variables do; the test's own parameters come first.
+            let own = crate::unit_test::read(&p).map(|t| t.parameters);
+            let own = own.unwrap_or_default();
+            let values: Vec<(String, String)> = self
+                .values
+                .iter()
+                .filter(|(k, _)| !own.iter().any(|(o, _)| o == k))
+                .cloned()
+                .collect();
+            let r = crate::unit_test::run_file(&p, &values, &self.opts.env_file);
             if !r.ok {
                 failed.push(format!("{}: {}", r.name, r.failures.join("; ")));
             }

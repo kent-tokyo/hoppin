@@ -512,6 +512,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                     let _ = writeln!(o, "{key} = {{ {} }}", items.join(", "));
                 }
             }
+            if c.keep_unmatched {
+                let _ = writeln!(o, "keep-unmatched = true");
+            }
             if let Some(name) = &c.unwind {
                 let _ = writeln!(o, "unwind = {}", q(name));
                 let _ = writeln!(o, "batch-size = {}", c.batch_size);

@@ -421,6 +421,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'neo4j-cypher.returns': ['Returned columns', '結果の列', '返回列', '傳回欄位', '반환 열'],
   'neo4j-cypher.unwind': ['Batch parameter name (UNWIND)', 'まとめて渡すパラメーター名（UNWIND）', '批量参数名（UNWIND）', '批次參數名稱（UNWIND）', '일괄 매개변수 이름(UNWIND)'],
   'neo4j-cypher.batch-size': ['Rows per batch', '1回にまとめる行数', '每批行数', '每批列數', '배치당 행 수'],
+  'neo4j-cypher.keep-unmatched': ['Keep rows with no result', '結果がない行を残す', '保留无结果的行', '保留沒有結果的列', '결과 없는 행 유지'],
   'ldap-input.base': ['Search base', '検索の起点（ベース DN）', '搜索基准 DN', '搜尋基準 DN', '검색 기준 DN'],
   'ldap-input.filter': ['Search filter', '検索フィルター', '搜索过滤器', '搜尋篩選條件', '검색 필터'],
   'ldap-input.scope': ['Search scope', '検索範囲', '搜索范围', '搜尋範圍', '검색 범위'],

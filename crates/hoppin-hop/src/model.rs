@@ -319,6 +319,7 @@ const KETTLE_STEPS: &[&str] = &[
     "AvroOutput",
     "TextChunker",
     "JsonOutput",
+    "GraphVectorSearch",
     "StringOperations",
     "SwitchCase",
     "SystemInfo",

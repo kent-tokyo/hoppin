@@ -563,6 +563,10 @@ pub(super) fn output(
     db: &mut DbCtx,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
+    let falkor = match txt(e, "connection") {
+        Some(c) => db.neo4j_url(c, notes)?.starts_with("${FALKORDB_"),
+        None => false,
+    };
     let mut note = |m: String| notes.push(format!("{}: {m}", s.name));
     if yes(e, "returning_graph") {
         return Err("returns a graph value; not supported yet".into());
@@ -610,7 +614,13 @@ pub(super) fn output(
                     "{name} is a {hop} in Hop and is stored as text or number"
                 )),
             }
-            let entry = (quote(name), format!("pr.{parameter}"));
+            // FalkorDB indexes only what `vecf32` stored.
+            let value = if falkor && txt(p, "type") == Some("Vector") {
+                format!("vecf32(pr.{parameter})")
+            } else {
+                format!("pr.{parameter}")
+            };
+            let entry = (quote(name), value);
             if yes(p, "primary") {
                 keys.push(entry);
             } else {
@@ -808,6 +818,10 @@ pub(super) fn graph_output(
     db: &mut DbCtx,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
+    let falkor = match txt(e, "connection") {
+        Some(c) => db.neo4j_url(c, notes)?.starts_with("${FALKORDB_"),
+        None => false,
+    };
     let mut note = |m: String| notes.push(format!("{}: {m}", s.name));
     if yes(e, "returning_graph") {
         return Err("returns a graph value; not supported yet".into());
@@ -865,7 +879,12 @@ pub(super) fn graph_output(
             "Vector" => param_types.push((parameter.clone(), "vector".into())),
             hop => return Err(format!("{hop} properties are not supported yet")),
         }
-        let value = format!("pr.{parameter}");
+        // FalkorDB indexes only what `vecf32` stored.
+        let value = if falkor && found["type"].as_str() == Some("Vector") {
+            format!("vecf32(pr.{parameter})")
+        } else {
+            format!("pr.{parameter}")
+        };
         if relationship {
             relationship_sets.push((target, format!("r.{} = {value}", quote(property))));
             continue;
@@ -1133,6 +1152,140 @@ pub(super) fn graph_output(
         });
     }
     Ok(steps)
+}
+
+/// Hop's Graph Vector Search: the database's vector index procedure for each
+/// row, as the database's dialect in Hop writes it.
+pub(super) fn vector_search(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let connection = txt(e, "connection").ok_or("no graph connection is set")?;
+    let url = db.neo4j_url(connection, notes)?;
+    let relationship = txt(e, "element_type") == Some("RELATIONSHIP");
+    let euclidean = txt(e, "similarity") == Some("EUCLIDEAN");
+    let literal = |tag: &str, what: &str| -> Result<String, String> {
+        let v = txt(e, tag).ok_or_else(|| format!("no {what} is set"))?;
+        Ok(format!(
+            "'{}'",
+            v.replace('\\', "\\\\").replace('\'', "\\'")
+        ))
+    };
+    let k: u32 = txt(e, "top_k")
+        .and_then(|k| k.parse().ok())
+        .filter(|k| *k > 0)
+        .ok_or("the number to find (top_k) is not a whole number above 0")?;
+    let kind = if relationship {
+        "Relationships"
+    } else {
+        "Nodes"
+    };
+    let element = if relationship { "relationship" } else { "node" };
+    let (call, variable, score) = if url.starts_with("${MEMGRAPH_") {
+        let (procedure, variable) = if relationship {
+            ("search_edges", "edge")
+        } else {
+            ("search", "node")
+        };
+        let index = literal("index_name", "index name")?;
+        (
+            format!(
+                "CALL vector_search.{procedure}({index}, {k}, $vector) YIELD {variable}, distance"
+            ),
+            variable,
+            if euclidean {
+                "1.0 / (1.0 + distance)"
+            } else {
+                "1.0 - distance"
+            },
+        )
+    } else if url.starts_with("${FALKORDB_") {
+        let label = literal("label", "label")?;
+        let property = literal("vector_property", "vector property")?;
+        (
+            format!(
+                "CALL db.idx.vector.query{kind}({label}, {property}, {k}, vecf32($vector)) YIELD {element}, score"
+            ),
+            element,
+            if euclidean {
+                "1.0 / (1.0 + score * score)"
+            } else {
+                "1.0 - score"
+            },
+        )
+    } else if url.starts_with("${NEO4J_") {
+        let index = literal("index_name", "index name")?;
+        (
+            format!(
+                "CALL db.index.vector.query{kind}({index}, {k}, $vector) YIELD {element}, score"
+            ),
+            element,
+            if euclidean { "score" } else { "2 * score - 1" },
+        )
+    } else {
+        return Err("vector search is supported for Neo4j, Memgraph and FalkorDB".into());
+    };
+    let mut returns = Vec::new();
+    let mut columns = Vec::new();
+    if let Some(name) = txt(e, "score_field") {
+        returns.push((name.to_string(), "number".to_string()));
+        columns.push(format!("similarity AS {}", quote(name)));
+    }
+    for p in e
+        .child("return_properties")
+        .map(|p| p.children_named("return_property").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let property = txt(p, "property").ok_or("a returned property without a name")?;
+        let name = txt(p, "field_name").unwrap_or(property);
+        let ty = match txt(p, "type").unwrap_or("String") {
+            "String" => "string",
+            "Integer" => "integer",
+            "Number" => "number",
+            "Boolean" => "boolean",
+            other => {
+                return Err(format!(
+                    "a returned `{other}` property is not supported yet"
+                ));
+            }
+        };
+        returns.push((name.to_string(), ty.to_string()));
+        columns.push(format!("{variable}.{} AS {}", quote(property), quote(name)));
+    }
+    if returns.is_empty() {
+        return Err("nothing is returned: set a score field or a property".into());
+    }
+    // The least score applies to what was found: fewer than `top_k` can stay.
+    let least = match txt(e, "min_score") {
+        Some(v) => {
+            let v: f64 = v
+                .parse()
+                .map_err(|_| format!("the minimum score `{v}` is not a number"))?;
+            format!(" WHERE similarity >= {v:?}")
+        }
+        None => String::new(),
+    };
+    let query = format!(
+        "{call} WITH {variable}, {score} AS similarity{least} RETURN {} ORDER BY similarity DESC",
+        columns.join(", ")
+    );
+    let field = txt(e, "embedding_field").ok_or("no embedding field is set")?;
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Cypher(Box::new(CypherOptions {
+            url,
+            query,
+            params: vec![("vector".into(), field.to_string())],
+            param_types: vec![("vector".into(), "vector".into())],
+            returns,
+            keep_unmatched: !yes(e, "eat_row_on_no_match"),
+            batch_size: 1,
+            ..CypherOptions::default()
+        })),
+        note: None,
+    }])
 }
 
 /// The parameter holding `field` as text, to choose labels or relationships.

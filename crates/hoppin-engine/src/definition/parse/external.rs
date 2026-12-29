@@ -762,8 +762,19 @@ fn neo4j_cypher_step(f: &Fields) -> Result<StepKind, String> {
             "{what}: `keep-input` goes with `unwind` and without `returns`"
         ));
     }
+    let keep_unmatched = match get("keep-unmatched") {
+        None => false,
+        Some(Value::Boolean(b)) => *b,
+        Some(_) => return Err(format!("{what}: `keep-unmatched` must be true or false")),
+    };
+    if keep_unmatched && (unwind.is_some() || returns.is_empty()) {
+        return Err(format!(
+            "{what}: `keep-unmatched` goes with `returns` and without `unwind`"
+        ));
+    }
     Ok(StepKind::Cypher(Box::new(crate::neo4j::CypherOptions {
         keep_input,
+        keep_unmatched,
         url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
         query,
         query_column,

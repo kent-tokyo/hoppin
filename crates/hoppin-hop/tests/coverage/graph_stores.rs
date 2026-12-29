@@ -1151,3 +1151,43 @@ fn ldap() {
         refused("LDAPOutput", &body, fed, part);
     }
 }
+
+#[test]
+fn graph_vector_search() {
+    let body = |connection: &str| {
+        t(&[
+            ("connection", connection),
+            ("index_name", "i"),
+            ("label", "Doc"),
+            ("vector_property", "embedding"),
+            ("embedding_field", "v"),
+            ("score_field", "score"),
+            ("top_k", "3"),
+        ]) + &wrap(
+            "return_properties",
+            &wrap(
+                "return_property",
+                &t(&[
+                    ("property", "id"),
+                    ("field_name", "found"),
+                    ("type", "String"),
+                ]),
+            ),
+        )
+    };
+    for connection in ["neo", "mem", "falkor"] {
+        ok(
+            "GraphVectorSearch",
+            &body(connection),
+            true,
+            &["neo4j-cypher"],
+            &[],
+        );
+    }
+    refused(
+        "GraphVectorSearch",
+        &body("age"),
+        true,
+        "vector search is supported",
+    );
+}
