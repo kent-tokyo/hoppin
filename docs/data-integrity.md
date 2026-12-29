@@ -1,0 +1,57 @@
+# Lost and duplicated rows: what Hoppin does about them
+
+English | [日本語](data-integrity.ja.md)
+
+A load that stops half way, runs twice or meets an unexpected file can leave
+rows missing or written twice. This page lists the situations Hoppin handles,
+what to use for each, and what was checked with formal methods.
+
+Formal methods here means two things: [TLA+](../formal/tla/README.md) model
+checking of the order of steps (what happens on a stop, two runs at once, a
+retry), and [Lean 4](../formal/README.md) proofs of calculations compared with
+the program's answers. They check the design of these parts, not the whole
+engine. Read [the limits](#limits) with them.
+
+## By situation
+
+| What can go wrong | What to use | Checked by |
+|---|---|---|
+| An incremental load stops and loses rows, or writes them twice | [`--atomic-incremental`](recoverable-runs.md#atomic-database-incremental-runs) | TLA+ `AtomicIncremental` |
+| An ordinary [incremental load](pipelines.md#incremental-loads) moves its saved position past rows that were not written | On by default; use an upsert output | TLA+ `Checkpoint` |
+| A stopped database load is resumed twice and writes twice | [`--recoverable` and `--resume`](recoverable-runs.md) | TLA+ `Recovery` |
+| A staged Snowflake replacement stops and leaves half old, half new data | The [staged replacement](hop-snowflake-migration-safety.md) workflow action | TLA+ `SnowflakeReplace` |
+| A period replace deletes rows outside the chosen months, or a second run changes the result | [`hoppin replace` / `hoppin db load`](period-replace.md) | Lean 4 [period](../formal/period/README.md) and [replace](../formal/replace/README.md) |
+| A month with no file has its data deleted | `--on-missing` (default `skip`) | Lean 4 [missing periods](../formal/missing/README.md) |
+| One scheduled time starts twice, or is skipped with no record | `hoppin serve` schedules | TLA+ `Scheduler` |
+| A step graph writes some outputs although a step failed | Pipeline execution | TLA+ `Graph` |
+| Rounding changes an amount | `round` and related functions | Lean 4 [rounding](../formal/rounding/README.md) |
+
+Related checks on who may change what, approval and transfer between
+environments are listed in [formal/](../formal/README.md).
+
+Besides these, a period replace checks the files before touching the target
+(rows outside the period, months with no rows, totals), loads inside one
+transaction and records a load history. [`hoppin run --check`](design-check.md)
+warns about designs that add rows twice on a retry.
+
+## Limits
+
+- A model is not the Rust code. Tests and comparisons tie the two together,
+  but a proof of a model is not a proof of the program.
+- The TLA+ checks cover small cases (a few rows, two or three processes, a few
+  failures), not every size.
+- The models assume that a database transaction is atomic, a primary key
+  rejects a second insert and a renamed state file is whole.
+- An ordinary incremental load with an appending output can write rows twice if
+  it stops after the output and before the position is saved. Use an upsert
+  output or `--atomic-incremental`.
+- Outputs of one pipeline are committed one after another, so a failed commit
+  can leave earlier outputs written.
+- External effects (REST calls, shell actions, file moves) are not covered.
+- A real Snowflake account was not used in testing; Snowflake behavior is
+  modeled and tested against a stand-in.
+
+## Try the checks
+
+See [formal/](../formal/README.md) for how to run each one. They run in CI when
+the code they cover changes.

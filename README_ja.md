@@ -11,7 +11,7 @@
 
 公式サイト: [hoppin-data.com](https://hoppin-data.com/ja/)
 
-**シングルバイナリで動く、軽量・高速な Rust製のETLツール。** Hoppin は Apache Hop からの乗り換え先としても設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
+**シングルバイナリで動く、軽量・高速な Rust製のETLツール。** Hoppin は Apache Hop からの乗り換え先としても設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。データの欠落と重複を防ぐ設計で、要となる処理は[形式手法](docs/data-integrity.ja.md)（TLA+・Lean 4）で検証しています。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
 
 ![実行後のパイプライン編集画面。売上明細の CSV を絞り込み、支店ごとに集計して CSV に出力している。各ステップの下に行数、下部に集計結果のプレビューを表示](docs/images/pipeline-editor.ja.png)
 
@@ -36,6 +36,7 @@
 - **Apache Hop からの移行先**: `hoppin hop analyze` で Hop プロジェクトの移行に必要な作業を報告し、`hoppin hop import` で `.hpl` / `.hwf` を Hoppin のパイプライン・ワークフローに変換、`hoppin hop compare` で出力が一致するかを確認
 - **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、Avro、固定長、DBF、Access、Arrow、SAS、SPSS、Stata、Shapefile、GeoJSON、GeoPackage、LTSV、ホスト(EBCDIC)ファイル(COBOL コピー句)、ログファイル、zip / 7z / tar / LZH、Elasticsearch / OpenSearch、Trino、REST API、S3、Azure Blob、Google Cloud Storage、SFTP、FTP(S) から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite、ClickHouse、Firebird、Cassandra / ScyllaDB、DynamoDB へ。一括ロード、upsert、増分読み込みに対応
 - **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き
+- **欠落・重複への検証**: 停止、再試行、同時実行で何が起きるかを要となる処理について TLA+ でモデル検査し、期間指定・洗い替え・丸めは Lean 4 で証明してプログラムと照合。[検証した範囲と限界](docs/data-integrity.ja.md)
 - **パイプライン・ワークフロー・Web エディター**: 結合、ルックアップ、集計、ピボット、緩やかに変化するディメンション、リトライ、スケジュール実行を TOML ファイルまたはビジュアルなキャンバスで
 
 ## 多言語・CJK データ
