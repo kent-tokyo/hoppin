@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop import: Metadata Injection into MongoDB Input, Insert/Update, Get data from XML and Repeat Fields settings.
 - 211 more outputs compared with Apache Hop 2.20 (813 in all).
 
+### Changed
+
+- Lean 4 checks added for decimals, `dimension` history, grouping on disk, CSV
+  round trips, join row counts, upserts and quality-gate rate limits.
+
 ### Fixed
 
 - `dimension`: a NULL natural key and an empty one were taken as the same

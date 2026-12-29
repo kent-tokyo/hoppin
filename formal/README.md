@@ -15,6 +15,10 @@ they do not cover, is in [docs/data-integrity.md](../docs/data-integrity.md).
 | [decimal/](decimal/README.md) | Lean 4 | Numbers keyed and compared digit by digit |
 | [dimension/](dimension/README.md) | Lean 4 | The periods of `dimension` versions |
 | [spill/](spill/README.md) | Lean 4 | Grouping that spills to disk |
+| [csv/](csv/README.md) | Lean 4 | CSV written and read back |
+| [join/](join/README.md) | Lean 4 | How many rows each join type gives |
+| [upsert/](upsert/README.md) | Lean 4 | An upsert run twice |
+| [gate/](gate/README.md) | Lean 4 | Rate limits of the quality gate |
 | [access/](access/README.md) | Lean 4 | Who may view, run, change and approve |
 | [rounding/](rounding/README.md) | Lean 4 | The rounding functions of expressions |
 
