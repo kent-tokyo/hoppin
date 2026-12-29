@@ -299,6 +299,7 @@ fn known_schema(
                     }
                 }
                 R::ExternalUdf(c) => schema.extend(c.outputs.keys().cloned()),
+                R::JsonBlock(c) => schema.push(c.column.clone()),
                 R::TextChunk(c) => {
                     schema.push(c.chunk_column.clone());
                     for name in [

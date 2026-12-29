@@ -52,6 +52,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "score-column",
             "values",
         ],
+        "json-block" => &["fields", "key", "size", "column"],
         "text-chunk" => &[
             "column",
             "strategy",

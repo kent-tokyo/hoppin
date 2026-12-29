@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of connections uses the same icons, and the empty canvas shows a picture of
   a flow. All follow the light and dark
   themes.
+- Hop JSON Input paths that write a key as `['First name']` are imported.
+- `json-block` step and Hop's JSON Output into a field: every block of rows becomes one row with the JSON text, keys ordered and text escaped as Hop writes them. Writing the JSON file is not supported yet.
 - `db-query` with `execute` can run all rows in one transaction
   (`transaction = true`, PostgreSQL and SQLite), and `run --check` notes
   when rows written by a `db-query` stay after a failed run.
@@ -57,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `group-by` on disk, `sort`, `join` and `unique-consecutive` took `-0.0` and
   `0.0` as different values; a grouping larger than `memory` could give one
   group more than a smaller one.
+- Hop import: the CheckSum prefix, separator and suffix were left out, so the
+  hashes differed from Hop's.
+- Hop import: two transforms whose names differ only by a trailing space can be
+  imported.
 - Hop import: `LEN` and the Calculator's string length count UTF-16 units as Hop
   does (an emoji is 2).
 - Hop import: a Text File Output with a header writes it even when no row comes,

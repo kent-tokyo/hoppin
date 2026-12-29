@@ -896,6 +896,7 @@ pub const STEP_TYPES: &[&str] = &[
     "fuzzy-cluster",
     "fuzzy-lookup",
     "text-chunk",
+    "json-block",
     "schema-contract",
     "reconcile",
     "unit-convert",

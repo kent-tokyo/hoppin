@@ -491,6 +491,53 @@ pub(super) fn fuzzy_match(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepD
     }])
 }
 
+pub(super) fn json_output(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    use hoppin_engine::reliability::{Definition, JsonBlockField, JsonBlockOptions};
+    let e = &s.element;
+    if txt(e, "operation_type") != Some("outputvalue") {
+        return Err("only JSON into a field is supported; writing the file is not yet".into());
+    }
+    let written = |tag: &str| {
+        let v = e.raw_text_of(tag).unwrap_or_default();
+        if v.contains("${") {
+            return Err(format!("`{tag}`: variables are not supported here yet"));
+        }
+        Ok(v.to_string())
+    };
+    let mut list = Vec::new();
+    for f in fields(e) {
+        let column = txt(f, "name").ok_or("a field without a name")?;
+        let element = f.raw_text_of("element").unwrap_or_default();
+        if element.contains("${") {
+            return Err("variables in element names are not supported yet".into());
+        }
+        list.push(JsonBlockField {
+            element: element.into(),
+            column: column.into(),
+        });
+    }
+    if list.is_empty() {
+        return Err("no fields listed".into());
+    }
+    let column = txt(e, "outputValue").ok_or("no output field")?.to_string();
+    notes.push(format!(
+        "{}: a date field stops the run; Hop writes it with the field's format",
+        s.name
+    ));
+    let options = JsonBlockOptions {
+        fields: list,
+        key: written("jsonBloc")?,
+        // As Hop reads it: not a number means all rows.
+        size: written("nrRowsInBloc")?.trim().parse().unwrap_or(0),
+        column,
+    };
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Reliability(Box::new(Definition::JsonBlock(options))),
+        note: None,
+    }])
+}
+
 pub(super) fn text_chunker(s: &Step) -> Result<Vec<StepDef>, String> {
     use hoppin_engine::reliability::{ChunkStrategy, Definition, TextChunkOptions};
     let e = &s.element;
