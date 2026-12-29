@@ -109,8 +109,8 @@ Hop Calculator の `WEEK_OF_YEAR` は、Hop ファイルに保存されない Ja
 Hop 2.20 のクライアントには Avro、pgvector、CrateDB bulk loader の変換がないため、次の取り込みは Hop の統合テストのファイルと実際のサーバーだけで確認している。一度は手元の Hop の結果と比べること。
 
 - **Avro File Input、Avro Decode、Avro の出力**は、型変換付きの `avro-input` と `avro-output` になる。スキーマファイルの名前類は書き出さず、レコード全体の列は残らない。
-- **PgVector Upsert** は行ごとに実行する SQL になり、行ごとにコミットする。文書のチャンクを先に削除する設定、ID の列、追加の列には対応しない。
-- **CrateDB bulk loader** は PostgreSQL プロトコルでの 1 行ずつの挿入になり、Hop の一括読み込みより遅い。
+- **PgVector Upsert** は行ごとに実行する SQL になり、実行が成功したときに全行をまとめてコミットする。文書のチャンクを先に削除する設定、ID の列、追加の列には対応しない。
+- **CrateDB bulk loader** は PostgreSQL プロトコルでの 1 行ずつの挿入になり、Hop の一括読み込みより遅い。CrateDB にはトランザクションがないため、途中の行で失敗するとそれまでの行は残り、再実行すると二重になることがある。`hoppin run --check` がこれを知らせる。
 
 ## Hoppin を更新した後
 

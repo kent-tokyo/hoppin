@@ -107,8 +107,8 @@ Hop Formula conversion treats a blank input field as zero in supported arithmeti
 The Hop 2.20 client has no Avro, pgvector or CrateDB bulk loader transforms, so these imports were checked with Hop's integration test files and real servers only. Compare the results with your own Hop once.
 
 - **Avro File Input, Avro Decode, Avro file output** become `avro-input` with conversions, and `avro-output`. A schema file's names are not written, and the whole record is not kept as a column.
-- **PgVector Upsert** becomes SQL run for each row, committed row by row. Deleting a document's chunks first, an id field and extra columns are not supported.
-- **CrateDB bulk loader** becomes an insert per row over the PostgreSQL protocol, which is slower than Hop's bulk load.
+- **PgVector Upsert** becomes SQL run for each row, all committed together when the run succeeds. Deleting a document's chunks first, an id field and extra columns are not supported.
+- **CrateDB bulk loader** becomes an insert per row over the PostgreSQL protocol, which is slower than Hop's bulk load. CrateDB has no transactions: when a row fails, the rows before it stay, and running again can write them twice. `hoppin run --check` says so.
 
 ## After upgrading Hoppin
 

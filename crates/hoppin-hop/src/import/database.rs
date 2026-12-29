@@ -1392,7 +1392,7 @@ fn pgvector_upsert_step(
         doc = column(document)
     );
     notes.push(format!(
-        "{}: each row is written and committed by itself (Hop commits in batches); compare the table with Hop's once",
+        "{}: all rows are committed together when the run succeeds (Hop commits in batches, so a failed Hop run keeps some rows)",
         s.name
     ));
     let step = |name: String, kind: StepKind| StepDef {
@@ -1413,6 +1413,7 @@ fn pgvector_upsert_step(
                 url,
                 query: sql,
                 execute: true,
+                transaction: true,
                 params: [
                     "hop_pg_id",
                     document,
@@ -1504,7 +1505,7 @@ fn cratedb_loader_step(
     );
     let url = db.url(conn, notes)?;
     notes.push(format!(
-        "{}: rows are inserted one by one over the PostgreSQL protocol (slower than Hop's bulk load), and a failing row ends the run",
+        "{}: rows are inserted one by one over the PostgreSQL protocol (slower than Hop's bulk load). CrateDB has no transactions: when a row fails, the rows before it stay, and running again can write them twice",
         s.name
     ));
     Ok(vec![StepDef {

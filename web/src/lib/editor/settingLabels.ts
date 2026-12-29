@@ -472,6 +472,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'text-chunk.id-column': ['Document id column', '文書 ID の列', '文档 ID 列', '文件 ID 欄', '문서 ID 열'],
   'text-chunk.count-column': ['Count column', '総数の列', '总数列', '總數欄', '총개수 열'],
   'text-chunk.source-id-column': ['Column with the id', 'ID を持つ入力列', '含 ID 的输入列', '含 ID 的輸入欄', 'ID 입력 열'],
+  'db-query.transaction': ['One transaction for all rows', '全行を 1 つのトランザクションにする', '所有行在一个事务中', '所有列在一個交易中', '모든 행을 하나의 트랜잭션으로'],
 };
 
 const COLUMN: Record<Locale, number> = { en: 0, ja: 1, 'zh-Hans': 2, 'zh-Hant': 3, ko: 4 };

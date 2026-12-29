@@ -509,6 +509,7 @@ fn db_query_step(f: &Fields) -> Result<StepKind, String> {
             outer: flag("outer")?,
             execute,
             single_statement: flag("single-statement")?,
+            transaction: flag("transaction")?,
             literal_sql: flag("literal-sql")?,
             copy_expected_rows: opt("copy-expected-rows")?,
             drop_input: match get("keep-input") {

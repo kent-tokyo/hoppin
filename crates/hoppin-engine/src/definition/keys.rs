@@ -431,6 +431,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "query-column",
             "params",
             "outer",
+            "transaction",
             "execute",
             "keep-input",
             "inserted",

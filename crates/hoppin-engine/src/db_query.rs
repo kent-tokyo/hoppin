@@ -9,7 +9,7 @@
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use hoppin_db::Db;
 
-use crate::transform::{Outcome, Transform};
+use crate::transform::{Commit, Outcome, Transform};
 
 mod copy;
 mod sql;
@@ -37,6 +37,9 @@ pub struct DbQueryOptions {
     pub execute: bool,
     /// Send the script verbatim as a single Snowflake statement.
     pub single_statement: bool,
+    /// With `execute`: every row's statements in one transaction, committed
+    /// when the run succeeds (PostgreSQL and SQLite).
+    pub transaction: bool,
     /// Keep Hoppin parameter syntax in the SQL as literal text.
     pub literal_sql: bool,
     /// If present, require a positive expected row count for a guarded Snowflake COPY.
@@ -83,6 +86,8 @@ pub struct DbQuery {
     pi: Vec<usize>,
     types: Vec<DataType>,
     qi: Option<usize>,
+    /// A transaction is open on `db`.
+    open: bool,
 }
 
 impl DbQuery {
@@ -96,6 +101,7 @@ impl DbQuery {
             pi: Vec::new(),
             types: Vec::new(),
             qi: None,
+            open: false,
         }
     }
 
@@ -304,6 +310,17 @@ impl Transform for DbQuery {
             return Err(self.err(
                 None,
                 "single-statement requires a Snowflake execute step without params".into(),
+            ));
+        }
+        if self.o.transaction
+            && (!self.o.execute
+                || !["postgres:", "postgresql:", "sqlite:"]
+                    .iter()
+                    .any(|s| self.o.url.starts_with(s)))
+        {
+            return Err(self.err(
+                None,
+                "transaction requires execute on PostgreSQL or SQLite".into(),
             ));
         }
         if self.o.params.len() == 1 && self.o.params[0] == "*" {
@@ -554,6 +571,14 @@ impl Transform for DbQuery {
             let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
                 return Err(self.err(Some(row.row), "not connected".into()));
             };
+            if self.o.transaction && !self.open {
+                rt.block_on(db.execute("BEGIN"))
+                    .map_err(|e| self.err(Some(row.row), e.to_string()))?;
+                self.open = true;
+            }
+            let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
+                return Err(self.err(Some(row.row), "not connected".into()));
+            };
             let counted = !self.o.counts().is_empty();
             let mut n = [0i64; 4];
             for sql in sqls {
@@ -604,6 +629,33 @@ impl Transform for DbQuery {
             typed.push(values);
         }
         Ok(self.join_found(row, typed))
+    }
+
+    fn pending(&mut self) -> Option<Box<dyn Commit + Send>> {
+        if !std::mem::take(&mut self.open) {
+            return None;
+        }
+        Some(Box::new(Transaction {
+            step: self.step.clone(),
+            rt: self.rt.take()?,
+            db: self.db.take()?,
+        }))
+    }
+}
+
+/// The open transaction of a `db-query` step: dropped without a commit, the
+/// connection closes and the database rolls it back.
+struct Transaction {
+    step: String,
+    rt: tokio::runtime::Runtime,
+    db: Db,
+}
+
+impl Commit for Transaction {
+    fn commit(mut self: Box<Self>) -> Result<(), String> {
+        self.rt
+            .block_on(self.db.execute("COMMIT"))
+            .map_err(|e| format!("step `{}` (db-query): commit: {e}", self.step))
     }
 }
 

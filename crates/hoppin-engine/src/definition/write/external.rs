@@ -283,6 +283,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             if d.execute {
                 let _ = writeln!(o, "execute = true");
             }
+            if d.transaction {
+                let _ = writeln!(o, "transaction = true");
+            }
             if d.single_statement {
                 let _ = writeln!(o, "single-statement = true");
             }

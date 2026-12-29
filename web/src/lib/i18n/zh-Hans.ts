@@ -816,6 +816,7 @@ const zhHans: Dict = {
   'dc.warning': "警告",
   'dc.note': "提示",
   'dc.same-output': "“{a}”和“{b}”都写入 {target}，可能只留下其中一方的行。请合并到同一个输出。",
+  'dc.rows-stay': "每一行的语句会立即提交。即使运行中途失败，已写入 {table} 的行也会保留。",
   'dc.adds-again': "每次运行都会向 {table} 追加行。用同样的输入再次运行，相同的行会重复写入。按键更新、先清空表或增量读取都可以避免。",
   'dc.incremental-adds-again': "如果在向 {table} 追加行之后、保存读取位置之前停止，下次运行会再次写入相同的行。按键更新或使用 --atomic-incremental 可以避免。",
   'dc.never-runs': "“{action}”不会执行：没有可以到达它的连线。",
