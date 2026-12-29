@@ -102,6 +102,14 @@ Hop YAML input from a field becomes `yaml-fields`, which retains the input colum
 
 Hop Formula conversion treats a blank input field as zero in supported arithmetic when `set_na` is disabled, distinguishes direct field blanks from `NA()` in `ISNA` and `IFNA`, and rounds integer results toward positive infinity at a half. Computed `ISNA` / `IFNA` expressions that cannot distinguish blank from `#N/A` stop import. Verify all formula results, especially type conversions, numeric precision and edge cases, against Hop.
 
+### Transforms not compared with a running Hop
+
+The Hop 2.20 client has no Avro, pgvector or CrateDB bulk loader transforms, so these imports were checked with Hop's integration test files and real servers only. Compare the results with your own Hop once.
+
+- **Avro File Input, Avro Decode, Avro file output** become `avro-input` with conversions, and `avro-output`. A schema file's names are not written, and the whole record is not kept as a column.
+- **PgVector Upsert** becomes SQL run for each row, committed row by row. Deleting a document's chunks first, an id field and extra columns are not supported.
+- **CrateDB bulk loader** becomes an insert per row over the PostgreSQL protocol, which is slower than Hop's bulk load.
+
 ## After upgrading Hoppin
 
 Converted definitions are not rewritten when you upgrade. A newer importer may convert the same Hop file differently (for example after a fix). This lists what a new import would change, without writing anything:
