@@ -341,6 +341,12 @@ fn dimension_step(f: &Fields) -> Result<StepKind, String> {
             date: opt("date")?,
             start: opt("start")?.unwrap_or_else(|| crate::dimension::START.into()),
             end: opt("end")?.unwrap_or_else(|| crate::dimension::END.into()),
+            trim: match get("trim") {
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| format!("{what}: `trim` must be true or false"))?,
+                None => true,
+            },
         },
     )))
 }

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `db-query` with `transaction = true` also works on MySQL and MariaDB.
+  Statements that would commit by themselves are refused.
+- `dimension` has `trim = false`, which makes leading and trailing spaces of
+  text values count.
+
+### Changed
+
+- `profile-trend --json` gives the NULL rate that the text output and the limits
+  use (from the counts), with `null_count` and `sampled_rows`.
+
+### Fixed
+
+- A time with more second decimals than a SQL Server `datetime2` or
+  `datetimeoffset` column keeps stops the load instead of being rounded.
+- `profile-trend` no longer slows down with the square of the column count.
+
 ## [0.8.34] - 2026-12-29
 
 ### Added

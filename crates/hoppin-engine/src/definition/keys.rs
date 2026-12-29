@@ -472,6 +472,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "date",
             "start",
             "end",
+            "trim",
         ],
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",

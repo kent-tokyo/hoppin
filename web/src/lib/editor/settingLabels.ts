@@ -257,6 +257,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'start': ['Start number', '開始番号', '起始值', '起始值', '시작 번호'],
   'dimension.start': ['Earliest valid date', '有効期間の開始の初期値', '有效期起始默认值', '有效期起始預設值', '유효 시작 기본값'],
   'end': ['Latest valid date', '有効期間の終了の初期値', '有效期结束默认值', '有效期結束預設值', '유효 종료 기본값'],
+  'trim': ['Ignore spaces around text', '文字列の前後の空白を無視', '忽略文本前后空格', '忽略文字前後空格', '텍스트 앞뒤 공백 무시'],
   'max': ['Maximum number', '最大値', '最大值', '最大值', '최댓값'],
   'repeat.max': ['Maximum number of runs', '最大実行回数', '最多执行次数', '最多執行次數', '최대 실행 횟수'],
   'separator': ['Separator', '区切り', '分隔符', '分隔符號', '구분자'],

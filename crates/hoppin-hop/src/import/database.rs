@@ -537,6 +537,7 @@ fn combination_lookup_step(
             date: None,
             start: hoppin_engine::dimension::START.into(),
             end: hoppin_engine::dimension::END.into(),
+            trim: true,
         })),
         note: None,
     }];
@@ -669,6 +670,7 @@ fn dimension_lookup_step(
                 || hoppin_engine::dimension::END.into(),
                 |y| format!("{y:04}-12-31 23:59:59"),
             ),
+            trim: true,
         },
     )))
 }

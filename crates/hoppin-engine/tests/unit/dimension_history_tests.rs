@@ -21,6 +21,7 @@ fn spec() -> DimensionSpec {
         date: Some("at".into()),
         start: START.into(),
         end: END.into(),
+        trim: true,
     }
 }
 
