@@ -16,6 +16,8 @@ df = t.to_pandas()
     .write_csv("totals.csv"))
 ```
 
+Hoppin is built to prevent lost and duplicated rows, with its critical logic checked by formal methods (TLA+ and Lean 4): [what is checked](https://github.com/kent-tokyo/hoppin/blob/main/docs/data-integrity.md).
+
 Website: [hoppin-data.com](https://hoppin-data.com/)
 
 See [docs/python.md](https://github.com/kent-tokyo/hoppin/blob/main/docs/python.md).

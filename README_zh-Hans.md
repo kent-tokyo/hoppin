@@ -11,7 +11,7 @@
 
 官方网站：[hoppin-data.com](https://hoppin-data.com/zh-cn/)
 
-**用 Rust 编写、单一可执行文件、轻量高速的 ETL 工具。** Hoppin 也可作为 Apache Hop 的迁移目标：它把 CSV、Excel、JSON、Parquet、数据库和 REST API 的数据加载到 Snowflake、PostgreSQL、MySQL、SQL Server、Oracle 等，运行从 Hop 导入的管道和工作流，并安全地重新加载指定期间的数据。它能读取任何编码的业务文件，对中文、日文和韩文数据的支持尤其完善。
+**用 Rust 编写、单一可执行文件、轻量高速的 ETL 工具。** Hoppin 也可作为 Apache Hop 的迁移目标：它把 CSV、Excel、JSON、Parquet、数据库和 REST API 的数据加载到 Snowflake、PostgreSQL、MySQL、SQL Server、Oracle 等，运行从 Hop 导入的管道和工作流，并安全地重新加载指定期间的数据。它以防止数据丢失和重复为设计目标，关键处理逻辑经[形式化方法](docs/data-integrity.md)（TLA+ 与 Lean 4）验证。它能读取任何编码的业务文件，对中文、日文和韩文数据的支持尤其完善。
 
 ![运行后的管道编辑器：筛选销售明细 CSV，按分店汇总并写入 CSV 文件；每个步骤下方显示行数，底部预览汇总结果](docs/images/pipeline-editor.zh-Hans.png)
 
@@ -36,6 +36,7 @@ Hop 的覆盖范围最广；Talend 和 KNIME 仅支持基本的文件与数据�
 - **Apache Hop 的迁移目标**：`hoppin hop analyze` 报告迁移 Hop 项目所需的工作，`hoppin hop import` 把 `.hpl` / `.hwf` 转换为 Hoppin 的管道和工作流，`hoppin hop compare` 检查输出是否一致。
 - **从文件到数据库和数据仓库**：从 CSV、Excel（包括 Apache POI 无法打开的文件）、JSON、Parquet、Avro、定长文本、DBF、Access、Arrow、SAS、SPSS、Stata、Shapefile、GeoJSON、GeoPackage、LTSV、大型机 (EBCDIC) 文件（支持 COBOL copybook）、日志文件、zip / 7z / tar / LZH 压缩包、Elasticsearch / OpenSearch、Trino、REST API、S3、Azure Blob、Google Cloud Storage、SFTP 和 FTP(S) 加载到 Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite、ClickHouse、Firebird、Cassandra / ScyllaDB 和 DynamoDB，支持批量加载、upsert 和增量读取。
 - **安全的重新加载**：先检查新数据，再在一个事务中只替换指定的月份（或日期），并保留加载历史和 Webhook 通知。
+- **针对丢失与重复的验证**：关键步骤的中断、重试和并发运行用 TLA+ 做模型检查；期间选择、替换和舍入用 Lean 4 证明并与程序结果对照。参见[验证范围与局限](docs/data-integrity.md)（英语）。
 - **管道、工作流和 Web 编辑器**：连接、查找、聚合、透视、缓慢变化维度、重试和定时运行，可写在 TOML 文件中，也可在可视化画布上编辑。
 
 ## 多语言与 CJK 数据

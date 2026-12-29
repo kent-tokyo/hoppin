@@ -4,6 +4,8 @@
 
 月次の Excel・CSV（`売上明細表_202611.xlsx` など）を、指定した月・年だけ Snowflake や PostgreSQL / MySQL / MariaDB / SQLite に再登録する仕組み。`hoppin replace-plan` でドライラン（SQL の表示）、`hoppin replace … --execute` で Snowflake に実行、`hoppin db load` で他のデータベースに実行する（[databases.ja.md](databases.ja.md)）。
 
+欠落・重複の検証範囲は[データの欠落と重複を防ぐ仕組み](data-integrity.ja.md)を参照。
+
 ## 期間の指定（`--period`、カンマ区切りで複数可）
 
 | 指定 | 意味 |

@@ -34,6 +34,8 @@ corruption or a changed pipeline prevents replay. Keep the original database,
 run directory and pipeline together for the lifetime of the run. Filesystem and
 database durability also depend on their own storage and configuration.
 
+What is checked about lost and duplicated rows: [data integrity](data-integrity.md).
+
 ## List and replay rejected rows from a recoverable run
 
 List rejected rows as JSON Lines with `hoppin rejects list --run DIR`.
