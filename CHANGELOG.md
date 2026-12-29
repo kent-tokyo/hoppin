@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Upsert, update and delete on MySQL and MariaDB index the staged keys, so a target without a key or index no longer takes quadratic time (200,000 rows ran for over 10 minutes).
 - A time with more second decimals than a SQL Server `datetime2` or
   `datetimeoffset` column keeps stops the load instead of being rounded.
 - `profile-trend` no longer slows down with the square of the column count.

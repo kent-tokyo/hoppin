@@ -218,6 +218,14 @@ pub async fn run_plan<S: Session>(
     for (i, step) in plan.steps.iter().enumerate() {
         let result = match step {
             Step::Sql(sql) => session.execute(sql).await.map_err(RunErrorKind::Sql),
+            Step::FirstThatWorks(sqls) => {
+                for sql in sqls {
+                    if session.execute(sql).await.is_ok() {
+                        break;
+                    }
+                }
+                Ok(())
+            }
             Step::SqlWithRows(sql) => session
                 .execute(&format!("{sql}{}{}", report.rows, plan.dialect.from_dual()))
                 .await

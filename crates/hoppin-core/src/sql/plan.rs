@@ -90,6 +90,9 @@ impl LoadMeta {
 pub enum Step {
     /// Run a statement.
     Sql(String),
+    /// Run these statements in turn until one works; none working is not an
+    /// error. Used to index a stage table, which only affects speed.
+    FirstThatWorks(Vec<String>),
     /// Load the source rows into the stage table (`stage` is quoted).
     LoadStage { stage: String, columns: Vec<String> },
     /// Run a `SELECT` returning one number; anything but 0 stops the run
@@ -155,6 +158,11 @@ impl Plan {
             match step {
                 Step::Sql(sql) | Step::Begin(sql) => out.push_str(&format!("{sql};\n")),
                 Step::Commit => out.push_str("COMMIT;\n"),
+                Step::FirstThatWorks(sqls) => {
+                    if let Some(sql) = sqls.first() {
+                        out.push_str(&format!("-- [optional] index for speed\n{sql};\n"));
+                    }
+                }
                 Step::SqlWithRows(sql) => out.push_str(&format!(
                     "-- [rows] followed by the number of rows loaded\n{sql}<rows>;\n"
                 )),
