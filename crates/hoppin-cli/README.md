@@ -17,7 +17,7 @@ for run time and peak memory compared with Apache Hop.
 [日本語の使い方](https://github.com/kent-tokyo/hoppin/blob/main/README_ja.md) ·
 [简体中文使用指南](https://github.com/kent-tokyo/hoppin/blob/main/README_zh-Hans.md)
 
-![The Hoppin pipeline editor after a run: a sales CSV file is filtered, totaled by branch and written to CSV files, with the row count under each step and a preview of the totals](https://raw.githubusercontent.com/kent-tokyo/hoppin/main/docs/images/pipeline-editor.en.png)
+![The Hoppin pipeline editor after a run: a sales CSV file is filtered and totaled by branch, the totals go to Excel and the returns to CSV, with the row count under each step and a preview of the totals](https://raw.githubusercontent.com/kent-tokyo/hoppin/main/docs/images/pipeline-editor.en.png)
 
 ## Install Hoppin
 

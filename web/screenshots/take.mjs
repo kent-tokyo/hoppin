@@ -36,7 +36,7 @@ const LANGS = {
     products: ['Café crème', 'Jalapeño sauce', 'Müsli', 'Crème brûlée', 'Smørrebrød'],
     steps: ['Sales', 'Valid sales', 'Total by branch', 'Branch totals', 'Returns'],
     totals: ['sales', 'orders'],
-    outputs: ['branch_totals.csv', 'returns.csv'],
+    outputs: ['branch_totals.xlsx', 'returns.csv'],
   },
   ja: {
     ui: ja,
@@ -48,7 +48,7 @@ const LANGS = {
     products: ['りんごジュース', '緑茶', 'コーヒー豆', '抹茶ラテ', '麦茶'],
     steps: ['売上明細', '有効な売上', '支店ごとに集計', '支店別売上', '返品'],
     totals: ['売上', '件数'],
-    outputs: ['支店別売上.csv', '返品.csv'],
+    outputs: ['支店別売上.xlsx', '返品.csv'],
   },
   'zh-Hans': {
     ui: zhHans,
@@ -60,7 +60,7 @@ const LANGS = {
     products: ['苹果汁', '绿茶', '咖啡豆', '乌龙茶', '酸梅汤'],
     steps: ['销售明细', '有效销售', '按分店汇总', '分店销售额', '退货'],
     totals: ['销售额', '订单数'],
-    outputs: ['分店销售额.csv', '退货.csv'],
+    outputs: ['分店销售额.xlsx', '退货.csv'],
   },
 };
 
@@ -91,7 +91,7 @@ function pipeline(l) {
         { key: 'group', value: `[${text(branch)}]` },
         { key: 'aggregates', value: `{ ${text(l.totals[0])} = ${text(`sum(${amount})`)}, ${text(l.totals[1])} = "count()" }` },
       ] },
-      { name: out, type: 'csv-output', fields: file(l.outputs[0]) },
+      { name: out, type: 'excel-output', fields: file(l.outputs[0]) },
       { name: returns, type: 'csv-output', fields: file(l.outputs[1]) },
     ],
     hops: [

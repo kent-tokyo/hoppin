@@ -122,7 +122,7 @@ export interface Placed {
   x: number;
   y: number;
 }
-export const NODE = { width: 190, height: 44, columnGap: 70, rowGap: 14 } as const;
+export const NODE = { width: 218, height: 44, columnGap: 70, rowGap: 14 } as const;
 
 /** Columns from left to right in the direction of the links; loops are broken
  * where found. Rows follow the average of what feeds them. */

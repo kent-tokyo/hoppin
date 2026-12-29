@@ -45,7 +45,7 @@ passes and token values to Hoppin.
   emoji.
 - Step icons: our own set, `lib/stepIcons.ts` (20 families on a 24px grid,
   stroke 1.5, a light tint inside). Types of one family share one icon: 18px
-  in the step list, 26px on the canvas. The one detail that says what the
+  in the step list, 22px on the map, 26px on the canvas. The one detail that says what the
   family does is vermilion on inputs and outputs, gray on everything else. A
   new step type names its family there; a test fails until it does.
 - Illustration: `lib/FlowArt.svelte`, the same line and tint at a larger size,

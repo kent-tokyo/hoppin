@@ -1,14 +1,22 @@
 <script lang="ts">
-  import { GLYPHS, familyOf, type Glyph } from './stepIcons';
+  import { GLYPHS, familyOf, type Family, type Glyph } from './stepIcons';
 
-  let { type, kind = 'pipeline', size = 18 }: { type: string; kind?: string; size?: number } = $props();
+  /** `family` picks the picture directly; `x` and `y` place it inside another drawing. */
+  let {
+    type = '',
+    kind = 'pipeline',
+    family: given,
+    size = 18,
+    x,
+    y,
+  }: { type?: string; kind?: string; family?: Family; size?: number; x?: number; y?: number } = $props();
 
-  const family = $derived(familyOf(type, kind) ?? 'columns');
+  const family = $derived(given ?? familyOf(type, kind) ?? 'columns');
   const glyph: Glyph = $derived(GLYPHS[family]);
 </script>
 
 <!-- The step's name is always beside it, so the picture is not read aloud. -->
-<svg class="step-icon" data-family={family} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+<svg class="step-icon" data-family={family} {x} {y} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
   {#if glyph.body}<path class="body" d={glyph.body} />{/if}
   {#if glyph.line}<path d={glyph.line} />{/if}
   {#if glyph.mark}<path class="mark" d={glyph.mark} />{/if}
