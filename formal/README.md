@@ -1,0 +1,19 @@
+# Formal verification
+
+Checks of the parts of Hoppin where a mistake would lose, duplicate or change
+data, or let the wrong person change a job. What they mean for users, and what
+they do not cover, is in [docs/data-integrity.md](../docs/data-integrity.md).
+
+| Directory | Tool | Subject |
+|---|---|---|
+| [tla/](tla/README.md) | TLA+ (TLC) | Incremental loads, checkpoints, recovery, schedules, the step graph, approval, promotion, staged Snowflake replacement |
+| [period/](period/README.md) | Lean 4 | The intervals a period selection covers |
+| [replace/](replace/README.md) | Lean 4 | Rows kept and replaced by a period replace |
+| [missing/](missing/README.md) | Lean 4 | What happens to a month with no file |
+| [checkpoint/](checkpoint/README.md) | Lean 4 | What an incremental load reads next and remembers |
+| [keys/](keys/README.md) | Lean 4 | Keys for grouping, joins, lookups and `unique` |
+| [access/](access/README.md) | Lean 4 | Who may view, run, change and approve |
+| [rounding/](rounding/README.md) | Lean 4 | The rounding functions of expressions |
+
+Each directory has a `run.sh`. The Lean checks need Rust and elan; the TLA+
+check needs Java 11 or later. CI runs them when the code they cover changes.

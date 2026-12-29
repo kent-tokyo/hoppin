@@ -35,6 +35,9 @@ fn run_through_kills(args: &[&str], seed: u64) -> u32 {
     // How long an undisturbed run of this size takes is not known: the wait
     // grows until a run gets through.
     let mut longest = Duration::from_millis(20);
+    // Under cargo llvm-cov, a process killed while it writes its profile
+    // leaves a truncated file that stops the whole report: keep them apart.
+    let profiles = tempfile::tempdir().unwrap();
     for killed in 0..200 {
         state ^= state << 13;
         state ^= state >> 7;
@@ -42,6 +45,7 @@ fn run_through_kills(args: &[&str], seed: u64) -> u32 {
         let wait = longest.mul_f64((state % 1000) as f64 / 1000.0);
         let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
             .args(args)
+            .env("LLVM_PROFILE_FILE", profiles.path().join("%p.profraw"))
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()

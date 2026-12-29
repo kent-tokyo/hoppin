@@ -12,7 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `db-query` with `execute` can run all rows in one transaction
   (`transaction = true`, PostgreSQL and SQLite), and `run --check` notes
   when rows written by a `db-query` stay after a failed run.
-
 - Hop import of the CrateDB bulk loader, as an insert per row over CrateDB's PostgreSQL protocol (slower than Hop's bulk load). CrateDB has no transactions, so a failed run leaves the rows already inserted. The Hop 2.20 client has no such transform; loads were checked on a real CrateDB.
 - Hop import of pgvector upsert, as SQL run for each row. The Hop 2.20 client has no such transform; the tables were checked on a real pgvector server. All rows are committed together when the run succeeds; deleting a document's chunks first, an id field and extra columns are not supported yet.
 - Hop import of Avro File Input, Avro Decode and Avro file output. The released Hop 2.20 client lacks these transforms, so outputs were checked with Hop's own integration test workflow, not against a running Hop. A schema file's names are not written, and Avro Decode does not keep the whole record as a column.
@@ -24,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop import: Metadata Injection into Execute row SQL script, including an injected connection name.
 - Hop import: Metadata Injection into MongoDB Input, Insert/Update, Get data from XML and Repeat Fields settings.
 - 211 more outputs compared with Apache Hop 2.20 (813 in all).
+
+### Changed
+
+- Docs: a new guide to how Hoppin prevents lost and duplicated rows and what is checked with TLA+ and Lean 4 ([data integrity](docs/data-integrity.md)); the READMEs and package descriptions say so.
 
 ### Fixed
 

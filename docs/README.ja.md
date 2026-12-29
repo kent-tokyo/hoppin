@@ -23,6 +23,7 @@
 
 ## データの取り込み
 
+- [データの欠落と重複を防ぐ仕組み](data-integrity.ja.md)
 - [期間指定の洗い替え](period-replace.ja.md)
 - [データベース](databases.ja.md)
 - [Snowflake](snowflake.ja.md)

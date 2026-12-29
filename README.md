@@ -11,7 +11,7 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 Website: [hoppin-data.com](https://hoppin-data.com/)
 
-**A lightweight, fast Rust ETL tool in a single binary.** Hoppin is also a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
+**A lightweight, fast Rust ETL tool in a single binary.** Hoppin is also a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It is built to prevent lost and duplicated rows, with its critical logic checked by [formal methods](docs/data-integrity.md) (TLA+ and Lean 4). It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
 
 ![The Hoppin pipeline editor after a run: a sales CSV file is filtered, totaled by branch and written to CSV files, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
 
@@ -36,6 +36,7 @@ Hop has the widest coverage; Talend and KNIME cover basic file and database jobs
 - **A migration target for Apache Hop**: `hoppin hop analyze` reports what a Hop project needs to move, `hoppin hop import` turns `.hpl` / `.hwf` files into Hoppin pipelines and workflows, and `hoppin hop compare` checks the outputs match.
 - **Files to databases and warehouses**: CSV, Excel (including files Apache POI cannot open), JSON, Parquet, Avro, fixed-width, DBF, Access, Arrow, SAS, SPSS, Stata, shapefiles, GeoJSON, GeoPackage, LTSV, mainframe (EBCDIC) files with COBOL copybooks, log files, zip / 7z / tar / LZH archives, Elasticsearch / OpenSearch, Trino, REST APIs, S3, Azure Blob, Google Cloud Storage, SFTP and FTP(S) into Snowflake, PostgreSQL, MySQL / MariaDB, SQL Server, Oracle, SQLite, ClickHouse, Firebird, Cassandra / ScyllaDB and DynamoDB, with bulk loads, upsert and incremental reads.
 - **Safe reloads**: replace only the chosen months (or days) in one transaction, after checking the new data, with a load history and webhook notifications.
+- **Checked against lost and duplicated rows**: stops, retries and concurrent runs of the critical steps are model-checked with TLA+, and period selection, replacement and rounding are proved in Lean 4 and compared with the program. See [what is checked and what is not](docs/data-integrity.md).
 - **Pipelines, workflows and a web editor**: joins, lookups, aggregates, pivots, slowly changing dimensions, retries and schedules, in a TOML file or on a visual canvas.
 
 ## Multilingual and CJK data

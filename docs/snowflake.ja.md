@@ -4,6 +4,8 @@
 
 `hoppin replace … --execute` は、期間指定の洗い替え計画（[period-replace.ja.md](period-replace.ja.md)）を Snowflake で実行する。`--execute` を付けない場合は SQL を表示するだけ（ドライラン）。
 
+欠落・重複の検証範囲は[データの欠落と重複を防ぐ仕組み](data-integrity.ja.md)を参照。
+
 ## Snowflake 内での列選択
 
 Snowflake の１つのテーブルを読み、必要に応じて `select`・`rename` した後、別の
