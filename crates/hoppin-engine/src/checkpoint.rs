@@ -330,6 +330,9 @@ struct State {
     utf16: bool,
     /// Columns of a timestamp type that carries a time zone.
     zoned: Vec<String>,
+    /// Date-time columns whose stored text may differ from how Hoppin
+    /// writes the value (SQLite).
+    free_form: Vec<String>,
 }
 
 impl State {
@@ -355,6 +358,7 @@ impl Point {
             max: None,
             utf16: false,
             zoned: Vec::new(),
+            free_form: Vec::new(),
         };
         Point {
             step: step.to_string(),
@@ -406,6 +410,12 @@ impl Point {
         self.state.lock().expect("not poisoned").utf16 = true;
     }
 
+    /// These date-time columns are stored as text in any of the usual forms
+    /// (SQLite), so the condition reads them as Hoppin does.
+    pub fn free_form_times(&self, columns: Vec<String>) {
+        self.state.lock().expect("not poisoned").free_form = columns;
+    }
+
     /// These columns are timestamps with a time zone: their values compare
     /// by the moment they name, not as text.
     pub fn zoned_columns(&self, columns: Vec<String>) {
@@ -448,6 +458,24 @@ impl Point {
         let Some(m) = self.zoned_mark() else {
             return Ok(None);
         };
+        let free = self.state.lock().expect("not poisoned").free_form.clone();
+        let is_free = |c: &str| free.iter().any(|f| f.eq_ignore_ascii_case(c));
+        let raw = ident(&m.column);
+        let ident = |c: &str| {
+            if is_free(c) {
+                as_displayed(&ident(c))
+            } else {
+                ident(c)
+            }
+        };
+        // Keeps an index on the column in use: every way of writing a time
+        // starts with its date.
+        let from_day = |cond: String, from: &str, kind: Kind| match from.get(..10) {
+            Some(day) if is_free(&m.column) => {
+                format!("({raw} >= {} AND {cond})", lit(day, kind))
+            }
+            _ => cond,
+        };
         let c = ident(&m.column);
         let value = |v: &str, kind: Kind| {
             if kind == Kind::Number {
@@ -463,7 +491,7 @@ impl Point {
         };
         let cond = if let Some(lb) = &self.settings.lookback {
             let (from, kind) = lb.before(&m.value, m.kind)?;
-            format!("{c} >= {}", value(&from, kind))
+            from_day(format!("{c} >= {}", value(&from, kind)), &from, kind)
         } else {
             let v = value(&m.value, m.kind);
             let v = if m.kind == Kind::Text { text(&v) } else { v };
@@ -472,13 +500,14 @@ impl Point {
             let same_key = !key.is_empty()
                 && m.key.len() == key.len()
                 && m.key.iter().zip(&key).all(|(s, k)| s.column == *k);
-            match same_key
+            let cond = match same_key
                 .then(|| after_key(&m.key, &ident, &lit, &text))
                 .flatten()
             {
                 Some(k) => format!("({c} > {v} OR ({c} = {v} AND {k}))"),
                 None => format!("{c} > {v}"),
-            }
+            };
+            from_day(cond, &m.value, m.kind)
         };
         Ok(Some(if self.settings.nulls_every_run {
             format!("({cond} OR {c} IS NULL)")
@@ -546,6 +575,17 @@ impl Point {
     }
 }
 
+/// SQL for a SQLite date-time column as Hoppin reads it: SQLite keeps the text
+/// as written (`T` or a space, with or without seconds, trailing zeros), and
+/// compares it letter by letter.
+fn as_displayed(column: &str) -> String {
+    let t = format!("replace({column}, 'T', ' ')");
+    format!(
+        "(CASE WHEN length({t}) = 16 THEN {t} || ':00' \
+         WHEN instr({t}, '.') > 0 THEN rtrim(rtrim({t}, '0'), '.') ELSE {t} END)"
+    )
+}
+
 fn as_value(m: &Mark) -> Value {
     if m.kind == Kind::Number {
         Value::decimal(&m.value).unwrap_or_else(|| Value::Text(m.value.clone()))
@@ -554,8 +594,8 @@ fn as_value(m: &Mark) -> Value {
     }
 }
 
-/// `k1 > a OR (k1 = a AND (k2 > b))`; `None` when a saved key is NULL.
-/// Text keys compare in binary order (`text`).
+/// `k1 > a OR (k1 = a AND (k2 > b))`. A saved NULL comes before every value,
+/// as in [`compare_keys`]. Text keys compare in binary order (`text`).
 fn after_key(
     key: &[Saved],
     ident: &impl Fn(&str) -> String,
@@ -563,18 +603,20 @@ fn after_key(
     text: &impl Fn(&str) -> String,
 ) -> Option<String> {
     let (first, rest) = key.split_first()?;
-    let (mut k, mut v) = (ident(&first.column), first.sql(lit)?);
-    if first.kind == Kind::Text {
-        k = text(&k);
-        v = text(&v);
-    }
-    Some(if rest.is_empty() {
-        format!("{k} > {v}")
-    } else {
-        format!(
-            "({k} > {v} OR ({k} = {v} AND {}))",
-            after_key(rest, ident, lit, text)?
-        )
+    let mut k = ident(&first.column);
+    let (later, same) = match first.sql(lit) {
+        Some(mut v) => {
+            if first.kind == Kind::Text {
+                k = text(&k);
+                v = text(&v);
+            }
+            (format!("{k} > {v}"), format!("{k} = {v}"))
+        }
+        None => (format!("{k} IS NOT NULL"), format!("{k} IS NULL")),
+    };
+    Some(match after_key(rest, ident, lit, text) {
+        Some(rest) => format!("({later} OR ({same} AND {rest}))"),
+        None => later,
     })
 }
 
@@ -599,6 +641,23 @@ fn compare_keys(a: &[Value], b: &[Value], zoned: &[bool], utf16: bool) -> Orderi
         }
     }
     Ordering::Equal
+}
+
+/// Order of two numbers when one of them is binary floating point. A decimal
+/// keeps 28 digits of a float at most and rounds the last ones away, so
+/// neighbouring floats would compare as equal.
+fn float_order(a: &Value, b: &Value) -> Option<Ordering> {
+    let float = |v: &Value| match v {
+        Value::Float(f) => Some(*f),
+        Value::Int(i) => Some(*i as f64),
+        Value::Decimal(s) => s.parse().ok(),
+        _ => None,
+    };
+    if !matches!(a, Value::Float(_)) && !matches!(b, Value::Float(_)) {
+        return None;
+    }
+    let (x, y) = (float(a)?, float(b)?);
+    Some(x.partial_cmp(&y).unwrap_or_else(|| x.total_cmp(&y)))
 }
 
 fn number(v: &Value) -> Option<Decimal> {
@@ -667,7 +726,7 @@ pub fn compare(a: &Value, b: &Value) -> Ordering {
 /// [`compare`], with text by UTF-16 code units when `utf16` (code points
 /// otherwise, the binary order of UTF-8).
 fn compare_in(a: &Value, b: &Value, utf16: bool) -> Ordering {
-    if let Some(order) = exact_decimal_order(a, b) {
+    if let Some(order) = exact_decimal_order(a, b).or_else(|| float_order(a, b)) {
         return order;
     }
     match (number(a), number(b)) {

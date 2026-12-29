@@ -13,8 +13,9 @@ use crate::text_of;
 use std::collections::HashMap;
 
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+use hoppin_core::number::parse_leading_point;
+use hoppin_core::sql::canonical;
 use hoppin_core::sql::{ColumnType, Dialect, Session};
-use rust_decimal::Decimal;
 
 use crate::db_step::{connect, runtime};
 use crate::transform::{Commit, Outcome, Transform};
@@ -73,10 +74,13 @@ fn error(reason: String) -> DataError {
 /// A value as compared with the table: numbers by value, text trimmed.
 fn norm(s: Option<&str>) -> Option<String> {
     let t = s?.trim();
-    if let Ok(d) = t.parse::<Decimal>() {
-        return Some(d.normalize().to_string());
-    }
-    Some(t.to_string())
+    // Digit by digit: a parsed decimal would round after 28 places and hide
+    // a change.
+    let plain = match Value::decimal(t) {
+        Some(Value::Decimal(d)) => Some(d),
+        _ => parse_leading_point(t),
+    };
+    Some(plain.map_or_else(|| t.to_string(), |d| canonical(&d)))
 }
 
 /// One version of a natural key.
@@ -323,10 +327,9 @@ fn table_columns(spec: &DimensionSpec) -> Vec<String> {
 }
 
 fn natural_key(values: impl Iterator<Item = Option<String>>) -> String {
-    values
-        .map(|v| v.unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\u{1f}")
+    // Quoted, so that no value can pass for the border between two.
+    serde_json::to_string(&values.map(Option::unwrap_or_default).collect::<Vec<_>>())
+        .expect("strings serialize")
 }
 
 impl Transform for Dimension {
@@ -677,3 +680,7 @@ impl Commit for DimensionWrite {
         .map_err(|e| format!("dimension table {table}: {e}"))
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/dimension_compare_tests.rs"]
+mod compare_tests;

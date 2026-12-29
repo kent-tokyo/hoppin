@@ -372,3 +372,92 @@ fn zoned_values_compare_by_the_moment() {
     p.zoned_columns(vec!["AT".into()]);
     assert_eq!(condition(&p), "AT >= Zoned(2026-12-26 08:30:00+00:00)");
 }
+
+/// What the Lean model of `formal/checkpoint/` is compared with: the SQL
+/// condition after a mark, and the mark saved after some rows.
+#[test]
+fn checkpoint_cases() {
+    use std::fmt::Write as _;
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut below = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let text = |v: &Value| match v {
+        Value::Null => "N".to_string(),
+        v => v.to_string(),
+    };
+    let names = ["k1", "k2", "k3"];
+    let mut cases = String::new();
+    for _ in 0..6000 {
+        let keys = below(4) as usize;
+        let mut value = |nullable: bool| match below(if nullable { 5 } else { 4 }) {
+            4 => Value::Null,
+            n => Value::Int(n as i64 - 1),
+        };
+        let mut row = || {
+            let at = value(true);
+            (at, (0..keys).map(|_| value(true)).collect::<Vec<_>>())
+        };
+        let written =
+            |at: &str, key: &[Value]| key.iter().fold(at.to_string(), |s, k| s + ":" + &text(k));
+
+        let (old_at, old_key) = row();
+        let old = (!matches!(old_at, Value::Null)).then(|| Mark {
+            column: "at".into(),
+            value: old_at.to_string(),
+            kind: Kind::Number,
+            key: names
+                .iter()
+                .zip(&old_key)
+                .map(|(c, v)| Saved {
+                    column: (*c).into(),
+                    value: (!matches!(v, Value::Null)).then(|| v.to_string()),
+                    kind: Kind::Number,
+                })
+                .collect(),
+        });
+        let rows: Vec<_> = (0..(keys + 1) % 7)
+            .chain(0..old_key.len())
+            .map(|_| row())
+            .collect();
+        let written_mark = |m: &Option<Mark>| match m {
+            None => "-".to_string(),
+            Some(m) => m.key.iter().fold(m.value.clone(), |s, k| {
+                s + ":" + k.value.as_deref().unwrap_or("N")
+            }),
+        };
+
+        let settings = Settings {
+            column: "at".into(),
+            key: names[..keys].iter().map(|s| s.to_string()).collect(),
+            nulls_every_run: old_at == Value::Int(0),
+            ..Settings::default()
+        };
+        let point = Point::new("s", settings.clone(), old.clone());
+        if let Some(sql) = point
+            .condition(str::to_string, |v, _| v.to_string(), str::to_string)
+            .unwrap()
+        {
+            let nulls = u8::from(settings.nulls_every_run);
+            writeln!(cases, "where\t{nulls}\t{}\t{sql}", written_mark(&old)).unwrap();
+        }
+        for (at, key) in &rows {
+            point.see(at, key.clone());
+        }
+        let read: Vec<String> = rows.iter().map(|(a, k)| written(&text(a), k)).collect();
+        writeln!(
+            cases,
+            "next\t{}\t{}\t{}",
+            written_mark(&old),
+            read.join(";"),
+            written_mark(&point.next())
+        )
+        .unwrap();
+    }
+    if let Ok(file) = std::env::var("HOPPIN_CHECKPOINT_CASES") {
+        std::fs::write(file, cases).unwrap();
+    }
+}

@@ -679,21 +679,32 @@ fn excluded_files_and_deleted_months_need_a_second_look() {
 
 #[test]
 fn ten_thousand_files_plan_quickly() {
-    // Duplicate detection used to be quadratic (about 200 ms for 10,000
-    // files in a release build). Generous limit: debug build, shared CI.
-    let mut a = args(&BASE);
-    a.extend(args(&["--period", "2026"]));
-    for i in 0..10_000 {
-        a.push(format!("in/店{i}_売上_2026{:02}.csv", i % 12 + 1));
-    }
-    a.push("./in/店0_売上_202601.csv".into());
-    let started = std::time::Instant::now();
-    let out = run(&a).unwrap();
-    let took = started.elapsed();
+    // Duplicate detection used to be quadratic. A time limit in seconds fails
+    // on a slow runner, so compare with a quarter of the files instead: linear
+    // planning takes about 4 times as long, quadratic about 16 times.
+    let plan =
+        |files: u32| {
+            let mut a = args(&BASE);
+            a.extend(args(&["--period", "2026"]));
+            for i in 0..files {
+                a.push(format!("in/店{i}_売上_2026{:02}.csv", i % 12 + 1));
+            }
+            a.push("./in/店0_売上_202601.csv".into());
+            let started = std::time::Instant::now();
+            let out = run(&a).unwrap();
+            let took = started.elapsed();
+            assert!(out.contains(
+                "duplicate input ignored (same file given twice): ./in/店0_売上_202601.csv"
+            ));
+            took
+        };
+    // The fastest of three, so that a pause of the machine does not count.
+    let fastest = |files| (0..3).map(|_| plan(files)).min().unwrap();
+    let (small, large) = (fastest(2_500), fastest(10_000));
     assert!(
-        out.contains("duplicate input ignored (same file given twice): ./in/店0_売上_202601.csv")
+        large < small * 9,
+        "2,500 files: {small:?}, 10,000: {large:?}"
     );
-    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
 
 #[test]

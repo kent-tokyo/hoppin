@@ -117,3 +117,91 @@ fn decimal_comma() {
     assert_eq!(".".parse::<DecimalMark>(), Ok(DecimalMark::Point));
     assert!("semicolon".parse::<DecimalMark>().is_err());
 }
+
+/// Writes numbers of up to 38 digits the ways business files do and reads
+/// them back: every digit and the sign must survive, in either decimal mark.
+#[test]
+fn every_way_of_writing_a_number_keeps_every_digit() {
+    use crate::sql::{ColumnType, coerce};
+    let mut state = 0x853c_49e6_748f_ea9bu64;
+    let mut below = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for _ in 0..200_000 {
+        let whole = 1 + below(38) as usize;
+        let places = below((39 - whole) as u64) as usize;
+        let mut int = ((b'1' + below(9) as u8) as char).to_string();
+        for _ in 1..whole {
+            int.push((b'0' + below(10) as u8) as char);
+        }
+        if whole == 1 && below(4) == 0 {
+            int = "0".into();
+        }
+        let fraction: String = (0..places)
+            .map(|_| (b'0' + below(10) as u8) as char)
+            .collect();
+        let zero = int == "0" && fraction.bytes().all(|b| b == b'0');
+        let negative = !zero && below(2) == 0;
+        let mut plain = String::from(if negative { "-" } else { "" });
+        plain.push_str(&int);
+        if places > 0 {
+            plain.push('.');
+            plain.push_str(&fraction);
+        }
+
+        let comma = below(2) == 0;
+        let mark = if comma {
+            DecimalMark::Comma
+        } else {
+            DecimalMark::Point
+        };
+        let group = if comma {
+            ['.', ' ', '\u{A0}'][below(3) as usize]
+        } else {
+            ','
+        };
+        let mut written = String::new();
+        let grouped = below(2) == 0;
+        for (i, c) in int.chars().enumerate() {
+            if grouped && i > 0 && (int.len() - i).is_multiple_of(3) {
+                written.push(group);
+            }
+            written.push(c);
+        }
+        if places > 0 {
+            written.push(if comma { ',' } else { '.' });
+            written.push_str(&fraction);
+        }
+        let written = match (negative, below(4)) {
+            (false, 0) => format!("¥{written}"),
+            (false, _) => written,
+            (true, 0) => format!("({written})"),
+            (true, 1) => format!("▲{written}"),
+            (true, 2) => format!("{written}-"),
+            (true, _) => format!("-{written}"),
+        };
+        assert_eq!(
+            parse_number_with(&written, mark).as_deref(),
+            Some(plain.as_str()),
+            "{written:?} ({mark})"
+        );
+
+        // Into a column: the same number, or an error.
+        let ty = ColumnType::Decimal {
+            precision: Some(38),
+            scale: Some(places as u32),
+        };
+        let loaded = coerce(ty, &plain).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(loaded.to_string(), plain);
+        if fraction.bytes().last().is_some_and(|b| b != b'0') {
+            let narrower = ColumnType::Decimal {
+                precision: Some(38),
+                scale: Some(places as u32 - 1),
+            };
+            assert!(coerce(narrower, &plain).is_err(), "{plain} was rounded");
+        }
+    }
+}

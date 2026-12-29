@@ -10,8 +10,6 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use hoppin_core::data::{DataError, DataType, Location, Row, Schema, Value};
-use rust_decimal::Decimal;
-use std::str::FromStr;
 
 use crate::transform::{Outcome, Transform};
 
@@ -298,16 +296,9 @@ impl Mask {
 fn canonical(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
-        Value::Decimal(d) => Some(
-            Decimal::from_str(d)
-                .map(|d| d.normalize().to_string())
-                .unwrap_or_else(|_| d.clone()),
-        ),
-        Value::Float(f) if f.is_finite() => Some(
-            Decimal::from_str(&f.to_string())
-                .map(|d| d.normalize().to_string())
-                .unwrap_or_else(|_| f.to_string()),
-        ),
+        // Every digit counts: two different values must not share a mask.
+        Value::Decimal(d) => Some(hoppin_core::sql::canonical(d)),
+        Value::Float(f) if f.is_finite() => Some(hoppin_core::sql::canonical(&f.to_string())),
         other => Some(other.to_string()),
     }
 }
