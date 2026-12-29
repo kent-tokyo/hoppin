@@ -25,7 +25,8 @@ passes and token values to Hoppin.
   (light and dark), three text roles. Primary actions are near-black
   (`#171717`, light gray on dark), as in shadcn. One accent, vermilion
   `#b5412a` (`#e07a5f` on dark), only for the seal, the drop target, the input
-  and output nodes and a running step. Errors use their own red, warnings
+  and output nodes (their edge and icon detail), the flow in the illustration
+  and a running step. Errors use their own red, warnings
   amber.
 - Type: IBM Plex Sans for Latin, IBM Plex Mono for figures and meta, and a
   system family drawn for each script (Hiragino / Yu Gothic, PingFang /
@@ -40,7 +41,15 @@ passes and token values to Hoppin.
   40px), inputs and selects 36px with a 1px border and a soft shadow, focus
   is a 3px ring at half strength, the page switcher is a tab list (muted
   track, raised active tab), cards have a 1px border and a small shadow.
-- Icons: lucide, 16 to 18px, stroke 1.5, text colors only. No emoji.
+- Icons on controls: lucide, 16 to 18px, stroke 1.5, text colors only. No
+  emoji.
+- Step icons: our own set, `lib/stepIcons.ts` (20 families on a 24px grid,
+  stroke 1.5, a light tint inside). Types of one family share one icon: 18px
+  in the step list, 26px on the canvas. The one detail that says what the
+  family does is vermilion on inputs and outputs, gray on everything else. A
+  new step type names its family there; a test fails until it does.
+- Illustration: `lib/FlowArt.svelte`, the same line and tint at a larger size,
+  only on the empty canvas.
 - Copy: labels without trailing periods, full sentences keep `。`. Japanese and
   Traditional Chinese quote with 「」, Simplified Chinese with “”.
 - Motion: one entrance (fade and rise 8px) for the result, color transitions

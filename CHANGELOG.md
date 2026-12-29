@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: each step has an icon on the canvas and in the step list, by family
+  (text file, table, database, filter, join, aggregate, and so on), and the
+  empty canvas shows a picture of a flow. Both follow the light and dark
+  themes.
+
 ## [0.8.31] - 2026-12-29
 
 ### Fixed
