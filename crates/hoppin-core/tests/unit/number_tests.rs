@@ -166,7 +166,7 @@ fn every_way_of_writing_a_number_keeps_every_digit() {
         let mut written = String::new();
         let grouped = below(2) == 0;
         for (i, c) in int.chars().enumerate() {
-            if grouped && i > 0 && (int.len() - i) % 3 == 0 {
+            if grouped && i > 0 && (int.len() - i).is_multiple_of(3) {
                 written.push(group);
             }
             written.push(c);

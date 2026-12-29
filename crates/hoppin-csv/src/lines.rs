@@ -97,8 +97,8 @@ impl<R: Read> Lines<R> {
             self.line.splice(0..0, blank.iter().copied());
         }
         let starts_quoted = self.quoted;
-        if self.quote != 0 && self.line.iter().filter(|&&b| b == self.quote).count() % 2 == 1 {
-            self.quoted = !self.quoted;
+        if self.quote != 0 {
+            self.quoted = open_after(&self.line, self.delimiter, self.quote, self.quoted);
         }
         self.finish_line(starts_quoted);
         Ok(())
@@ -152,6 +152,28 @@ fn split_quoted(text: &str, separator: &str, quote: u8, mut quoted: bool) -> (Ve
     (out, quoted)
 }
 
+/// Whether a quoted field is still open after `line`. As the CSV parser reads
+/// it, a quote opens a field only at its start: in `5" pipe` it is a character.
+fn open_after(line: &[u8], delimiter: u8, quote: u8, mut quoted: bool) -> bool {
+    let mut field_start = !quoted;
+    let mut at = 0;
+    while at < line.len() {
+        let byte = line[at];
+        if byte == quote {
+            if quoted && line.get(at + 1) == Some(&quote) {
+                at += 1;
+            } else if quoted {
+                quoted = false;
+            } else if field_start {
+                quoted = true;
+            }
+        }
+        field_start = !quoted && byte == delimiter;
+        at += 1;
+    }
+    quoted
+}
+
 /// `line` with each field that is exactly two quotes replaced by `marked`.
 fn mark(line: &[u8], marked: &[u8], delimiter: u8, quote: u8, mut quoted: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(line.len());
@@ -171,7 +193,14 @@ fn mark(line: &[u8], marked: &[u8], delimiter: u8, quote: u8, mut quoted: bool) 
             continue;
         }
         if byte == quote {
-            quoted = !quoted;
+            if quoted && line.get(at + 1) == Some(&quote) {
+                out.push(byte);
+                at += 1;
+            } else if quoted {
+                quoted = false;
+            } else if field_start {
+                quoted = true;
+            }
         }
         field_start = !quoted && byte == delimiter;
         out.push(byte);

@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   character U+001F could make two different keys count as one.
 - `dimension` and `mask` compare numbers digit by digit: values that differ
   only after 28 decimal places are no longer taken as equal.
+- `csv-input` with `quoted-empty` or `blank-row-columns`: after a value
+  holding a lone quote (such as `5" pipe`), empty rows were dropped and `""`
+  was not recognised.
 
 ## [0.8.29] - 2026-12-29
 
