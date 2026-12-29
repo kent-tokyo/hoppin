@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop import: a whole-word Replace In String treats only ASCII letters and digits as
+  words unless the step is set to Unicode, as Hop does.
 - Hop import: the formula `POWER` of a blank field is 0, and the calculator's NVL into a String writes a true/false value as Y or N, as Hop does.
 - Hop import: an SQLite connection with an absolute database path became a relative one.
 
