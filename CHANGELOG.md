@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Import: Group by after a descending or case-insensitive Sort rows gives its groups in that order, as Hop does (they came out ascending).
 - Import: a column listed twice in Hop's Sort rows is compared the way its last entry says, as Hop does. Before, rows could come out in another order.
 
+### Security
+
+- `zbus` 6.11.0, which fixes [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740) (the Linux keyring could be cut off or use up memory on one D-Bus message).
+
 ## [0.8.34] - 2026-12-29
 
 ### Added
