@@ -263,6 +263,26 @@ fn hop_pipeline_imports_with_positions() {
 }
 
 #[test]
+fn hop_import_with_an_unknown_step_opens_as_a_drawing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("draft.hpl");
+    std::fs::write(
+        &path,
+        "<pipeline><info><name>draft</name></info>\
+         <order><hop><from>a</from><to>b</to><enabled>Y</enabled></hop></order>\
+         <transform><name>a</name><type>NoSuchThing</type><GUI><xloc>50</xloc><yloc>50</yloc></GUI></transform>\
+         <transform><name>b</name><type>Dummy</type><GUI><xloc>200</xloc><yloc>50</yloc></GUI></transform>\
+         </pipeline>",
+    )
+    .unwrap();
+    let a = import_hop(&path);
+    assert!(a.problem.is_some());
+    let p = a.pipeline.unwrap();
+    assert!(p.steps.iter().any(|s| s.name == "a" && s.ty == "todo"));
+    assert!(p.layout.contains_key("a"));
+}
+
+#[test]
 fn every_setting_has_a_name_in_the_web_ui() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),

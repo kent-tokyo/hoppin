@@ -124,7 +124,11 @@ function truncDate(date, level) {
         if matches!(e, rquickjs::Error::Exception) {
             let thrown = ctx.catch();
             if let Some(x) = thrown.as_exception() {
-                return x.message().unwrap_or_else(|| "error".into());
+                let message = x.message().unwrap_or_else(|| "error".into());
+                return match x.stack().as_deref().and_then(script_line) {
+                    Some(line) => format!("{message} (line {line})"),
+                    None => message,
+                };
             }
             if let Some(s) = thrown.as_string().and_then(|s| s.to_string().ok()) {
                 return s;
@@ -132,6 +136,15 @@ function truncDate(date, level) {
             return "the script threw a value".into();
         }
         e.to_string()
+    }
+
+    /// The line of the script a stack trace starts from: the outermost
+    /// frame, as the inner ones may be in the step's own helpers.
+    fn script_line(stack: &str) -> Option<u32> {
+        let frame = stack.lines().rfind(|l| l.contains("eval_script"))?;
+        let mut parts = frame.trim_end().trim_end_matches(')').rsplit(':');
+        let (_column, line) = (parts.next()?, parts.next()?);
+        line.parse().ok()
     }
 
     fn run(ctx: &Ctx<'_>, code: &str) -> Result<(), String> {
@@ -411,6 +424,14 @@ mod tests {
             run("var r = a * 3;", "integer").unwrap(),
             [Value::Int(2), Value::Int(6)]
         );
+    }
+
+    #[test]
+    fn an_error_says_its_line() {
+        let says = run("var r = 1;\nvar s = 2;\nnoSuch();", "integer").unwrap_err();
+        assert!(says.contains("(line 3)"), "{says}");
+        let thrown = run("\nreplace('a');", "integer").unwrap_err();
+        assert!(thrown.contains("(line 2)"), "{thrown}");
     }
 
     #[test]

@@ -74,7 +74,7 @@
   import SortEditor from './SortEditor.svelte';
   import { localSignature } from './autoColumns';
   import { readProblem } from './problemText';
-  import { stepNotes } from './stepNotes';
+  import { importNotes, scriptLine, stepNotes, unconverted } from './stepNotes';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
@@ -2186,6 +2186,10 @@
     {/if}
   {/if}
 
+  {#if p.steps.some((s) => s.type === 'todo')}
+    <p class="draft-note" role="status">{t('pe.todo.draft')}</p>
+  {/if}
+
   {#if findings.length && p.steps.length}
     <DesignCheck {findings} onselect={(name) => (sel = { kind: 'step', name })} />
   {/if}
@@ -2336,7 +2340,9 @@
               data-role={role}
               class:selected={(sel?.kind === 'step' && sel.name === s.name) || group.includes(s.name)}
               class:bad={problem?.step === s.name || stoppedAt === s.name}
+              class:todo={s.type === 'todo'}
               class:running
+              title={unconverted(s) ?? undefined}
               style:left="{at[0]}px"
               style:top="{at[1]}px"
               role="button"
@@ -2347,6 +2353,9 @@
               }}
             >
               <StepIcon type={s.type} {kind} size={26} />
+              {#if s.type !== 'todo' && importNotes(notes, s.name).length}
+                <span class="node-warn" role="img" aria-label={t('pe.node.warn')} title={importNotes(notes, s.name).join('\n')}><TriangleAlert size={14} strokeWidth={2} /></span>
+              {/if}
               <span class="node-type">{label(s.type)}</span>
               <span class="node-name" title={s.name}>{s.name}</span>
               {#if stoppedAt === s.name && !actionResults.get(s.name)}
@@ -2699,6 +2708,19 @@
           {#if nameError}<span class="err">{nameError}</span>{/if}
         </label>
         <h2>{t('pe.settings')} <span class="mono muted small">{s.type}</span></h2>
+        {#if s.type === 'todo'}
+          <p class="step-note bad" role="note">{t('pe.todo.why')} {unconverted(s)}</p>
+        {:else}
+          {#each importNotes(notes, s.name) as note, i (i)}
+            <p class="step-note" role="note">{note}</p>
+          {/each}
+        {/if}
+        {#if stoppedAt === s.name}
+          {@const failed = scriptLine(s, runResult?.problem?.message ?? preview?.problem?.message ?? '')}
+          {#if failed}
+            <p class="step-note bad" role="alert">{t('pe.js.line', { n: failed.line })}<br /><code>{failed.text}</code></p>
+          {/if}
+        {/if}
         {#each stepNotes(s) as note (note)}
           <p class="step-note" role="note">{t(note)}</p>
         {/each}
@@ -3190,6 +3212,7 @@
       {#if notes.length}
         <section class="notes">
           <h2>{t('pe.notes')}</h2>
+          <p class="muted small"><a href="#/output-compare">{t('pe.notes.compare')}</a></p>
           <ul>
             {#each notes as n, i (i)}<li>{n}</li>{/each}
           </ul>
@@ -3640,6 +3663,14 @@
     border-color: var(--accent);
     outline: 2px solid var(--accent-soft);
   }
+  .node.todo {
+    border: 2px dashed var(--negative);
+    background: color-mix(in srgb, var(--negative) 10%, var(--card));
+  }
+  .node-warn { position: absolute; top: -8px; right: -8px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--caution); background: var(--card); color: var(--caution); }
+  .step-note.bad { border-left-color: var(--negative); white-space: pre-wrap; }
+  .step-note code { font-family: var(--mono, monospace); }
+  .draft-note { margin: 0; padding: 8px 12px; border-left: 3px solid var(--negative); background: var(--raised); font-size: 13px; }
   .node.bad,
   .stage > :global(.history .node.bad) {
     border-color: var(--negative);

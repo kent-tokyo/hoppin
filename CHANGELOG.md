@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: a Hop file with steps that cannot be converted now opens as a
+  drawing that cannot be run, with those steps in red dashed boxes and the
+  reason for each. Steps with import remarks carry a warning mark, and the
+  remarks are shown in the step's settings. The import notes link to the
+  output comparison.
+- A JavaScript error names the script line, and the editor shows that line.
+
+### Changed
+
+- Imported Hop layouts whose step cards would cover each other are spread
+  apart, keeping the arrangement.
+
 ## [0.8.33] - 2026-12-29
 
 ### Added
