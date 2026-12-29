@@ -151,6 +151,25 @@ pub(super) fn statements(sql: &str) -> Vec<&str> {
     out
 }
 
+/// Whether a statement can be sent in one message with others: it is closed
+/// (no open quote or comment that would take in the next one) and does not
+/// begin or end a transaction or savepoint.
+pub(super) fn joins(sql: &str) -> bool {
+    let (chars, closed) = scan_sql(sql, false);
+    let word: String = chars
+        .iter()
+        .filter(|(_, _, code)| *code)
+        .map(|(_, c, _)| c.to_ascii_lowercase())
+        .skip_while(|c| !c.is_ascii_alphabetic())
+        .take_while(char::is_ascii_alphabetic)
+        .collect();
+    closed
+        && !matches!(
+            word.as_str(),
+            "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release"
+        )
+}
+
 /// Split Snowflake statements and count their positional placeholders
 /// before any SQL is sent to the session.
 pub(super) fn snowflake_statements(sql: &str) -> Result<Vec<(&str, usize)>, String> {

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- pgvector upserts imported from Hop send the statements of 500 rows in one
+  round trip (the new `db-query` setting `batch-size`, for
+  `transaction = true` on PostgreSQL). The written table and the error for a
+  failing row are the same. 3,000 rows took 2.5 s instead of 3.1 s on a local
+  server with an HNSW index, and 2.8 s instead of 36 s with about 1 ms of
+  delay on the connection.
 - `fuzzy-lookup` is faster: edits are counted 64 characters at a time, candidates that are too long or too short are passed over, and Soundex codes are looked up in an index (2,000 rows against 20,000 Japanese names: 4.6 to 7 times). Matches, scores and their order are unchanged.
 - `json-block` no longer copies the finished block, which lowers its peak memory (1,000,000 rows in one block: 314 to 266 MB). The output is unchanged.
 

@@ -9,7 +9,7 @@
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use hoppin_db::Db;
 
-use crate::transform::{Commit, Outcome, Transform};
+use crate::transform::{Commit, Outcome, Rows, Transform};
 
 mod copy;
 mod sql;
@@ -17,7 +17,7 @@ use copy::checked_snowflake_copy;
 #[cfg(test)]
 use copy::{CheckedCopySession, validate_copy_report};
 pub use copy::{checked_copy_source, protect_copy_no_purge};
-use sql::{code_chars, scan_sql, snowflake_statements, statement_kind, statements};
+use sql::{code_chars, joins, scan_sql, snowflake_statements, statement_kind, statements};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DbQueryOptions {
@@ -40,6 +40,10 @@ pub struct DbQueryOptions {
     /// With `execute`: every row's statements in one transaction, committed
     /// when the run succeeds (PostgreSQL and SQLite).
     pub transaction: bool,
+    /// With `transaction` on PostgreSQL: send the statements of this many
+    /// rows in one round trip (0 = each statement on its own). Rows go on
+    /// before their statements run; an error still names its row.
+    pub batch_size: usize,
     /// Keep Hoppin parameter syntax in the SQL as literal text.
     pub literal_sql: bool,
     /// If present, require a positive expected row count for a guarded Snowflake COPY.
@@ -88,7 +92,13 @@ pub struct DbQuery {
     qi: Option<usize>,
     /// A transaction is open on `db`.
     open: bool,
+    /// With `batch_size`: the rows not yet sent and their statements.
+    batch: Vec<(u64, Vec<String>)>,
+    batch_bytes: usize,
 }
+
+/// A batch is also sent once its SQL is this long.
+const BATCH_BYTES: usize = 4 << 20;
 
 impl DbQuery {
     pub fn new(step: &str, o: DbQueryOptions) -> DbQuery {
@@ -102,7 +112,47 @@ impl DbQuery {
             types: Vec::new(),
             qi: None,
             open: false,
+            batch: Vec::new(),
+            batch_bytes: 0,
         }
+    }
+
+    /// Sends the waiting statements. When one fails, they are run again one
+    /// by one from a savepoint to find its row and report it as if each had
+    /// been sent alone.
+    fn flush(&mut self) -> Result<(), DataError> {
+        let batch = std::mem::take(&mut self.batch);
+        self.batch_bytes = 0;
+        let Some(first) = batch.first().map(|b| b.0) else {
+            return Ok(());
+        };
+        let step = self.step.clone();
+        let fail = |row: u64, e: hoppin_db::DbError| {
+            DataError::new(
+                Location::default().with_row(row),
+                format!("step `{step}` (db-query): {e}"),
+            )
+        };
+        let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
+            return Err(self.err(Some(first), "not connected".into()));
+        };
+        let all: Vec<&str> = batch
+            .iter()
+            .flat_map(|b| b.1.iter().map(String::as_str))
+            .collect();
+        rt.block_on(db.execute("SAVEPOINT hoppin_batch"))
+            .map_err(|e| fail(first, e))?;
+        if let Err(e) = rt.block_on(db.execute(&all.join("\n;\n"))) {
+            rt.block_on(db.execute("ROLLBACK TO SAVEPOINT hoppin_batch"))
+                .map_err(|_| fail(first, e))?;
+            for (row, sqls) in &batch {
+                for sql in sqls {
+                    rt.block_on(db.execute(sql)).map_err(|e| fail(*row, e))?;
+                }
+            }
+        }
+        rt.block_on(db.execute("RELEASE SAVEPOINT hoppin_batch"))
+            .map_err(|e| fail(first, e))
     }
 
     fn err(&self, row: Option<u64>, m: String) -> DataError {
@@ -576,6 +626,22 @@ impl Transform for DbQuery {
                     .map_err(|e| self.err(Some(row.row), e.to_string()))?;
                 self.open = true;
             }
+            if self.o.batch_size > 0 && self.o.url.starts_with("postgres") {
+                if sqls.iter().all(|s| joins(s)) {
+                    self.batch_bytes += sqls.iter().map(String::len).sum::<usize>();
+                    self.batch.push((row.row, sqls));
+                    if self.batch.len() >= self.o.batch_size || self.batch_bytes >= BATCH_BYTES {
+                        self.flush()?;
+                    }
+                    let mut r = row;
+                    if self.o.drop_input {
+                        r.values.clear();
+                    }
+                    return Ok(Outcome::Keep(r));
+                }
+                // A statement that must be sent alone, after those before it.
+                self.flush()?;
+            }
             let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
                 return Err(self.err(Some(row.row), "not connected".into()));
             };
@@ -629,6 +695,11 @@ impl Transform for DbQuery {
             typed.push(values);
         }
         Ok(self.join_found(row, typed))
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        self.flush()?;
+        Ok(Box::new(std::iter::empty()))
     }
 
     fn pending(&mut self) -> Option<Box<dyn Commit + Send>> {

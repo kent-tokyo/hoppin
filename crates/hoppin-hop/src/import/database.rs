@@ -1414,6 +1414,7 @@ fn pgvector_upsert_step(
                 query: sql,
                 execute: true,
                 transaction: true,
+                batch_size: 500,
                 params: [
                     "hop_pg_id",
                     document,

@@ -286,6 +286,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             if d.transaction {
                 let _ = writeln!(o, "transaction = true");
             }
+            if d.batch_size > 0 {
+                let _ = writeln!(o, "batch-size = {}", d.batch_size);
+            }
             if d.single_statement {
                 let _ = writeln!(o, "single-statement = true");
             }

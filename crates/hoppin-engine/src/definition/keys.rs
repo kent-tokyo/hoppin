@@ -435,6 +435,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "params",
             "outer",
             "transaction",
+            "batch-size",
             "execute",
             "keep-input",
             "inserted",

@@ -493,6 +493,24 @@ fn db_query_step(f: &Fields) -> Result<StepKind, String> {
     }
     let [inserted, updated, deleted, read]: [Option<String>; 4] =
         counts.try_into().unwrap_or_default();
+    let batch_size = match get("batch-size") {
+        None => 0,
+        Some(v) => v
+            .as_integer()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("{what}: `batch-size` must be 1 or more"))?,
+    };
+    if batch_size > 0
+        && (!flag("transaction")?
+            || [&inserted, &updated, &deleted, &read]
+                .iter()
+                .any(|c| c.is_some()))
+    {
+        return Err(format!(
+            "{what}: `batch-size` goes with `transaction = true` and no row counts"
+        ));
+    }
     Ok(StepKind::DbQuery(Box::new(
         crate::db_query::DbQueryOptions {
             url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
@@ -510,6 +528,7 @@ fn db_query_step(f: &Fields) -> Result<StepKind, String> {
             execute,
             single_statement: flag("single-statement")?,
             transaction: flag("transaction")?,
+            batch_size,
             literal_sql: flag("literal-sql")?,
             copy_expected_rows: opt("copy-expected-rows")?,
             drop_input: match get("keep-input") {
