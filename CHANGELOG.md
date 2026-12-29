@@ -10,9 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `javascript` step: `time-limit` stops the run when the script has taken that many seconds over all rows.
+- Import: Hop's Graph Vector Search for Neo4j, Memgraph and FalkorDB becomes a `neo4j-cypher` step. Its new `keep-unmatched` setting keeps the rows that find nothing.
 
 ### Fixed
 
+- Import: vectors written to FalkorDB are stored with `vecf32()`, as Hop does; before, its vector index did not see them.
+- The workflow's variables now reach the pipelines of a `run-tests` action.
 - Import: Group by leaves the distinct count of a group with no values empty, and Calculator percentages with a Number result stay Numbers (`500.0`), as in Hop.
 - Import: Group by after a descending or case-insensitive Sort rows gives its groups in that order, as Hop does (they came out ascending).
 - Import: a column listed twice in Hop's Sort rows is compared the way its last entry says, as Hop does. Before, rows could come out in another order.

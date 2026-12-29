@@ -103,6 +103,7 @@ pub fn transform(type_id: &str) -> Support {
         "FuzzyMatch" => eq("fuzzy-lookup"),
         "TextChunker" => eq("text-chunk"),
         "JsonOutput" => eq("json-block"),
+        "GraphVectorSearch" => eq("neo4j-cypher"),
         "SwitchCase" => eq("switch"),
         "Append" => eq("append"),
         "Validator" => eq("validate"),

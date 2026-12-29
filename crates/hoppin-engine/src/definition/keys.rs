@@ -423,6 +423,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "unwind",
             "batch-size",
             "keep-input",
+            "keep-unmatched",
         ],
         "db-query" => &[
             "single-statement",
