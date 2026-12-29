@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Hop import of Avro File Input, Avro Decode and Avro file output. The released Hop 2.20 client lacks these transforms, so outputs were checked with Hop's own integration test workflow, not against a running Hop. A schema file's names are not written, and Avro Decode does not keep the whole record as a column.
 - A `text-chunk` step (by characters, paragraphs or Markdown sections), and Hop import of Text Chunker.
 - A `fuzzy-lookup` step (Levenshtein distance or Soundex), and Hop import of Fuzzy match with those algorithms.
 - A `javascript` step (cargo feature `javascript`, on in released binaries) that runs a script for each row with QuickJS, limited to 256 MB of memory and 10 seconds per row. Hop import uses it for Modified Java Script Value scripts that cannot be converted to other steps. Hop runs them with Rhino, so results can differ; scripts that call Java or Hop internals stay unsupported.

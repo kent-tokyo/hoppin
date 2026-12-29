@@ -18,6 +18,9 @@ pub(super) fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
         "ExcelInput" => excel_input_step(s, notes),
         "ParquetFileOutput" => parquet_file_output_step(s, notes),
         "ParquetFileInput" => parquet_file_input_step(s, notes),
+        "AvroFileInput" => avro_input_step(s),
+        "AvroDecode" => avro_decode_step(s, notes),
+        "AvroOutput" => avro_output_step(s, notes),
         "TypeExitExcelWriterTransform" => {
             let file = file_name(e).ok_or("no file name")?;
             if !file.to_ascii_lowercase().ends_with(".xlsx") {
@@ -516,4 +519,219 @@ fn parquet_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Step
     }
     note("Hop's target types are not applied; Hoppin keeps the file's types".into());
     Ok(out)
+}
+
+/// Avro File Input names its files in a field; the folding step put them in
+/// `hoppin_file`. Hop's one column holding the record becomes the record's
+/// fields.
+fn avro_input_step(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let Some(file) = e.text_of("hoppin_file") else {
+        return Err(format!(
+            "Hop reads the file names from field `{}` of the incoming rows; replace it with an avro-input step and set its `file`",
+            e.text_of("data_filename_field").unwrap_or("?").trim()
+        ));
+    };
+    if e.text_of("rows_limit")
+        .is_some_and(|v| !matches!(v.trim(), "" | "0"))
+    {
+        return Err("a row limit is not supported yet".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::FormatInput(Box::new(hoppin_engine::formats::FormatInput {
+            file: file.to_string(),
+            headers: Vec::new(),
+            format: hoppin_engine::formats::InputFormat::Avro {
+                columns: Vec::new(),
+            },
+        })),
+        note: None,
+    }])
+}
+
+/// The record's fields taken out, converted and renamed.
+fn avro_decode_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut calcs = Vec::new();
+    let mut casts = Vec::new();
+    let mut columns = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let get = |tag: &str| f.text_of(tag).map(str::trim).filter(|v| !v.is_empty());
+        let source = get("source_field").ok_or("a field without a source")?;
+        if source.contains(['.', '[']) {
+            return Err(format!("the nested field `{source}` is not supported yet"));
+        }
+        let target = get("target_field_name").unwrap_or(source);
+        let ty = get("target_type").unwrap_or("String");
+        let element = |name: &str, text: &str| Element {
+            name: name.into(),
+            text: text.into(),
+            children: Vec::new(),
+            attrs: Vec::new(),
+        };
+        let from = get("source_avro_type").unwrap_or_default();
+        if ty == "Internet Address" {
+            notes.push(format!("{}: `{target}` stays text", s.name));
+        } else if from == "String" && ty != "String" {
+            let typed = Element {
+                name: "field".into(),
+                text: String::new(),
+                children: vec![
+                    element("type", ty),
+                    element("format", get("target_format").unwrap_or_default()),
+                ],
+                attrs: Vec::new(),
+            };
+            let typed = crate::import::text::text_input_type(&typed, source)?;
+            let (value, cast) = crate::import::text::typed_value(column(source), &typed);
+            if value != column(source) {
+                calcs.push((source.to_string(), value));
+            }
+            if let Some(cast) = cast {
+                casts.push((source.to_string(), cast));
+            }
+        } else {
+            // A union's type is only known from the file.
+            let hop = hop_type(ty, None, None)
+                .ok_or_else(|| format!("field `{target}`: type {ty} is not supported"))?;
+            casts.push((
+                source.to_string(),
+                hoppin_engine::definition::parse_type(&hop)?,
+            ));
+        }
+        columns.push((source.to_string(), target.to_string()));
+    }
+    if columns.is_empty() {
+        return Err("no fields to decode".into());
+    }
+    if e.text_of("remove_source_field").map(str::trim) != Some("Y") {
+        notes.push(format!(
+            "{}: the column holding the whole record is not kept",
+            s.name
+        ));
+    }
+    let mut kinds = Vec::new();
+    if !calcs.is_empty() {
+        kinds.push(StepKind::Calc { columns: calcs });
+    }
+    if !casts.is_empty() {
+        kinds.push(StepKind::Cast { columns: casts });
+    }
+    kinds.push(StepKind::Select {
+        columns: columns.iter().map(|(a, _)| a.clone()).collect(),
+        keep_unspecified: false,
+    });
+    let renames: Vec<_> = columns.into_iter().filter(|(a, b)| a != b).collect();
+    if !renames.is_empty() {
+        kinds.push(StepKind::Rename { columns: renames });
+    }
+    Ok(chain_of(&s.name, kinds))
+}
+
+fn avro_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let get = |tag: &str| e.text_of(tag).map(str::trim).filter(|v| !v.is_empty());
+    if get("output_type").is_some_and(|t| t != "BinaryFile") {
+        return Err("only Avro output to a file is supported".into());
+    }
+    for tag in [
+        "split",
+        "haspartno",
+        "add_date",
+        "add_time",
+        "SpecifyFormat",
+    ] {
+        if get(tag) == Some("Y") {
+            return Err(format!("`{tag}` in the file name is not supported yet"));
+        }
+    }
+    let file = get("filename").ok_or("no file name")?.to_string();
+    let file = if file.ends_with(".avro") {
+        file
+    } else {
+        format!("{file}.avro")
+    };
+    let compression = match get("compressiontype") {
+        None | Some("none") => None,
+        Some(c @ ("deflate" | "snappy")) => Some(c.to_string()),
+        Some(other) => return Err(format!("compression `{other}` is not supported")),
+    };
+    let mut casts = Vec::new();
+    let mut columns = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let get = |tag: &str| f.text_of(tag).map(str::trim).filter(|v| !v.is_empty());
+        let name = get("name").ok_or("a field without a name")?;
+        let to = get("avroname").unwrap_or(name);
+        let to = to.strip_prefix("$.").unwrap_or(to);
+        if to.contains(['.', '[']) {
+            return Err(format!("the nested field `{to}` is not supported yet"));
+        }
+        // Hop writes the type as its number.
+        let cast = match get("avrotype") {
+            Some("4" | "5" | "Int" | "Long") => Some("integer"),
+            Some("2" | "3" | "Float" | "Double") => Some("number"),
+            Some("6" | "String") => Some("string"),
+            Some("1" | "Boolean") => Some("boolean"),
+            None | Some("0") => None,
+            Some(other) => return Err(format!("the Avro type `{other}` is not supported yet")),
+        };
+        if let Some(cast) = cast {
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(cast)?,
+            ));
+        }
+        columns.push((name.to_string(), to.to_string()));
+    }
+    if columns.is_empty() {
+        return Err("no fields to write".into());
+    }
+    notes.push(format!(
+        "{}: the schema follows the columns; a schema file's names and documentation are not written",
+        s.name
+    ));
+    let mut kinds = vec![StepKind::Select {
+        columns: columns.iter().map(|(a, _)| a.clone()).collect(),
+        keep_unspecified: false,
+    }];
+    if !casts.is_empty() {
+        kinds.push(StepKind::Cast { columns: casts });
+    }
+    let renames: Vec<_> = columns.into_iter().filter(|(a, b)| a != b).collect();
+    if !renames.is_empty() {
+        kinds.push(StepKind::Rename { columns: renames });
+    }
+    kinds.push(StepKind::FormatOutput(Box::new(
+        hoppin_engine::formats::FormatOutput {
+            file,
+            format: hoppin_engine::formats::OutputFormat::Avro { compression },
+        },
+    )));
+    Ok(chain_of(&s.name, kinds))
+}
+
+/// Several steps for one transform: the first takes its name.
+fn chain_of(name: &str, kinds: Vec<StepKind>) -> Vec<StepDef> {
+    kinds
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| StepDef {
+            name: if i == 0 {
+                name.to_string()
+            } else {
+                named(name, &i.to_string())
+            },
+            kind,
+            note: None,
+        })
+        .collect()
 }

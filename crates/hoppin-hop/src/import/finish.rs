@@ -148,6 +148,7 @@ pub(super) fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFil
         let e = &s.element;
         let field = match s.type_id.as_str() {
             "ParquetFileInput" => e.text_of("filename_field"),
+            "AvroFileInput" => e.text_of("data_filename_field"),
             "TextFileInput" | "TextFileInput2" if yes(e, "accept_filenames") == Some(true) => {
                 e.text_of("accept_field")
             }
@@ -268,6 +269,7 @@ pub(super) fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFil
                     | "files"
                     | "accept_filenames"
                     | "filename_field"
+                    | "data_filename_field"
                     | "hoppin_file"
                     | "IsInFields"
                     | "valueField"
