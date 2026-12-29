@@ -96,6 +96,7 @@ pub fn transform(type_id: &str) -> Support {
         "MergeJoin" => eq("join"),
         "StreamLookup" => eq("lookup"),
         "FuzzyMatch" => eq("fuzzy-lookup"),
+        "TextChunker" => eq("text-chunk"),
         "SwitchCase" => eq("switch"),
         "Append" => eq("append"),
         "Validator" => eq("validate"),

@@ -13,6 +13,7 @@ pub enum Definition {
     Hierarchy(HierarchyOptions),
     FuzzyCluster(ClusterOptions),
     FuzzyLookup(FuzzyLookupOptions),
+    TextChunk(TextChunkOptions),
 }
 fn batch() -> usize {
     128
@@ -340,6 +341,50 @@ pub struct FuzzyLookupOptions {
     #[serde(default)]
     pub values: Vec<FuzzyValue>,
 }
+/// Where a `text-chunk` step cuts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChunkStrategy {
+    /// At whitespace.
+    #[default]
+    Character,
+    /// Between paragraphs.
+    Paragraph,
+    /// At Markdown headings.
+    Markdown,
+}
+fn chunk_size() -> usize {
+    1000
+}
+fn chunk_overlap() -> i64 {
+    200
+}
+fn chunk_column() -> String {
+    "chunk_text".into()
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct TextChunkOptions {
+    pub column: String,
+    #[serde(default)]
+    pub strategy: ChunkStrategy,
+    /// The most characters (UTF-16 units) in a chunk.
+    #[serde(default = "chunk_size")]
+    pub size: usize,
+    #[serde(default = "chunk_overlap")]
+    pub overlap: i64,
+    /// Between paragraphs (default: an empty line).
+    #[serde(default)]
+    pub separator: String,
+    #[serde(default = "chunk_column")]
+    pub chunk_column: String,
+    pub index_column: Option<String>,
+    pub position_column: Option<String>,
+    pub id_column: Option<String>,
+    pub count_column: Option<String>,
+    /// The column with each text's id (default: numbered here).
+    pub source_id_column: Option<String>,
+}
 impl Definition {
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -352,6 +397,7 @@ impl Definition {
             Self::Hierarchy(_) => "hierarchy",
             Self::FuzzyCluster(_) => "fuzzy-cluster",
             Self::FuzzyLookup(_) => "fuzzy-lookup",
+            Self::TextChunk(_) => "text-chunk",
         }
     }
     pub fn second_input(&self) -> Option<&str> {
@@ -566,6 +612,11 @@ impl Definition {
                     .any(|k| !c.metrics.contains(k))
                 {
                     return Err("tolerance names must appear in metrics".into());
+                }
+            }
+            Self::TextChunk(c) => {
+                if c.column.is_empty() || c.chunk_column.is_empty() {
+                    return Err("text-chunk needs `column`".into());
                 }
             }
             Self::FuzzyLookup(c) => {

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?><pipeline><info><name>sort_tc_md</name></info><order><hop><from>in</from><to>c</to><enabled>Y</enabled></hop><hop><from>c</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>in</name><type>DataGrid</type><data><line><item>The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.</item></line><line><item>First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.</item></line><line><item># Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.</item></line><line><item>preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y</item></line><line><item># only
+## headings</item></line><line><item>nowhitespaceatallinthisverylongtokenwhichmustbecutanyway</item></line><line><item/></line><line><item>one&lt;PARA&gt;two&lt;PARA&gt;&lt;PARA&gt;three three three three three</item></line><line><item>日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀</item></line></data><fields><field><name>content</name><type>String</type><length>-1</length><precision>-1</precision><set_empty_string>N</set_empty_string></field></fields></transform>
+<transform><name>c</name><type>TextChunker</type><inputField>content</inputField><outputChunkField>chunk_text</outputChunkField><chunkingStrategy>STRUCTURE</chunkingStrategy><paragraphSeparator></paragraphSeparator><chunkSize>200</chunkSize><chunkOverlap>0</chunkOverlap><includeMetadata>Y</includeMetadata><chunkIndexField>ci</chunkIndexField><chunkStartPosField>cp</chunkStartPosField><documentIdField>cd</documentIdField><chunkCountField>ct</chunkCountField><contentType>MARKDOWN</contentType></transform>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><format>UNIX</format><encoding>UTF-8</encoding><create_parent_folder>Y</create_parent_folder><file><name>${Internal.Entry.Current.Folder}/out/sort_tc_md</name><extention>csv</extention></file><fields></fields></transform>
+</pipeline>

@@ -461,6 +461,17 @@ export const SETTING_LABELS: Record<string, Names> = {
   'fuzzy-lookup.match-column': ['Match column', '一致した値の列', '匹配值的列', '比對值的欄', '일치 값 열'],
   'fuzzy-lookup.score-column': ['Score column', '距離の列', '距离列', '距離欄', '거리 열'],
   'fuzzy-lookup.values': ['Columns to add', '追加する列', '要添加的列', '要新增的欄', '추가할 열'],
+  'text-chunk.column': ['Text column', 'テキストの列', '文本列', '文字欄', '텍스트 열'],
+  'text-chunk.strategy': ['Where to split', '分割の方法', '切分方式', '切分方式', '분할 방식'],
+  'text-chunk.size': ['Chunk size', 'かたまりの最大文字数', '分块大小', '分塊大小', '청크 크기'],
+  'text-chunk.overlap': ['Overlap', '重ねる文字数', '重叠字符数', '重疊字元數', '겹침 문자 수'],
+  'text-chunk.separator': ['Paragraph separator', '段落の区切り', '段落分隔符', '段落分隔符號', '문단 구분자'],
+  'text-chunk.chunk-column': ['Chunk column', '分割結果の列', '分块结果列', '分塊結果欄', '청크 열'],
+  'text-chunk.index-column': ['Index column', '番号の列', '序号列', '序號欄', '번호 열'],
+  'text-chunk.position-column': ['Position column', '開始位置の列', '起始位置列', '起始位置欄', '시작 위치 열'],
+  'text-chunk.id-column': ['Document id column', '文書 ID の列', '文档 ID 列', '文件 ID 欄', '문서 ID 열'],
+  'text-chunk.count-column': ['Count column', '総数の列', '总数列', '總數欄', '총개수 열'],
+  'text-chunk.source-id-column': ['Column with the id', 'ID を持つ入力列', '含 ID 的输入列', '含 ID 的輸入欄', 'ID 입력 열'],
 };
 
 const COLUMN: Record<Locale, number> = { en: 0, ja: 1, 'zh-Hans': 2, 'zh-Hant': 3, ko: 4 };

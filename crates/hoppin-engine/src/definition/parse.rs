@@ -682,7 +682,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             }
         }
         "external-udf" | "profile" | "quality-gate" | "schema-contract" | "reconcile"
-        | "unit-convert" | "hierarchy" | "fuzzy-cluster" | "fuzzy-lookup" => {
+        | "unit-convert" | "hierarchy" | "fuzzy-cluster" | "fuzzy-lookup" | "text-chunk" => {
             let mut table = Table::new();
             table.insert("type".into(), Value::String(f.ty.clone()));
             for key in super::step_keys(&f.ty).unwrap() {

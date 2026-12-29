@@ -491,6 +491,72 @@ pub(super) fn fuzzy_match(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepD
     }])
 }
 
+pub(super) fn text_chunker(s: &Step) -> Result<Vec<StepDef>, String> {
+    use hoppin_engine::reliability::{ChunkStrategy, Definition, TextChunkOptions};
+    let e = &s.element;
+    let text = |tag: &str| txt(e, tag).map(str::to_string);
+    let strategy = match txt(e, "chunkingStrategy").unwrap_or("CHARACTER") {
+        "CHARACTER" => ChunkStrategy::Character,
+        "PARAGRAPH" => ChunkStrategy::Paragraph,
+        "STRUCTURE"
+            if txt(e, "contentType") == Some("MARKDOWN")
+                && txt(e, "contentTypeField").is_none() =>
+        {
+            ChunkStrategy::Markdown
+        }
+        "STRUCTURE" => return Err("chunking by structure is supported for Markdown only".into()),
+        other => {
+            return Err(format!(
+                "the chunking strategy `{other}` is not supported yet"
+            ));
+        }
+    };
+    let number = |tag: &str, default: i64| match txt(e, tag) {
+        Some(v) => v
+            .parse::<i64>()
+            .map_err(|_| format!("`{tag}` is `{v}`, not a number")),
+        None => Ok(default),
+    };
+    // Hop reads `\n`, `\r`, `\t` and `\\` in the separator.
+    let raw = e.raw_text_of("paragraphSeparator").unwrap_or_default();
+    let mut separator = String::new();
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            separator.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => separator.push('\n'),
+            Some('r') => separator.push('\r'),
+            Some('t') => separator.push('\t'),
+            Some('\\') | None => separator.push('\\'),
+            Some(other) => separator.extend(['\\', other]),
+        }
+    }
+    let metadata = txt(e, "includeMetadata") != Some("N");
+    let named =
+        |tag: &str, default: &str| metadata.then(|| text(tag).unwrap_or_else(|| default.into()));
+    let options = TextChunkOptions {
+        column: text("inputField").ok_or("no input field")?,
+        strategy,
+        size: number("chunkSize", 1000)?.max(0) as usize,
+        overlap: number("chunkOverlap", 200)?,
+        separator,
+        chunk_column: text("outputChunkField").unwrap_or_else(|| "chunk_text".into()),
+        index_column: named("chunkIndexField", "chunk_index"),
+        position_column: named("chunkStartPosField", "chunk_start_position"),
+        id_column: named("documentIdField", "chunk_doc_id"),
+        count_column: named("chunkCountField", "total_chunks"),
+        source_id_column: text("sourceDocumentIdField"),
+    };
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Reliability(Box::new(Definition::TextChunk(options))),
+        note: None,
+    }])
+}
+
 pub(super) fn switch_case(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "fieldname").ok_or("no field to switch on")?;

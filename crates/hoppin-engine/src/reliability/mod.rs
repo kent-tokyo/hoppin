@@ -9,6 +9,7 @@ mod profile;
 mod reconcile;
 mod review;
 pub mod schema_drift;
+mod text_chunk;
 pub mod units;
 pub use review::{QualityReview, ReviewProof, ReviewRequest, ReviewRule};
 mod native;
@@ -31,6 +32,7 @@ pub fn build(def: &Definition) -> Result<Box<dyn Transform + Send>, String> {
         Definition::UnitConvert(c) => Box::new(units::Units::new(c.clone())),
         Definition::FuzzyCluster(c) => Box::new(clustering::Cluster::new(c.clone())),
         Definition::FuzzyLookup(c) => Box::new(fuzzy_lookup::FuzzyLookup::new(c.clone())),
+        Definition::TextChunk(c) => Box::new(text_chunk::TextChunk::new(c.clone())),
         Definition::Hierarchy(c) => Box::new(hierarchy::Hierarchy::new(c.clone())),
     })
 }
