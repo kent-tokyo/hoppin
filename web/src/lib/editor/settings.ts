@@ -45,7 +45,7 @@ const MAIN: Record<string, string[]> = {
   'db-sync': ['url', 'table', 'keys'],
   join: ['left', 'right', 'keys', 'right-keys', 'how'],
   lookup: ['from', 'keys', 'values', 'mode', 'unmatched', 'match-count', 'match-status'],
-  profile: ['sample-size','sampling','seed'],
+  profile: ['sample-size','sampling','seed', 'dataset'],
   'external-udf': ['transport', 'url', 'program', 'arguments', 'module', 'module-sha256', 'plugin-id', 'plugin-version', 'columns', 'outputs', 'batch-size', 'fuel', 'memory'],
   'fuzzy-cluster': ['columns','block-by','threshold','normalize'],
   'quality-gate': ['rules', 'rules-file', 'rules-version', 'rules-sha256', 'report-column'],

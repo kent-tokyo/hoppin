@@ -94,6 +94,9 @@ pub struct ProfileOptions {
     pub sampling: Sampling,
     #[serde(default = "sample_seed")]
     pub seed: u64,
+    /// What the data is, so that reports of different data are not compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
 }
 pub fn sample_seed() -> u64 {
     42

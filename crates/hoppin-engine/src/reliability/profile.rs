@@ -49,6 +49,8 @@ pub struct ProfileReport {
     pub seed: String,
     pub memory_limited: bool,
     pub sample_limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
 }
 pub struct Profiler {
     schema: Schema,
@@ -308,6 +310,7 @@ impl Profiler {
             columns,
             sampling: self.sampling,
             seed: self.seed.to_string(),
+            dataset: None,
             memory_limited: self.memory_limited,
             sample_limit: self.limit,
         }
@@ -340,7 +343,8 @@ impl Transform for Profile {
         Ok(Outcome::Hold)
     }
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
-        let report = self.profiler.as_ref().unwrap().report();
+        let mut report = self.profiler.as_ref().unwrap().report();
+        report.dataset = self.config.dataset.clone();
         Ok(Box::new(std::iter::once(Ok(Row {
             row: 1,
             values: vec![Value::Text(serde_json::to_string(&report).unwrap())],
