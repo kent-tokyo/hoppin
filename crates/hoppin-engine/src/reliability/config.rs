@@ -14,6 +14,7 @@ pub enum Definition {
     FuzzyCluster(ClusterOptions),
     FuzzyLookup(FuzzyLookupOptions),
     TextChunk(TextChunkOptions),
+    JsonBlock(JsonBlockOptions),
 }
 fn batch() -> usize {
     128
@@ -385,6 +386,32 @@ pub struct TextChunkOptions {
     /// The column with each text's id (default: numbered here).
     pub source_id_column: Option<String>,
 }
+/// One key of a `json-block` object and the column it takes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct JsonBlockField {
+    pub element: String,
+    pub column: String,
+}
+fn json_key() -> String {
+    "data".into()
+}
+fn json_column() -> String {
+    "json".into()
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct JsonBlockOptions {
+    pub fields: Vec<JsonBlockField>,
+    /// The key that holds the block's rows.
+    #[serde(default = "json_key")]
+    pub key: String,
+    /// The rows in a block (0: all of them in one).
+    #[serde(default)]
+    pub size: usize,
+    #[serde(default = "json_column")]
+    pub column: String,
+}
 impl Definition {
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -398,6 +425,7 @@ impl Definition {
             Self::FuzzyCluster(_) => "fuzzy-cluster",
             Self::FuzzyLookup(_) => "fuzzy-lookup",
             Self::TextChunk(_) => "text-chunk",
+            Self::JsonBlock(_) => "json-block",
         }
     }
     pub fn second_input(&self) -> Option<&str> {
@@ -617,6 +645,11 @@ impl Definition {
             Self::TextChunk(c) => {
                 if c.column.is_empty() || c.chunk_column.is_empty() {
                     return Err("text-chunk needs `column`".into());
+                }
+            }
+            Self::JsonBlock(c) => {
+                if c.fields.is_empty() || c.column.is_empty() {
+                    return Err("json-block needs `fields`".into());
                 }
             }
             Self::FuzzyLookup(c) => {

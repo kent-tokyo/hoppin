@@ -102,6 +102,7 @@ pub fn transform(type_id: &str) -> Support {
         "StreamLookup" => eq("lookup"),
         "FuzzyMatch" => eq("fuzzy-lookup"),
         "TextChunker" => eq("text-chunk"),
+        "JsonOutput" => eq("json-block"),
         "SwitchCase" => eq("switch"),
         "Append" => eq("append"),
         "Validator" => eq("validate"),
@@ -171,7 +172,7 @@ pub fn transform(type_id: &str) -> Support {
         | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
-        "JsonOutput" | "XMLInputStream" | "AddXML" | "OraBulkLoader" | "RedshiftBulkLoader"
+        "XMLInputStream" | "AddXML" | "OraBulkLoader" | "RedshiftBulkLoader"
         | "GoogleSheetsInput" | "GoogleSheetsOutput" | "SQLFileOutput" | "TableExists"
         | "ColumnExists" | "GetTableNames" | "TableCompare" | "DynamicSqlRow" => phase(5),
 

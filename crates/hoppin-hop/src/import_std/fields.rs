@@ -46,7 +46,9 @@ pub(super) fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>
         if let Some(separator) = separator.filter(|_| i > 0) {
             parts.push(format!(
                 "if(coalesce({}) is null or {value} is null, '', {})",
-                [&values[..i], &["null".to_string()][..]].concat().join(", "),
+                [&values[..i], &["null".to_string()][..]]
+                    .concat()
+                    .join(", "),
                 text(separator)
             ));
         }

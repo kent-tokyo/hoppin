@@ -5,6 +5,7 @@ mod contract;
 mod fuzzy_lookup;
 mod gate;
 mod hierarchy;
+mod json_block;
 mod profile;
 mod reconcile;
 mod review;
@@ -33,6 +34,7 @@ pub fn build(def: &Definition) -> Result<Box<dyn Transform + Send>, String> {
         Definition::FuzzyCluster(c) => Box::new(clustering::Cluster::new(c.clone())),
         Definition::FuzzyLookup(c) => Box::new(fuzzy_lookup::FuzzyLookup::new(c.clone())),
         Definition::TextChunk(c) => Box::new(text_chunk::TextChunk::new(c.clone())),
+        Definition::JsonBlock(c) => Box::new(json_block::JsonBlock::new(c.clone())),
         Definition::Hierarchy(c) => Box::new(hierarchy::Hierarchy::new(c.clone())),
     })
 }

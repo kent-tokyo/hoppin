@@ -318,6 +318,7 @@ const KETTLE_STEPS: &[&str] = &[
     "AvroDecode",
     "AvroOutput",
     "TextChunker",
+    "JsonOutput",
     "StringOperations",
     "SwitchCase",
     "SystemInfo",

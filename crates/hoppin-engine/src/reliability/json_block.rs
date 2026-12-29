@@ -1,0 +1,165 @@
+//! Rows as JSON blocks, as Hop's JSON Output writes them into a field: every
+//! `size` rows (0: all of them) give one row, the last of the block, with
+//! `{"name": [{…}, …]}` added. Keys come in the order Java's `HashMap` holds
+//! them and text is escaped as `json-simple` does.
+use super::{JsonBlockOptions, add, column, err};
+use crate::transform::{Outcome, Rows, Transform};
+use hoppin_core::data::{DataError, DataType, Row, Schema, Value};
+use std::fmt::Write as _;
+
+pub(super) struct JsonBlock {
+    c: JsonBlockOptions,
+    /// (`"element":`, input column), in the order they are written.
+    fields: Vec<(String, usize)>,
+    items: String,
+    count: usize,
+    last: Option<Row>,
+}
+
+impl JsonBlock {
+    pub(super) fn new(c: JsonBlockOptions) -> Self {
+        Self {
+            c,
+            fields: Vec::new(),
+            items: String::new(),
+            count: 0,
+            last: None,
+        }
+    }
+
+    fn take(&mut self) -> Option<Row> {
+        let mut row = self.last.take()?;
+        let mut json = String::from("{");
+        quote(&mut json, &self.c.key);
+        let _ = write!(json, ":[{}]}}", self.items);
+        self.items.clear();
+        self.count = 0;
+        row.values.push(Value::Text(json));
+        Some(row)
+    }
+}
+
+/// `json-simple`'s text.
+fn quote(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '/' => out.push_str("\\/"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2000}'..='\u{20ff}' => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Java's `Double.toString`.
+fn java_double(x: f64) -> String {
+    let a = x.abs();
+    if x == 0.0 || (1e-3..1e7).contains(&a) {
+        let mut s = format!("{x}");
+        if !s.contains('.') {
+            s.push_str(".0");
+        }
+        return s;
+    }
+    let s = format!("{x:e}");
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    let dot = if m.contains('.') { "" } else { ".0" };
+    format!("{m}{dot}E{e}")
+}
+
+/// Where Java's `HashMap` puts each key: by bucket, then as inserted.
+fn java_order(keys: &[&str]) -> Vec<usize> {
+    let mut size = 16_usize;
+    while keys.len() > size / 4 * 3 {
+        size *= 2;
+    }
+    let bucket = |key: &str| {
+        let h = key
+            .encode_utf16()
+            .fold(0_u32, |h, u| h.wrapping_mul(31).wrapping_add(u.into()));
+        (h ^ (h >> 16)) as usize & (size - 1)
+    };
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_key(|&i| bucket(keys[i]));
+    order
+}
+
+impl Transform for JsonBlock {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        // A key listed twice keeps its place and takes the later column.
+        let mut pairs: Vec<(&str, usize)> = Vec::new();
+        for f in &self.c.fields {
+            let at = column(input, &f.column)?;
+            match pairs.iter_mut().find(|p| p.0 == f.element) {
+                Some(p) => p.1 = at,
+                None => pairs.push((&f.element, at)),
+            }
+        }
+        let keys: Vec<&str> = pairs.iter().map(|p| p.0).collect();
+        self.fields = java_order(&keys)
+            .into_iter()
+            .map(|i| {
+                let mut key = String::new();
+                quote(&mut key, pairs[i].0);
+                key.push(':');
+                (key, pairs[i].1)
+            })
+            .collect();
+        let mut s = input.clone();
+        add(&mut s, &self.c.column, DataType::String)?;
+        Ok(s)
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        if self.count > 0 {
+            self.items.push(',');
+        }
+        self.items.push('{');
+        for (i, (key, at)) in self.fields.iter().enumerate() {
+            if i > 0 {
+                self.items.push(',');
+            }
+            self.items.push_str(key);
+            match &row.values[*at] {
+                Value::Null => self.items.push_str("null"),
+                Value::Bool(b) => {
+                    let _ = write!(self.items, "{b}");
+                }
+                Value::Int(n) => {
+                    let _ = write!(self.items, "{n}");
+                }
+                Value::Decimal(d) => self.items.push_str(d),
+                Value::Float(x) if x.is_finite() => self.items.push_str(&java_double(*x)),
+                Value::Float(_) => self.items.push_str("null"),
+                Value::Text(t) => quote(&mut self.items, t),
+                Value::Date(_) | Value::Timestamp(_) => {
+                    return Err(err(
+                        "a date is written with its column's format in Hop; turn it into text first",
+                    ));
+                }
+            }
+        }
+        self.items.push('}');
+        self.count += 1;
+        let full = self.c.size > 0 && self.count == self.c.size;
+        self.last = Some(row);
+        match full.then(|| self.take()).flatten() {
+            Some(row) => Ok(Outcome::Keep(row)),
+            None => Ok(Outcome::Hold),
+        }
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        Ok(Box::new(self.take().into_iter().map(Ok)))
+    }
+}
