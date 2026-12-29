@@ -201,7 +201,7 @@ impl fmt::Display for Location {
     /// `売上.xlsx, sheet 明細, row 12, column 金額`
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = Vec::new();
-        if let Some(x) = &self.file {
+        if let Some(x) = self.file.as_ref().filter(|f| !f.is_empty()) {
             parts.push(x.clone());
         }
         if let Some(x) = &self.sheet {

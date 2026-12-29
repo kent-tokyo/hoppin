@@ -26,8 +26,11 @@ pub enum ColumnType {
     /// Binary floating point (`REAL`, `DOUBLE`).
     Float,
     Date,
-    /// Date and time without time zone.
-    Timestamp,
+    /// Date and time without time zone. `fraction`: the decimal places of a
+    /// second the column keeps; `None`: not limited or not known.
+    Timestamp {
+        fraction: Option<u32>,
+    },
     /// Text and every other type: loaded as is.
     Other,
 }
@@ -43,7 +46,7 @@ impl fmt::Display for ColumnType {
             ColumnType::Decimal { .. } => f.write_str("DECIMAL"),
             ColumnType::Float => f.write_str("FLOAT"),
             ColumnType::Date => f.write_str("DATE"),
-            ColumnType::Timestamp => f.write_str("TIMESTAMP"),
+            ColumnType::Timestamp { .. } => f.write_str("TIMESTAMP"),
             ColumnType::Other => f.write_str("text"),
         }
     }
@@ -88,7 +91,7 @@ impl ColumnType {
                 {
                     ColumnType::Other
                 } else {
-                    ColumnType::Timestamp
+                    ColumnType::Timestamp { fraction: None }
                 };
             }
             _ => {}
@@ -175,17 +178,14 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
                     zero_date_hint(raw)
                 )
             }),
-        ColumnType::Timestamp => parse_timestamp(raw)
-            .map(Value::Timestamp)
+        ColumnType::Timestamp { fraction } => parse_timestamp(raw)
             .or_else(|| {
-                parse_date(raw).map(|date| {
-                    Value::Timestamp(crate::date::Timestamp {
-                        date,
-                        hour: 0,
-                        minute: 0,
-                        second: 0,
-                        nanos: 0,
-                    })
+                parse_date(raw).map(|date| crate::date::Timestamp {
+                    date,
+                    hour: 0,
+                    minute: 0,
+                    second: 0,
+                    nanos: 0,
                 })
             })
             .ok_or_else(|| {
@@ -200,6 +200,15 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
                         zero_date_hint(raw)
                     )
                 }
+            })
+            .and_then(|t| match fraction {
+                // The database would round it: 23:59:59.7 in a column
+                // without fractions becomes the next day.
+                Some(f) if t.nanos % 10u32.pow(9 - f.min(9)) != 0 => Err(format!(
+                    "{raw:?} has more decimal places of a second than the column keeps \
+                     ({f}), so it would be rounded"
+                )),
+                _ => Ok(Value::Timestamp(t)),
             }),
     }
 }

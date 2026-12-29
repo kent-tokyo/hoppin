@@ -328,7 +328,7 @@ fn encode(column: &Column, value: &Value) -> Result<String, String> {
         }
     };
     let time = |low: u16, high: (u16, u8, u8), digits: u32| -> Result<String, String> {
-        match coerce(ColumnType::Timestamp, &raw)? {
+        match coerce(ColumnType::Timestamp { fraction: None }, &raw)? {
             Value::Timestamp(t) => {
                 if t.date.year < low || (t.date.year, t.date.month, t.date.day) > high {
                     return Err(too_far());

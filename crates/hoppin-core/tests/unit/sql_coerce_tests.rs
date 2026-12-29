@@ -26,16 +26,23 @@ fn declared_types() {
     assert_eq!(ColumnType::from_declared("INTEGER"), ColumnType::Integer);
     assert_eq!(ColumnType::from_declared("double"), ColumnType::Float);
     assert_eq!(ColumnType::from_declared("DATE"), ColumnType::Date);
-    assert_eq!(ColumnType::from_declared("datetime"), ColumnType::Timestamp);
+    assert_eq!(
+        ColumnType::from_declared("datetime"),
+        ColumnType::Timestamp { fraction: None }
+    );
     for zoned in [
         "TIMESTAMP(6) WITH TIME ZONE",
         "TIMESTAMP(6) WITH LOCAL TIME ZONE",
     ] {
         assert_eq!(ColumnType::from_declared(zoned), ColumnType::Other);
     }
-    let why = coerce(ColumnType::Timestamp, "2026-12-26 17:00:00.5+09:00").unwrap_err();
+    let why = coerce(
+        ColumnType::Timestamp { fraction: None },
+        "2026-12-26 17:00:00.5+09:00",
+    )
+    .unwrap_err();
     assert!(why.contains("time zone offset"), "{why}");
-    let why = coerce(ColumnType::Timestamp, "2026-12-26").map(|_| ());
+    let why = coerce(ColumnType::Timestamp { fraction: None }, "2026-12-26").map(|_| ());
     assert_eq!(why, Ok(()));
     assert_eq!(
         ColumnType::from_declared("timestamp with time zone"),
@@ -128,7 +135,7 @@ fn integers_floats_dates() {
     assert!(coerce(ColumnType::Date, "2026-11-04 09:30").is_err());
     assert!(coerce(ColumnType::Date, "11月").is_err());
     assert_eq!(
-        coerce(ColumnType::Timestamp, "令和8年11月4日")
+        coerce(ColumnType::Timestamp { fraction: None }, "令和8年11月4日")
             .unwrap()
             .to_string(),
         "2026-11-04 00:00:00"
@@ -153,4 +160,17 @@ fn canonical_and_binary_float() {
     let e = check_binary_float("9007199254740993").unwrap_err();
     assert!(e.contains("9007199254740992"), "{e}");
     assert!(check_binary_float("12345678901234.5678").is_err());
+}
+
+#[test]
+fn a_second_fraction_the_column_would_round_is_refused() {
+    let at = |fraction, raw: &str| coerce(ColumnType::Timestamp { fraction }, raw);
+    assert!(at(Some(6), "2026-12-31 23:59:59.1234560").is_ok());
+    assert!(at(Some(0), "2026-12-31 23:59:59.000").is_ok());
+    assert!(at(Some(0), "2026-12-31").is_ok());
+    assert!(at(None, "2026-12-31 23:59:59.1234567").is_ok());
+    let why = at(Some(6), "2026-12-31 23:59:59.1234567").unwrap_err();
+    assert!(why.contains("would be rounded"), "{why}");
+    assert!(at(Some(0), "2026-12-31 23:59:59.7").is_err());
+    assert!(at(Some(3), "2026-12-31 23:59:59.0001").is_err());
 }

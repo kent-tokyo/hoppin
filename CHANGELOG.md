@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Loading text into a date and time column with fewer decimal places of a
+  second than the value rounded it without saying so (MySQL `DATETIME` made
+  `23:59:59.7` the next day). It now stops the load, like a rounded amount.
+- A rejected row no longer shows an empty file name (`at , row 2`).
+
 ## [0.8.32] - 2026-12-29
 
 ### Added

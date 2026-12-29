@@ -34,7 +34,11 @@ fn dates_and_text() {
     // Left to Snowflake.
     assert_eq!(fit(ColumnType::Date, "04-Nov-2026").unwrap(), "04-Nov-2026");
     assert_eq!(
-        fit(ColumnType::Timestamp, "2026-11-04 10:00:00+09:00").unwrap(),
+        fit(
+            ColumnType::Timestamp { fraction: None },
+            "2026-11-04 10:00:00+09:00"
+        )
+        .unwrap(),
         "2026-11-04 10:00:00+09:00"
     );
     assert_eq!(fit(ColumnType::Other, "1,234").unwrap(), "1,234");

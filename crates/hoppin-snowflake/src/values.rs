@@ -17,7 +17,7 @@ pub fn column_type(data_type: &str, precision: Option<u32>, scale: Option<u32>) 
         "NUMBER" => ColumnType::Decimal { precision, scale },
         "FLOAT" => ColumnType::Float,
         "DATE" => ColumnType::Date,
-        "TIMESTAMP_NTZ" => ColumnType::Timestamp,
+        "TIMESTAMP_NTZ" => ColumnType::Timestamp { fraction: None },
         _ => ColumnType::Other,
     }
 }
@@ -102,7 +102,7 @@ pub fn fit_text(ty: ColumnType, format: &ValueFormat, raw: &str) -> Result<Strin
             Err(_) if format.is_default() => Ok(raw.to_string()),
             Err(why) => Err(why),
         },
-        ColumnType::Date | ColumnType::Timestamp => match format.coerce(ty, raw) {
+        ColumnType::Date | ColumnType::Timestamp { .. } => match format.coerce(ty, raw) {
             Ok(v) => Ok(v.to_string()),
             Err(why)
                 if !format.is_default()

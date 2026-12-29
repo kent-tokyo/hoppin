@@ -717,8 +717,10 @@ fn transform_checked_row(
         if value.is_null() {
             continue;
         }
-        let converted =
-            hoppin_core::sql::coerce(hoppin_core::sql::ColumnType::Timestamp, &value.to_string())?;
+        let converted = hoppin_core::sql::coerce(
+            hoppin_core::sql::ColumnType::Timestamp { fraction: None },
+            &value.to_string(),
+        )?;
         let Value::Timestamp(timestamp) = converted else {
             return Err(format!("invalid output timestamp `{name}`"));
         };

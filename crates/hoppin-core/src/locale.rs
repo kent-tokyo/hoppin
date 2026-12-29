@@ -57,7 +57,7 @@ impl ValueFormat {
                     )
                 })?
             }
-            ColumnType::Date | ColumnType::Timestamp => self
+            ColumnType::Date | ColumnType::Timestamp { .. } => self
                 .parse_date(raw)
                 .map(|d| d.to_string())
                 .or_else(|| self.parse_timestamp(raw).map(|t| t.to_string()))

@@ -887,7 +887,7 @@ impl Db {
         };
         let sql = match d {
             Dialect::Oracle => format!(
-                "SELECT column_name, {}, NULL, NULL \
+                "SELECT column_name, {}, NULL, NULL, NULL \
                  FROM all_tab_columns WHERE owner = {} AND table_name = {} ORDER BY column_id",
                 oracle::DECLARED,
                 schema.map_or(oracle::CURRENT_SCHEMA.to_string(), |s| {
@@ -896,7 +896,7 @@ impl Db {
                 d.quote_str(&oracle::stored_name(name))
             ),
             Dialect::Sqlite => format!(
-                "SELECT name, type, NULL, NULL FROM pragma_table_info({}{}) ORDER BY cid",
+                "SELECT name, type, NULL, NULL, NULL FROM pragma_table_info({}{}) ORDER BY cid",
                 d.quote_str(name),
                 schema.map_or(String::new(), |s| format!(", {}", d.quote_str(s)))
             ),
@@ -907,8 +907,8 @@ impl Db {
                     _ => "DATABASE()",
                 };
                 format!(
-                    "SELECT column_name, data_type, numeric_precision, numeric_scale \
-                     FROM information_schema.columns \
+                    "SELECT column_name, data_type, numeric_precision, numeric_scale, \
+                     datetime_precision FROM information_schema.columns \
                      WHERE table_schema = {} AND table_name = {}{} ORDER BY ordinal_position",
                     schema.map_or(current.to_string(), |s| d.quote_str(s)),
                     d.quote_str(name),
@@ -934,7 +934,12 @@ impl Db {
                     }
                     _ => declared,
                 };
-                Some((name, ColumnType::from_declared(&declared)))
+                let fraction = r.next().flatten().and_then(|f| f.parse().ok());
+                let ty = match ColumnType::from_declared(&declared) {
+                    ColumnType::Timestamp { .. } => ColumnType::Timestamp { fraction },
+                    ty => ty,
+                };
+                Some((name, ty))
             })
             .collect())
     }

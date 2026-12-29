@@ -33,7 +33,7 @@ impl ColumnDef {
                     },
                     DataType::Float => ColumnType::Float,
                     DataType::Date => ColumnType::Date,
-                    DataType::Timestamp => ColumnType::Timestamp,
+                    DataType::Timestamp => ColumnType::Timestamp { fraction: None },
                     DataType::Boolean | DataType::String => ColumnType::Other,
                 },
                 declared: if f.ty == DataType::Boolean {
@@ -109,7 +109,7 @@ fn sql_type(d: Dialect, c: &ColumnDef, is_key: bool) -> String {
         }
         .into(),
         ColumnType::Date => "DATE".into(),
-        ColumnType::Timestamp => if my { "DATETIME(6)" } else { "TIMESTAMP" }.into(),
+        ColumnType::Timestamp { .. } => if my { "DATETIME(6)" } else { "TIMESTAMP" }.into(),
         ColumnType::Other if lower.starts_with("bool") || lower == "tinyint(1)" => "BOOLEAN".into(),
         ColumnType::Other => match c.length {
             Some(n)
@@ -139,7 +139,7 @@ fn sqlserver_type(c: &ColumnDef, is_key: bool) -> String {
         },
         ColumnType::Float => "FLOAT".into(),
         ColumnType::Date => "DATE".into(),
-        ColumnType::Timestamp => "DATETIME2(6)".into(),
+        ColumnType::Timestamp { .. } => "DATETIME2(6)".into(),
         ColumnType::Other
             if lower.starts_with("bool") || lower == "tinyint(1)" || lower == "bit" =>
         {
@@ -175,7 +175,7 @@ fn oracle_type(c: &ColumnDef) -> String {
         },
         ColumnType::Float => "BINARY_DOUBLE".into(),
         ColumnType::Date => "DATE".into(),
-        ColumnType::Timestamp => "TIMESTAMP(6)".into(),
+        ColumnType::Timestamp { .. } => "TIMESTAMP(6)".into(),
         ColumnType::Other
             if lower.starts_with("bool") || lower == "tinyint(1)" || lower == "bit" =>
         {
