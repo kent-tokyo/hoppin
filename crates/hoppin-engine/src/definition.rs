@@ -625,6 +625,8 @@ pub enum StepKind {
     },
     /// Generate a JSON value per group of consecutive rows.
     JsonGroup(Box<crate::json_group::JsonGroupConfig>),
+    /// A script run for each row (Hop's Modified JavaScript).
+    JavaScript(Box<crate::javascript::JavaScriptConfig>),
     /// Rows to columns: one row per group, a column per key value.
     Pivot {
         /// The column whose value picks the new column.
@@ -911,6 +913,7 @@ pub const STEP_TYPES: &[&str] = &[
     "csv-fields",
     "hop-field-split",
     "json-group",
+    "javascript",
     "pivot",
     "hop-pivot",
     "unpivot",
@@ -1017,6 +1020,7 @@ impl StepKind {
             {
                 Some("mongodb")
             }
+            StepKind::JavaScript(_) if !cfg!(feature = "javascript") => Some("javascript"),
             _ => None,
         }
     }
@@ -1080,6 +1084,7 @@ impl StepKind {
             StepKind::CsvFields { .. } => "csv-fields",
             StepKind::HopFieldSplit { .. } => "hop-field-split",
             StepKind::JsonGroup(_) => "json-group",
+            StepKind::JavaScript(_) => "javascript",
             StepKind::Pivot { .. } => "pivot",
             StepKind::HopPivot { .. } => "hop-pivot",
             StepKind::Unpivot { .. } => "unpivot",

@@ -301,6 +301,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],
+        "javascript" => &["script", "start", "outputs"],
         "pivot" | "hop-pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],

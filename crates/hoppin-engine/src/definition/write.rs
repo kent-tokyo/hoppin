@@ -186,6 +186,7 @@ impl PipelineDef {
                 | StepKind::CsvFields { .. }
                 | StepKind::JsonGroup { .. }
                 | StepKind::Mask { .. }
+                | StepKind::JavaScript { .. }
                 | StepKind::IfNullType { .. }) => fields::step(&mut o, k),
                 k @ (StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }

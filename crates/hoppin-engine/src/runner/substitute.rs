@@ -735,6 +735,8 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             columns: columns.iter().map(|v| f(v)).collect(),
             header: *header,
         },
+        // A script keeps its `${...}` as written.
+        StepKind::JavaScript(config) => StepKind::JavaScript(config.clone()),
         StepKind::JsonGroup(config) => {
             StepKind::JsonGroup(Box::new(crate::json_group::JsonGroupConfig {
                 output: f(&config.output),

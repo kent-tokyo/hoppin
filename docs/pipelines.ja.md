@@ -156,7 +156,9 @@ file = "out/売上_${YM}.csv"
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update`。`replace-by`（[Snowflake のみ](snowflake.ja.md#届いた値の行を置き換えるreplace-by)）。`sum-columns`（[ステージング合計の検証](generic-reliability.ja.md#db出力のステージング検証)） |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
-**LDAP と MongoDB。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが含まれる。`cargo install` では `--features ldap,mongodb` を付けた場合だけ使える。
+**LDAP、MongoDB、JavaScript。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが入っている。`cargo install` では `--features ldap,mongodb,javascript` を付けないと入らない。
+
+**`javascript`。** `script` は行ごとに、`start` は最初の行の前に一度だけ実行する。スクリプトに現れる列は変数になる。`outputs` は変数から取り出す列を並べる: `{ variable = "r", column = "name", type = "string", replace = false }`（`string`、`integer`、`number`、`boolean`、`date`、`timestamp`。`column` を省くと変数名になる）。`replace(テキスト, 正規表現, 置換, …)` と `truncDate(日付, レベル)` は Hop と同じように使える。スクリプトはファイルの読み書きもネットワークも使えない。メモリは 256 MB まで、1 行あたり 10 秒までである。エンジンは Hop の Rhino ではなく QuickJS で、Java のクラスと Hop 独自の関数は使えない。
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 

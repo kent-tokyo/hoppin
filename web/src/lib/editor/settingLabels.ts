@@ -445,6 +445,9 @@ export const SETTING_LABELS: Record<string, Names> = {
   'mongodb-delete.auth-database': ['Authentication database', '認証データベース', '认证数据库', '驗證資料庫', '인증 데이터베이스'],
   'mongodb-delete.database': ['Database', 'データベース', '数据库', '資料庫', '데이터베이스'],
   'mongodb-delete.collection': ['Collection', 'コレクション', '集合', '集合', '컬렉션'],
+  'javascript.script': ['Script (run for each row)', 'スクリプト（行ごとに実行）', '脚本（逐行执行）', '腳本（逐列執行）', '스크립트(행마다 실행)'],
+  'javascript.start': ['Start script (run once)', '開始スクリプト（最初に1回）', '开始脚本（执行一次）', '開始腳本（執行一次）', '시작 스크립트(한 번 실행)'],
+  'javascript.outputs': ['Output columns', '出力列', '输出列', '輸出欄', '출력 열'],
 };
 
 const COLUMN: Record<Locale, number> = { en: 0, ja: 1, 'zh-Hans': 2, 'zh-Hant': 3, ko: 4 };
