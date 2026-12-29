@@ -12,6 +12,8 @@
 |---|---|---|
 | 増分ロードが途中で止まり、行が抜ける・二重に入る | [`--atomic-incremental`](recoverable-runs.ja.md#データベースの-atomic-増分実行) | TLA+ `AtomicIncremental` |
 | 通常の増分ロードで、書けていない行より先に読み取り位置が進む | 標準の動作。出力は upsert にする | TLA+ `Checkpoint` |
+| 増分ロードが行を読み直す、同じ値や NULL を持つ後から追加された行を飛ばす | 標準の動作。同じ値の行は [`incremental-key`](pipelines.ja.md#増分ロード) で区別する | Lean 4 の[読み取り位置](../formal/checkpoint/README.md) |
+| 集計・結合・`unique` が別々のキーを同じものとして扱う | パイプラインの実行 | Lean 4 の[キー](../formal/keys/README.md) |
 | 止まった取り込みを 2 回再開して、二重に書く | [`--recoverable` と `--resume`](recoverable-runs.ja.md) | TLA+ `Recovery` |
 | ステージ経由の Snowflake 置換が止まり、新旧が混ざる | ワークフローの[ステージ置換](hop-snowflake-migration-safety.ja.md) | TLA+ `SnowflakeReplace` |
 | 期間指定の洗い替えで対象外の行が消える、再実行で結果が変わる | [`hoppin replace` / `hoppin db load`](period-replace.ja.md) | Lean 4 の[期間](../formal/period/README.md)と[洗い替え](../formal/replace/README.md) |
@@ -30,6 +32,7 @@
 - TLA+ が調べるのは小さな範囲（数行、2〜3 プロセス、数回の障害）で、すべての規模ではありません。
 - データベースのトランザクションが不可分であること、主キーが二重挿入を拒むこと、状態ファイルの置き換えが壊れないことを前提にしています。
 - 通常の増分ロードで出力が追記の場合、出力の後、位置の保存の前に止まると行が二重に入ることがあります。upsert か `--atomic-incremental` を使ってください。
+- 保存した読み取り位置より前に並ぶ行が後から追加されると、増分ロードは読みません。遅れて届くデータには `lookback` を使ってください。
 - 1 つのパイプラインの複数の出力は順番に確定します。途中で確定に失敗すると、先の出力は書かれたままになります。
 - 外部への影響（REST 呼び出し、shell アクション、ファイル移動）は対象外です。
 - テストで本物の Snowflake アカウントは使っていません。Snowflake の挙動はモデル化と代役でのテストです。

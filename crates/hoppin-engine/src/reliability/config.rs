@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -135,6 +136,9 @@ pub struct GateOptions {
     /// A TOML file of rules shared between pipelines, instead of `rules`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules_file: Option<String>,
+    /// The SHA-256 the rules file must have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules_sha256: Option<String>,
     /// The version the rules file must have.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rules_version: Option<String>,
@@ -443,8 +447,10 @@ impl Definition {
                     return Err("quality-gate takes rules or rules-file, not both".into());
                 }
                 Some(_) => {}
-                None if c.rules_version.is_some() && c.rules.is_empty() => {
-                    return Err("rules-version needs rules-file".into());
+                None if (c.rules_version.is_some() || c.rules_sha256.is_some())
+                    && c.rules.is_empty() =>
+                {
+                    return Err("rules-version and rules-sha256 need rules-file".into());
                 }
                 None => check_rules(&c.rules)?,
             },
@@ -607,6 +613,10 @@ fn check_rules(rules: &[GateRule]) -> Result<(), String> {
     Ok(())
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RulesFile {
@@ -628,6 +638,14 @@ impl GateOptions {
         if text.len() as u64 > MAX {
             return Err(format!("rules file {what}: larger than 1 MiB"));
         }
+        let digest = hex(&sha2::Sha256::digest(text.as_bytes()));
+        if let Some(want) = &self.rules_sha256
+            && !want.eq_ignore_ascii_case(&digest)
+        {
+            return Err(format!(
+                "rules file {what}: its SHA-256 is {digest}, the step asks for {want}"
+            ));
+        }
         let file: RulesFile =
             toml::from_str(&text).map_err(|e| format!("rules file {what}: {e}"))?;
         if let Some(want) = &self.rules_version
@@ -641,6 +659,8 @@ impl GateOptions {
         check_rules(&file.rules).map_err(|e| format!("rules file {what}: {e}"))?;
         self.rules = file.rules;
         self.rules_version = Some(file.version);
+        // What the rules were, for the report.
+        self.rules_sha256 = Some(digest);
         self.rules_file = None;
         Ok(())
     }

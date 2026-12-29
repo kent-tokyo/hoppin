@@ -18,6 +18,8 @@ engine. Read [the limits](#limits) with them.
 |---|---|---|
 | An incremental load stops and loses rows, or writes them twice | [`--atomic-incremental`](recoverable-runs.md#atomic-database-incremental-runs) | TLA+ `AtomicIncremental` |
 | An ordinary [incremental load](pipelines.md#incremental-loads) moves its saved position past rows that were not written | On by default; use an upsert output | TLA+ `Checkpoint` |
+| An incremental load reads rows again, or skips rows added later with the same value or a NULL | On by default; give [`incremental-key`](pipelines.md#incremental-loads) to tell equal values apart | Lean 4 [checkpoint](../formal/checkpoint/README.md) |
+| Grouping, joins or `unique` count two different keys as one | Pipeline execution | Lean 4 [keys](../formal/keys/README.md) |
 | A stopped database load is resumed twice and writes twice | [`--recoverable` and `--resume`](recoverable-runs.md) | TLA+ `Recovery` |
 | A staged Snowflake replacement stops and leaves half old, half new data | The [staged replacement](hop-snowflake-migration-safety.md) workflow action | TLA+ `SnowflakeReplace` |
 | A period replace deletes rows outside the chosen months, or a second run changes the result | [`hoppin replace` / `hoppin db load`](period-replace.md) | Lean 4 [period](../formal/period/README.md) and [replace](../formal/replace/README.md) |
@@ -45,6 +47,8 @@ warns about designs that add rows twice on a retry.
 - An ordinary incremental load with an appending output can write rows twice if
   it stops after the output and before the position is saved. Use an upsert
   output or `--atomic-incremental`.
+- An incremental load does not read a row added later that sorts before the
+  saved position. Use `lookback` for late data.
 - Outputs of one pipeline are committed one after another, so a failed commit
   can leave earlier outputs written.
 - External effects (REST calls, shell actions, file moves) are not covered.

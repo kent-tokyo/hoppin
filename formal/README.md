@@ -10,6 +10,8 @@ they do not cover, is in [docs/data-integrity.md](../docs/data-integrity.md).
 | [period/](period/README.md) | Lean 4 | The intervals a period selection covers |
 | [replace/](replace/README.md) | Lean 4 | Rows kept and replaced by a period replace |
 | [missing/](missing/README.md) | Lean 4 | What happens to a month with no file |
+| [checkpoint/](checkpoint/README.md) | Lean 4 | What an incremental load reads next and remembers |
+| [keys/](keys/README.md) | Lean 4 | Keys for grouping, joins, lookups and `unique` |
 | [access/](access/README.md) | Lean 4 | Who may view, run, change and approve |
 | [rounding/](rounding/README.md) | Lean 4 | The rounding functions of expressions |
 

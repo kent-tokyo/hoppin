@@ -73,7 +73,13 @@ pub(super) fn key_text_into<'a>(s: &mut String, values: impl Iterator<Item = &'a
             }
             Value::Text(t) => {
                 s.push('t');
-                s.push_str(t);
+                // A separator inside a text is doubled, so that two lists
+                // of values never make the same key.
+                if t.contains('\u{1f}') {
+                    s.push_str(&t.replace('\u{1f}', "\u{1f}\u{1f}"));
+                } else {
+                    s.push_str(t);
+                }
             }
             Value::Date(d) => {
                 s.push('d');
@@ -167,3 +173,7 @@ impl Transform for Sort {
         })))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/key_text_tests.rs"]
+mod key_text_tests;

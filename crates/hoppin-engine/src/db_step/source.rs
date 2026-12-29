@@ -142,6 +142,17 @@ pub fn open_source(
                         if d.text_order_utf16() {
                             p.utf16_text();
                         }
+                        if d == Dialect::Sqlite {
+                            let schema = db.describe(&sql).await.map_err(|e| e.to_string())?;
+                            p.free_form_times(
+                                schema
+                                    .fields
+                                    .iter()
+                                    .filter(|f| f.ty == hoppin_core::data::DataType::Timestamp)
+                                    .map(|f| f.name.clone())
+                                    .collect(),
+                            );
+                        }
                         let floats = db
                             .single_float_columns(&sql)
                             .await
