@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `fuzzy-lookup` step (Levenshtein distance or Soundex), and Hop import of Fuzzy match with those algorithms.
 - A `javascript` step (cargo feature `javascript`, on in released binaries) that runs a script for each row with QuickJS, limited to 256 MB of memory and 10 seconds per row. Hop import uses it for Modified Java Script Value scripts that cannot be converted to other steps. Hop runs them with Rhino, so results can differ; scripts that call Java or Hop internals stay unsupported.
 - Hop import: the Fake transform is converted to `calc` with the new `fake(kind)` function (names, books, companies, phone and random numbers, `en` locale). The values come from Hoppin's own lists, so they differ from Hop's.
 - Hop import: the Table exists and Columns exist actions are converted to a `row-count` action that reads the table or the columns.

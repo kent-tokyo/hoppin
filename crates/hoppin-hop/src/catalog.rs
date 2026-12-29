@@ -95,6 +95,7 @@ pub fn transform(type_id: &str) -> Support {
         "GroupBy" | "MemoryGroupBy" => eq("group-by"),
         "MergeJoin" => eq("join"),
         "StreamLookup" => eq("lookup"),
+        "FuzzyMatch" => eq("fuzzy-lookup"),
         "SwitchCase" => eq("switch"),
         "Append" => eq("append"),
         "Validator" => eq("validate"),

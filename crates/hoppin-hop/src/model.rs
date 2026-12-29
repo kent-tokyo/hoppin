@@ -311,6 +311,7 @@ const KETTLE_STEPS: &[&str] = &[
     "SortRows",
     "SplitFieldToRows3",
     "StreamLookup",
+    "FuzzyMatch",
     "StringOperations",
     "SwitchCase",
     "SystemInfo",

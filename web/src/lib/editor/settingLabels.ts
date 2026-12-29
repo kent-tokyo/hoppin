@@ -448,6 +448,19 @@ export const SETTING_LABELS: Record<string, Names> = {
   'javascript.script': ['Script (run for each row)', 'スクリプト（行ごとに実行）', '脚本（逐行执行）', '腳本（逐列執行）', '스크립트(행마다 실행)'],
   'javascript.start': ['Start script (run once)', '開始スクリプト（最初に1回）', '开始脚本（执行一次）', '開始腳本（執行一次）', '시작 스크립트(한 번 실행)'],
   'javascript.outputs': ['Output columns', '出力列', '输出列', '輸出欄', '출력 열'],
+  'fuzzy-lookup.from': ['Lookup step', '参照ステップ', '参照步骤', '參照步驟', '참조 단계'],
+  'fuzzy-lookup.column': ['Column to match', '照合する列', '要匹配的列', '要比對的欄', '대조할 열'],
+  'fuzzy-lookup.lookup-column': ['Lookup column', '参照列', '参照列', '參照欄', '참조 열'],
+  'fuzzy-lookup.algorithm': ['Algorithm', 'アルゴリズム', '算法', '演算法', '알고리즘'],
+  'fuzzy-lookup.mode': ['Matches to output', '出力する一致', '输出的匹配', '輸出的比對結果', '출력할 일치'],
+  'fuzzy-lookup.min': ['Minimum distance', '最小距離', '最小距离', '最小距離', '최소 거리'],
+  'fuzzy-lookup.max': ['Maximum distance', '最大距離', '最大距离', '最大距離', '최대 거리'],
+  'fuzzy-lookup.max-matches': ['Maximum matches', '一致の最大数', '最多匹配数', '最多比對數', '최대 일치 수'],
+  'fuzzy-lookup.separator': ['Separator', '区切り文字', '分隔符', '分隔字元', '구분 문자'],
+  'fuzzy-lookup.case-sensitive': ['Case-sensitive', '大文字と小文字を区別', '区分大小写', '區分大小寫', '대소문자 구분'],
+  'fuzzy-lookup.match-column': ['Match column', '一致した値の列', '匹配值的列', '比對值的欄', '일치 값 열'],
+  'fuzzy-lookup.score-column': ['Score column', '距離の列', '距离列', '距離欄', '거리 열'],
+  'fuzzy-lookup.values': ['Columns to add', '追加する列', '要添加的列', '要新增的欄', '추가할 열'],
 };
 
 const COLUMN: Record<Locale, number> = { en: 0, ja: 1, 'zh-Hans': 2, 'zh-Hant': 3, ko: 4 };

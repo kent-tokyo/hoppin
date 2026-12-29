@@ -12,6 +12,7 @@ pub enum Definition {
     UnitConvert(UnitOptions),
     Hierarchy(HierarchyOptions),
     FuzzyCluster(ClusterOptions),
+    FuzzyLookup(FuzzyLookupOptions),
 }
 fn batch() -> usize {
     128
@@ -274,6 +275,71 @@ pub struct ClusterOptions {
     pub key_column: String,
     pub memory: Option<String>,
 }
+/// The measure a `fuzzy-lookup` compares two texts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FuzzyAlgorithm {
+    /// The number of edits.
+    Levenshtein,
+    /// Equal US Soundex codes.
+    Soundex,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FuzzyMode {
+    /// The closest match.
+    #[default]
+    Closest,
+    /// One row for each match, closest first.
+    All,
+    /// All matches joined into one value.
+    Concat,
+}
+/// A column taken from the matched row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FuzzyValue {
+    pub column: String,
+    pub name: String,
+}
+fn most_edits() -> i64 {
+    5
+}
+fn most_matches() -> usize {
+    10
+}
+fn separator() -> String {
+    ",".into()
+}
+fn match_column() -> String {
+    "match".into()
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct FuzzyLookupOptions {
+    /// The step with the lookup table.
+    pub from: String,
+    pub column: String,
+    pub lookup_column: String,
+    pub algorithm: FuzzyAlgorithm,
+    #[serde(default)]
+    pub mode: FuzzyMode,
+    #[serde(default)]
+    pub min: i64,
+    #[serde(default = "most_edits")]
+    pub max: i64,
+    #[serde(default = "most_matches")]
+    pub max_matches: usize,
+    #[serde(default = "separator")]
+    pub separator: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default = "match_column")]
+    pub match_column: String,
+    pub score_column: Option<String>,
+    #[serde(default)]
+    pub values: Vec<FuzzyValue>,
+}
 impl Definition {
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -285,11 +351,13 @@ impl Definition {
             Self::UnitConvert(_) => "unit-convert",
             Self::Hierarchy(_) => "hierarchy",
             Self::FuzzyCluster(_) => "fuzzy-cluster",
+            Self::FuzzyLookup(_) => "fuzzy-lookup",
         }
     }
     pub fn second_input(&self) -> Option<&str> {
         match self {
             Self::Reconcile(c) => Some(&c.from),
+            Self::FuzzyLookup(c) => Some(&c.from),
             _ => None,
         }
     }
@@ -498,6 +566,14 @@ impl Definition {
                     .any(|k| !c.metrics.contains(k))
                 {
                     return Err("tolerance names must appear in metrics".into());
+                }
+            }
+            Self::FuzzyLookup(c) => {
+                if [&c.from, &c.column, &c.lookup_column, &c.match_column]
+                    .iter()
+                    .any(|v| v.is_empty())
+                {
+                    return Err("fuzzy-lookup needs `from`, `column` and `lookup-column`".into());
                 }
             }
             Self::FuzzyCluster(c) => {

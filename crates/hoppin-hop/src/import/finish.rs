@@ -77,6 +77,7 @@ pub(super) fn used_as_second_input(steps: &[StepDef], name: &str) -> bool {
     steps.iter().any(|d| match &d.kind {
         StepKind::Join { left, right, .. } => left == name || right == name,
         StepKind::Lookup { from, .. } => from == name,
+        StepKind::Reliability(c) => c.second_input() == Some(name),
         StepKind::Append { head, tail, .. } => head == name || tail == name,
         StepKind::Diff {
             reference, compare, ..

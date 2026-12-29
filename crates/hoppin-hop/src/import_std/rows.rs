@@ -424,6 +424,73 @@ pub(super) fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
     }])
 }
 
+pub(super) fn fuzzy_match(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    use hoppin_engine::reliability::{
+        Definition, FuzzyAlgorithm, FuzzyLookupOptions, FuzzyMode, FuzzyValue,
+    };
+    let e = &s.element;
+    let need = |tag: &str| {
+        txt(e, tag)
+            .map(str::to_string)
+            .ok_or_else(|| format!("no `{tag}`"))
+    };
+    let algorithm = match txt(e, "algorithm").unwrap_or_default() {
+        "levenshtein" => FuzzyAlgorithm::Levenshtein,
+        "soundex" => FuzzyAlgorithm::Soundex,
+        other => return Err(format!("the algorithm `{other}` is not supported yet")),
+    };
+    let mode = match txt(e, "matchMode") {
+        Some("closest") => FuzzyMode::Closest,
+        Some("all_rows") => FuzzyMode::All,
+        Some("all_concat") => FuzzyMode::Concat,
+        None if flag(e, "closervalue") => FuzzyMode::Closest,
+        None => FuzzyMode::Concat,
+        Some(other) => return Err(format!("the match mode `{other}` is not supported yet")),
+    };
+    let number =
+        |tag: &str, default: i64| txt(e, tag).and_then(|v| v.parse().ok()).unwrap_or(default);
+    let mut values = Vec::new();
+    for v in e
+        .child("lookup")
+        .into_iter()
+        .flat_map(|l| l.children_named("value"))
+    {
+        let column = txt(v, "name").ok_or("a value without a field")?;
+        values.push(FuzzyValue {
+            column: column.to_string(),
+            name: txt(v, "rename").unwrap_or(column).to_string(),
+        });
+    }
+    let options = FuzzyLookupOptions {
+        from: need("from")?,
+        column: need("mainstreamfield")?,
+        lookup_column: need("lookupfield")?,
+        algorithm,
+        mode,
+        min: number("minimalValue", 0),
+        max: number("maximalValue", 5),
+        max_matches: number("maxMatches", 10).max(1) as usize,
+        // Hop sets the separator only for the distance algorithms.
+        separator: match algorithm {
+            FuzzyAlgorithm::Soundex => String::new(),
+            _ => e.raw_text_of("separator").unwrap_or(",").to_string(),
+        },
+        case_sensitive: flag(e, "caseSensitive"),
+        match_column: need("outputmatchfield")?,
+        score_column: txt(e, "outputvaluefield").map(str::to_string),
+        values,
+    };
+    notes.push(format!(
+        "{}: Hop picks among equally close matches in no fixed order; here the lookup table's order decides",
+        s.name
+    ));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Reliability(Box::new(Definition::FuzzyLookup(options))),
+        note: None,
+    }])
+}
+
 pub(super) fn switch_case(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "fieldname").ok_or("no field to switch on")?;

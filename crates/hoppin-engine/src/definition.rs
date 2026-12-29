@@ -892,6 +892,7 @@ pub const STEP_TYPES: &[&str] = &[
     "profile",
     "quality-gate",
     "fuzzy-cluster",
+    "fuzzy-lookup",
     "schema-contract",
     "reconcile",
     "unit-convert",
