@@ -93,6 +93,40 @@ pub(super) fn scan_sql(sql: &str, snowflake: bool) -> (Vec<(usize, char, bool)>,
 /// Which count a statement adds to: 0 insert, 1 update / merge, 2 delete,
 /// 3 select; `None` for anything else (DDL, …). Comments and a leading
 /// `WITH …` are skipped.
+/// Why MySQL or MariaDB would not keep `sql` in an open transaction
+/// (`None`: it stays). Many statements there commit what ran before them
+/// (`CREATE`, `TRUNCATE`, `LOCK TABLES`, `BEGIN` and more), so only the
+/// ones known to stay are allowed.
+pub(super) fn mysql_commits(sql: &str) -> Option<String> {
+    let chars = code_chars(sql);
+    if sql.contains("/*!") {
+        return Some("`/*! ... */` is run by the server".into());
+    }
+    if chars.iter().any(|&(_, c, code)| code && c == '#') {
+        return Some("write comments with `-- `, not `#`".into());
+    }
+    let code: String = chars
+        .iter()
+        .map(|&(_, c, code)| if code { c } else { ' ' })
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut words = code
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty());
+    let first = words.next()?;
+    match first {
+        "select" | "insert" | "update" | "delete" | "replace" | "with" | "values" => None,
+        // A user variable only.
+        "set" => {
+            let rest = code.trim_start()[first.len()..].trim_start();
+            let user = rest.starts_with('@') && !rest.starts_with("@@");
+            (!user || words.any(|w| w == "autocommit"))
+                .then(|| "`SET` may only set a user variable (`SET @name = ...`)".into())
+        }
+        other => Some(format!("`{}` can commit by itself", other.to_uppercase())),
+    }
+}
+
 pub(super) fn statement_kind(sql: &str) -> Option<usize> {
     let mut depth = 0i32;
     let mut word = String::new();

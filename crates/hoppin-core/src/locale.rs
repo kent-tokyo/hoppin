@@ -48,7 +48,7 @@ impl ValueFormat {
             return coerce(ty, raw);
         }
         let plain = match ty {
-            ColumnType::Other => return coerce(ty, raw),
+            ColumnType::Other | ColumnType::TextTime { .. } => return coerce(ty, raw),
             ColumnType::Integer | ColumnType::Decimal { .. } | ColumnType::Float => {
                 self.parse_number(raw).ok_or_else(|| {
                     format!(
