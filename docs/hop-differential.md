@@ -28,7 +28,7 @@ Cases with different expected exits, missing outputs, malformed data or differen
 
 ## Saved Hop output (runs in CI)
 
-`fixtures/hop/parity/` holds <!-- parity-pipelines -->1,344<!-- /parity-pipelines --> small pipelines (calculations, rounding, filters with NULL values, date comparisons, sorting, type changes, number formats, string steps) and the CSV that Apache Hop 2.20 wrote for each. `cargo test -p hoppin --test hop_parity` imports and runs them with Hoppin and compares the output row by row, without Java or Hop (only the groups of a Memory Group By, which Hop returns in no particular order, are compared as a set). `scripts/check_docs.py` fails when the number above differs from the files. When a pipeline is added, create its `.csv` by running it in Apache Hop; never copy Hoppin's output.
+`fixtures/hop/parity/` holds <!-- parity-pipelines -->1,509<!-- /parity-pipelines --> small pipelines (calculations, rounding, filters with NULL values, date comparisons, sorting, type changes, number formats, string steps) and the CSV that Apache Hop 2.20 wrote for each. `cargo test -p hoppin --test hop_parity` imports and runs them with Hoppin and compares the output row by row, without Java or Hop (only the groups of a Memory Group By, which Hop returns in no particular order, are compared as a set). `scripts/check_docs.py` fails when the number above differs from the files. When a pipeline is added, create its `.csv` by running it in Apache Hop; never copy Hoppin's output.
 
 Intended differences, not covered by these files:
 

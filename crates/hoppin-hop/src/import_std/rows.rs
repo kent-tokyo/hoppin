@@ -197,7 +197,18 @@ pub(crate) fn group_by(
             "MAX" => format!("max({})", subject()?),
             "COUNT_ALL" => format!("count({})", subject()?),
             "COUNT_ANY" => "count()".to_string(),
-            "COUNT_DISTINCT" => format!("count_distinct({})", subject()?),
+            "COUNT_DISTINCT" => {
+                // Hop's sorted Group by leaves the count of a group with no
+                // values empty; its Memory Group By writes 0.
+                if s.type_id == "GroupBy" && !all_rows {
+                    let out = format!("`{}`", name.replace('`', "``"));
+                    whole.push((
+                        name.to_string(),
+                        format!("case when {out} = 0 then null else {out} end"),
+                    ));
+                }
+                format!("count_distinct({})", subject()?)
+            }
             "FIRST" => format!("first({})", subject()?),
             "LAST" => format!("last({})", subject()?),
             "CONCAT_COMMA" => format!("concat({}, ', ')", subject()?),
