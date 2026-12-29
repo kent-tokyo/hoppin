@@ -71,6 +71,23 @@ const TAGS: &[(&str, Option<&str>, Keys)] = &[
             ("READ_STATS", "read_field"),
         ],
     ),
+    (
+        "TableInput",
+        None,
+        &[
+            ("SQL", "sql"),
+            ("CONNECTIONNAME", "connection"),
+            ("LIMIT", "limit"),
+        ],
+    ),
+    (
+        "FilterRows",
+        None,
+        &[
+            ("SEND_TRUE_TRANSFORM", "send_true_to"),
+            ("SEND_FALSE_TRANSFORM", "send_false_to"),
+        ],
+    ),
     ("RowGenerator", None, &[("limit", "limit")]),
     (
         "CheckSum",
@@ -549,7 +566,11 @@ fn column(grid: &Step, field: &str) -> Result<Vec<String>, String> {
                 .map(|l| {
                     l.children_named("item")
                         .nth(at)
-                        .map_or_else(String::new, |i| i.text.clone())
+                        // A cell of spaces is NULL, as Hop's grid reads it.
+                        .map(|i| i.text.as_str())
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_default()
+                        .to_string()
                 })
                 .collect()
         })
@@ -583,6 +604,97 @@ pub(crate) fn injects(file: &HopFile) -> bool {
     file.steps.iter().any(|s| s.type_id == "MetaInject")
 }
 
+/// `Y` or `N` for the text of a boolean, as Hop converts it.
+fn switch(text: &str) -> String {
+    let yes = ["y", "yes", "true", "1"]
+        .iter()
+        .any(|t| text.trim().eq_ignore_ascii_case(t));
+    match text.trim() {
+        "" => String::new(),
+        _ if yes => "Y".into(),
+        _ => "N".into(),
+    }
+}
+
+/// Puts the parent's steps after the injection behind the template step
+/// whose rows the injection hands back.
+fn join(
+    child: &mut HopFile,
+    file: &HopFile,
+    inject: &Step,
+    after: &[&str],
+) -> Result<(), &'static str> {
+    let source = inject
+        .element
+        .text_of("source_transform")
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let next: Vec<&str> = file
+        .hops
+        .iter()
+        .filter(|h| h.enabled && h.from == inject.name)
+        .map(|h| h.to.as_str())
+        .collect();
+    let (Some(source), [next]) = (source, next.as_slice()) else {
+        return Err("reading the template's rows without one source and one reader");
+    };
+    if !child.steps.iter().any(|s| s.name == source)
+        || child.hops.iter().any(|h| h.enabled && h.from == source)
+    {
+        return Err("reading rows from the middle of the template");
+    }
+    if !file.error_routes.is_empty()
+        || file.hops.iter().any(|h| {
+            h.enabled
+                && after.contains(&h.to.as_str())
+                && h.from != inject.name
+                && !after.contains(&h.from.as_str())
+        })
+    {
+        return Err("other rows joining what the template hands back");
+    }
+    let readers: Vec<&Step> = file
+        .steps
+        .iter()
+        .filter(|s| after.contains(&s.name.as_str()))
+        .collect();
+    if readers
+        .iter()
+        .any(|r| child.steps.iter().any(|s| s.name == r.name))
+    {
+        return Err("a step name used in both the pipeline and its template");
+    }
+    child.steps.extend(readers.into_iter().cloned());
+    child.hops.push(crate::model::Hop {
+        from: source.to_string(),
+        to: next.to_string(),
+        enabled: true,
+        condition: crate::model::Condition::Always,
+    });
+    child.hops.extend(
+        file.hops
+            .iter()
+            .filter(|h| after.contains(&h.from.as_str()))
+            .cloned(),
+    );
+    Ok(())
+}
+
+/// The steps that rows from `from` reach over enabled links.
+fn downstream<'a>(file: &'a HopFile, from: &str) -> Vec<&'a str> {
+    let mut found: Vec<&str> = Vec::new();
+    let mut todo = vec![from];
+    while let Some(step) = todo.pop() {
+        for h in file.hops.iter().filter(|h| h.enabled && h.from == step) {
+            if !found.contains(&h.to.as_str()) {
+                found.push(&h.to);
+                todo.push(&h.to);
+            }
+        }
+    }
+    found
+}
+
 /// The template of `file`'s Metadata Injection with the settings filled in,
 /// to be imported in its place.
 pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result<HopFile, String> {
@@ -599,13 +711,21 @@ pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result
     if set("stream_source_transform").is_some() {
         return unsupported("a streamed step");
     }
-    // Rows the template hands back can only reach a Dummy, which drops them.
+    // The parent's steps after the injection take the template's rows; the
+    // others can only feed it.
+    let after = downstream(file, &inject.name);
     if file.steps.iter().any(|s| {
         s.name != inject.name
+            && !after.contains(&s.name.as_str())
             && !matches!(s.type_id.as_str(), "DataGrid" | "RowGenerator" | "Dummy")
     }) {
         return unsupported("settings that do not come straight from a Data Grid");
     }
+    // Rows that only reach Dummy steps are dropped with them.
+    let rows_are_read = file
+        .steps
+        .iter()
+        .any(|s| after.contains(&s.name.as_str()) && s.type_id != "Dummy");
     let path = set("filename")
         .and_then(|f| project.resolve_path(f, folder))
         .ok_or_else(|| format!("{}: the template file is not set", inject.name))?;
@@ -625,6 +745,7 @@ pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result
     let mut rows: BTreeMap<String, Rows> = BTreeMap::new();
     let mut tags: Vec<(String, Option<&'static str>, &'static str, String)> = Vec::new();
     let mut items: Vec<(String, &'static str, &'static str, Vec<String>)> = Vec::new();
+    let mut conditions: Vec<(String, Element)> = Vec::new();
     // Data Grid target → (its rows, the separator between their values).
     let mut lines: BTreeMap<String, (Vec<String>, String)> = BTreeMap::new();
     for mapping in e
@@ -662,8 +783,22 @@ pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result
             ("Denormaliser", "TARGET_AGGREGATION") => {
                 values.iter().map(|v| aggregation_code(v)).collect()
             }
+            // Injected switches arrive as Hop reads text into a boolean.
+            ("ReplaceString", "USE_REGEX" | "EMPTY_STRING" | "REPLACE_WHOLE_WORD")
+            | ("ReplaceString", "CASE_SENSITIVE" | "IS_UNICODE") => {
+                values.iter().map(|v| switch(v)).collect()
+            }
             _ => values,
         };
+        // A condition is injected as its XML.
+        if matches!(step.type_id.as_str(), "FilterRows" | "JoinRows") && key == "CONDITION" {
+            if let Some(xml) = values.first().filter(|v| !v.trim().is_empty()) {
+                let condition = crate::xml::parse(xml.trim().as_bytes())
+                    .map_err(|e| format!("{}: the injected condition: {e}", inject.name))?;
+                conditions.push((target, condition));
+            }
+            continue;
+        }
         let slot = slot(&step.type_id, &key).ok_or_else(|| {
             format!(
                 "{}: injecting `{key}` into {} is not supported yet",
@@ -692,6 +827,10 @@ pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result
             parent.children.retain(|c| c.name != *tag);
             parent.children.push(element(tag, value));
         }
+        for (_, condition) in conditions.iter().filter(|c| c.0 == step.name) {
+            let parent = container(&mut step.element, Some("compare"));
+            parent.children = vec![condition.clone()];
+        }
         for (_, inside, item, values) in items.iter().filter(|i| i.0 == step.name) {
             let parent = container(&mut step.element, Some(inside));
             parent.children.retain(|c| c.name != *item);
@@ -701,17 +840,25 @@ pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result
         }
         for ((inside, item), columns) in rows.remove(&step.name).unwrap_or_default() {
             let parent = container(&mut step.element, inside);
+            // As Hop does, the entry at the same position keeps the settings
+            // that are not injected.
+            let mut before = parent
+                .children
+                .iter()
+                .filter(|c| c.name == item)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter();
             parent.children.retain(|c| c.name != item);
             let count = columns.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
             for row in 0..count {
-                let mut entry = element(item, "");
-                entry.children = columns
-                    .iter()
-                    .filter_map(|(tag, values)| {
-                        let value = values.get(row).filter(|v| !v.is_empty())?;
-                        Some(element(tag, value))
-                    })
-                    .collect();
+                let mut entry = before.next().unwrap_or_else(|| element(item, ""));
+                for (tag, values) in &columns {
+                    if let Some(value) = values.get(row).filter(|v| !v.is_empty()) {
+                        entry.children.retain(|c| c.name != *tag);
+                        entry.children.push(element(tag, value));
+                    }
+                }
                 // A removed or selected field without a name is no entry.
                 if !entry.children.is_empty() {
                     parent.children.push(entry);
@@ -737,6 +884,14 @@ pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result
     // An injected connection name is the step's connection.
     for step in &mut child.steps {
         step.connection = step.element.text_of("connection").map(str::to_string);
+    }
+    // A Dummy the rows cannot be joined to is left out; anything else
+    // that reads them has to be joined.
+    if !after.is_empty()
+        && let Err(why) = join(&mut child, file, inject, &after)
+        && rows_are_read
+    {
+        return unsupported(why);
     }
     child.name = file.name.clone();
     for p in &file.parameters {

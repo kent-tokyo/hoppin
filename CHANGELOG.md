@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remarks are shown in the step's settings. The import notes link to the
   output comparison.
 - A JavaScript error names the script line, and the editor shows that line.
+- Import: Metadata Injection whose rows the pipeline goes on to use is imported, as are injected Table Input settings, Filter rows targets and conditions.
 - Import: Hop's Graph Vector Search for Neo4j, Memgraph and FalkorDB becomes a `neo4j-cypher` step. Its new `keep-unmatched` setting keeps the rows that find nothing.
 
 ### Changed
@@ -33,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Import: Metadata Injection keeps the settings of the template's fields that are not injected, and reads injected `0` and `1` switches of Replace in string.
 - Import: vectors written to FalkorDB are stored with `vecf32()`, as Hop does; before, its vector index did not see them.
 - The workflow's variables now reach the pipelines of a `run-tests` action.
 - Upsert, update and delete on MySQL and MariaDB index the staged keys, so a target without a key or index no longer takes quadratic time (200,000 rows ran for over 10 minutes).

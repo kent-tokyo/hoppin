@@ -53,3 +53,7 @@ mod string_cut_tests;
 #[cfg(test)]
 #[path = "../tests/unit/lib_group_by_all_tests.rs"]
 mod group_by_all_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/inject_join_tests.rs"]
+mod inject_join_tests;
