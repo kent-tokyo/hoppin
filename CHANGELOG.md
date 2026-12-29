@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Import: a column listed twice in Hop's Sort rows is compared the way its last entry says, as Hop does. Before, rows could come out in another order.
+
 ## [0.8.33] - 2026-12-29
 
 ### Added

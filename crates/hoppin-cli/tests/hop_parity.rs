@@ -26,18 +26,31 @@ fn xml(path: &Path) -> String {
     out.trim_end().to_string()
 }
 
-/// Header and rows. The data has no commas or quotes inside values. Rows are
-/// sorted unless the pipeline is about their order.
-fn records(path: &Path, name: &str) -> Vec<Vec<String>> {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+/// Hop's Memory Group By returns its groups in the order of a Java
+/// `HashMap`, which means nothing: those rows alone are compared as a set.
+/// Every other pipeline is compared row by row.
+fn any_order(pipeline: &str) -> bool {
+    pipeline.contains("<type>MemoryGroupBy</type>") && !pipeline.contains("<type>SortRows</type>")
+}
+
+/// Header and rows. The data has no commas or quotes inside values.
+fn records(text: &str, any_order: bool) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = text
         .lines()
         .map(|line| line.split(',').map(str::to_string).collect())
         .collect();
-    if !name.starts_with("sort") && rows.len() > 1 {
+    if any_order && rows.len() > 1 {
         rows[1..].sort();
     }
     rows
+}
+
+#[test]
+fn a_wrong_row_order_is_seen() {
+    let (right, wrong) = ("k\na\nb\n", "k\nb\na\n");
+    assert_ne!(records(right, false), records(wrong, false));
+    assert_eq!(records(right, true), records(wrong, true));
+    assert!(!any_order("<type>SortRows</type>"));
 }
 
 #[test]
@@ -101,8 +114,12 @@ fn output_matches_apache_hop() {
             }
             continue;
         }
-        let expected = records(&fixtures.join(format!("{name}.csv")), name);
-        let actual = records(&work.join(format!("out/{name}.csv")), name);
+        let read = |path: PathBuf| {
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        let set = any_order(&read(hpl.clone()));
+        let expected = records(&read(fixtures.join(format!("{name}.csv"))), set);
+        let actual = records(&read(work.join(format!("out/{name}.csv"))), set);
         if expected != actual {
             let first = (0..expected.len().max(actual.len()))
                 .find(|&i| expected.get(i) != actual.get(i))

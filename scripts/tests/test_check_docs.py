@@ -32,6 +32,15 @@ class CheckDocsTest(unittest.TestCase):
                 'docs/README.md: missing heading a.md#nowhere', 'docs/README.md: broken link c.md',
                 'docs/README.ja.md: a is not listed', 'docs/a.md: no docs/a.ja.md'])
 
+    def test_a_stale_count_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            found = self.tree(temp, {
+                'docs/README.md': '[h](hop-differential.md)\n', 'docs/README.ja.md': '[h](hop-differential.md)\n',
+                'docs/hop-differential.md': '<!-- parity-pipelines -->5<!-- /parity-pipelines -->\n',
+                'fixtures/hop/parity/a.hpl': ''})
+            self.assertEqual(found, [
+                'docs/hop-differential.md: state 1 between the parity-pipelines marks'])
+
 
 if __name__ == '__main__':
     unittest.main()
