@@ -154,7 +154,6 @@ fn transforms() {
             "ProcessFiles",
             "GetSubFolders",
             "GetFilesRowsCount",
-            "JsonOutput",
             "XMLInputStream",
             "AddXML",
             "OraBulkLoader",
