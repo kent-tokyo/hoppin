@@ -4,6 +4,8 @@ English | [日本語](period-replace.ja.md)
 
 Reloads only the selected months or years of monthly Excel / CSV files (such as `sales_detail_202611.xlsx`) into Snowflake or PostgreSQL / MySQL / MariaDB / SQLite. `hoppin replace-plan` is a dry run that prints the SQL, `hoppin replace … --execute` runs it on Snowflake ([snowflake.md](snowflake.md)), and `hoppin db load` runs it on the other databases ([databases.md](databases.md)).
 
+What is checked about lost and duplicated rows: [data integrity](data-integrity.md).
+
 ## Periods (`--period`, comma-separated)
 
 | Value | Meaning |

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reports of different datasets.
 - `hoppin profile-trend --require-complete`.
 
+### Changed
+
+- Docs: a new guide to how Hoppin prevents lost and duplicated rows and what is checked with TLA+ and Lean 4 ([data integrity](docs/data-integrity.md)); the READMEs and package descriptions say so.
+
 ### Fixed
 
 - `profile-trend` no longer passes a column it could not check: with no sampled
