@@ -485,6 +485,7 @@ A `dimension` step keeps a slowly changing dimension (type 2) in a database tabl
 - At the first row, every version in the table is read once.
 - A natural key that is not in the table gets the next technical key (the table's largest + 1), version 1, valid from `start` to `end`.
 - When a `fields` column differs from the current version, the current version ends at the change date and a new version starts there. `update` columns overwrite the current version; `update-all` columns overwrite every version of the key.
+- In a text column, `001` and `1` are different values, and so are NULL and empty text (except on Oracle, which stores empty text as NULL). In other columns numbers compare by value (`1.50` is `1.5`). Leading and trailing spaces are ignored.
 - A row whose `date` falls within an older version with the same values changes nothing, so loading a file again adds no versions.
 - Each row gets the technical key of its version in `output`.
 - The changes are written in one transaction when the run succeeds, together with the outputs; a failed run writes nothing.
