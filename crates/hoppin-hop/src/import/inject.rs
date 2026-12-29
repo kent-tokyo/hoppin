@@ -39,6 +39,19 @@ const TAGS: &[(&str, Option<&str>, Keys)] = &[
         None,
         &[("message", "message"), ("row_threshold", "row_threshold")],
     ),
+    (
+        "ExecSqlRow",
+        None,
+        &[
+            ("CONNECTION_NAME", "connection"),
+            ("COMMIT_SIZE", "commit"),
+            ("SQL_FIELD_NAME", "sql_field"),
+            ("INSERT_STATS", "insert_field"),
+            ("UPDATE_STATS", "update_field"),
+            ("DELETE_STATS", "delete_field"),
+            ("READ_STATS", "read_field"),
+        ],
+    ),
     ("RowGenerator", None, &[("limit", "limit")]),
     (
         "CheckSum",
@@ -642,6 +655,10 @@ pub(crate) fn expand(file: &HopFile, project: &Project, folder: &Path) -> Result
             line.children = row.split(&splitter).map(|v| element("item", v)).collect();
             data.children.push(line);
         }
+    }
+    // An injected connection name is the step's connection.
+    for step in &mut child.steps {
+        step.connection = step.element.text_of("connection").map(str::to_string);
     }
     child.name = file.name.clone();
     for p in &file.parameters {
