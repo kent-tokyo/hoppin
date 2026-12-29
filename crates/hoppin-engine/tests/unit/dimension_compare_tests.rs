@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn numbers_compare_digit_by_digit() {
-    let n = |s: &str| norm(Some(s));
+    let n = |s: &str| norm(Some(s), Compare::default());
     assert_eq!(n("1.50"), n("1.5"));
     assert_eq!(n("+007"), n("7"));
     assert_eq!(n(".5"), n("0.50"));
@@ -18,6 +18,28 @@ fn numbers_compare_digit_by_digit() {
 
 #[test]
 fn natural_keys_keep_their_borders() {
-    let key = |v: [&str; 2]| natural_key(v.iter().map(|s| Some(s.to_string())));
+    let key = |v: [&str; 2]| natural_key(&v.map(|s| Some(s.to_string())));
     assert_ne!(key(["a\u{1f}b", "c"]), key(["a", "b\u{1f}c"]));
+}
+
+#[test]
+fn null_empty_and_written_forms_are_different_keys() {
+    let text = Compare {
+        text: true,
+        empty_is_null: false,
+    };
+    assert_ne!(
+        natural_key(&[None, Some("東京".into())]),
+        natural_key(&[Some(String::new()), Some("東京".into())])
+    );
+    assert_ne!(norm(None, text), norm(Some(""), text));
+    assert_ne!(norm(Some("001"), text), norm(Some("1"), text));
+    assert_eq!(norm(Some(" A "), text), norm(Some("A"), text));
+    let oracle = Compare {
+        text: true,
+        empty_is_null: true,
+    };
+    assert_eq!(norm(None, oracle), norm(Some(""), oracle));
+    assert!(is_text("character varying") && is_text("NVARCHAR2(10)"));
+    assert!(!is_text("money") && !is_text("NUMBER(10,0)"));
 }

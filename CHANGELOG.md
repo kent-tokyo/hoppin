@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `dimension`: a NULL natural key and an empty one were taken as the same
+  member, and so were `001` and `1` in a text column, so one row could get the
+  other's technical key or overwrite it. They are now different (Oracle, which
+  stores empty text as NULL, still has one member for both). A table whose text
+  keys relied on the old matching gets new members.
 - Hop import: the formula `POWER` of a blank field is 0, and the calculator's NVL into a String writes a true/false value as Y or N, as Hop does.
 - Hop import: an SQLite connection with an absolute database path became a relative one.
 - Loading text into a date and time column with fewer decimal places of a
