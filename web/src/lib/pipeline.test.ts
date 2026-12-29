@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fieldKind, columnExpression, arrange, connectionUrl, parseConnection, fold, matchesAll, shownUrl, emptyPipeline, listToml, removeStep, stringList, stringTable, tableToml, renameCaseTargets, renameStep, type Pipeline, type Step } from './pipeline';
+import { fieldKind, columnExpression, arrange, connectionUrl, parseConnection, fold, matchesAll, shownUrl, emptyPipeline, listToml, removeStep, stringList, stringTable, tableToml, renameCaseTargets, renameStep, renameTable, type Pipeline, type Step } from './pipeline';
 
 const step = (name: string, type: string, fields: Record<string, string> = {}): Step => ({
   name,
@@ -29,6 +29,16 @@ function sales(): Pipeline {
     layout: { 売上: [40, 40], 区分: [280, 40], 登録: [520, 40], 控え: [520, 160] },
   };
 }
+
+describe('renameTable', () => {
+  it('follows a step in SQL and leaves the rest alone', () => {
+    expect(renameTable("SELECT 売上.売上, x FROM 売上 WHERE x = '売上'", '売上', '読込 2')).toBe(
+      `SELECT "読込 2".売上, x FROM "読込 2" WHERE x = '売上'`,
+    );
+    expect(renameTable('SELECT a FROM m, "b 1" JOIN b USING (b)', 'b 1', 'c')).toBe('SELECT a FROM m, c JOIN b USING (b)');
+    expect(renameTable('SELECT a, b FROM t -- FROM b', 'b', 'c')).toBe('SELECT a, b FROM t -- FROM b');
+  });
+});
 
 describe('renameStep', () => {
   it('keeps table names, files and constants that match the old name', () => {

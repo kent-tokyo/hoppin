@@ -383,6 +383,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             rules.clone(),
             *all,
         ))),
+        StepKind::Sql(o) => Some(Box::new(
+            crate::sql_step::SqlStep::new(&o.sql, &o.functions, mem(&o.memory)?)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
         StepKind::Append { memory, .. } => Some(Box::new(Append::new(mem(memory)?))),
         StepKind::Reliability(c) => Some(crate::reliability::build(c)?),
         StepKind::Lookup {

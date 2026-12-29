@@ -56,6 +56,7 @@ const MAIN: Record<string, string[]> = {
   'db-lookup': ['url', 'table', 'query', 'keys', 'values'],
   'group-by': ['group', 'aggregates'],
   'group-by-all': ['group', 'aggregates'],
+  sql: ['sql', 'with'],
   sequence: ['column', 'start', 'increment'],
   split: ['column', 'separator', 'into'],
   'split-rows': ['column', 'separator', 'to'],

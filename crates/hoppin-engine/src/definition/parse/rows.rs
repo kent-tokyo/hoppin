@@ -13,7 +13,9 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         "filter" => {
             let condition =
                 text(req("condition")?, "condition").map_err(|e| format!("{what}: {e}"))?;
-            crate::expr::parse(&condition).map_err(|e| format!("{what}: condition: {e}"))?;
+            f.functions
+                .check(&condition)
+                .map_err(|e| format!("{what}: condition: {e}"))?;
             StepKind::Filter { condition }
         }
         "hop-row-status" => hop_row_status_step(f)?,
@@ -50,6 +52,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         "clone-rows" => clone_rows_step(f)?,
         "sequence" => sequence_step(f)?,
         "window" => window_step(f)?,
+        "sql" => sql_step(f)?,
         "repeat" => repeat_step(f)?,
         "pivot" | "hop-pivot" | "unpivot" => pivot_step(f)?,
         "validate" => validate_step(f)?,
@@ -399,6 +402,21 @@ fn switch_step(f: &Fields) -> Result<StepKind, String> {
         default: opt("default")?,
         contains,
     })
+}
+
+fn sql_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let sql = text(f.req("sql")?, "sql").map_err(|e| format!("{what}: {e}"))?;
+    // With a `${NAME}` in it, only once that is filled in.
+    if !sql.contains("${") {
+        crate::sql_step::check_syntax(&sql).map_err(|e| format!("{what}: sql: {e}"))?;
+    }
+    Ok(StepKind::Sql(Box::new(crate::sql_step::SqlOptions {
+        sql,
+        with: f.opt("with")?,
+        memory: memory(f.opt("memory")?)?,
+        functions: Vec::new(),
+    })))
 }
 
 fn append_step(f: &Fields) -> Result<StepKind, String> {

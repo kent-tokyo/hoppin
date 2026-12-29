@@ -79,6 +79,10 @@ export interface Pipeline {
   description: string | null;
   tags?: string[];
   parameters: [string, string][];
+  /** `税込(金額)` and its expression. */
+  functions?: [string, string][];
+  /** Files of functions shared with other pipelines. */
+  function_files?: string[];
   steps: Step[];
   hops: Hop[];
   layout: Record<string, [number, number]>;
@@ -755,7 +759,32 @@ export const STEP_REFS: Record<string, string[]> = {
   append: ['head', 'tail'],
   diff: ['reference', 'compare'],
   switch: ['default'],
+  sql: ['with'],
 };
+
+/**
+ * Renames the table `from` in an SQL text: after FROM or JOIN and in front of
+ * a column. Text in quotes and columns of the same name stay.
+ */
+export function renameTable(sql: string, from: string, to: string): string {
+  const name = /^[\p{L}_][\p{L}\p{N}_]*$/u.test(to) ? to : `"${to.replaceAll('"', '""')}"`;
+  const parts = sql.match(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\/|[\p{L}\p{N}_$]+|\s+|[\s\S]/gu) ?? [];
+  let before = '';
+  // The list after FROM: `FROM a, b`.
+  let tables = false;
+  return parts
+    .map((part, i) => {
+      if (!part.trim() || part.startsWith('--') || part.startsWith('/*')) return part;
+      const word = part.startsWith('"') ? part.slice(1, -1).replaceAll('""', '"') : part;
+      const start = /^(from|join)$/i.test(before) || (tables && before === ',');
+      if (/^from$/i.test(part)) tables = true;
+      else if (/^(where|group|order|having|limit|select|on|union|\()$/i.test(part)) tables = false;
+      const column = before === '.';
+      before = part;
+      return word === from && !column && (start || parts[i + 1] === '.') ? name : part;
+    })
+    .join('');
+}
 
 /**
  * Renames the step `from` to `to`: in hops, the layout and the settings that
@@ -765,8 +794,14 @@ export const STEP_REFS: Record<string, string[]> = {
  */
 export function renameStep(p: Pipeline, from: string, to: string): Pipeline {
   const wf = kindOf(p) === 'workflow';
-  const field = (type: string, f: Field): Field => {
+  const field = (step: Step, f: Field): Field => {
+    const type = step.type;
     if (wf) return f;
+    if (type === 'sql' && f.key === 'sql') {
+      const read = p.hops.some((h) => h.from === from && h.to === step.name);
+      const sql = plainString(f.value);
+      return read && sql !== null ? { ...f, value: tomlString(renameTable(sql, from, to)) } : f;
+    }
     if (STEP_REFS[type]?.includes(f.key)) return plainString(f.value) === from ? { ...f, value: tomlString(to) } : f;
     if (type === 'switch' && f.key === 'cases') return { ...f, value: renameCaseTargets(f.value, from, to) };
     return f;
@@ -776,7 +811,7 @@ export function renameStep(p: Pipeline, from: string, to: string): Pipeline {
     steps: p.steps.map((s) => ({
       ...s,
       name: s.name === from ? to : s.name,
-      fields: s.fields.map((f) => field(s.type, f)),
+      fields: s.fields.map((f) => field(s, f)),
     })),
     hops: p.hops.map((h) => ({ ...h, from: h.from === from ? to : h.from, to: h.to === from ? to : h.to })),
     layout: Object.fromEntries(Object.entries(p.layout).map(([k, v]) => [k === from ? to : k, v])),

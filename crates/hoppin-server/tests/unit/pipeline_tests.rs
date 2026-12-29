@@ -385,3 +385,34 @@ fn opening_and_saving_keeps_the_meaning() {
         }
     }
 }
+
+#[test]
+fn functions_and_their_files_round_trip() {
+    let src = r#"
+function-files = ["../common/functions.toml"]
+[functions]
+"税込(金額)" = "round(金額 * 1.1)"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "a.csv"
+[[steps]]
+name = "query"
+type = "sql"
+sql = """
+SELECT 税込(金額) AS a
+FROM input"""
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "b.csv"
+"#;
+    let a = parse_text(src);
+    assert!(a.problem.is_none(), "{:?}", a.problem);
+    let p = a.pipeline.unwrap();
+    assert_eq!(p.function_files, ["../common/functions.toml"]);
+    let b = compose(&p);
+    assert!(b.problem.is_none(), "{:?}", b.problem);
+    let q = parse_text(&b.toml).pipeline.unwrap();
+    assert_eq!((q.functions, q.steps), (p.functions, p.steps));
+}

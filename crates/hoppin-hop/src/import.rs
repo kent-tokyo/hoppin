@@ -285,6 +285,8 @@ fn convert_with_year_guards(
             fail_on_rejected: false,
             accept_findings: Vec::new(),
             parameters,
+            functions: Vec::new(),
+            function_files: Vec::new(),
             steps,
             hops,
             distribute,

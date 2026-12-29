@@ -73,11 +73,13 @@ pub mod snowflake_probe;
 mod snowflake_pushdown;
 pub mod snowflake_stage;
 pub mod spill;
+pub mod sql_step;
 pub mod suggest;
 #[cfg(any(feature = "ldap", feature = "mongodb"))]
 mod tls;
 pub mod transform;
 pub mod unit_test;
+pub mod user_functions;
 pub mod validate;
 pub mod window;
 pub mod workflow;

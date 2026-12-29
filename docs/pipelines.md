@@ -95,6 +95,7 @@ In the editor, select a step and open **Data flow → Column lineage** to trace 
 | `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` and / or `all = "0"`: fill empty values; the value is converted to the column's type (a value that does not fit stops the run before it starts) |
 | `sort` | `columns = ["支店", "金額 desc"]`: sort rows (`desc` for descending, `ignore-case` to compare text without letter case, as in `"名前 desc ignore-case"`; empty values first, numbers by value, text by code point; equal rows keep their order); `memory` (see [sorting and grouping](#sorting-and-grouping)) |
 | `group-by` | `group = ["支店", "月"]`, `aggregates = { "売上" = "sum(金額)", "件数" = "count()" }`: one row per group, sorted by the group columns; without `group`, one row for all rows; `memory` |
+| `sql` | `sql`: a `SELECT` over the rows of the step before; `with` (a second step whose rows are another table), `memory`. See [SQL](#sql) |
 | `unique` | `columns = ["伝票番号"]` (all columns if left out): keep the first row of each value, drop the rest. Every distinct value is held in memory (about 6 GB for 100 million short keys); for more, `sort` by the columns, then `unique-consecutive` |
 | `unique-consecutive` | `columns = ["伝票番号"]` (all columns if left out): keep the first row of each consecutive group; `count = "件数"` optionally adds the group size. Used for imported Hop Unique Rows. |
 | `join` | `left`, `right` (step names), `keys = ["商品コード"]`; `right-keys` (when the right columns have other names), `how` (`inner`, the default; `left`, `right`, `full`; `cross` takes no `keys`), `memory`. See [joins and lookups](#joins-and-lookups) |
@@ -380,6 +381,63 @@ Imported Hop String Cut steps use `hop_string_cut(s, from, to)`, which follows H
 Date patterns: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`, `HH`, `mm`, `ss`, `SSS`; other characters (`/`, `-`, `年`) stand for themselves, letters go in single quotes (`'T'`). Regular expression patterns and date patterns are text in quotes, checked before the run starts.
 
 A `calc` column's type follows from its expression: `数量 * 2` with an integer column is an integer, `数量 * 単価` a decimal, `format_date(...)` text, `coalesce(数量, '0')` an integer (the text `'0'` is read as a number).
+
+## SQL
+
+A `sql` step changes the rows with a `SELECT`:
+
+```toml
+[[steps]]
+name = "支店別"
+type = "sql"
+sql = """
+SELECT m.地域, SUM(s.金額) AS 合計, COUNT(*) AS 件数
+FROM 売上 AS s
+JOIN 店舗 AS m ON m.支店 = s.支店
+GROUP BY m.地域
+ORDER BY 合計 DESC"""
+with = "店舗"
+```
+
+The rows of the step before are a table with that step's name, and also `input`. `with` names a second step, whose rows are a table with its name; it needs a hop to the `sql` step too. More than two tables take several `sql` steps or a `join`. A name with spaces or symbols goes in double quotes (`"売上 2026"`), text in single quotes (`'東京'`).
+
+Supported: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT`, joins, subqueries, `WITH`, `UNION`, `INTERSECT`, `EXCEPT`, `CASE`, `CAST` and `TRY_CAST` (NULL for a value that does not convert), `LIKE` (case-sensitive) and `ILIKE`; `count`, `sum`, `avg`, `min`, `max`, `group_concat` (also `string_agg`, `listagg`), each with `DISTINCT` and `FILTER (WHERE ...)`; window functions with `OVER (...)` (`row_number`, `rank`, `dense_rank`, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value` and the aggregates). The functions of [expressions](#expressions) and the pipeline's own [functions](#functions) can be called as well. Only one `SELECT` is accepted: the step cannot change a database or read a file.
+
+What differs from many databases:
+
+- Decimals are exact, and calculations are those of `calc`: `0.1 + 0.2` is `0.3`, and `7 / 2` is `3.5`, not `3`. A decimal the query reads or calculates may have up to 15 significant digits; one with more is an error, not rounded (`round()` it inside the same calculation). Whole numbers may have up to 18.
+- In `||`, NULL makes the result NULL, unlike in `calc`; use `coalesce()`.
+- Text compared or calculated with a number is read as a number, as in `calc`; text that is not one stops the run. `001` is a code, not the number 1.
+- A column that is neither in `GROUP BY` nor in an aggregate is an error, as is a subquery used as a value that gives several rows.
+- A value that cannot be converted or calculated stops the run; it does not go to an `error` hop.
+- Without `ORDER BY`, the order of the rows is not defined.
+
+The query runs after the last row has arrived. The rows it reads are held within `memory` (256 MB by default), then in a temporary file. `hoppin run --check` finds a wrong column or function name without running the query. For one simple total per group, `group-by` is faster.
+
+## Functions
+
+A calculation used in several places can be written once:
+
+```toml
+[functions]
+"税込(金額)" = "round(金額 * 1.1)"
+"粗利率(売上, 原価)" = "if(売上 = 0, 0, round((売上 - 原価) / 売上, 3))"
+
+[[steps]]
+name = "計算"
+type = "calc"
+columns = { "税込額" = "税込(単価 * 数量)" }
+```
+
+Every `calc`, `filter`, `repeat` (`when`) and `sql` step of the pipeline can call them. The body is an [expression](#expressions); it sees only its parameters, not other columns of the row, and may call other functions of the pipeline in any order, but not itself. `${NAME}` parameters are filled in. A function cannot have the name of a built-in one.
+
+To share functions between pipelines, put the `[functions]` section in a file of its own and name the file, relative to the pipeline's folder, before any section:
+
+```toml
+function-files = ["../common/functions.toml"]
+```
+
+A function defined twice, in the pipeline or its files, is an error. The files are read at the start of each run, so a change applies to every pipeline that names the file from its next run. In the web UI, functions and function files are set in the panel shown when no step is selected. A bundle for another server does not carry function files; it says which ones to copy.
 
 ## Sorting and grouping
 

@@ -346,6 +346,14 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     FUNCS.iter().map(|f| f.0)
 }
 
+/// Whether there is a function of that name (or other accepted name).
+pub(crate) fn known(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    FUNCS
+        .iter()
+        .any(|(n, alt, ..)| *n == lower || alt.contains(&lower.as_str()))
+}
+
 /// A function in an expression, with its regular expression or date
 /// pattern prepared.
 #[derive(Debug, Clone)]

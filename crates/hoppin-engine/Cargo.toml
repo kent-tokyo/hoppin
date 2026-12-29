@@ -47,7 +47,8 @@ fastrand = "2"
 fs4 = "1"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tempfile = "3"
-rusqlite = { version = "0.41", default-features = false }
+rusqlite = { version = "0.41", default-features = false, features = ["functions", "hooks", "window"] }
+sqlparser = { version = "0.64", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }

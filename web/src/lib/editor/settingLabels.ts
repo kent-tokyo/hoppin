@@ -360,6 +360,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'fail-on-rejected': ['Fail if rows are rejected', '取り分けた行があれば失敗', '有拒绝行时失败', '有退回列時失敗', '거부 행이 있으면 실패'],
   'output-count-variable': ['Variable for rows written', '書き込み件数を入れる変数', '写入行数变量', '寫入列數變數', '기록 행 수 변수'],
   'fallback-check': ['Check used when it fails', '失敗時に使う確認', '失败时使用的检查', '失敗時使用的檢查', '실패 시 사용할 확인'],
+  'sql.with': ['Second table (step)', '2 つ目の表（ステップ）', '第二个表（步骤）', '第二個表（步驟）', '두 번째 테이블(단계)'],
   'sql': ['SQL', 'SQL', 'SQL', 'SQL', 'SQL'],
   'variables': ['Fill in ${variables} in the SQL', 'SQL の ${変数} を展開', '在 SQL 中展开 ${变量}', '在 SQL 中展開 ${變數}', 'SQL의 ${변수} 치환'],
   'warehouse': ['Warehouse', 'ウェアハウス', '仓库', '倉儲', '웨어하우스'],

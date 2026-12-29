@@ -335,6 +335,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "pivot" | "hop-pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
+        "sql" => &["sql", "with", "memory"],
         "repeat" => &["group", "columns"],
         "if-null-type" => &["values"],
         "ldap-input" => &[
