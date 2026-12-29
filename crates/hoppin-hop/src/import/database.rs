@@ -13,6 +13,7 @@ pub(super) fn step(
         "ExecSql" | "ExecSQL" => exec_sql_step(s, notes, db),
         "ExecSqlRow" => exec_sql_row_step(s, notes, db),
         "PgVectorUpsert" => pgvector_upsert_step(s, notes, db),
+        "CrateDBBulkLoader" => cratedb_loader_step(s, notes, db),
         "DBLookup" => db_lookup_step(s, notes, db),
         "CombinationLookup" => combination_lookup_step(s, notes, db),
         "DimensionLookup" => dimension_lookup_step(s, notes, db),
@@ -1434,4 +1435,87 @@ fn pgvector_upsert_step(
             },
         ),
     ])
+}
+
+/// The CrateDB bulk loader, over HTTP or through a file it copies from,
+/// ends with the stream's rows in the table: here each row is inserted over
+/// CrateDB's PostgreSQL protocol.
+fn cratedb_loader_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let get = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let conn = s
+        .connection
+        .as_deref()
+        .or_else(|| get("connection"))
+        .ok_or("no database connection is set")?;
+    for tag in ["truncate", "trim_whitespace", "strip_null"] {
+        if yes(e, tag) == Some(true) {
+            return Err(format!("`{tag}` is not supported yet"));
+        }
+    }
+    if get("null_if").is_some() {
+        return Err("`null_if` is not supported yet".into());
+    }
+    if yes(e, "use_http_endpoint") != Some(true) && yes(e, "stream_to_s3") != Some(true) {
+        return Err("loading a file that is already there is not supported yet".into());
+    }
+    if yes(e, "specify_fields") != Some(true) {
+        return Err("specify the fields to load".into());
+    }
+    // As Hop writes them: quoted only where the name needs it, so that
+    // CrateDB folds plain names to lower case.
+    let quoted = |name: &str| {
+        let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !name.starts_with(|c: char| c.is_ascii_digit());
+        if plain {
+            name.to_string()
+        } else {
+            format!("\"{}\"", name.replace('"', "\"\""))
+        }
+    };
+    let name = get("table").ok_or("no table name")?;
+    let table = match get("schema") {
+        Some(schema) => format!("{}.{}", quoted(schema), quoted(name)),
+        None => quoted(name),
+    };
+    let mut columns = Vec::new();
+    let mut params = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let get = |k: &str| f.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+        let stream = get("stream_name").ok_or("a field without a stream name")?;
+        columns.push(quoted(get("column_name").unwrap_or(stream)));
+        params.push(stream.to_string());
+    }
+    if columns.is_empty() {
+        return Err("no fields to load".into());
+    }
+    let sql = format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        columns.join(", "),
+        vec!["?"; columns.len()].join(", ")
+    );
+    let url = db.url(conn, notes)?;
+    notes.push(format!(
+        "{}: rows are inserted one by one over the PostgreSQL protocol (slower than Hop's bulk load), and a failing row ends the run",
+        s.name
+    ));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::DbQuery(Box::new(hoppin_engine::db_query::DbQueryOptions {
+            url,
+            query: sql,
+            execute: true,
+            params,
+            ..Default::default()
+        })),
+        note: None,
+    }])
 }

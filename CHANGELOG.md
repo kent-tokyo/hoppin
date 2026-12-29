@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Hop import of the CrateDB bulk loader, as an insert per row over CrateDB's PostgreSQL protocol (slower than Hop's bulk load). The Hop 2.20 client has no such transform; loads were checked on a real CrateDB.
 - Hop import of pgvector upsert, as SQL run for each row. The Hop 2.20 client has no such transform; the tables were checked on a real pgvector server. Each row is committed by itself, and deleting a document's chunks first, an id field and extra columns are not supported yet.
 - Hop import of Avro File Input, Avro Decode and Avro file output. The released Hop 2.20 client lacks these transforms, so outputs were checked with Hop's own integration test workflow, not against a running Hop. A schema file's names are not written, and Avro Decode does not keep the whole record as a column.
 - A `text-chunk` step (by characters, paragraphs or Markdown sections), and Hop import of Text Chunker.

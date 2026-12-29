@@ -78,6 +78,7 @@ pub fn transform(type_id: &str) -> Support {
         "ExecSqlRow" => eq("db-query (query-column)"),
         "ParquetFileInput" => eq("parquet-input"),
         "PgVectorUpsert" => eq("db-query (SQL per row)"),
+        "CrateDBBulkLoader" => eq("db-query (insert per row)"),
         "AvroFileInput" => eq("avro-input"),
         "AvroDecode" => eq("cast, select and rename"),
         "AvroOutput" => eq("avro-output"),

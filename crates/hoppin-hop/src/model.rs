@@ -313,6 +313,7 @@ const KETTLE_STEPS: &[&str] = &[
     "StreamLookup",
     "FuzzyMatch",
     "PgVectorUpsert",
+    "CrateDBBulkLoader",
     "AvroFileInput",
     "AvroDecode",
     "AvroOutput",
