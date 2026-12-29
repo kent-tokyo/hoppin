@@ -186,6 +186,7 @@ extension characters and quoted commas.
 
 | Date | Record | Machine |
 |---|---|---|
+| 2026-12-29 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.33](faucet-2026-12-29.md) | Cloud VM |
 | 2026-12-26 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.18](hop-2026-12-26-0.8.18.md) | Cloud VM |
 | 2026-12-26 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.17](hop-2026-12-26.md) | Cloud VM |
 | 2026-12-26 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.17](faucet-2026-12-26.md) | Cloud VM |

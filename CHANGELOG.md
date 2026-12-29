@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [Lost and duplicated rows](docs/data-integrity.md) now says what happens to
+  values that cannot be kept as they are.
+- The public Python API of each release is recorded and checked in CI, so a
+  removed or renamed function or parameter fails the build.
+- A new [Faucet comparison](benchmarks/faucet-2026-12-29.md) with 0.8.33.
+
 ## [0.8.33] - 2026-12-29
 
 ### Added

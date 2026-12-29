@@ -1,0 +1,138 @@
+{
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "runs": 5,
+  "warmup": 1,
+  "programs": {
+    "faucet": {
+      "version": "faucet 1.19.0 (tzdata 2026f)",
+      "binary_sha256": "ad3443fb52f937637fc25aaafd188dd4fcbdd66e4403b4f883b38f9940741a04"
+    },
+    "hoppin": {
+      "version": "hoppin 0.8.33",
+      "binary_sha256": "5f14a29fcaf92239082e4d8d6f859ddd0e1507881a454c7cc721f473b7233bfa"
+    }
+  },
+  "results": [
+    {
+      "task": "csv",
+      "label": "CSV → JSON Lines",
+      "rows": 1000000,
+      "rows_sha256": "a73399bee5311fcfb3538b4a5d8b07f6ad3a52f3748c1a3d54dcc14692326646",
+      "engines": {
+        "faucet": {
+          "median_seconds": 4.2466,
+          "median_peak_rss_bytes": 37584896,
+          "samples": [
+            {
+              "seconds": 3.8504,
+              "peak_rss_bytes": 37269504
+            },
+            {
+              "seconds": 4.4177,
+              "peak_rss_bytes": 37584896
+            },
+            {
+              "seconds": 5.2794,
+              "peak_rss_bytes": 37150720
+            },
+            {
+              "seconds": 4.1393,
+              "peak_rss_bytes": 37740544
+            },
+            {
+              "seconds": 4.2466,
+              "peak_rss_bytes": 37613568
+            }
+          ]
+        },
+        "hoppin": {
+          "median_seconds": 0.7863,
+          "median_peak_rss_bytes": 21950464,
+          "samples": [
+            {
+              "seconds": 0.6716,
+              "peak_rss_bytes": 22110208
+            },
+            {
+              "seconds": 0.8138,
+              "peak_rss_bytes": 21950464
+            },
+            {
+              "seconds": 0.8576,
+              "peak_rss_bytes": 21823488
+            },
+            {
+              "seconds": 0.7863,
+              "peak_rss_bytes": 21798912
+            },
+            {
+              "seconds": 0.7701,
+              "peak_rss_bytes": 21958656
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "sqlite",
+      "label": "SQLite → JSON Lines",
+      "rows": 1000000,
+      "rows_sha256": "0d934ea112f2a2e0bca92c79ace290eb19e5e373e5290cb7533af6e89a3e9c3d",
+      "engines": {
+        "faucet": {
+          "median_seconds": 16.0616,
+          "median_peak_rss_bytes": 38080512,
+          "samples": [
+            {
+              "seconds": 16.2914,
+              "peak_rss_bytes": 37474304
+            },
+            {
+              "seconds": 14.3961,
+              "peak_rss_bytes": 37875712
+            },
+            {
+              "seconds": 15.7781,
+              "peak_rss_bytes": 38342656
+            },
+            {
+              "seconds": 16.7911,
+              "peak_rss_bytes": 38187008
+            },
+            {
+              "seconds": 16.0616,
+              "peak_rss_bytes": 38080512
+            }
+          ]
+        },
+        "hoppin": {
+          "median_seconds": 1.1295,
+          "median_peak_rss_bytes": 22110208,
+          "samples": [
+            {
+              "seconds": 1.4125,
+              "peak_rss_bytes": 22208512
+            },
+            {
+              "seconds": 1.1295,
+              "peak_rss_bytes": 22011904
+            },
+            {
+              "seconds": 1.4656,
+              "peak_rss_bytes": 22298624
+            },
+            {
+              "seconds": 0.9314,
+              "peak_rss_bytes": 22102016
+            },
+            {
+              "seconds": 0.9467,
+              "peak_rss_bytes": 22110208
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -158,6 +158,7 @@ python3 benchmarks/compare_builds.py \
 
 | 日付 | 記録 | 計測機 |
 |---|---|---|
+| 2026-12-29 | [JSON Lines への出力、Faucet 1.19.0 と Hoppin 0.8.33](faucet-2026-12-29.md) | クラウド VM |
 | 2026-12-26 | [Apache Hop 2.20 と Hoppin 0.8.18 で同じパイプラインを実行](hop-2026-12-26-0.8.18.md) | クラウド VM |
 | 2026-12-26 | [Apache Hop 2.20 と Hoppin 0.8.17 で同じパイプラインを実行](hop-2026-12-26.md) | クラウド VM |
 | 2026-12-26 | [JSON Lines への出力、Faucet 1.19.0 と Hoppin 0.8.17](faucet-2026-12-26.md) | クラウド VM |
