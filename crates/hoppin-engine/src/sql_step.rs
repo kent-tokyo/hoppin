@@ -1,0 +1,465 @@
+//! `sql` steps: the rows of the step before as a table, changed with a
+//! SELECT.
+//!
+//! ```toml
+//! [[steps]]
+//! name = "支店別"
+//! type = "sql"
+//! sql = "SELECT 支店, SUM(金額) AS 合計 FROM 売上 GROUP BY 支店"
+//! ```
+//!
+//! The rows go into a private SQLite database (in memory up to a budget,
+//! then in a temporary file), and the query runs when the last one is in.
+//! See [`compile`] for what happens to the query on the way.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
+use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+use rusqlite::{Connection, params_from_iter};
+use sqlparser::ast::{Query, Statement};
+use sqlparser::dialect::SQLiteDialect;
+use sqlparser::keywords::Keyword;
+use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Token, Tokenizer};
+
+use crate::spill::DEFAULT_MEMORY;
+use crate::transform::{Outcome, Rows, Transform};
+use crate::user_functions::Functions;
+
+mod compile;
+mod values;
+
+pub(crate) use compile::is_sql_function;
+use compile::{Table, compile};
+use values::Places;
+
+/// The name of the rows of the step before, besides that step's own.
+pub const INPUT: &str = "input";
+const MAX_CHARS: usize = 100_000;
+/// Rows loaded or handed on at a time.
+const BATCH: usize = 1024;
+
+/// Settings of a `sql` step.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SqlOptions {
+    pub sql: String,
+    /// The step whose rows are a second table.
+    pub with: Option<String>,
+    pub memory: Option<String>,
+    /// The pipeline's functions, filled in before a run.
+    pub functions: Vec<(String, String)>,
+}
+
+/// Longest run of words without a comma or bracket: `a + a + a ...` nests as
+/// deep as it is long.
+const MAX_RUN: usize = 2_000;
+const MAX_SETS: usize = 50;
+
+/// Runs `f` with room for deeply nested queries, whatever thread this is.
+fn with_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn_scoped(s, f)
+            .map_err(|e| e.to_string())?
+            .join()
+            .unwrap_or_else(|_| Err("the query could not be read".into()))
+    })
+}
+
+/// Refuses what would make a tree too deep to walk.
+fn check_length(sql: &str) -> Result<(), String> {
+    if sql.len() > MAX_CHARS {
+        return Err("the query is longer than 100,000 characters".into());
+    }
+    let tokens = Tokenizer::new(&SQLiteDialect {}, sql)
+        .tokenize()
+        .map_err(|e| e.to_string())?;
+    let mut open = vec![0];
+    let mut sets = 0;
+    for t in tokens {
+        match t {
+            Token::Whitespace(_) => {}
+            Token::LParen => open.push(0),
+            Token::RParen if open.len() > 1 => {
+                open.pop();
+            }
+            Token::Comma => *open.last_mut().expect("never empty") = 0,
+            Token::Word(w) if matches!(w.keyword, Keyword::WHEN | Keyword::THEN) => {
+                *open.last_mut().expect("never empty") = 0;
+            }
+            t => {
+                if let Token::Word(w) = &t
+                    && matches!(
+                        w.keyword,
+                        Keyword::UNION | Keyword::EXCEPT | Keyword::INTERSECT
+                    )
+                {
+                    sets += 1;
+                }
+                let run = open.last_mut().expect("never empty");
+                *run += 1;
+                if *run > MAX_RUN || sets > MAX_SETS {
+                    return Err(
+                        "the query is too long to be read safely; use IN (...) for a long list of \
+                         values, or a second step"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// To be called inside [`with_stack`], where the result is also dropped.
+fn parse(sql: &str) -> Result<Box<Query>, String> {
+    check_length(sql)?;
+    let mut all = Parser::parse_sql(&SQLiteDialect {}, sql).map_err(|e| {
+        let e = e.to_string();
+        e.strip_prefix("sql parser error: ")
+            .unwrap_or(&e)
+            .to_string()
+    })?;
+    match (all.pop(), all.is_empty()) {
+        (Some(Statement::Query(q)), true) => Ok(q),
+        (None, _) => Err("the query is empty".into()),
+        (Some(_), false) => Err("write one SELECT, not several statements".into()),
+        _ => Err(
+            "only a SELECT can be written here (to change a database, use a db-output step or a \
+             workflow's sql action)"
+                .into(),
+        ),
+    }
+}
+
+/// Checks that `sql` is one SELECT.
+pub(crate) fn check_syntax(sql: &str) -> Result<(), String> {
+    with_stack(|| parse(sql).map(|_| ()))
+}
+
+/// One of the two tables.
+#[derive(Default)]
+struct Side {
+    schema: Schema,
+    /// Columns the query reads, the only ones loaded.
+    used: Vec<usize>,
+    /// Those among them that are text read as numbers.
+    numbers: Vec<usize>,
+    insert: String,
+    waiting: Vec<Row>,
+}
+
+/// See the module.
+pub struct SqlStep {
+    query: String,
+    functions: Functions,
+    memory: usize,
+    main: Vec<String>,
+    second: Option<String>,
+    sides: [Side; 2],
+    select: String,
+    types: Vec<DataType>,
+    places: Places,
+    conn: Option<Connection>,
+    stop: Arc<AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+fn err(e: impl std::fmt::Display) -> DataError {
+    DataError::new(Location::default(), e.to_string())
+}
+
+/// What SQLite reports, without its own wrapping.
+fn message(e: rusqlite::Error) -> String {
+    match e {
+        rusqlite::Error::SqliteFailure(e, text) => match e.code {
+            rusqlite::ErrorCode::OperationInterrupted => crate::runner::CANCELLED.into(),
+            rusqlite::ErrorCode::DiskFull => {
+                "no space left for the temporary file of the sql step (set `memory` higher or free \
+                 disk space)"
+                    .into()
+            }
+            _ => text.unwrap_or_else(|| e.to_string()),
+        },
+        e => e.to_string(),
+    }
+}
+
+impl SqlStep {
+    pub fn new(
+        sql: &str,
+        functions: &[(String, String)],
+        memory: Option<usize>,
+    ) -> Result<SqlStep, String> {
+        check_syntax(sql).map_err(|e| format!("sql: {e}"))?;
+        Ok(SqlStep {
+            query: sql.to_string(),
+            functions: Functions::new(functions)?,
+            memory: memory.unwrap_or(DEFAULT_MEMORY),
+            main: Vec::new(),
+            second: None,
+            sides: Default::default(),
+            select: String::new(),
+            types: Vec::new(),
+            places: Places::default(),
+            conn: None,
+            stop: Arc::default(),
+            cancel: None,
+        })
+    }
+
+    /// Prepares the database and the query; gives the columns of the result.
+    fn open(&mut self) -> Result<Schema, String> {
+        let mut names = vec![INPUT.to_string()];
+        // Several steps feeding the main input have no one name.
+        if let [one] = &self.main[..]
+            && one != INPUT
+        {
+            names.push(one.clone());
+        }
+        let mut tables = vec![Table {
+            names,
+            schema: &self.sides[0].schema,
+        }];
+        if let Some(name) = &self.second {
+            tables.push(Table {
+                names: vec![name.clone()],
+                schema: &self.sides[1].schema,
+            });
+        }
+        let c = with_stack(|| compile(&*parse(&self.query)?, &tables, &self.functions))?;
+        // A nameless database: SQLite deletes its file when it is closed.
+        let conn = Connection::open("").map_err(message)?;
+        let kib = (self.memory / 1024).clamp(1024, i32::MAX as usize);
+        conn.execute_batch(&format!(
+            "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA cache_size = -{kib}; \
+             PRAGMA case_sensitive_like = ON; BEGIN"
+        ))
+        .map_err(message)?;
+        values::register(&conn, c.calcs, c.conversions, &self.places).map_err(message)?;
+        for (i, used) in c.used.into_iter().enumerate() {
+            let side = &mut self.sides[i];
+            side.used = used.into_iter().collect();
+            side.numbers = c.numbers.iter().filter(|n| n.0 == i).map(|n| n.1).collect();
+            // `n` keeps the number of rows when no column is read.
+            let columns: Vec<String> = side.used.iter().map(|c| format!("c{c}")).collect();
+            let columns = if columns.is_empty() {
+                vec!["n".to_string()]
+            } else {
+                columns
+            };
+            conn.execute_batch(&format!("CREATE TABLE t{i} ({})", columns.join(", ")))
+                .map_err(message)?;
+            side.insert = format!(
+                "INSERT INTO t{i} VALUES ({})",
+                vec!["?"; columns.len()].join(", ")
+            );
+        }
+        conn.prepare(&c.sql).map_err(message)?;
+        self.select = c.sql;
+        self.types = c.columns.iter().map(|c| c.1).collect();
+        self.conn = Some(conn);
+        Ok(Schema::new(
+            c.columns
+                .into_iter()
+                .map(|(name, ty)| Field::new(name, ty))
+                .collect(),
+        ))
+    }
+
+    fn add(&mut self, side: usize, row: Row) -> Result<(), DataError> {
+        self.sides[side].waiting.push(row);
+        if self.sides[side].waiting.len() >= BATCH {
+            self.load(side)?;
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, side: usize) -> Result<(), DataError> {
+        let s = &mut self.sides[side];
+        if s.waiting.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.as_ref().ok_or_else(|| err("not prepared"))?;
+        let mut insert = conn.prepare(&s.insert).map_err(|e| err(message(e)))?;
+        for mut row in s.waiting.drain(..) {
+            let mut values = Vec::with_capacity(s.used.len().max(1));
+            for &i in &s.used {
+                let v = std::mem::replace(&mut row.values[i], Value::Null);
+                match &v {
+                    Value::Text(t) if s.numbers.contains(&i) => {
+                        if let Some(n) = hoppin_core::number::parse_number(t.trim()) {
+                            self.places.see(&Value::Decimal(n));
+                        }
+                    }
+                    v => self.places.see(v),
+                }
+                let f = &s.schema.fields[i];
+                values.push(values::to_sql(v, f.ty, false).map_err(|e| {
+                    DataError::new(
+                        Location::default()
+                            .with_row(row.row)
+                            .with_column(f.name.clone()),
+                        e,
+                    )
+                })?);
+            }
+            if values.is_empty() {
+                values.push(rusqlite::types::Value::Null);
+            }
+            insert
+                .execute(params_from_iter(values))
+                .map_err(|e| err(message(e)))?;
+        }
+        Ok(())
+    }
+}
+
+impl Transform for SqlStep {
+    fn input_names(&mut self, main: &[&str], second: Option<&str>) {
+        self.main = main.iter().map(|s| s.to_string()).collect();
+        self.second = second.map(str::to_string);
+    }
+
+    fn set_control(&mut self, stop: Arc<AtomicBool>, cancel: Option<Arc<AtomicBool>>) {
+        self.stop = stop;
+        self.cancel = cancel;
+    }
+
+    fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.sides[1].schema = schema.clone();
+        Ok(())
+    }
+
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.sides[0].schema = input.clone();
+        self.open().map_err(err)
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        self.add(0, row)?;
+        Ok(Outcome::Hold)
+    }
+
+    fn apply_second(&mut self, row: Row) -> Result<(), DataError> {
+        self.add(1, row)
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        self.load(0)?;
+        self.load(1)?;
+        let mut conn = self.conn.take().ok_or_else(|| err("not prepared"))?;
+        let dropped = Arc::new(AtomicBool::new(false));
+        let watched: Vec<Arc<AtomicBool>> = [&self.stop, &dropped]
+            .into_iter()
+            .chain(&self.cancel)
+            .cloned()
+            .collect();
+        // Also stops a query that gives no rows for a long time.
+        conn.progress_handler(
+            10_000,
+            Some(move || watched.iter().any(|w| w.load(Ordering::Relaxed))),
+        )
+        .map_err(|e| err(message(e)))?;
+        let (send, rows) = sync_channel(4);
+        let select = std::mem::take(&mut self.select);
+        let types = std::mem::take(&mut self.types);
+        let places = self.places.clone();
+        // A statement borrows its connection, so both live on a thread.
+        let thread = std::thread::spawn(move || {
+            if let Err(e) = read(&conn, &select, &types, &places, &send) {
+                let _ = send.send(Err(err(e)));
+            }
+        });
+        Ok(Box::new(Results {
+            rows: Some(rows),
+            batch: Vec::new().into_iter(),
+            dropped,
+            thread: Some(thread),
+        }))
+    }
+}
+
+type Batch = Result<Vec<Row>, DataError>;
+
+fn read(
+    conn: &Connection,
+    select: &str,
+    types: &[DataType],
+    places: &Places,
+    send: &SyncSender<Batch>,
+) -> Result<(), String> {
+    conn.execute_batch("COMMIT").map_err(message)?;
+    let mut statement = conn.prepare(select).map_err(message)?;
+    let mut rows = statement.query([]).map_err(message)?;
+    let mut batch = Vec::with_capacity(BATCH);
+    let mut n = 0;
+    while let Some(r) = rows.next().map_err(message)? {
+        n += 1;
+        let values = types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| values::from_sql(r.get_ref(i).map_err(message)?, *ty, places))
+            .collect::<Result<_, String>>()?;
+        batch.push(Row { row: n, values });
+        if batch.len() == BATCH
+            && send
+                .send(Ok(std::mem::replace(&mut batch, Vec::with_capacity(BATCH))))
+                .is_err()
+        {
+            return Ok(());
+        }
+    }
+    let _ = send.send(Ok(batch));
+    Ok(())
+}
+
+/// The rows of the result as they come from the thread.
+struct Results {
+    rows: Option<Receiver<Batch>>,
+    batch: std::vec::IntoIter<Row>,
+    dropped: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Iterator for Results {
+    type Item = Result<Row, DataError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(r) = self.batch.next() {
+                return Some(Ok(r));
+            }
+            match self.rows.as_ref()?.recv() {
+                Ok(Ok(rows)) => self.batch = rows.into_iter(),
+                Ok(Err(e)) => {
+                    self.rows = None;
+                    return Some(Err(e));
+                }
+                Err(_) => {
+                    self.rows = None;
+                    // Rows are never dropped in silence.
+                    let crashed = self.thread.take().is_some_and(|t| t.join().is_err());
+                    return crashed.then(|| Err(err("the query stopped unexpectedly")));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Results {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Relaxed);
+        self.rows = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/sql_step_tests.rs"]
+mod tests;

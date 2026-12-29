@@ -102,3 +102,25 @@ fn listed_types_exist() {
         assert!(ACTION_TYPES.contains(t), "{t}");
     }
 }
+
+#[test]
+fn functions_change_but_not_where_they_come_from() {
+    let old = def(&format!(
+        "function-files = [\"common.toml\"]\n[functions]\n\"a(x)\" = \"x + 1\"\n\"b()\" = \"'${{TOKEN}}'\"\n{OLD}"
+    )
+    .replace("name = \"sales\"\n", ""));
+    let mut p = old.clone();
+    p.functions[0].1 = "x + 2".into();
+    p.steps[1].ty = "sql".into();
+    p.steps[1].fields = vec![crate::pipeline::Field {
+        key: "sql".into(),
+        value: "\"SELECT a(amount) AS n FROM input\"".into(),
+    }];
+    assert!(check(&old, &p).is_ok());
+    let mut q = p.clone();
+    q.functions[0].1 = "'${DB_PASSWORD}'".into();
+    assert!(check(&old, &q).unwrap_err().contains("${...}"));
+    let mut q = p;
+    q.function_files[0] = "/etc/other.toml".into();
+    assert!(check(&old, &q).unwrap_err().contains("function files"));
+}

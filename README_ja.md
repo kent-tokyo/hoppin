@@ -15,7 +15,7 @@
 
 ![実行後のパイプライン編集画面。売上明細の CSV を絞り込み、支店ごとの集計を Excel に、返品を CSV に出力している。各ステップの下に行数、下部に集計結果のプレビューを表示](docs/images/pipeline-editor.ja.png)
 
-> Hoppin は開発中（0.x、現在のリリースは 0.8.33）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.8.34）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## 他のツールからの乗り換え
 
@@ -159,7 +159,7 @@ hoppin run --json --env-file prod.env 月次.toml
 hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、その値の出どころを一覧表示
 ```
 
-- **ステップ**: CSV・Excel・データベースの入力と出力、`select`、`rename`、`cast`、`filter`、`calc`（正確な 10 進数の計算と 50 以上の関数）、`map`、`if-null`、`sort`、`group-by`、`unique`、`join`、`lookup`、`db-lookup`、`switch`、`append`、`validate`、`sequence`、`split`、`split-rows`、`json-explode`、`pivot`、`unpivot`、`window`（`lag` / `lead`）、`diff`（一致・変更・新規・削除の判定）、`dimension`（緩やかに変化するディメンション、タイプ 2）。行をためるステップは `memory`（既定 256 MB）の範囲に収め、超えた分は一時ファイルに書き出します。
+- **ステップ**: CSV・Excel・データベースの入力と出力、`select`、`rename`、`cast`、`filter`、`calc`（正確な 10 進数の計算と 50 以上の関数）、`map`、`if-null`、`sort`、`group-by`、`unique`、`sql`（行に対する `SELECT`）、`join`、`lookup`、`db-lookup`、`switch`、`append`、`validate`、`sequence`、`split`、`split-rows`、`json-explode`、`pivot`、`unpivot`、`window`（`lag` / `lead`）、`diff`（一致・変更・新規・削除の判定）、`dimension`（緩やかに変化するディメンション、タイプ 2）。行をためるステップは `memory`（既定 256 MB）の範囲に収め、超えた分は一時ファイルに書き出します。
 - **出力の検証**: ファイルとデータベースの出力は確定前に準備・検証します。複数の出力は順に確定するため、途中で失敗すると先の出力が残る場合があります。ワークフローのアクションや外部 API の呼び出しも、後続の失敗前に反映されることがあります。再実行前に実行履歴を確認してください。
 - **ワークフロー**: パイプライン・子ワークフローの実行、SQL、ファイルの確認・コピー・移動・削除、サイトの確認（ステータス、証明書の期限）、フォルダー作成、ログ、待機、Webhook 通知、成功、失敗。成功時・失敗時・常に進むホップ、`retries`・`retry-wait` による再試行、`parallel = true` による並列実行。
 - **変数**: `--param`、環境変数、`--env-file`、ファイルの既定値の順に優先。`${NAME:-既定値}` で代わりの値を指定できます。`hoppin vars` ではパスワードなどを伏せて表示します。

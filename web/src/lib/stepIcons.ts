@@ -62,7 +62,7 @@ const STEPS: Partial<Record<Family, string>> = {
   database: 'db-sync db-lookup db-query dimension neo4j-cypher mongodb-delete',
   web: 'http sftp-upload',
   columns: 'select remove copy-field set-constant rename constant cast map if-null if-null-type split csv-fields hop-field-split set-variables pass',
-  calc: 'calc sequence unit-convert window repeat javascript',
+  calc: 'calc sql sequence unit-convert window repeat javascript',
   filter: 'filter unique unique-consecutive',
   merge: 'join lookup append fuzzy-cluster fuzzy-lookup',
   branch: 'switch hierarchy',

@@ -597,3 +597,16 @@ fn ancestor_metadata_traces_id_and_parent_with_custom_names() {
         );
     }
 }
+#[test]
+fn follows_columns_through_own_functions() {
+    let src = PIPELINE.replace("unit * quantity", "times(unit, quantity)");
+    let src = format!("[functions]\n\"times(a, b)\" = \"a * b\"\n{src}");
+    let answer = run(&src, "calculate", "subtotal");
+    assert!(answer.error.is_none(), "{:?}", answer.error);
+    let columns: Vec<_> = answer.nodes[0]
+        .dependencies
+        .iter()
+        .map(|d| d.column.as_str())
+        .collect();
+    assert_eq!(columns, ["unit", "quantity"]);
+}

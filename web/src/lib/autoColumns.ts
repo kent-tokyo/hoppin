@@ -5,7 +5,7 @@ import { plainString, type Pipeline } from './pipeline';
 
 const FILE_INPUTS = new Set(['csv-input', 'excel-input', 'json-input', 'xml-input', 'parquet-input', 'properties-input', 'data-grid', 'fixed-width-input', 'dbf-input', 'avro-input', 'access-input', 'arrow-input', 'regex-input', 'sas-input', 'spss-input', 'stata-input', 'shapefile-input', 'geojson-input', 'geopackage-input', 'ltsv-input']);
 const ROW_STEPS = new Set([
-  'filter', 'select', 'remove', 'rename', 'cast', 'calc', 'sort', 'group-by', 'group-by-all', 'join', 'lookup',
+  'filter', 'select', 'remove', 'rename', 'cast', 'calc', 'sql', 'sort', 'group-by', 'group-by-all', 'join', 'lookup',
   'append', 'unique', 'unique-consecutive', 'constant', 'set-constant', 'copy-field', 'map', 'if-null', 'mask',
   'split', 'flatten', 'split-rows', 'switch', 'sequence', 'validate', 'pivot', 'unpivot', 'window', 'repeat',
   'json-explode', 'yaml-fields', 'detect-last-row', 'clone-rows',
@@ -32,5 +32,5 @@ export function localSignature(p: Pipeline, step: string): string | null {
     parts.push([s.name, s.type, s.fields.map((f) => [f.key, f.value]), from]);
     todo.push(...from);
   }
-  return JSON.stringify([parts.sort(), p.parameters]);
+  return JSON.stringify([parts.sort(), p.parameters, p.functions, p.function_files]);
 }

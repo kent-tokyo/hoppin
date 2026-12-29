@@ -56,7 +56,7 @@ pub(crate) use parse::{list, parse_layout};
 pub(crate) use subst::substitute_only;
 pub use subst::{resolve_path, substitute};
 use write::q;
-pub use write::{write_accept_findings, write_tags};
+pub use write::{write_accept_findings, write_functions, write_tags};
 
 /// A pipeline definition.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +71,10 @@ pub struct PipelineDef {
     pub fail_on_rejected: bool,
     /// Parameters and their default values, in file order.
     pub parameters: Vec<(String, String)>,
+    /// `[functions]`: signature (`税込(金額)`) and expression, in file order.
+    pub functions: Vec<(String, String)>,
+    /// Files with more functions, shared by several pipelines.
+    pub function_files: Vec<String>,
     pub steps: Vec<StepDef>,
     /// Links between steps; empty means "in the order written".
     pub hops: Vec<HopDef>,
@@ -573,6 +577,8 @@ pub enum StepKind {
         /// doubled one is one character.
         enclosure: Option<String>,
     },
+    /// The rows as a table, changed with a SQL query.
+    Sql(Box<crate::sql_step::SqlOptions>),
     /// Marks the last row of an input stream.
     DetectLastRow {
         column: Option<String>,
@@ -923,6 +929,7 @@ pub const STEP_TYPES: &[&str] = &[
     "hop-pivot",
     "unpivot",
     "window",
+    "sql",
     "repeat",
     "if-null-type",
     "db-query",
@@ -1094,6 +1101,7 @@ impl StepKind {
             StepKind::HopPivot { .. } => "hop-pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
+            StepKind::Sql(_) => "sql",
             StepKind::Repeat { .. } => "repeat",
             StepKind::IfNullType { .. } => "if-null-type",
             StepKind::DbQuery(_) => "db-query",
@@ -1143,6 +1151,7 @@ impl StepKind {
             StepKind::Lookup { from, .. } => Some(from),
             StepKind::Reliability(c) => c.second_input(),
             StepKind::Append { tail, .. } => Some(tail),
+            StepKind::Sql(o) => o.with.as_deref(),
             StepKind::Diff { compare, .. } => Some(compare),
             _ => None,
         }

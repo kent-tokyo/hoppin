@@ -89,6 +89,7 @@ table = "DST"
     )
     .unwrap();
     let plan = Plan {
+        functions: Vec::new(),
         base_dir: Default::default(),
         steps: def.order().unwrap().into_iter().cloned().collect(),
         links: def.links(),

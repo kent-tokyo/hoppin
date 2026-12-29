@@ -93,6 +93,21 @@ pub fn write_accept_findings(out: &mut String, accept: &[String]) {
     }
 }
 
+/// Writes `function-files = [...]` (before any section) and the
+/// `[functions]` section, or nothing without any.
+pub fn write_functions(out: &mut String, files: &[String], functions: &[(String, String)]) {
+    if !files.is_empty() {
+        let list: Vec<String> = files.iter().map(|t| q(t)).collect();
+        let _ = writeln!(out, "function-files = [{}]", list.join(", "));
+    }
+    if !functions.is_empty() {
+        let _ = writeln!(out, "\n[functions]");
+        for (k, v) in functions {
+            let _ = writeln!(out, "{} = {}", key(k), q(v));
+        }
+    }
+}
+
 /// Writes `tags = [...]`, or nothing without tags.
 pub fn write_tags(out: &mut String, tags: &[String]) {
     if !tags.is_empty() {
@@ -119,12 +134,14 @@ impl PipelineDef {
         }
         write_tags(&mut o, &self.tags);
         write_accept_findings(&mut o, &self.accept_findings);
+        write_functions(&mut o, &self.function_files, &[]);
         if !self.parameters.is_empty() {
             let _ = writeln!(o, "\n[parameters]");
             for (k, v) in &self.parameters {
                 let _ = writeln!(o, "{} = {}", key(k), q(v));
             }
         }
+        write_functions(&mut o, &[], &self.functions);
         for s in &self.steps {
             let _ = writeln!(o, "\n[[steps]]");
             let _ = writeln!(o, "name = {}", q(&s.name));
@@ -238,6 +255,7 @@ impl PipelineDef {
                 | StepKind::HopPivot { .. }
                 | StepKind::Repeat { .. }
                 | StepKind::Window { .. }
+                | StepKind::Sql(_)
                 | StepKind::Unpivot { .. }
                 | StepKind::Validate { .. }
                 | StepKind::DynamicDelay { .. }

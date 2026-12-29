@@ -105,6 +105,8 @@ fn upstream(p: &Pipeline, target: &str) -> Result<(Pipeline, Vec<Hop>), String> 
         kind: p.kind.clone(),
         name: p.name.clone(),
         parameters: p.parameters.clone(),
+        functions: p.functions.clone(),
+        function_files: p.function_files.clone(),
         steps: p
             .steps
             .iter()
@@ -338,6 +340,8 @@ fn replay_inner(
     let mut out = Pipeline {
         name: p.name.clone(),
         parameters: p.parameters.clone(),
+        functions: p.functions.clone(),
+        function_files: p.function_files.clone(),
         ..Pipeline::default()
     };
     let mut cached = Vec::new();

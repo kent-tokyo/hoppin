@@ -1,0 +1,28 @@
+name = "watch sales"
+
+[parameters]
+DWH_URL = ""
+WEBHOOK_URL = ""
+
+[[actions]]
+name = "sales"
+type = "check-table"
+url = "${DWH_URL}"
+table = "sales"
+min-rows = 1000
+max-decrease = 30
+column = "updated_at"
+max-age = "24h"
+time-zone = "Asia/Tokyo"
+result-variable = "RESULT"
+
+[[actions]]
+name = "tell"
+type = "notify"
+url = "${WEBHOOK_URL}"
+text = "${RESULT}"
+
+[[hops]]
+from = "sales"
+to = "tell"
+when = "failure"

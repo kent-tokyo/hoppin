@@ -220,7 +220,9 @@ pub fn wanted(p: &Pipeline) -> Vec<String> {
         &p.parameters,
         p.steps
             .iter()
-            .flat_map(|s| s.fields.iter().map(|f| f.value.as_str())),
+            .flat_map(|s| s.fields.iter().map(|f| f.value.as_str()))
+            .chain(p.functions.iter().map(|f| f.1.as_str()))
+            .chain(p.function_files.iter().map(String::as_str)),
     )
 }
 

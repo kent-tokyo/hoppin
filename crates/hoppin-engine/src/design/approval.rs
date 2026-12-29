@@ -128,6 +128,18 @@ fn pipeline(def: &PipelineDef, env: &Env, out: &mut String) {
             file(env, &r.file, &r.values, &mut children);
         }
     }
+    for f in &def.function_files {
+        let text = env.text(f).and_then(|f| {
+            let path = definition::resolve_path(&f, &env.base);
+            crate::user_functions::read_file(&path).ok()
+        });
+        let text = text.map(|list| {
+            let mut out = String::new();
+            definition::write_functions(&mut out, &[], &list);
+            out
+        });
+        add(&mut children, f, text.as_deref());
+    }
     d.parameters.clear();
     let text = d.to_toml() + &children;
     d.parameters = used(&def.parameters, &text);

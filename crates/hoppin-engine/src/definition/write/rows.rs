@@ -224,6 +224,11 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "contains = true");
             }
         }
+        StepKind::Sql(s) => {
+            let _ = writeln!(o, "sql = {}", multiline(&s.sql));
+            opt(o, "with", &s.with);
+            opt(o, "memory", &s.memory);
+        }
         StepKind::Append { head, tail, memory } => {
             let _ = writeln!(o, "head = {}\ntail = {}", q(head), q(tail));
             opt(o, "memory", memory);

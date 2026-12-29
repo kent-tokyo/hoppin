@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "chrono",
  "csv",
@@ -2266,7 +2266,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-core"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "serde",
  "serde_json",
@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-csv"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "csv",
  "flate2",
@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-db"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "chrono",
  "futures-util",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-encoding"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-engine"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "apache-avro",
  "arrow-array",
@@ -2377,6 +2377,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.11.0",
  "simdutf8",
+ "sqlparser",
  "suppaftp",
  "sysinfo",
  "tar",
@@ -2395,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-excel"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "calamine",
  "cfb 0.17.0",
@@ -2418,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-hop"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "flate2",
  "hoppin-core",
@@ -2432,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-python"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2446,7 +2447,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-server"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "apple-native-keyring-store",
  "argon2",
@@ -2484,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-snowflake"
-version = "0.8.33"
+version = "0.8.34"
 dependencies = [
  "flate2",
  "hoppin-core",
@@ -5683,6 +5684,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 dependencies = [
  "zeroize",
+]
+
+[[package]]
+name = "sqlparser"
+version = "0.64.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e0d273b4f8ddd14a35ed36862acbc9cc96cec578e36ee1881a9d42e0e0f2c8"
+dependencies = [
+ "log",
 ]
 
 [[package]]

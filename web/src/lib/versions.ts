@@ -19,6 +19,7 @@ export interface Changes {
   changed: { step: string; keys: string[] }[];
   links: boolean;
   parameters: boolean;
+  functions?: boolean;
   about: boolean;
 }
 export interface Compared {
@@ -30,7 +31,7 @@ export interface Compared {
 }
 
 export const same = (c: Changes) =>
-  !c.added.length && !c.removed.length && !c.changed.length && !c.links && !c.parameters && !c.about;
+  !c.added.length && !c.removed.length && !c.changed.length && !c.links && !c.parameters && !c.functions && !c.about;
 
 async function call<T>(url: string, body?: unknown): Promise<T> {
   let res: Response;
