@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   values differed only past the 16th digit.
 - Incremental loads with `incremental-key`: when the last row had a NULL key,
   rows added later with the same value were skipped.
+- Grouping, joins, lookups and `unique`: text values holding the control
+  character U+001F could make two different keys count as one.
+- `dimension` and `mask` compare numbers digit by digit: values that differ
+  only after 28 decimal places are no longer taken as equal.
 
 ## [0.8.29] - 2026-12-29
 
