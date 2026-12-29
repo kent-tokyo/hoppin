@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Hop JSON Input paths that write a key as `['First name']` are imported.
 - `json-block` step and Hop's JSON Output into a field: every block of rows becomes one row with the JSON text, keys ordered and text escaped as Hop writes them. Writing the JSON file is not supported yet.
 - `db-query` with `execute` can run all rows in one transaction
   (`transaction = true`, PostgreSQL and SQLite), and `run --check` notes
