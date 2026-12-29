@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Loading text into a date and time column with fewer decimal places of a
   second than the value rounded it without saying so (MySQL `DATETIME` made
   `23:59:59.7` the next day). It now stops the load, like a rounded amount.
+  SQL Server `datetime2` columns are not checked yet and still round.
 - A rejected row no longer shows an empty file name (`at , row 2`).
 - `dimension`: a change dated before the current version of its key ended that
   version before it began and added one covering older versions. Such a row is

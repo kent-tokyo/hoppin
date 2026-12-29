@@ -1336,7 +1336,8 @@ async fn second_fractions_of_date_time_columns_are_known() {
         let declared = match db.dialect() {
             Dialect::MySql => "DATETIME(3)",
             Dialect::Postgres => "TIMESTAMP(3)",
-            Dialect::SqlServer => "DATETIME2(3)",
+            // SQL Server's `datetime2` is loaded as text (it keeps the clock
+            // time of a value with an offset), so its fraction is not checked.
             _ => continue,
         };
         db.execute("DROP TABLE IF EXISTS hoppin_fraction")

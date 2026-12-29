@@ -56,7 +56,7 @@ Values are converted to the target's column types before they are loaded (types 
 |---|---|---|
 | `DECIMAL(p,s)` / `NUMERIC` | `1,234.00`, `▲234`, `△5`, `(234)`, `¥1,234`, `1234-` | text that is not a number; more decimal places than `s` (`1.005` into `DECIMAL(16,2)`, which PostgreSQL and MySQL would round); more digits than `p - s` |
 | integer types | the same, without decimal places | `1.5` |
-| `DATE` / `DATETIME` / `TIMESTAMP` | `2026-11-04`, `2026/11/04`, `20261104`, `2026年11月4日`, `令和8年11月4日`, `R8.11.4` | anything else; more decimal places of a second than the column keeps (`23:59:59.7` into MySQL `DATETIME`, which would round it to the next day) |
+| `DATE` / `DATETIME` / `TIMESTAMP` | `2026-11-04`, `2026/11/04`, `20261104`, `2026年11月4日`, `令和8年11月4日`, `R8.11.4` | anything else; more decimal places of a second than the column keeps (`23:59:59.7` into MySQL `DATETIME`, which would round it to the next day; SQL Server `datetime2` is not checked and rounds) |
 | text and other types | loaded as is (`0001` keeps its zeros) | — |
 
 The error names the file, row and column, and nothing has been changed yet. Every digit of a CSV value counts: trailing zeros past the scale are dropped (`12345678901234.560` → `12345678901234.56`), anything else that would be rounded is refused (`12345678901234.567`, `0.30000000000000004`). Excel number cells are read as Excel shows them (15 significant digits). `--encoding ENC` and `--null VALUE` (repeatable) set how CSV files are read.
