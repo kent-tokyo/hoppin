@@ -122,7 +122,9 @@ max = "0"
 
 The step says `rules-file = "rules/orders.toml"` (relative to the pipeline)
 instead of `rules`, and may say `rules-version = "2"` to fail when the file is
-another version. The version appears as `rules_version` in the quality report.
+another version. A version string does not notice an edit that keeps it, so
+`rules-sha256` can pin the file's content (`sha256sum rules/orders.toml`). The
+quality report carries `rules_version` and `rules_sha256`.
 An approval of a held result covers the rules themselves, so changing the file
 asks for a new one.
 
@@ -282,8 +284,11 @@ hoppin profile-trend --max-null-increase 0.01 --max-row-change 0.2 reports/*.csv
 
 It prints rows, types, NULL and distinct rates for each run. With a limit, it
 exits 2 when a NULL rate rose or the row count moved by more than that between
-two runs, or a column disappeared (`--json` for machines). The rates are those
-of each report's sample.
+two runs, or a column disappeared; `--fail-on-type-change` does the same for an
+inferred type. A rise equal to the limit is within it (rates are compared
+exactly, from the counts). A report without NULL counts is an error, not 0%, a
+file holds one report, and a sampled report is marked with a warning
+(`--json` for machines).
 
 ## What a master change affects
 

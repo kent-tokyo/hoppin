@@ -48,7 +48,7 @@ const MAIN: Record<string, string[]> = {
   profile: ['sample-size','sampling','seed'],
   'external-udf': ['transport', 'url', 'program', 'arguments', 'module', 'module-sha256', 'plugin-id', 'plugin-version', 'columns', 'outputs', 'batch-size', 'fuel', 'memory'],
   'fuzzy-cluster': ['columns','block-by','threshold','normalize'],
-  'quality-gate': ['rules', 'rules-file', 'rules-version', 'report-column'],
+  'quality-gate': ['rules', 'rules-file', 'rules-version', 'rules-sha256', 'report-column'],
   'schema-contract': ['columns', 'optional', 'allow-extra', 'cast'],
   reconcile: ['from', 'metrics', 'tolerance', 'excluded', 'exclusion-reason', 'action'],
   'unit-convert': ['column', 'into', 'from', 'to', 'scale', 'rounding'],

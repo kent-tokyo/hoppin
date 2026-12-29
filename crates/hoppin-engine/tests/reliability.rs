@@ -613,6 +613,18 @@ fn quality_gate_rules_come_from_a_versioned_file() {
     run_with("rules-version='2'").unwrap();
     let out = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
     assert!(out.contains("rules_version"), "{out}");
+    let digest = {
+        use sha2::Digest;
+        sha2::Sha256::digest(std::fs::read(dir.path().join("rules.toml")).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    run_with(&format!("rules-sha256='{}'", digest.to_uppercase())).unwrap();
+    let out = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+    assert!(out.contains(&digest), "{out}");
+    let e = run_with("rules-sha256='00'").unwrap_err();
+    assert!(e.contains("SHA-256 is"), "{e}");
     let e = run_with("rules-version='3'").unwrap_err();
     assert!(e.contains("is version 2"), "{e}");
     let e = run_with("rules=[{name='a',metric='row-count',min='1'}]").unwrap_err();
