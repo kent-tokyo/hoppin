@@ -67,6 +67,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'external-udf.batch-size': ["Rows per batch", "バッチの行数", "每批行数", "每批列數", "배치당 행 수"],
   'external-udf.max-bytes': ["Maximum batch and response bytes", "バッチと応答の最大バイト数", "批次和响应最大字节数", "批次與回應最大位元組數", "배치 및 응답 최대 바이트"],
   'profile.sampling': ["Sampling strategy (first / reservoir)","抽出方法（first / reservoir）","抽样方式（first / reservoir）","抽樣方式（first / reservoir）","추출 방법 (first / reservoir)"],
+  'profile.dataset': ["Dataset name", "データセット名", "数据集名称", "資料集名稱", "데이터세트 이름"],
   'profile.seed': ["Sampling seed","抽出シード","抽样种子","抽樣種子","추출 시드"],
   'profile.sample-size': ["Maximum rows to analyze", "分析行数の上限", "最多分析行数", "最多分析列數", "최대 분석 행 수"],
   'quality-gate.rules-file': ["Rules file", "ルールのファイル", "规则文件", "規則檔案", "규칙 파일"],

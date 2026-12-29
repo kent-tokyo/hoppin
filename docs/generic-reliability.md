@@ -288,6 +288,10 @@ two runs, or a column disappeared; `--fail-on-type-change` does the same for an
 inferred type. A rise equal to the limit is within it (rates are compared
 exactly, from the counts). A report without NULL counts is an error, not 0%, a
 file holds one report, and a sampled report is marked with a warning
+(`--require-complete` makes it exit 2). A column with no sampled rows cannot be
+compared and counts as beyond the limit. A column that appears twice in a
+report is an error. Give the `profile` step `dataset = "orders"` and reports of
+different datasets are not compared
 (`--json` for machines).
 
 ## What a master change affects

@@ -7,9 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.32] - 2026-12-29
+
+### Added
+
+- `profile` takes `dataset = "name"`; `profile-trend` refuses to compare
+  reports of different datasets.
+- `hoppin profile-trend --require-complete`.
+
 ### Changed
 
 - Docs: a new guide to how Hoppin prevents lost and duplicated rows and what is checked with TLA+ and Lean 4 ([data integrity](docs/data-integrity.md)); the READMEs and package descriptions say so.
+
+### Fixed
+
+- `profile-trend` no longer passes a column it could not check: with no sampled
+  rows the NULL rate counts as beyond the limit, and a missing type or a
+  repeated column name is an error. NULL rates are shown from the counts.
 
 ## [0.8.31] - 2026-12-29
 
@@ -1552,7 +1566,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.31...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.32...HEAD
+[0.8.32]: https://github.com/kent-tokyo/hoppin/compare/v0.8.31...v0.8.32
 [0.8.31]: https://github.com/kent-tokyo/hoppin/compare/v0.8.30...v0.8.31
 [0.8.30]: https://github.com/kent-tokyo/hoppin/compare/v0.8.29...v0.8.30
 [0.8.29]: https://github.com/kent-tokyo/hoppin/compare/v0.8.28...v0.8.29

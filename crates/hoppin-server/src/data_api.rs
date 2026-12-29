@@ -44,6 +44,7 @@ impl ProfileQuery {
             None => 42,
         };
         Ok(ProfileOptions {
+            dataset: None,
             sample_size,
             sampling,
             seed,
