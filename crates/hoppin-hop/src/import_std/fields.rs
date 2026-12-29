@@ -37,7 +37,27 @@ pub(super) fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>
         .iter()
         .map(|n| format!("hop_to_string({n}, 'java')"))
         .collect();
-    let mut expr = format!("{func}({})", values.join(", "));
+    // Hop hashes the prefix, the values that are not NULL with the separator
+    // between them, and the suffix.
+    let raw = |key: &str| e.raw_text_of(key).filter(|v| !v.is_empty());
+    let (prefix, separator, suffix) = (raw("prefix"), raw("separator"), raw("suffix"));
+    let mut parts: Vec<String> = prefix.map(text).into_iter().collect();
+    for (i, value) in values.iter().enumerate() {
+        if let Some(separator) = separator.filter(|_| i > 0) {
+            parts.push(format!(
+                "if(coalesce({}) is null or {value} is null, '', {})",
+                [&values[..i], &["null".to_string()][..]].concat().join(", "),
+                text(separator)
+            ));
+        }
+        parts.push(value.clone());
+    }
+    parts.extend(suffix.map(text));
+    let mut expr = format!("{func}({})", parts.join(", "));
+    // The separator's `''` alone is not a value: nothing gives NULL, as in Hop.
+    if separator.is_some() && values.len() > 1 && prefix.is_none() && suffix.is_none() {
+        expr = format!("if(coalesce({}) is null, null, {expr})", values.join(", "));
+    }
     if !matches!(func, "crc32" | "adler32") {
         match txt(e, "resultType").unwrap_or("hexadecimal") {
             "hexadecimal" => {}

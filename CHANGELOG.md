@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop import: the CheckSum prefix, separator and suffix were left out, so the
+  hashes differed from Hop's.
+- Hop import: two transforms whose names differ only by a trailing space can be
+  imported.
 - Hop import: `LEN` and the Calculator's string length count UTF-16 units as Hop
   does (an emoji is 2).
 - Hop import: a Text File Output with a header writes it even when no row comes,
