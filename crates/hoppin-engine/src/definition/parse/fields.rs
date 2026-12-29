@@ -128,6 +128,32 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             }
             StepKind::JsonGroup(Box::new(config))
         }
+        "javascript" => {
+            let mut table = toml::map::Map::new();
+            for key in ["script", "start", "outputs"] {
+                if let Some(v) = f.get(key) {
+                    table.insert(key.into(), v.clone());
+                }
+            }
+            let config: crate::javascript::JavaScriptConfig = toml::Value::Table(table)
+                .try_into()
+                .map_err(|e| format!("{what}: invalid javascript step: {e}"))?;
+            if config.outputs.is_empty() {
+                return Err(format!("{what}: `outputs` is empty"));
+            }
+            if let Some(o) = config
+                .outputs
+                .iter()
+                .find(|o| !crate::javascript::TYPES.contains(&o.kind.as_str()))
+            {
+                return Err(format!(
+                    "{what}: output type `{}` is not one of {}",
+                    o.kind,
+                    crate::javascript::TYPES.join(", ")
+                ));
+            }
+            StepKind::JavaScript(Box::new(config))
+        }
         "mask" => StepKind::Mask(Box::new(crate::mask::parse(req("columns")?, what)?)),
         "if-null-type" => if_null_type_step(f)?,
         other => unreachable!("`{other}` is read elsewhere"),

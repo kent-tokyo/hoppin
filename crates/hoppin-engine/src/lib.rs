@@ -41,6 +41,7 @@ pub mod hop_year_guard;
 pub mod http;
 pub mod if_null_type;
 pub mod incremental;
+pub mod javascript;
 pub mod join;
 pub mod json;
 pub mod json_group;

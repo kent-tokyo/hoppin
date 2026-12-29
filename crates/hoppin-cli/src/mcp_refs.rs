@@ -342,6 +342,7 @@ impl Refs {
             | StepKind::HopFieldSplit { .. }
             | StepKind::CsvFields { .. }
             | StepKind::JsonGroup(_)
+            | StepKind::JavaScript(_)
             | StepKind::Pivot { .. }
             | StepKind::HopPivot { .. }
             | StepKind::Unpivot { .. }

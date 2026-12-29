@@ -667,6 +667,226 @@ pub(super) fn script_values(
     s: &Step,
     note: &mut dyn FnMut(String),
 ) -> Result<Vec<StepDef>, String> {
+    let mut notes = Vec::new();
+    match translated_script(s, &mut |n| notes.push(n)) {
+        Ok(steps) => {
+            notes.into_iter().for_each(note);
+            Ok(steps)
+        }
+        // What does not translate into expressions runs as JavaScript.
+        Err(why) => match javascript_step(s) {
+            Ok(steps) => {
+                note(
+                    "runs as a javascript step (QuickJS; Hop uses Rhino, so compare the results)"
+                        .into(),
+                );
+                Ok(steps)
+            }
+            Err(Some(also)) => Err(format!("{why}; as JavaScript: {also}")),
+            Err(None) => Err(why),
+        },
+    }
+}
+
+/// Functions Hop adds to JavaScript; only `replace` and `truncDate` are there
+/// in a javascript step.
+const HOP_JS_FUNCTIONS: &[&str] = &[
+    "Alert",
+    "LoadScriptFile",
+    "LoadScriptFromTab",
+    "LuhnCheck",
+    "abs",
+    "appendToFile",
+    "ceil",
+    "copyFile",
+    "createFolder",
+    "createRowCopy",
+    "date2str",
+    "dateAdd",
+    "dateDiff",
+    "decode",
+    "deleteFile",
+    "escapeHtml",
+    "escapeSql",
+    "escapeXml",
+    "execProcess",
+    "fileExists",
+    "fillString",
+    "fireToDB",
+    "floor",
+    "getDayNumber",
+    "getDigitsOnly",
+    "getEnvironmentVar",
+    "getFileExtension",
+    "getFileSize",
+    "getFiscalDate",
+    "getInputRowMeta",
+    "getLastModifiedTime",
+    "getNextWorkingDay",
+    "getOcuranceString",
+    "getOutputRowMeta",
+    "getParentFoldername",
+    "getPipelineName",
+    "getProcessCount",
+    "getShortFilename",
+    "getVariable",
+    "indexOf",
+    "initCap",
+    "isCodepage",
+    "isDate",
+    "isEmpty",
+    "isFile",
+    "isFolder",
+    "isMailValid",
+    "isNum",
+    "isRegExp",
+    "isWorkingDay",
+    "loadFileContent",
+    "lower",
+    "lpad",
+    "ltrim",
+    "month",
+    "moveFile",
+    "num2str",
+    "print",
+    "println",
+    "protectXmlCdata",
+    "putRow",
+    "quarter",
+    "removeCRLF",
+    "removeDigits",
+    "resolveIP",
+    "resolveVariable",
+    "rpad",
+    "rtrim",
+    "setEnvironmentVar",
+    "setVariable",
+    "str2RegExp",
+    "str2date",
+    "str2num",
+    "substr",
+    "touch",
+    "trim",
+    "trunc",
+    "unEscapeHtml",
+    "unEscapeXml",
+    "upper",
+    "week",
+    "writeToLog",
+    "year",
+];
+
+/// Whether `code` calls the bare function `name` (not a method of a value).
+fn calls(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let before = code[..at].chars().next_back();
+        !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$'))
+            && code[at + name.len()..].trim_start().starts_with('(')
+    })
+}
+
+/// The script as it is, in a javascript step. `Err(None)` when there is
+/// nothing to add to why it was not translated.
+fn javascript_step(s: &Step) -> Result<Vec<StepDef>, Option<String>> {
+    use hoppin_engine::javascript::{JavaScriptConfig, JsOutput};
+    let e = &s.element;
+    if yes(e, "compatible") == Some(true) {
+        return Err(Some("the compatibility mode is not supported".into()));
+    }
+    let (mut script, mut start) = (None, String::new());
+    let mut tabs = Vec::new();
+    for js in e
+        .child("jsScripts")
+        .map(|j| j.children_named("jsScript").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let text = js.text_of("jsScript_script").unwrap_or("").to_string();
+        match js.text_of("jsScript_type").map(str::trim) {
+            Some("0") => script = Some(text),
+            Some("1") => start = text,
+            Some("2") if !text.trim().is_empty() => {
+                return Err(Some("end scripts are not supported".into()));
+            }
+            _ => tabs.push((js.text_of("jsScript_name").unwrap_or(""), text)),
+        }
+    }
+    let script = script.ok_or(None)?;
+    // A tab loaded by name is written where it is loaded.
+    for (name, text) in &tabs {
+        for quoted in [format!("\"{name}\""), format!("'{name}'")] {
+            let load = format!("LoadScriptFromTab({quoted});");
+            start = start.replace(&load, text);
+        }
+    }
+    let code = format!("{start}\n{script}");
+    for word in [
+        "Packages.",
+        "java.",
+        "org.apache",
+        "_transform_",
+        "_step_",
+        "_Status",
+        "_TRANSFORMATION",
+        "rowMeta",
+        "row.",
+        ".equals(",
+        ".length()",
+    ] {
+        if code.contains(word) {
+            return Err(Some(format!("it uses `{word}`, which only Hop's Java has")));
+        }
+    }
+    if let Some(name) = HOP_JS_FUNCTIONS.iter().find(|name| calls(&code, name)) {
+        return Err(Some(format!("the Hop function {name}() is not there")));
+    }
+    let mut outputs = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let variable = f.text_of("name").map(str::trim).unwrap_or("").to_string();
+        if variable.is_empty() {
+            continue;
+        }
+        let kind = match f.text_of("type").map(str::trim).unwrap_or("") {
+            "String" => "string",
+            "Integer" => "integer",
+            "Number" => "number",
+            "Boolean" => "boolean",
+            // A Hop date holds the time of day too.
+            "Date" | "Timestamp" => "timestamp",
+            other => return Err(Some(format!("a `{other}` result is not supported"))),
+        };
+        let column = f
+            .text_of("rename")
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && *r != variable)
+            .unwrap_or("")
+            .to_string();
+        outputs.push(JsOutput {
+            replace: f.text_of("replace").map(str::trim) == Some("Y"),
+            column,
+            kind: kind.into(),
+            variable,
+        });
+    }
+    if outputs.is_empty() {
+        return Err(Some("it makes no column".into()));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::JavaScript(Box::new(JavaScriptConfig {
+            script,
+            start,
+            outputs,
+        })),
+        note: None,
+    }])
+}
+
+/// The script as expressions, when it is made of plain assignments.
+fn translated_script(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut script = None;
     for js in e
@@ -741,6 +961,10 @@ pub(super) fn script_values(
             None if replace => None,
             // Not assigned: the input field, under its new name.
             None if out != var => Some(format!("`{var}`")),
+            // Declared and never set: Hop adds an empty column.
+            None if script.contains(&format!("var {var}")) => {
+                return Err(format!("`{var}` is declared and never set"));
+            }
             None => None,
         };
         let mut expr = expr;

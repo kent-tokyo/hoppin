@@ -190,6 +190,8 @@ fn actions() {
         action,
         &[
             "SPECIAL",
+            "TABLE_EXISTS",
+            "COLUMNS_EXIST",
             "DUMMY",
             "PIPELINE",
             "WORKFLOW",
@@ -225,8 +227,6 @@ fn actions() {
             "RunPipelineTests",
         ],
         &[
-            "TABLE_EXISTS",
-            "COLUMNS_EXIST",
             "WAIT_FOR_FILE",
             "WAIT_FOR_SQL",
             "ZIP_FILE",

@@ -1,0 +1,126 @@
+content,chunk_text,ci,cp,cd,ct
+The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,The quick brown fox jumps over the lazy dog and keeps running far away from the hunter who waits.,0,0,0_0,1
+First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,First paragraph is short.
+
+Second one is a little longer than the first one.
+
+
+Third.
+ 
+Fourth paragraph here, quite long indeed so that it must be split by characters.,0,0,0_1,1
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Title
+
+Intro text.,0,0,0_2,4
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Title > Part A
+
+Alpha body with several words to be split when small.,1,22,0_2,4
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Title > Part A > Deep
+
+Deep body.,2,88,0_2,4
+# Title
+
+Intro text.
+
+## Part A
+
+Alpha body with several words to be split when small.
+
+### Deep
+
+Deep body.
+
+## Part B
+
+Beta.,Title > Part B
+
+Beta.,3,110,0_2,4
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,preamble,0,0,0_3,4
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,H1
+
+#nospace,1,9,0_3,4
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,H1 > H2
+
+x,2,23,0_3,4
+preamble
+# H1
+#nospace
+## H2
+x
+# Other
+y,Other
+
+y,3,31,0_3,4
+# only
+## headings,# only
+## headings,0,0,0_4,1
+nowhitespaceatallinthisverylongtokenwhichmustbecutanyway,nowhitespaceatallinthisverylongtokenwhichmustbecutanyway,0,0,0_5,1
+,,0,0,0_6,0
+one<PARA>two<PARA><PARA>three three three three three,one<PARA>two<PARA><PARA>three three three three three,0,0,0_7,1
+日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀,日本語の長い文章です。これは分割されるべきです。 絵文字😀も含みます。😀😀😀😀😀😀,0,0,0_8,1

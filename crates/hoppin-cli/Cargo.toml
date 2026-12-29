@@ -56,6 +56,7 @@ db = ["dep:hoppin-db"]
 hop = ["pipeline", "dep:hoppin-hop"]
 # Connectors with their own client libraries.
 ldap = ["pipeline", "hoppin-engine/ldap"]
+javascript = ["pipeline", "hoppin-engine/javascript"]
 mongodb = ["pipeline", "hoppin-engine/mongodb"]
 # For Hoppin's own tests.
 fault-injection = ["pipeline", "hoppin-engine/fault-injection"]

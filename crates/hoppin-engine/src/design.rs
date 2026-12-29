@@ -147,6 +147,31 @@ pub fn check_pipeline(def: &PipelineDef, opts: &RunOptions) -> Vec<Finding> {
             ),
         ));
     }
+    // `db-query` statements are committed one by one unless it says otherwise.
+    for s in &def.steps {
+        let crate::definition::StepKind::DbQuery(q) = &s.kind else {
+            continue;
+        };
+        if !q.execute || q.transaction {
+            continue;
+        }
+        let written = writes
+            .iter()
+            .find(|w| w.step.as_deref() == Some(s.name.as_str()));
+        if let Some(w) = written {
+            out.push(Finding::new(
+                Level::Note,
+                "rows-stay",
+                &s.name,
+                &[("step", &s.name), ("table", &w.shown)],
+                format!(
+                    "`{}` commits each row's statement at once: if the run fails later, the \
+                     rows already written to `{}` stay",
+                    s.name, w.shown
+                ),
+            ));
+        }
+    }
     for (step, table) in &e.resumed {
         out.push(Finding::new(
             Level::Note,

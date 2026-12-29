@@ -743,7 +743,9 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                     // later row fails.
                     let before = e.appends.len();
                     e.sql(&url, &text, step, true);
-                    if let Some(a) = e.appends.get(before) {
+                    if let Some(a) = e.appends.get(before)
+                        && !q.transaction
+                    {
                         let (table, single) = (a.shown.clone(), a.single);
                         e.leaves(&table, single);
                     }

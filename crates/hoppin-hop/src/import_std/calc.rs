@@ -131,6 +131,21 @@ pub(super) fn calculation(
         }
         "ABS" => f1("abs")?,
         "REMAINDER" => f2("mod")?,
+        // Hop writes a true/false value put into a String as Y or N.
+        "NVL" if txt(c, "value_type") == Some("String") => {
+            let text = |k: &str, v: String| {
+                if declared(txt(c, k)) == Some("Boolean") {
+                    format!("if({v} is null, null, if({v}, 'Y', 'N'))")
+                } else {
+                    v
+                }
+            };
+            format!(
+                "coalesce({}, {})",
+                text("field_a", a()?),
+                text("field_b", b()?)
+            )
+        }
         "NVL" => f2("coalesce")?,
         "ADD_DAYS" => f2("add_days")?,
         "ADD_MONTHS" => f2("add_months")?,

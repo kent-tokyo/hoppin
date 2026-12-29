@@ -299,6 +299,24 @@ fn known_schema(
                     }
                 }
                 R::ExternalUdf(c) => schema.extend(c.outputs.keys().cloned()),
+                R::TextChunk(c) => {
+                    schema.push(c.chunk_column.clone());
+                    for name in [
+                        &c.index_column,
+                        &c.position_column,
+                        &c.id_column,
+                        &c.count_column,
+                    ] {
+                        schema.extend(name.clone());
+                    }
+                }
+                R::FuzzyLookup(c) => {
+                    schema.push(c.match_column.clone());
+                    schema.extend(c.score_column.clone());
+                    if c.mode != hoppin_engine::reliability::FuzzyMode::Concat {
+                        schema.extend(c.values.iter().map(|v| v.name.clone()));
+                    }
+                }
             }
             return (schema.len() <= 1024
                 && schema.iter().all(|c| !dynamic(c))

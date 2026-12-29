@@ -13,14 +13,14 @@ pub(crate) use calc::calculator;
 use calc::formula;
 pub(crate) use fields::concat_fields;
 use fields::{
-    checksum, coalesce, field_splitter, if_null, random_value, repeat_fields, sequence,
+    checksum, coalesce, fake, field_splitter, if_null, random_value, repeat_fields, sequence,
     value_mapper, without_leading_zeros,
 };
 use grid::grid;
 pub(crate) use rows::group_by;
 use rows::{
-    analytic_query, denormaliser, from_result, merge_join, merge_rows, normaliser, sort_rows,
-    split_to_rows, stream_lookup, switch_case, unique, validator,
+    analytic_query, denormaliser, from_result, fuzzy_match, merge_join, merge_rows, normaliser,
+    sort_rows, split_to_rows, stream_lookup, switch_case, text_chunker, unique, validator,
 };
 use strings::{regex_eval, replace_string, string_cut, string_operation};
 
@@ -210,6 +210,8 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
         "StreamLookup" => stream_lookup(s, notes),
+        "FuzzyMatch" => fuzzy_match(s, notes),
+        "TextChunker" => text_chunker(s),
         "SwitchCase" => switch_case(s),
         "Validator" => validator(s, notes),
         "ConcatFields" => concat_fields(s, notes, None),
@@ -233,6 +235,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
         "RandomValue" => random_value(s, notes),
+        "Fake" => fake(s, notes),
         "FileExists" => (|| {
             if flag(e, "addresultfilenames") {
                 return Err("adding existing files to result filenames is not supported".into());

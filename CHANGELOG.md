@@ -7,8 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `db-query` with `execute` can run all rows in one transaction
+  (`transaction = true`, PostgreSQL and SQLite), and `run --check` notes
+  when rows written by a `db-query` stay after a failed run.
+
+- Hop import of the CrateDB bulk loader, as an insert per row over CrateDB's PostgreSQL protocol (slower than Hop's bulk load). CrateDB has no transactions, so a failed run leaves the rows already inserted. The Hop 2.20 client has no such transform; loads were checked on a real CrateDB.
+- Hop import of pgvector upsert, as SQL run for each row. The Hop 2.20 client has no such transform; the tables were checked on a real pgvector server. All rows are committed together when the run succeeds; deleting a document's chunks first, an id field and extra columns are not supported yet.
+- Hop import of Avro File Input, Avro Decode and Avro file output. The released Hop 2.20 client lacks these transforms, so outputs were checked with Hop's own integration test workflow, not against a running Hop. A schema file's names are not written, and Avro Decode does not keep the whole record as a column.
+- A `text-chunk` step (by characters, paragraphs or Markdown sections), and Hop import of Text Chunker.
+- A `fuzzy-lookup` step (Levenshtein distance or Soundex), and Hop import of Fuzzy match with those algorithms.
+- A `javascript` step (cargo feature `javascript`, on in released binaries) that runs a script for each row with QuickJS, limited to 256 MB of memory and 10 seconds per row. Hop import uses it for Modified Java Script Value scripts that cannot be converted to other steps. Hop runs them with Rhino, so results can differ; scripts that call Java or Hop internals stay unsupported.
+- Hop import: the Fake transform is converted to `calc` with the new `fake(kind)` function (names, books, companies, phone and random numbers, `en` locale). The values come from Hoppin's own lists, so they differ from Hop's.
+- Hop import: the Table exists and Columns exist actions are converted to a `row-count` action that reads the table or the columns.
+- Hop import: Metadata Injection into Execute row SQL script, including an injected connection name.
+- Hop import: Metadata Injection into MongoDB Input, Insert/Update, Get data from XML and Repeat Fields settings.
+- 211 more outputs compared with Apache Hop 2.20 (813 in all).
+
 ### Fixed
 
+- Hop import: the formula `POWER` of a blank field is 0, and the calculator's NVL into a String writes a true/false value as Y or N, as Hop does.
+- Hop import: an SQLite connection with an absolute database path became a relative one.
 - Loading text into a date and time column with fewer decimal places of a
   second than the value rounded it without saying so (MySQL `DATETIME` made
   `23:59:59.7` the next day). It now stops the load, like a rounded amount.

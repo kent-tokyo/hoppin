@@ -442,7 +442,10 @@ fn call(
             let (x, y) = (or(&a[0], "0"), or(&a[1], "0"));
             Ok(format!("mod(mod({x}, {y}) + {y}, {y})"))
         }
-        "POWER" => simple("power", 2..=2),
+        "POWER" => {
+            want(2..=2)?;
+            Ok(format!("power({}, {})", or(&a[0], "0"), or(&a[1], "0")))
+        }
         "ISEVEN" => {
             want(1..=1)?;
             Ok(format!("mod(round_down({}, 0), 2) = 0", a[0]))

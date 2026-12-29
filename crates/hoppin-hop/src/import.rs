@@ -600,6 +600,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "ExcelInput"
         | "ParquetFileOutput"
         | "ParquetFileInput"
+        | "AvroFileInput"
+        | "AvroDecode"
+        | "AvroOutput"
         | "TypeExitExcelWriterTransform" => files::step(s, notes),
         "Constant" | "Delay" | "KafkaProducerOutput" => other::step(s),
         "TableInput"
@@ -607,6 +610,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         | "ExecSql"
         | "ExecSQL"
         | "ExecSqlRow"
+        | "PgVectorUpsert"
+        | "CrateDBBulkLoader"
         | "DBLookup"
         | "DimensionLookup"
         | "CombinationLookup"

@@ -253,6 +253,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
         StepKind::JsonGroup(config) => Some(Box::new(crate::json_group::JsonGroup::new(
             config.as_ref().clone(),
         ))),
+        #[cfg(feature = "javascript")]
+        StepKind::JavaScript(config) => Some(Box::new(crate::javascript::JavaScript::new(
+            config.as_ref().clone(),
+        ))),
         StepKind::Mask(columns) => Some(Box::new(crate::mask::Mask::new(columns.to_vec()))),
         StepKind::Sequence {
             column,
