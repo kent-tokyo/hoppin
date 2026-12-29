@@ -23,6 +23,7 @@ For installation and a first run, start with the [project README](../README.md).
 
 ## Loading data
 
+- [Lost and duplicated rows](data-integrity.md)
 - [Period replace (monthly reload)](period-replace.md)
 - [Databases](databases.md)
 - [Snowflake](snowflake.md)

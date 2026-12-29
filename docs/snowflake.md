@@ -4,6 +4,8 @@ English | [日本語](snowflake.ja.md)
 
 `hoppin replace … --execute` runs a period replace plan ([period-replace.md](period-replace.md)) on Snowflake. Without `--execute` it only prints the SQL (dry run).
 
+What is checked about lost and duplicated rows: [data integrity](data-integrity.md).
+
 ## Connection settings (environment variables)
 
 Credentials are never written in job definitions or the repository; they come from environment variables.

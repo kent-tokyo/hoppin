@@ -8,6 +8,7 @@ PostgreSQL, MySQL, SQL Server, Oracle, SQLite, or files.
 - **Data pipelines in TOML**: filter, join, aggregate, pivot, and validate rows, or build the same pipeline in the web editor.
 - **Snowflake and database loading**: bulk loads, upserts, incremental reads, and replacing only the chosen months or days in one transaction.
 - **Excel and CSV as businesses send them**: old `.xls` files, title rows above the table, and legacy encodings such as Shift_JIS (CP932), GB18030, and Big5.
+- **Protection against lost and duplicated rows**: the critical logic of reloads, incremental loads and recovery is checked with TLA+ and Lean 4 ([what is checked](https://github.com/kent-tokyo/hoppin/blob/main/docs/data-integrity.md)).
 - **Apache Hop migration**: assess and import `.hpl` pipelines and `.hwf` workflows. Pentaho, Talend, and KNIME files can be imported too.
 
 See the [benchmarks](https://github.com/kent-tokyo/hoppin/blob/main/benchmarks/README.md)
