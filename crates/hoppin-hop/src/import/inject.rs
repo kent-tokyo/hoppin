@@ -25,6 +25,25 @@ type Keys = &'static [(&'static str, &'static str)];
 /// Settings written once: (transform type, container, keys).
 const TAGS: &[(&str, Option<&str>, Keys)] = &[
     (
+        "MongoDbInput",
+        None,
+        &[("CONNECTION", "connection"), ("COLLECTION", "collection")],
+    ),
+    (
+        "InsertUpdate",
+        Some("lookup"),
+        &[("TABLE_NAME", "table"), ("SCHEMA_NAME", "schema")],
+    ),
+    (
+        "getXMLData",
+        None,
+        &[
+            ("loopxpath", "loopxpath"),
+            ("XmlField", "XmlField"),
+            ("IsInFields", "IsInFields"),
+        ],
+    ),
+    (
         "Sequence",
         None,
         &[
@@ -129,6 +148,64 @@ const TAGS: &[(&str, Option<&str>, Keys)] = &[
 
 /// Lists of settings: (transform type, container, item, keys).
 const ROWS: &[(&str, Option<&str>, &str, Keys)] = &[
+    (
+        "MongoDbInput",
+        Some("mongo_fields"),
+        "mongo_field",
+        &[
+            ("FIELD_NAME", "field_name"),
+            ("FIELD_PATH", "field_path"),
+            ("FIELD_TYPE", "field_type"),
+        ],
+    ),
+    (
+        "InsertUpdate",
+        Some("lookup"),
+        "key",
+        &[
+            ("KEY_STREAM", "name"),
+            ("KEY_LOOKUP", "field"),
+            ("KEY_CONDITION", "condition"),
+            ("KEY_STREAM2", "name2"),
+        ],
+    ),
+    (
+        "InsertUpdate",
+        Some("lookup"),
+        "value",
+        &[
+            ("UPDATE_LOOKUP", "name"),
+            ("UPDATE_STREAM", "rename"),
+            ("UPDATE_FLAG", "update"),
+        ],
+    ),
+    (
+        "getXMLData",
+        Some("fields"),
+        "field",
+        &[
+            ("name", "name"),
+            ("xPath", "xpath"),
+            ("element_type", "element_type"),
+            ("result_type", "result_type"),
+            ("type", "type"),
+            ("format", "format"),
+            ("group", "group"),
+            ("decimal", "decimal"),
+        ],
+    ),
+    (
+        "RepeatFields",
+        Some("repeats"),
+        "field",
+        &[
+            ("source_field", "source_field"),
+            ("target_field", "target_field"),
+            ("type", "type"),
+            ("indicator_field_name", "indicator_field_name"),
+            ("indicator_value", "indicator_value"),
+        ],
+    ),
     (
         "SelectValues",
         Some("fields"),
@@ -404,6 +481,7 @@ const ROWS: &[(&str, Option<&str>, &str, Keys)] = &[
 
 /// Lists of single values: (transform type, key, container, item).
 const ITEMS: &[(&str, &str, &str, &str)] = &[
+    ("RepeatFields", "GROUP_FIELD", "group_fields", "group_field"),
     ("MergeRows", "KEY_FIELDS", "keys", "key"),
     ("MergeRows", "VALUE_FIELDS", "values", "value"),
     ("ExcelInput", "FILENAME", "file", "name"),
