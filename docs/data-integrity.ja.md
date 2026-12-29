@@ -21,6 +21,9 @@
 | 予定時刻の実行が 2 回始まる、記録なしに飛ばされる | `hoppin serve` のスケジュール | TLA+ `Scheduler` |
 | 途中のステップが失敗したのに一部の出力が書かれる | パイプラインの実行 | TLA+ `Graph` |
 | 端数処理で金額がずれる | `round` などの丸め関数 | Lean 4 の[丸め](../formal/rounding/README.md) |
+| 小数点以下のずっと後ろだけが違う値を同じとみなす | パイプラインの実行 | Lean 4 の[小数](../formal/decimal/README.md) |
+| 現在の版より前の日付の変更で、`dimension` の履歴の期間が重なる | 標準の動作。その行は拒否される | Lean 4 の[ディメンション](../formal/dimension/README.md) |
+| メモリに収まらない集計が、収まる場合と違う結果になる | パイプラインの実行 | Lean 4 の[退避](../formal/spill/README.md) |
 
 権限、変更の承認、環境間の移送の検証は [formal/](../formal/README.md) にあります。
 

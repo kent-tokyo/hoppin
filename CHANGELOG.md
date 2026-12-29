@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `dimension`: a change dated before the current version of its key ended that
+  version before it began and added one covering older versions. Such a row is
+  now rejected.
+- `group-by` on disk, `sort`, `join` and `unique-consecutive` took `-0.0` and
+  `0.0` as different values; a grouping larger than `memory` could give one
+  group more than a smaller one.
+
 ### Changed
 
 - Docs: a new guide to how Hoppin prevents lost and duplicated rows and what is checked with TLA+ and Lean 4 ([data integrity](docs/data-integrity.md)); the READMEs and package descriptions say so.

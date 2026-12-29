@@ -27,6 +27,9 @@ engine. Read [the limits](#limits) with them.
 | One scheduled time starts twice, or is skipped with no record | `hoppin serve` schedules | TLA+ `Scheduler` |
 | A step graph writes some outputs although a step failed | Pipeline execution | TLA+ `Graph` |
 | Rounding changes an amount | `round` and related functions | Lean 4 [rounding](../formal/rounding/README.md) |
+| Values that differ only far behind the decimal point count as one | Pipeline execution | Lean 4 [decimals](../formal/decimal/README.md) |
+| A change dated before the current version leaves a `dimension` history that overlaps | On by default; the row is rejected | Lean 4 [dimension](../formal/dimension/README.md) |
+| A grouping too large for memory gives other results than one that fits | Pipeline execution | Lean 4 [spill](../formal/spill/README.md) |
 
 Related checks on who may change what, approval and transfer between
 environments are listed in [formal/](../formal/README.md).
