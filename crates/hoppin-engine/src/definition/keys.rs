@@ -42,6 +42,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "rules",
             "rules-file",
             "rules-version",
+            "rules-sha256",
             "report-column",
             "memory",
         ],

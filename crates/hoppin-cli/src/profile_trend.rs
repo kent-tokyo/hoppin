@@ -6,10 +6,12 @@ const HELP: &str = "\
 hoppin profile-trend: compare the reports of the profile step across runs
 
 Usage:
-  hoppin profile-trend [--max-null-increase RATE] [--max-row-change RATE] [--json] REPORT REPORT...
+  hoppin profile-trend [--max-null-increase RATE] [--max-row-change RATE]
+                       [--fail-on-type-change] [--json] REPORT REPORT...
 
 Give the reports oldest first. Each is the output of a pipeline that ends in a
-`profile` step, written as CSV or JSON. Rates are fractions: 0.05 is 5%.
+`profile` step, written as CSV or JSON, one report per file. Rates are
+fractions such as 0.05 (5%) and are compared exactly, from the counts.
 Exit status: 0, 2 when a limit is exceeded, 1 invalid input.";
 
 /// The report in a file the profile step's output was written to.
@@ -27,14 +29,20 @@ fn read_report(path: &str) -> Result<Value, String> {
             .iter()
             .position(|h| h == "profile")
             .ok_or_else(|| fail("no `profile` column".into()))?;
-        let record = csv
-            .records()
+        let mut records = csv.records();
+        let record = records
             .next()
             .ok_or_else(|| fail("no report".into()))?
             .map_err(|e| fail(e.to_string()))?;
+        if records.next().is_some() {
+            return Err(fail("holds more than one report".into()));
+        }
         Value::String(record.get(column).unwrap_or_default().into())
     };
     if let Value::Array(rows) = value {
+        if rows.len() > 1 {
+            return Err(fail("holds more than one report".into()));
+        }
         value = rows.into_iter().next().unwrap_or_default();
     }
     if let Some(inner) = value.get("profile") {
@@ -56,25 +64,63 @@ fn column<'a>(report: &'a Value, name: &str) -> Option<&'a Value> {
         .find(|c| c["column"] == name)
 }
 
+/// A limit as the decimal fraction written: `digits / scale`.
+#[derive(Clone, Copy)]
+struct Rate {
+    digits: u128,
+    scale: u128,
+}
+
+fn parse_rate(text: &str) -> Option<Rate> {
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let digits = format!("{whole}{part}");
+    if digits.is_empty() || part.len() > 12 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(Rate {
+        digits: digits.parse().ok().filter(|d| *d <= u128::from(u64::MAX))?,
+        scale: 10u128.pow(part.len() as u32),
+    })
+}
+
+/// `num / den` is more than the limit; a change from nothing is, too.
+fn above(num: u128, den: u128, limit: Rate) -> bool {
+    match (num.checked_mul(limit.scale), limit.digits.checked_mul(den)) {
+        _ if num == 0 => false,
+        _ if den == 0 => true,
+        (Some(a), Some(b)) => a > b,
+        (a, _) => a.is_none(),
+    }
+}
+
+/// NULL values and sampled values of a column, when the report says both.
+fn nulls(report: &Value, column: &Value) -> Option<(u128, u128)> {
+    let nulls = column["null_count"].as_u64()?;
+    let sampled = report["sampled_rows"].as_u64()?;
+    (nulls <= sampled).then_some((u128::from(nulls), u128::from(sampled)))
+}
+
+fn percent(column: &Value) -> String {
+    column["null_rate"]
+        .as_f64()
+        .map_or_else(|| "?".into(), |r| format!("{:.2}%", r * 100.0))
+}
+
 struct Limits {
-    null_increase: Option<f64>,
-    row_change: Option<f64>,
+    null_increase: Option<Rate>,
+    row_change: Option<Rate>,
+    type_change: bool,
 }
 
 /// What changed beyond the limits between each run and the one before it.
-fn exceeded(files: &[String], reports: &[Value], limits: &Limits) -> Vec<String> {
+fn exceeded(files: &[String], reports: &[Value], limits: &Limits) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     for i in 1..reports.len() {
         let (before, after, file) = (&reports[i - 1], &reports[i], &files[i]);
         if let Some(limit) = limits.row_change {
-            let a = before["rows_seen"].as_u64().unwrap_or(0) as f64;
-            let b = after["rows_seen"].as_u64().unwrap_or(0) as f64;
-            let change = if a == 0.0 {
-                if b == 0.0 { 0.0 } else { f64::INFINITY }
-            } else {
-                (b - a).abs() / a
-            };
-            if change > limit {
+            let a = before["rows_seen"].as_u64().unwrap_or(0);
+            let b = after["rows_seen"].as_u64().unwrap_or(0);
+            if above(u128::from(a.abs_diff(b)), u128::from(a), limit) {
                 found.push(format!("{file}: rows changed from {a} to {b}"));
             }
         }
@@ -85,25 +131,53 @@ fn exceeded(files: &[String], reports: &[Value], limits: &Limits) -> Vec<String>
                 continue;
             };
             if let Some(limit) = limits.null_increase {
-                let a = c["null_rate"].as_f64().unwrap_or(0.0);
-                let b = now["null_rate"].as_f64().unwrap_or(0.0);
-                if b - a > limit {
+                let counts = |report, column, file: &str| {
+                    nulls(report, column).ok_or_else(|| {
+                        format!(
+                            "{file}: no NULL count for column `{name}`, so it cannot be checked"
+                        )
+                    })
+                };
+                let (a, an) = counts(before, c, &files[i - 1])?;
+                let (b, bn) = counts(after, now, file)?;
+                // b/bn - a/an > limit, without rounding.
+                if let Some(rise) = (b * an).checked_sub(a * bn)
+                    && above(rise, an * bn, limit)
+                {
                     found.push(format!(
-                        "{file}: column `{name}` NULL rate rose from {:.2}% to {:.2}%",
-                        a * 100.0,
-                        b * 100.0
+                        "{file}: column `{name}` NULL rate rose from {} to {}",
+                        percent(c),
+                        percent(now)
                     ));
                 }
             }
+            if limits.type_change && c["inferred_type"] != now["inferred_type"] {
+                found.push(format!(
+                    "{file}: column `{name}` type changed from {} to {}",
+                    c["inferred_type"].as_str().unwrap_or("?"),
+                    now["inferred_type"].as_str().unwrap_or("?")
+                ));
+            }
         }
     }
-    found
+    Ok(found)
+}
+
+/// Why the rates of two runs may not be comparable.
+fn warnings(files: &[String], reports: &[Value]) -> Vec<String> {
+    files
+        .iter()
+        .zip(reports)
+        .filter(|(_, r)| r["complete"] != true)
+        .map(|(f, _)| format!("{f}: rates are of a sample, not of all rows"))
+        .collect()
 }
 
 pub fn run(args: &[String]) -> Result<u8, String> {
     let mut limits = Limits {
         null_increase: None,
         row_change: None,
+        type_change: false,
     };
     let mut as_json = false;
     let mut files = Vec::new();
@@ -111,8 +185,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     while let Some(a) = args.next() {
         let mut rate = || {
             args.next()
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|v| v.is_finite() && *v >= 0.0)
+                .and_then(|v| parse_rate(v))
                 .ok_or_else(|| format!("{a} needs a rate such as 0.05"))
         };
         match a.as_str() {
@@ -122,6 +195,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             }
             "--max-null-increase" => limits.null_increase = Some(rate()?),
             "--max-row-change" => limits.row_change = Some(rate()?),
+            "--fail-on-type-change" => limits.type_change = true,
             "--json" => as_json = true,
             o if o.starts_with('-') => return Err(format!("unknown option {o}")),
             _ => files.push(a.clone()),
@@ -145,7 +219,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             names.push(name);
         }
     }
-    let found = exceeded(&files, &reports, &limits);
+    let found = exceeded(&files, &reports, &limits)?;
+    let warnings = warnings(&files, &reports);
     if as_json {
         let runs: Vec<Value> = files
             .iter()
@@ -156,7 +231,10 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 })).collect::<Vec<_>>()})
             })
             .collect();
-        println!("{}", json!({"runs": runs, "exceeded": found}));
+        println!(
+            "{}",
+            json!({"runs": runs, "exceeded": found, "warnings": warnings})
+        );
     } else {
         for (file, r) in files.iter().zip(&reports) {
             let sampled = if r["complete"] == false {
@@ -171,14 +249,17 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             for (file, r) in files.iter().zip(&reports) {
                 match column(r, name) {
                     Some(c) => println!(
-                        "  {file}: {}, NULL {:.2}%, distinct {:.2}%",
+                        "  {file}: {}, NULL {}, distinct {:.2}%",
                         c["inferred_type"].as_str().unwrap_or("?"),
-                        c["null_rate"].as_f64().unwrap_or(0.0) * 100.0,
+                        percent(c),
                         c["unique_rate"].as_f64().unwrap_or(0.0) * 100.0,
                     ),
                     None => println!("  {file}: not there"),
                 }
             }
+        }
+        for line in &warnings {
+            println!("\nwarning: {line}");
         }
         if !found.is_empty() {
             println!("\nbeyond the limits:");
@@ -188,4 +269,49 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         }
     }
     Ok(if found.is_empty() { 0 } else { 2 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rise_equal_to_the_limit_is_within_it() {
+        let report = |n: u64, total: u64| {
+            json!({"rows_seen": total, "sampled_rows": total, "complete": true,
+                   "columns": [{"column": "a", "null_count": n}]})
+        };
+        let files = ["a".to_string(), "b".to_string()];
+        for limit in ["0.01", "0.05", "0.1", "0.2"] {
+            let limits = Limits {
+                null_increase: parse_rate(limit),
+                row_change: None,
+                type_change: false,
+            };
+            let step = (limit.parse::<f64>().unwrap() * 100.0).round() as u64;
+            for from in 0..=100 - step {
+                let at = [report(from, 100), report(from + step, 100)];
+                assert!(
+                    exceeded(&files, &at, &limits).unwrap().is_empty(),
+                    "{limit} {from}"
+                );
+                if from + step < 100 {
+                    let over = [report(from, 100), report(from + step + 1, 100)];
+                    assert_eq!(exceeded(&files, &over, &limits).unwrap().len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_count_is_not_zero() {
+        let report = json!({"rows_seen": 1, "columns": [{"column": "a"}]});
+        let limits = Limits {
+            null_increase: parse_rate("0.1"),
+            row_change: None,
+            type_change: false,
+        };
+        let files = ["a".to_string(), "b".to_string()];
+        assert!(exceeded(&files, &[report.clone(), report], &limits).is_err());
+    }
 }

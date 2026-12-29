@@ -177,6 +177,9 @@ impl Transform for Gate {
             if let Some(version) = &self.config.rules_version {
                 report["rules_version"] = version.clone().into();
             }
+            if let Some(digest) = &self.config.rules_sha256 {
+                report["rules_sha256"] = digest.clone().into();
+            }
             reports.push(report);
         }
         if let Some(failure) = failure {

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.30] - 2026-12-29
+
+### Added
+
+- `quality-gate` can pin its rules file with `rules-sha256`, and the report
+  carries the digest.
+- `hoppin profile-trend --fail-on-type-change`, and a warning for sampled
+  reports.
+
+### Fixed
+
+- `profile-trend --max-null-increase` no longer reports a rise equal to the
+  limit (for example 30% to 40% with 0.1); rates are compared from the counts.
+  A report without NULL counts, or a file with several reports, is an error
+  instead of counting as 0% or reading only the first.
+
 ## [0.8.29] - 2026-12-29
 
 ### Added
@@ -1513,7 +1529,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.29...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.30...HEAD
+[0.8.30]: https://github.com/kent-tokyo/hoppin/compare/v0.8.29...v0.8.30
 [0.8.29]: https://github.com/kent-tokyo/hoppin/compare/v0.8.28...v0.8.29
 [0.8.28]: https://github.com/kent-tokyo/hoppin/compare/v0.8.27...v0.8.28
 [0.8.27]: https://github.com/kent-tokyo/hoppin/compare/v0.8.26...v0.8.27
