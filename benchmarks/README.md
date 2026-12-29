@@ -4,20 +4,20 @@ English | [Japanese](README.ja.md)
 
 [Advanced lookup acceptance baseline](reliability-lookup-2026-12-27.md): eight match modes and temporal lookup, 1M main rows, 100k master keys, exact full-output verification. This is a current-build baseline, separate from the Hop comparisons below.
 
-**Six typical Apache Hop pipelines run 7.3–27× faster in Hoppin** at
-1 million rows (Excel: 100,000) and 4.0–8.5× faster at 10 million, from the
+**Six typical Apache Hop pipelines run 6.4–25× faster in Hoppin** at
+1 million rows (Excel: 100,000) and 3.6–7.0× faster at 10 million, from the
 same `.hpl` files and with the same output rows. Hoppin starts in
 milliseconds, and it converts a 10 GB CSV file in 42 seconds with 13 MiB of
 memory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="charts/hop-time.en.dark.svg">
-  <img src="charts/hop-time.en.light.svg" alt="Time for six pipelines at 1M rows: Hoppin 0.25 to 1.64 s, Apache Hop 6.09 to 11.89 s">
+  <img src="charts/hop-time.en.light.svg" alt="Time for six pipelines at 1M rows: Hoppin 0.23 to 1.41 s, Apache Hop 4.93 to 8.98 s">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="charts/hop-memory.en.dark.svg">
-  <img src="charts/hop-memory.en.light.svg" alt="Peak memory for the same pipelines: Hoppin 21 to 327 MiB, Apache Hop 426 to 995 MiB">
+  <img src="charts/hop-memory.en.light.svg" alt="Peak memory for the same pipelines: Hoppin 24 to 329 MiB, Apache Hop 528 to 1,026 MiB">
 </picture>
 
 Every number on this page links to a record with the versions, the machine,
@@ -28,23 +28,23 @@ the method and the limits of the comparison, and you can
 
 ### The same pipelines in Apache Hop 2.20
 
-Hoppin 0.8.18 (measured before its release) imported each `.hpl` file
+Hoppin 0.8.33 imported each `.hpl` file
 unedited. Linux cloud VM with 4 CPUs, medians, start-up included, output rows
-compared after every run. [Record](hop-2026-12-26-0.8.18.md)
+compared after every run. [Record](hop-2026-12-29-0.8.33.md)
 
 | Pipeline | Hoppin, 1M rows | Hop, 1M rows | Faster | Hoppin, 10M rows | Hop, 10M rows | Faster |
 |---|---:|---:|---:|---:|---:|---:|
-| Excel → CSV (100,000 rows) | 0.25 s | 6.76 s | **27.0×** | – | – | – |
-| CSV, CP932 → UTF-8 | 0.34 s | 6.09 s | **18.0×** | 3.13 s | 26.61 s | **8.5×** |
-| Look up a 100,000-row master | 0.72 s | 8.36 s | **11.6×** | 6.12 s | 33.86 s | **5.5×** |
-| Group by two columns, sum and count | 0.65 s | 6.41 s | **9.9×** | 5.99 s | 23.79 s | **4.0×** |
-| Filter and calculate | 0.88 s | 7.75 s | **8.8×** | 8.46 s | 39.59 s | **4.7×** |
-| Sort by two text columns | 1.64 s | 11.89 s | **7.3×** | 16.33 s | 72.27 s | **4.4×** |
+| Excel → CSV (100,000 rows) | 0.23 s | 5.69 s | **25.0×** | – | – | – |
+| CSV, CP932 → UTF-8 | 0.31 s | 5.27 s | **16.9×** | 3.16 s | 22.20 s | **7.0×** |
+| Group by two columns, sum and count | 0.34 s | 4.93 s | **14.7×** | 3.40 s | 15.25 s | **4.5×** |
+| Look up a 100,000-row master | 0.64 s | 6.73 s | **10.5×** | 4.84 s | 24.74 s | **5.1×** |
+| Filter and calculate | 0.67 s | 6.32 s | **9.4×** | 6.40 s | 30.31 s | **4.7×** |
+| Sort by two text columns | 1.41 s | 8.98 s | **6.4×** | 14.55 s | 53.06 s | **3.6×** |
 
-Hop takes 3.6 s to start and Hoppin 5 ms, which matters most for small jobs.
-Without start-up Hoppin is 4.4–13× faster at 1M rows and 3.4–7.4× at 10M.
+Hop takes 2.8 s to start and Hoppin 5 ms, which matters most for small jobs.
+Without start-up Hoppin is 4.4–13× faster at 1M rows and 3.5–6.1× at 10M.
 
-Do not compare these times with the [2026-12-23 record](hop-2026-12-23.md): it
+Do not compare these times with the [0.8.18 record](hop-2026-12-26-0.8.18.md): it
 used another VM.
 
 ### CSV commands and Snowflake loads against Apache Hop 2.20
@@ -187,6 +187,7 @@ extension characters and quoted commas.
 | Date | Record | Machine |
 |---|---|---|
 | 2026-12-29 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.33](faucet-2026-12-29.md) | Cloud VM |
+| 2026-12-29 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.33](hop-2026-12-29-0.8.33.md) | Cloud VM |
 | 2026-12-26 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.18](hop-2026-12-26-0.8.18.md) | Cloud VM |
 | 2026-12-26 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.17](hop-2026-12-26.md) | Cloud VM |
 | 2026-12-26 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.17](faucet-2026-12-26.md) | Cloud VM |

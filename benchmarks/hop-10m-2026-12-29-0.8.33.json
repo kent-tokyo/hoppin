@@ -1,0 +1,241 @@
+{
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "hoppin": "hoppin 0.8.33",
+  "hoppin_binary_sha256": "5a8eed2d76bb3ddacdaf6e9d97f000e279c6ea9daab72e9e15d3bb5b7021d610",
+  "hop_options": "-Xmx2048m",
+  "runs": 3,
+  "warmup": 1,
+  "results": [
+    {
+      "task": "convert",
+      "label": "CSV, CP932 → UTF-8",
+      "rows": 10000000,
+      "output_rows": 10000000,
+      "rows_sha256": "e9ad45b4f0c9c1021638565752f46765cbaed4f3f0c34b76c23994d7135b76b6",
+      "pipeline_sha256": "a6db784b4a4d0e5ecd65c8601ff383b3bce0b10659c3927a909556085a6a9312",
+      "engines": {
+        "hop": {
+          "median_seconds": 22.195,
+          "median_peak_rss_bytes": 626409472,
+          "samples": [
+            {
+              "seconds": 21.5352,
+              "peak_rss_bytes": 605138944
+            },
+            {
+              "seconds": 22.195,
+              "peak_rss_bytes": 626409472
+            },
+            {
+              "seconds": 23.0506,
+              "peak_rss_bytes": 630620160
+            }
+          ]
+        },
+        "hoppin": {
+          "median_seconds": 3.1646,
+          "median_peak_rss_bytes": 28168192,
+          "samples": [
+            {
+              "seconds": 3.3896,
+              "peak_rss_bytes": 28327936
+            },
+            {
+              "seconds": 3.0946,
+              "peak_rss_bytes": 27930624
+            },
+            {
+              "seconds": 3.1646,
+              "peak_rss_bytes": 28168192
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "sort",
+      "label": "Sort by two text columns",
+      "rows": 10000000,
+      "output_rows": 10000000,
+      "rows_sha256": "bf8b182d5ee279d91c4feae40b74dc7f0b93e8bdb0e5a5655fec5ded181bdd5f",
+      "pipeline_sha256": "b7356fd4c92f9f8ed5cdd9380bca11693bd046d786cb3083147916c8626918ec",
+      "engines": {
+        "hop": {
+          "median_seconds": 53.061,
+          "median_peak_rss_bytes": 1493311488,
+          "samples": [
+            {
+              "seconds": 54.4642,
+              "peak_rss_bytes": 1527009280
+            },
+            {
+              "seconds": 51.7017,
+              "peak_rss_bytes": 1401872384
+            },
+            {
+              "seconds": 53.061,
+              "peak_rss_bytes": 1493311488
+            }
+          ]
+        },
+        "hoppin": {
+          "median_seconds": 14.5547,
+          "median_peak_rss_bytes": 344571904,
+          "samples": [
+            {
+              "seconds": 14.9129,
+              "peak_rss_bytes": 344571904
+            },
+            {
+              "seconds": 13.3167,
+              "peak_rss_bytes": 344743936
+            },
+            {
+              "seconds": 14.5547,
+              "peak_rss_bytes": 344457216
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "group",
+      "label": "Group by two columns, sum and count",
+      "rows": 10000000,
+      "output_rows": 64,
+      "rows_sha256": "1019bd63ff5befe2ff281a8c4935e15669e9c16ccca1b05399ee0e6dac9b74e4",
+      "pipeline_sha256": "062c3bee68900e92bf040316fdf22320261e0ce55a772c8f17582bb9b6c77785",
+      "engines": {
+        "hop": {
+          "median_seconds": 15.2525,
+          "median_peak_rss_bytes": 615235584,
+          "samples": [
+            {
+              "seconds": 15.2525,
+              "peak_rss_bytes": 541126656
+            },
+            {
+              "seconds": 15.5389,
+              "peak_rss_bytes": 664281088
+            },
+            {
+              "seconds": 15.2144,
+              "peak_rss_bytes": 615235584
+            }
+          ]
+        },
+        "hoppin": {
+          "median_seconds": 3.4036,
+          "median_peak_rss_bytes": 25350144,
+          "samples": [
+            {
+              "seconds": 3.5844,
+              "peak_rss_bytes": 24977408
+            },
+            {
+              "seconds": 3.4036,
+              "peak_rss_bytes": 27811840
+            },
+            {
+              "seconds": 3.3144,
+              "peak_rss_bytes": 25350144
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "lookup",
+      "label": "Look up a 100,000-row master",
+      "rows": 10000000,
+      "output_rows": 10000000,
+      "rows_sha256": "dd032452fb41c3e77fdb418445b3b24a0f6ff324f00bccaa4525fd03cc7a363c",
+      "pipeline_sha256": "7dec0da097d74ab79fc0e22b586b46d8716296d499b795421007097e6d08d418",
+      "engines": {
+        "hop": {
+          "median_seconds": 24.7389,
+          "median_peak_rss_bytes": 681484288,
+          "samples": [
+            {
+              "seconds": 24.5613,
+              "peak_rss_bytes": 683737088
+            },
+            {
+              "seconds": 24.7389,
+              "peak_rss_bytes": 651243520
+            },
+            {
+              "seconds": 26.7458,
+              "peak_rss_bytes": 681484288
+            }
+          ]
+        },
+        "hoppin": {
+          "median_seconds": 4.8402,
+          "median_peak_rss_bytes": 76451840,
+          "samples": [
+            {
+              "seconds": 5.029,
+              "peak_rss_bytes": 68096000
+            },
+            {
+              "seconds": 4.6797,
+              "peak_rss_bytes": 76451840
+            },
+            {
+              "seconds": 4.8402,
+              "peak_rss_bytes": 78159872
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "filter",
+      "label": "Filter and calculate",
+      "rows": 10000000,
+      "output_rows": 7997743,
+      "rows_sha256": "a0feaf8ec40a60428c49cf354aadac86a2bef471a351b0607dbde4a6d7dafc2a",
+      "pipeline_sha256": "46333b0ee3df197c6e13a613410b0c4aed5a1ba6f139087d4b983b19b8b4d405",
+      "engines": {
+        "hop": {
+          "median_seconds": 30.3082,
+          "median_peak_rss_bytes": 780865536,
+          "samples": [
+            {
+              "seconds": 30.3082,
+              "peak_rss_bytes": 781352960
+            },
+            {
+              "seconds": 28.8022,
+              "peak_rss_bytes": 721620992
+            },
+            {
+              "seconds": 30.7599,
+              "peak_rss_bytes": 780865536
+            }
+          ]
+        },
+        "hoppin": {
+          "median_seconds": 6.4047,
+          "median_peak_rss_bytes": 28422144,
+          "samples": [
+            {
+              "seconds": 6.1811,
+              "peak_rss_bytes": 30490624
+            },
+            {
+              "seconds": 6.5274,
+              "peak_rss_bytes": 28422144
+            },
+            {
+              "seconds": 6.4047,
+              "peak_rss_bytes": 28422144
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
