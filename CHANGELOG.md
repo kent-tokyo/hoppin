@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop import: `LEN` and the Calculator's string length count UTF-16 units as Hop
+  does (an emoji is 2).
+- Hop import: a Text File Output with a header writes it even when no row comes,
+  as Hop does.
 - Hop import: a whole-word Replace In String treats only ASCII letters and digits as
   words unless the step is set to Unicode, as Hop does.
 - Hop import: the formula `POWER` of a blank field is 0, and the calculator's NVL into a String writes a true/false value as Y or N, as Hop does.

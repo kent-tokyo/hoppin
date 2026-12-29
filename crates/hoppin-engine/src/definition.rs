@@ -202,6 +202,8 @@ pub enum StepKind {
         null_tokens: Vec<(String, String)>,
         hop_compat: bool,
         hop_enclosure_fix_disabled: bool,
+        /// With `hop-compat`: the header is written when there are no rows.
+        header_when_empty: bool,
         validate_csv: bool,
         quote_all: bool,
         min_rows: u64,

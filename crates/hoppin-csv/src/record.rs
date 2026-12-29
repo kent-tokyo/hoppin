@@ -136,6 +136,7 @@ pub struct CsvSink<W: Write> {
     safe_csv: bool,
     string_types: Vec<bool>,
     header_written: bool,
+    header_when_empty: bool,
     null_tokens: Vec<(String, String)>,
     resolved_nulls: Vec<Option<String>>,
     null_token: Option<String>,
@@ -229,6 +230,7 @@ impl<W: Write> CsvSink<W> {
             safe_csv: false,
             string_types: Vec::new(),
             header_written: false,
+            header_when_empty: false,
             null_tokens: Vec::new(),
             resolved_nulls: Vec::new(),
             null_token: options.null_token.clone(),
@@ -268,6 +270,13 @@ impl<W: Write> CsvSink<W> {
         self.hop_format = enabled;
         self.hop_fix_disabled = fix_disabled;
         self.safe_csv = safe_csv;
+        self
+    }
+
+    /// In Hop format the header waits for the first row; write it at the end
+    /// even without one.
+    pub fn with_header_when_empty(mut self, enabled: bool) -> CsvSink<W> {
+        self.header_when_empty = enabled;
         self
     }
 
@@ -450,6 +459,28 @@ impl<W: Write> RecordSink for CsvSink<W> {
     }
 
     fn finish(&mut self) -> Result<(), DataError> {
+        if self.hop_format
+            && self.header
+            && self.header_when_empty
+            && !self.header_written
+            && !self.header_fields.is_empty()
+        {
+            match self
+                .encoder
+                .write_hop_line(
+                    &self.header_fields,
+                    &self.string_types,
+                    true,
+                    self.hop_fix_disabled,
+                    self.safe_csv,
+                    &mut self.out,
+                )
+                .map_err(|e| self.io(e))?
+            {
+                Ok(()) => self.header_written = true,
+                Err(reason) => return Err(DataError::new(Location::file(&self.name), reason)),
+            }
+        }
         if self.footer && self.wrote_row && !self.header_fields.is_empty() {
             let result = if self.hop_format {
                 self.encoder.write_hop_line(

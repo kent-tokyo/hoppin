@@ -469,7 +469,8 @@ fn import_database_steps() {
     assert!(ok, "{out}{err}");
     let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
     assert!(ok, "{out}{err}");
-    assert_eq!(read_csv(dir.join("out/抽出.csv")), "");
+    // As Hop, the header is written although no row came.
+    assert_eq!(read_csv(dir.join("out/抽出.csv")), "sales_no,amount\n");
 
     let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
     assert!(
