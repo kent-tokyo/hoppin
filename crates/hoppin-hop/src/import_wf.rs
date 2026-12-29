@@ -211,6 +211,8 @@ pub fn convert(
         file, project, folder, env_values, &actions, &db.urls, &mut notes,
     );
     let runs = child_files(&mut actions, project, folder, &parameters, &mut notes);
+    let mut canvas_notes = crate::model::import_canvas_notes(file, &mut notes);
+    crate::import::spread(&mut layout, &mut canvas_notes);
     Ok(ImportedWorkflow {
         definition: WorkflowDef {
             keep_failures: false,
@@ -222,7 +224,7 @@ pub fn convert(
             actions,
             hops,
             layout,
-            canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
+            canvas_notes,
             setting_notes: Vec::new(),
             source_comments: crate::model::import_source_comments(
                 file, project, folder, &mut notes,

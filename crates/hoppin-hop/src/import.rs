@@ -40,6 +40,7 @@ pub(crate) mod text;
 use context::replace_text;
 pub(crate) use context::{DbCtx, HopTypes, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
+pub(crate) use finish::spread;
 use finish::{
     declared_types, end_branches, fold_file_names, integer_fields, pass_rows_on, place,
     split_repeated, tidy, typed_fields, yes,
@@ -301,6 +302,10 @@ fn convert_with_year_guards(
     })
     // A draft does not run, so its placeholders need no input.
     .and_then(|i| if file.draft { Ok(i) } else { tidy(i) })
+    .map(|mut i| {
+        spread(&mut i.definition.layout, &mut i.definition.canvas_notes);
+        i
+    })
 }
 
 /// `sftp://user:secret@host/x` → `sftp://user@host/x`; `None` when there is

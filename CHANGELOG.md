@@ -14,11 +14,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dimension` has `trim = false`, which makes leading and trailing spaces of
   text values count.
 - `javascript` step: `time-limit` stops the run when the script has taken that many seconds over all rows.
+- Web UI: a Hop file with steps that cannot be converted now opens as a
+  drawing that cannot be run, with those steps in red dashed boxes and the
+  reason for each. Steps with import remarks carry a warning mark, and the
+  remarks are shown in the step's settings. The import notes link to the
+  output comparison.
+- A JavaScript error names the script line, and the editor shows that line.
 
 ### Changed
 
 - `profile-trend --json` gives the NULL rate that the text output and the limits
   use (from the counts), with `null_count` and `sampled_rows`.
+- Imported Hop layouts whose step cards would cover each other are spread
+  apart, keeping the arrangement.
 
 ### Fixed
 
