@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.31] - 2026-12-29
+
+### Fixed
+
+- Incremental loads on SQLite date-time columns written with `T`, with
+  `.000` or without seconds read some rows again on every run, and could
+  skip rows added later. The condition now reads such values as Hoppin does.
+- Incremental loads on floating-point columns read some rows twice when two
+  values differed only past the 16th digit.
+- Incremental loads with `incremental-key`: when the last row had a NULL key,
+  rows added later with the same value were skipped.
+- Grouping, joins, lookups and `unique`: text values holding the control
+  character U+001F could make two different keys count as one.
+- `dimension` and `mask` compare numbers digit by digit: values that differ
+  only after 28 decimal places are no longer taken as equal.
+- `csv-input` with `quoted-empty` or `blank-row-columns`: after a value
+  holding a lone quote (such as `5" pipe`), empty rows were dropped and `""`
+  was not recognised.
+
 ## [0.8.30] - 2026-12-29
 
 ### Added
@@ -1529,7 +1548,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.30...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.31...HEAD
+[0.8.31]: https://github.com/kent-tokyo/hoppin/compare/v0.8.30...v0.8.31
 [0.8.30]: https://github.com/kent-tokyo/hoppin/compare/v0.8.29...v0.8.30
 [0.8.29]: https://github.com/kent-tokyo/hoppin/compare/v0.8.28...v0.8.29
 [0.8.28]: https://github.com/kent-tokyo/hoppin/compare/v0.8.27...v0.8.28
