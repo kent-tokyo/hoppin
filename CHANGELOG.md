@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Statements that would commit by themselves are refused.
 - `dimension` has `trim = false`, which makes leading and trailing spaces of
   text values count.
+- `javascript` step: `time-limit` stops the run when the script has taken that many seconds over all rows.
 
 ### Changed
 
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A time with more second decimals than a SQL Server `datetime2` or
   `datetimeoffset` column keeps stops the load instead of being rounded.
 - `profile-trend` no longer slows down with the square of the column count.
+- Import: a column listed twice in Hop's Sort rows is compared the way its last entry says, as Hop does. Before, rows could come out in another order.
 
 ## [0.8.34] - 2026-12-29
 

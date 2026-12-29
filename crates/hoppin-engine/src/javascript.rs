@@ -29,6 +29,14 @@ pub struct JavaScriptConfig {
     #[serde(default)]
     pub start: String,
     pub outputs: Vec<JsOutput>,
+    /// Stop the run once the script has taken this many seconds over all
+    /// rows together.
+    #[serde(
+        default,
+        rename = "time-limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub time_limit: Option<u64>,
 }
 
 pub(crate) const TYPES: &[&str] = &[
@@ -114,6 +122,8 @@ function truncDate(date, level) {
         /// Milliseconds after `born` at which the running script is stopped.
         deadline: Arc<AtomicU64>,
         born: Instant,
+        /// Time the script has run so far.
+        used: Duration,
     }
 
     fn error(message: impl Into<String>) -> DataError {
@@ -159,6 +169,7 @@ function truncDate(date, level) {
                 context: None,
                 deadline: Arc::new(AtomicU64::new(u64::MAX)),
                 born: Instant::now(),
+                used: Duration::ZERO,
             }
         }
 
@@ -180,8 +191,15 @@ function truncDate(date, level) {
             Ok(context)
         }
 
+        fn total(&self) -> Option<Duration> {
+            self.config.time_limit.map(Duration::from_secs)
+        }
+
         fn arm(&self) {
-            let until = (self.born.elapsed() + ROW_TIME_LIMIT).as_millis() as u64;
+            let left = self.total().map_or(ROW_TIME_LIMIT, |t| {
+                ROW_TIME_LIMIT.min(t.saturating_sub(self.used))
+            });
+            let until = (self.born.elapsed() + left).as_millis() as u64;
             self.deadline.store(until, Ordering::Relaxed);
         }
     }
@@ -352,6 +370,7 @@ function truncDate(date, level) {
             }
             let context = self.context.as_ref().expect("opened");
             self.arm();
+            let started = Instant::now();
             let made = context.with(|ctx| -> Result<Vec<Value>, String> {
                 for (i, name) in &self.inputs {
                     set(&ctx, name, &row.values[*i])?;
@@ -359,6 +378,18 @@ function truncDate(date, level) {
                 run(&ctx, &self.config.script)?;
                 self.config.outputs.iter().map(|o| take(&ctx, o)).collect()
             });
+            self.used += started.elapsed();
+            if let Some(limit) = self.total()
+                && self.used >= limit
+            {
+                return Err(DataError::new(
+                    Location::default().with_row(row.row),
+                    format!(
+                        "JavaScript: the script has taken more than the `time-limit` of {} seconds",
+                        limit.as_secs()
+                    ),
+                ));
+            }
             let made = made.map_err(|e| {
                 DataError::new(
                     Location::default().with_row(row.row),
@@ -382,6 +413,23 @@ mod tests {
     use crate::transform::Transform;
     use hoppin_core::data::{DataType, Field, Row, Schema, Value};
 
+    #[test]
+    fn the_time_limit_covers_all_rows() {
+        let mut step = JavaScript::new(JavaScriptConfig {
+            script: "var until = Date.now() + 400; while (Date.now() < until) {} var r = 1;".into(),
+            start: String::new(),
+            outputs: vec![],
+            time_limit: Some(1),
+        });
+        let input = Schema::new(vec![Field::new("a".to_string(), DataType::Integer)]);
+        step.output_schema(&input).unwrap();
+        let failed = (1..=5).find_map(|row| {
+            let values = vec![Value::Int(2)];
+            step.apply(Row { row, values }).err()
+        });
+        assert!(failed.unwrap().to_string().contains("time-limit"));
+    }
+
     fn run(script: &str, kind: &str) -> Result<Vec<Value>, String> {
         let mut step = JavaScript::new(JavaScriptConfig {
             script: script.into(),
@@ -392,6 +440,7 @@ mod tests {
                 kind: kind.into(),
                 replace: false,
             }],
+            time_limit: None,
         });
         let input = Schema::new(vec![Field::new("a".to_string(), DataType::Integer)]);
         step.output_schema(&input).map_err(|e| e.to_string())?;

@@ -877,6 +877,7 @@ fn javascript_step(s: &Step) -> Result<Vec<StepDef>, Option<String>> {
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::JavaScript(Box::new(JavaScriptConfig {
+            time_limit: None,
             script,
             start,
             outputs,
