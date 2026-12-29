@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Incremental loads on SQLite date-time columns written with `T`, with
+  `.000` or without seconds read some rows again on every run, and could
+  skip rows added later. The condition now reads such values as Hoppin does.
+- Incremental loads on floating-point columns read some rows twice when two
+  values differed only past the 16th digit.
+- Incremental loads with `incremental-key`: when the last row had a NULL key,
+  rows added later with the same value were skipped.
+
 ## [0.8.29] - 2026-12-29
 
 ### Added
