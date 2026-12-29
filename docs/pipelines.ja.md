@@ -139,7 +139,7 @@ file = "out/売上_${YM}.csv"
 | `properties-input` | `file`。`required`（true。`false` ならファイルがないとき行なし）: Java の `.properties` ファイルの 1 項目を 1 行とし、`key` と `value` を送る（コメント、`=`・`:`・空白の区切り、継続行、`\uXXXX` は Java と同じに読む。同じキーが 2 回あれば後の値）（入力） |
 | `kafka-input` | `servers`（`"host:9092"`。カンマ区切り）、`topic`。`from`（`"earliest"`（既定）または `"latest"`）、`idle-ms`（新しいレコードが来ないままこの時間が過ぎたら終わる。既定 5000）、`max-ms`、`max-rows`。トピックの全パーティションのレコードを読む。列は `key`、`message`（テキスト）、`topic`、`partition`、`offset`、`timestamp`（ミリ秒）。コンシューマーグループはなく、毎回最初（または最新）のレコードから読み、何もコミットしない。平文の接続のみ（TLS / SASL は未対応） |
 | `kafka-output` | `servers`、`topic`（または行ごとのトピックを表す列 `topic-column`）、`message`（レコードの値として送る列）、`key`（任意。同じキーのレコードは同じパーティションへ）。行ごとにレコードを送り（1,000 件ずつまとめて）、行はそのまま次へ渡す。レコードは実行の最後ではなく、行が流れるたびに送られる。ブランチの終点にできる |
-| `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
+| `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`）。`header-when-empty = true`（`hop-compat` と併用）は行がなくても見出しを書く |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
 | `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |

@@ -452,6 +452,9 @@ fn text_file_output_step(
         );
     }
     let header = yes(e, "header").unwrap_or(false);
+    // Hop creates the file when the pipeline starts, and writes the header
+    // into it although no row came.
+    let header_when_empty = header && yes(f, "do_not_open_newfile_init") != Some(true);
     let footer = yes(e, "footer") == Some(true);
     if e.text_of("encoding").is_some_and(|value| {
         let normalized = value.replace(['-', '_'], "").to_ascii_lowercase();
@@ -658,6 +661,7 @@ fn text_file_output_step(
             null_tokens,
             hop_compat: true,
             hop_enclosure_fix_disabled,
+            header_when_empty,
             validate_csv: false,
             quote_all,
             null_token: None,

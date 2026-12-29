@@ -150,6 +150,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "null-tokens",
             "hop-compat",
             "hop-enclosure-fix-disabled",
+            "header-when-empty",
             "validate-csv",
             "null-token",
             "min-rows",

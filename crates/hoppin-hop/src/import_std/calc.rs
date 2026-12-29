@@ -207,7 +207,7 @@ pub(super) fn calculation(
         "LOWER_CASE" => f1("lower")?,
         "STRING_LEN" => {
             // Hop gives 0 for an empty value.
-            format!("coalesce(length({}), 0)", a()?)
+            format!("hop_js_length(coalesce(to_text({}), ''))", a()?)
         }
         "GET_ONLY_DIGITS" => format!("regex_replace({}, '\\P{{Nd}}', '')", a()?),
         "REMOVE_DIGITS" => format!("regex_replace({}, '\\p{{Nd}}', '')", a()?),

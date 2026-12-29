@@ -113,6 +113,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             null_tokens,
             hop_compat,
             hop_enclosure_fix_disabled,
+            header_when_empty,
             validate_csv,
             quote_all,
             min_rows,
@@ -151,6 +152,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             }
             if *hop_enclosure_fix_disabled {
                 let _ = writeln!(o, "hop-enclosure-fix-disabled = true");
+            }
+            if *header_when_empty {
+                let _ = writeln!(o, "header-when-empty = true");
             }
             if *validate_csv {
                 let _ = writeln!(o, "validate-csv = true");

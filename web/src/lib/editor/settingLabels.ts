@@ -139,6 +139,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'null-tokens': ['Text written for NULL, by column', '列ごとの NULL の書き方', '各列的 NULL 写法', '各欄的 NULL 寫法', '열별 NULL 표기'],
   'null-token': ['Text written for NULL', 'NULL の書き方', 'NULL 写法', 'NULL 寫法', 'NULL 표기'],
   'hop-compat': ['Write like Apache Hop', 'Apache Hop と同じ書き方', '按 Apache Hop 方式写出', '依 Apache Hop 方式寫出', 'Apache Hop 방식으로 쓰기'],
+  'header-when-empty': ['Header without rows too', '行がなくても見出しを書く', '没有行时也写表头', '沒有列時也寫表頭', '행이 없어도 헤더 쓰기'],
   'hop-enclosure-fix-disabled': ['Keep Hop quoting behaviour', 'Hop の引用符の扱いを保つ', '保留 Hop 引号行为', '保留 Hop 引號行為', 'Hop 인용 방식 유지'],
   'validate-csv': ['Check the CSV after writing', '書き出した CSV を検査', '写出后校验 CSV', '寫出後檢查 CSV', '작성한 CSV 검사'],
   'min-rows': ['Minimum number of rows', '最小行数', '最少行数', '最少列數', '최소 행 수'],

@@ -21,7 +21,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `db-query` with `execute` can run all rows in one transaction
   (`transaction = true`, PostgreSQL and SQLite), and `run --check` notes
   when rows written by a `db-query` stay after a failed run.
-
 - Hop import of the CrateDB bulk loader, as an insert per row over CrateDB's PostgreSQL protocol (slower than Hop's bulk load). CrateDB has no transactions, so a failed run leaves the rows already inserted. The Hop 2.20 client has no such transform; loads were checked on a real CrateDB.
 - Hop import of pgvector upsert, as SQL run for each row. The Hop 2.20 client has no such transform; the tables were checked on a real pgvector server. All rows are committed together when the run succeeds; deleting a document's chunks first, an id field and extra columns are not supported yet.
 - Hop import of Avro File Input, Avro Decode and Avro file output. The released Hop 2.20 client lacks these transforms, so outputs were checked with Hop's own integration test workflow, not against a running Hop. A schema file's names are not written, and Avro Decode does not keep the whole record as a column.
@@ -32,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop import: the Table exists and Columns exist actions are converted to a `row-count` action that reads the table or the columns.
 - Hop import: Metadata Injection into Execute row SQL script, including an injected connection name.
 - Hop import: Metadata Injection into MongoDB Input, Insert/Update, Get data from XML and Repeat Fields settings.
-- 211 more outputs compared with Apache Hop 2.20 (813 in all).
+- 619 more outputs compared with Apache Hop 2.20 (1,221 in all).
 
 ### Changed
 
@@ -58,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `group-by` on disk, `sort`, `join` and `unique-consecutive` took `-0.0` and
   `0.0` as different values; a grouping larger than `memory` could give one
   group more than a smaller one.
+- Hop import: `LEN` and the Calculator's string length count UTF-16 units as Hop
+  does (an emoji is 2).
+- Hop import: a Text File Output with a header writes it even when no row comes,
+  as Hop does.
+- Hop import: a whole-word Replace In String treats only ASCII letters and digits as
+  words unless the step is set to Unicode, as Hop does.
 
 ## [0.8.32] - 2026-12-29
 

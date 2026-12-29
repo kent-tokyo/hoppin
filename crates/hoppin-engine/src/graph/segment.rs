@@ -318,6 +318,7 @@ impl Segment {
                 null_tokens,
                 hop_compat,
                 hop_enclosure_fix_disabled,
+                header_when_empty,
                 validate_csv,
                 null_token,
                 encoding: enc,
@@ -396,13 +397,15 @@ impl Segment {
                 let nulls = null_tokens.clone();
                 let (hop, fix, validate) =
                     (*hop_compat, *hop_enclosure_fix_disabled, *validate_csv);
+                let header_when_empty = *header_when_empty;
                 let make = move || -> Box<dyn FileOut> {
                     let sink = CsvSink::new(CsvTarget::new(file), &options, name)
                         .with_footer(footer)
                         .with_trailer(trailer)
                         .with_trim_columns(trim)
                         .with_null_tokens(nulls)
-                        .with_hop_format(hop, fix, validate);
+                        .with_hop_format(hop, fix, validate)
+                        .with_header_when_empty(header_when_empty);
                     let sink = if header { sink } else { sink.without_header() };
                     Box::new(CsvOut(Some(sink)))
                 };

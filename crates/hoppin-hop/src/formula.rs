@@ -411,7 +411,10 @@ fn call(
         // A blank is 0 to Hop's formulas.
         "LEN" => {
             want(1..=1)?;
-            Ok(format!("coalesce(length({}), 0)", or(&a[0], "''")))
+            Ok(format!(
+                "hop_js_length(coalesce(to_text({}), ''))",
+                or(&a[0], "''")
+            ))
         }
         "LEFT" => {
             want(1..=2)?;
