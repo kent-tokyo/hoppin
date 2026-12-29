@@ -3,7 +3,9 @@
   import { RefreshCw, Search, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { failure } from './editor/failure';
-  import { around, graph, layout, loadMap, NODE, reach, traceColumn, type MapAnswer, type MapMode, type MapNode, type Trace } from './map';
+  import StepIcon from './StepIcon.svelte';
+  import type { Family } from './stepIcons';
+  import { around, graph, layout, loadMap, NODE, reach, traceColumn, type MapAnswer, type MapMode, type MapNode, type NodeKind, type Trace } from './map';
 
   let { onopen }: { onopen: (path: string) => void } = $props();
 
@@ -81,6 +83,7 @@
     }
   }
 
+  const ICONS: Record<NodeKind, Family> = { pipeline: 'merge', workflow: 'run', table: 'database', files: 'text', folder: 'folder', schedule: 'wait' };
   const clip = (s: string, n = 24) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
   const kindName = (n: MapNode) => t(`map.kind.${n.kind}`);
   const label = (n: MapNode) => `${kindName(n)}: ${n.label}${n.detail ? ` (${n.detail})` : ''}`;
@@ -164,8 +167,9 @@
             >
               <title>{label(n)}</title>
               <rect width={NODE.width} height={NODE.height} rx={n.kind === 'table' || n.kind === 'files' || n.kind === 'folder' ? 22 : 8} />
-              <text x="14" y="19">{clip(n.label)}</text>
-              <text class="sub" x="14" y="35">{clip(n.detail ? `${kindName(n)} · ${n.detail}` : kindName(n), 28)}</text>
+              <StepIcon family={ICONS[n.kind]} size={22} x={12} y={(NODE.height - 22) / 2} />
+              <text x="42" y="19">{clip(n.label)}</text>
+              <text class="sub" x="42" y="35">{clip(n.detail ? `${kindName(n)} · ${n.detail}` : kindName(n), 28)}</text>
             </g>
           {/each}
         </svg>
@@ -285,6 +289,7 @@
   .node.schedule rect { stroke-dasharray: 5 4; stroke: var(--muted); }
   .node.broken rect { stroke: var(--negative); }
   .node text { fill: var(--text); font-size: 13px; pointer-events: none; }
+  .node :global(.step-icon) { color: var(--text-2); }
   .node .sub { fill: var(--muted); font-size: 11px; }
   .node:hover rect { stroke: var(--accent); }
   .node.picked rect, .node:focus-visible rect { stroke: var(--accent); stroke-width: 2.5; }

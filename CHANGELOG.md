@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Web UI: each step has an icon on the canvas and in the step list, by family
+  (text file, table, database, filter, join, aggregate, and so on). The map
+  of connections uses the same icons, and the empty canvas shows a picture of
+  a flow. All follow the light and dark
+  themes.
 - `db-query` with `execute` can run all rows in one transaction
   (`transaction = true`, PostgreSQL and SQLite), and `run --check` notes
   when rows written by a `db-query` stay after a failed run.

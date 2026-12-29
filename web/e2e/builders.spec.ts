@@ -125,7 +125,7 @@ test('shrinks the map to its width', async ({ page }) => {
   await page.evaluate(() => localStorage.setItem('hoppin.locale', 'en'));
   await page.reload();
   const canvas = page.locator('.map .canvas');
-  await expect(canvas.locator('svg')).toBeVisible();
+  await expect(canvas.locator('> svg')).toBeVisible();
   await expect.poll(() => canvas.evaluate((el) => {
     const svg = el.querySelector('svg')!;
     // Scaled to fit, unless that would go under half size.
