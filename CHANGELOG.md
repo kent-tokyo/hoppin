@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `replace`, `replace-plan` and `db load` now expand patterns such as
+  `'data/sales_*.csv'` themselves, as the other file commands do, so quoted
+  patterns and Windows shells work.
+- A file whose name contains `[` or `]` is read as a file, not as a pattern.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added

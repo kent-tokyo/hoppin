@@ -107,11 +107,12 @@ struct Common {
 }
 
 /// Expands `*`, `?` and `[...]` patterns (the shell does not on Windows).
-/// A pattern without matches is an error unless `allow_no_match`.
+/// A pattern without matches is an error unless `allow_no_match`. A name that
+/// is an existing file is taken as it is, brackets and all.
 pub fn expand_patterns(args: &[String], allow_no_match: bool) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for a in args {
-        if !a.contains(['*', '?', '[']) {
+        if !a.contains(['*', '?', '[']) || std::path::Path::new(a).is_file() {
             out.push(a.clone());
             continue;
         }

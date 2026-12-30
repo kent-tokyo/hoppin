@@ -648,7 +648,13 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         picked,
         unknown,
         duplicates,
-    } = choose_files(&a.files, &months, &a.name_rule, a.skip_unrecognized, days)?;
+    } = choose_files(
+        &crate::csv_cmd::expand_patterns(&a.files, false)?,
+        &months,
+        &a.name_rule,
+        a.skip_unrecognized,
+        days,
+    )?;
     let missing = missing_months(&months, &picked);
     let list = |ms: &[Period]| ms.iter().map(|m| m.key()).collect::<Vec<_>>().join(", ");
     let (load_months, skipped) = match a.on_missing {
