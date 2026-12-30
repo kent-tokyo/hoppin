@@ -2,6 +2,7 @@
 
 mod approvals;
 
+use hoppin_core::limits;
 use std::path::PathBuf;
 
 use hoppin_engine::runner::{self, RunOptions};
@@ -12,7 +13,7 @@ hoppin run: run a pipeline or workflow definition (.toml)
 
 Usage:
   hoppin run [--param NAME=VALUE]... [--env-file FILE] [--check] [--json]
-             [--full] <pipeline.toml | workflow.toml>
+             [--full] [--threads N] [--step-memory SIZE] <pipeline.toml | workflow.toml>
 
 A definition lists steps: inputs (csv-input, excel-input, json-input,
 parquet-input, fixed-width-input, dbf-input, avro-input, access-input,
@@ -57,6 +58,11 @@ Options:
                       only the rows after the saved checkpoint (the new
                       checkpoint is still saved, in NAME.state.json next to
                       the definition)
+  --threads N         threads to work with (default one for each CPU). 1 uses
+                      the least memory. Also HOPPIN_THREADS
+  --step-memory SIZE  what a sort, join or other holding step keeps in memory
+                      before it writes temporary files (default 256m; e.g. 1g),
+                      unless the step has `memory`. Also HOPPIN_STEP_MEMORY
   --atomic-incremental NAME
                       commit each DB batch with its destination checkpoint
   --batch-size N      rows per atomic incremental batch (default 10000)
@@ -150,6 +156,18 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
             "--strict=notes" => strict = Some(design::Level::Note),
             "--update-approvals" => update_approvals = true,
             "--full" => full = true,
+            "--threads" => {
+                let n = it.next().ok_or("--threads needs a number")?;
+                limits::set_threads(
+                    limits::parse_threads(n).map_err(|e| format!("--threads: {e}"))?,
+                );
+            }
+            "--step-memory" => {
+                let n = it.next().ok_or("--step-memory needs a size such as 1g")?;
+                limits::set_step_memory(
+                    limits::parse_bytes(n).map_err(|e| format!("--step-memory: {e}"))?,
+                );
+            }
             "--atomic-incremental" => {
                 atomic_incremental =
                     Some(it.next().ok_or("--atomic-incremental needs a job name")?);
@@ -263,6 +281,7 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
 }
 
 fn execute(args: &[String], json: bool) -> Result<u8, String> {
+    limits::check_env()?;
     let Some(RunArgs {
         params,
         env_file,

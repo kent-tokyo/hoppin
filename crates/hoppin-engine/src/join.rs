@@ -16,6 +16,7 @@ use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value
 use crate::blocking::{Sort, SortKey, key_text};
 use crate::spill::{DEFAULT_MEMORY, Run, cmp_values, row_size};
 use crate::transform::{Outcome, Rows, Transform, cast};
+use hoppin_core::limits::step_memory;
 
 mod append;
 mod diff;

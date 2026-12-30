@@ -93,11 +93,14 @@ pub(super) fn eligible(seg: &Segment) -> usize {
     if costly { n } else { 0 }
 }
 
-/// The CPUs left beside the input's, at most [`MOST_WORKERS`]. A single worker
-/// only adds a hand-over, so it takes two.
+/// The threads left beside the input's: at most [`MOST_WORKERS`] unless more
+/// are asked for. A single worker only adds a hand-over, so it takes two.
 fn workers() -> usize {
-    let cpus = thread::available_parallelism().map_or(1, |n| n.get());
-    cpus.saturating_sub(1).min(MOST_WORKERS)
+    let beside = hoppin_core::limits::threads().saturating_sub(1);
+    match hoppin_core::limits::asked_threads() {
+        Some(_) => beside,
+        None => beside.min(MOST_WORKERS),
+    }
 }
 
 /// A copy of the first `n` steps for each worker.

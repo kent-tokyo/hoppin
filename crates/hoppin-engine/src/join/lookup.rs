@@ -94,7 +94,7 @@ impl Lookup {
             held: vec![],
             size: 0,
             index_size: 0,
-            budget: memory.unwrap_or(DEFAULT_MEMORY),
+            budget: memory.unwrap_or_else(step_memory),
             dir: std::env::temp_dir(),
             runs: vec![],
             at: None,
@@ -659,7 +659,7 @@ impl Transform for Lookup {
                 .map(crate::spill::parse_memory)
                 .transpose()
                 .map_err(error)?
-                .unwrap_or(DEFAULT_MEMORY)
+                .unwrap_or_else(step_memory)
         {
             return Err(error(
                 "lookup reference index exceeds memory; raise reference-memory or use a join / partition the reference input",

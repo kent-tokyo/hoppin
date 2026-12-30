@@ -286,8 +286,7 @@ impl Segment {
         let werr = |e: String| real(format!("{}: {e}", path.display()));
         // Formats whose rows are never rejected are written on their own
         // thread, when there is a CPU for it and no step is being timed.
-        let threads = !self.shared.profile_steps
-            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        let threads = !self.shared.profile_steps && hoppin_core::limits::threads() > 1;
         let start = |make: MakeOut| -> Result<Box<dyn FileOut>, Fail> {
             if threads {
                 Ok(Box::new(ThreadedOut::start(make, &spec.schema)?))

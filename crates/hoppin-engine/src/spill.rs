@@ -14,7 +14,7 @@ use hoppin_core::date::{Date, Timestamp};
 use crate::expr::decimal_cmp;
 
 /// Memory a blocking step may use before it writes to temporary disk.
-pub const DEFAULT_MEMORY: usize = 256 * 1024 * 1024;
+pub const DEFAULT_MEMORY: usize = hoppin_core::limits::DEFAULT_STEP_MEMORY;
 
 /// Parses a memory size: `512MB`, `2GB`, `64KB`, `1000000` (bytes).
 pub fn parse_memory(s: &str) -> Result<usize, String> {
@@ -242,7 +242,11 @@ fn sort_threads(rows: usize) -> usize {
     if rows < PARALLEL_ROWS {
         return 1;
     }
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    let threads = hoppin_core::limits::threads();
+    match hoppin_core::limits::asked_threads() {
+        Some(_) => threads,
+        None => threads.min(8),
+    }
 }
 
 /// Sorts `items` in place on up to `threads` threads: the items are split
