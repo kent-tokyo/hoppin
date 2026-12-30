@@ -62,6 +62,13 @@ fn patterns() {
         expand_patterns(&args(&["plain.csv"]), false).unwrap(),
         ["plain.csv"]
     );
+    let bracketed = dir.join("memo[1].csv");
+    std::fs::write(&bracketed, "a\n").unwrap();
+    let bracketed = bracketed.to_string_lossy().into_owned();
+    assert_eq!(
+        expand_patterns(std::slice::from_ref(&bracketed), false).unwrap(),
+        [bracketed]
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
