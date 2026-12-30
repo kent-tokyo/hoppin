@@ -191,6 +191,8 @@ Rust のプロジェクトからは、`hoppin` クレートで同じ定義を実
 
 ## Apache Hop からの移行
 
+Apache Hop 2.20 の結合テストにあるパイプラインとワークフローのうち、`hop import` で取り込めるのは <!-- hop-import-rate -->70.6 %<!-- /hop-import-rate --> です（[互換性レポート](docs/hop-compat-report.ja.md)）。
+
 [Apache Hop 移行チュートリアル](docs/hop-migration-tutorial.ja.md)では、サンプルの変換から Hop と Hoppin の出力比較までを試せます。
 
 ```sh

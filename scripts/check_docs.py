@@ -83,8 +83,22 @@ def count_problems(root):
         yield f'docs/hop-differential.md: state {found:,} between the parity-pipelines marks'
 
 
+def rate_problems(root):
+    """The Hop import rate reads the same wherever it is shown."""
+    names = ['README.md', 'README_ja.md', 'README_zh-Hans.md', 'docs/hop-compat-report.md', 'docs/hop-compat-report.ja.md']
+    shown = {}
+    for name in names:
+        path = root / name
+        if not path.is_file():
+            return
+        found = re.search(r'<!-- hop-import-rate -->(.*?)<!--', path.read_text(encoding='utf-8'))
+        shown[name] = found[1] if found else None
+    if len(set(shown.values())) != 1 or None in shown.values():
+        yield 'the Hop import rate differs: ' + ', '.join(f'{n}: {v}' for n, v in shown.items())
+
+
 def problems(root, files):
-    return [*broken_links(root, files), *index_problems(root), *count_problems(root)]
+    return [*broken_links(root, files), *index_problems(root), *count_problems(root), *rate_problems(root)]
 
 
 def main():
