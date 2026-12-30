@@ -39,6 +39,23 @@ Hop has the widest coverage; Talend and KNIME cover basic file and database jobs
 - **Checked against lost and duplicated rows**: stops, retries and concurrent runs of the critical steps are model-checked with TLA+, and period selection, replacement and rounding are proved in Lean 4 and compared with the program. See [what is checked and what is not](docs/data-integrity.md).
 - **Pipelines, workflows and a web editor**: joins, lookups, aggregates, pivots, slowly changing dimensions, retries and schedules, in a TOML file or on a visual canvas.
 
+## When Hoppin fits, and when it does not
+
+Hoppin fits when you:
+
+- run batch jobs that read CSV, Excel, JSON, Parquet or databases and load a database or warehouse;
+- reload monthly files safely, replacing only the chosen period;
+- handle Japanese, Chinese, Korean or European business data in old encodings;
+- want to move Apache Hop projects to a single binary without a JVM.
+
+Look elsewhere when you:
+
+- need real-time stream processing or execution across several machines;
+- analyze data with DataFrames in code (at 1 million rows Polars and DuckDB are faster in our [benchmark](benchmarks/README.md));
+- need a stable 1.0 product (Hoppin is 0.x), or Apache Hop transforms that Hoppin does not import.
+
+Hoppin (two p's) is not related to Hopin, the online events company.
+
 ## Multilingual and CJK data
 
 - **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, European code pages (Windows-1250 for Hungarian / Polish / Czech, Windows-1252 / Latin-1, ISO-8859-2, Cyrillic, Greek, Turkish, Baltic), UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
@@ -104,7 +121,7 @@ Compare two CSV outputs by parsed fields with `hoppin compare-csv` ([details](do
 
 ## Excel files
 
-`hoppin inspect` and `hoppin convert` read Excel files too (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`), including files Apache POI cannot open: Strict OOXML, Excel 95 `.xls` with a code page, `.xls` files that are really HTML or CSV, password-protected workbooks, and Japanese era date formats. `hoppin convert old.xls out.xlsx` writes `.xlsx` with date cells, a frozen header and CJK fonts. See [Excel compatibility](docs/excel-compat.md).
+`hoppin inspect` and `hoppin convert` read Excel files too (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`), including files Apache POI cannot open: Strict OOXML, Excel 95 `.xls` with a code page, `.xls` files that are really HTML or CSV, and Japanese era date formats. It also opens password-protected workbooks. `hoppin convert old.xls out.xlsx` writes `.xlsx` with date cells, a frozen header and CJK fonts. See [Excel compatibility](docs/excel-compat.md).
 
 ## Loading into Snowflake and databases
 

@@ -39,6 +39,23 @@ Hop 的覆盖范围最广；Talend 和 KNIME 仅支持基本的文件与数据�
 - **针对丢失与重复的验证**：关键步骤的中断、重试和并发运行用 TLA+ 做模型检查；期间选择、替换和舍入用 Lean 4 证明并与程序结果对照。参见[验证范围与局限](docs/data-integrity.md)（英语）。
 - **管道、工作流和 Web 编辑器**：连接、查找、聚合、透视、缓慢变化维度、重试和定时运行，可写在 TOML 文件中，也可在可视化画布上编辑。
 
+## 适合与不适合的场景
+
+适合：
+
+- 读取 CSV、Excel、JSON、Parquet 或数据库，再载入数据库或数据仓库的批处理任务
+- 安全地重新载入每月文件，只替换指定期间
+- 处理使用旧编码的中文、日文、韩文或欧洲业务数据
+- 想把 Apache Hop 项目迁移到无需 JVM 的单个可执行文件
+
+请考虑其他工具：
+
+- 需要实时流处理或跨多台机器执行
+- 用代码中的 DataFrame 做分析（在[基准测试](benchmarks/README.md)中，100 万行时 Polars 和 DuckDB 更快）
+- 需要稳定的 1.0 产品（Hoppin 仍是 0.x），或依赖 Hoppin 无法导入的 Apache Hop 转换
+
+Hoppin（两个 p）与线上活动公司 Hopin 无关。
+
 ## 多语言与 CJK 数据
 
 - **识别并转换传统编码**：支持 GBK / GB18030、Big5、Shift_JIS / CP932、EUC-JP、EUC-KR / CP949、欧洲代码页（匈牙利语、波兰语、捷克语的 Windows-1250，Windows-1252 / Latin-1，ISO-8859-2，西里尔文、希腊语、土耳其语、波罗的语）、UTF-16 以及带或不带 BOM 的 UTF-8。以流式方式读取，内存占用与文件大小无关（0.1.0）。
@@ -102,7 +119,7 @@ hoppin convert data.csv for_excel.csv --to gbk --crlf
 
 ## Excel 文件
 
-`hoppin inspect` 和 `hoppin convert` 也能读取 Excel 文件（`.xlsx`、`.xlsm`、`.xlsb`、`.xls`、`.ods`），包括 Apache POI 无法打开的文件：Strict OOXML、指定代码页的 Excel 95 `.xls`、实际内容是 HTML 或 CSV 的 `.xls`、带密码的工作簿，以及日本年号日期格式。`hoppin convert old.xls out.xlsx` 会写出带日期单元格、冻结表头和 CJK 字体的 `.xlsx`。详见 [Excel 兼容性](docs/excel-compat.md)（英文）。
+`hoppin inspect` 和 `hoppin convert` 也能读取 Excel 文件（`.xlsx`、`.xlsm`、`.xlsb`、`.xls`、`.ods`），包括 Apache POI 无法打开的文件：Strict OOXML、指定代码页的 Excel 95 `.xls`、实际内容是 HTML 或 CSV 的 `.xls`、以及日本年号日期格式。带密码的工作簿也可以打开。`hoppin convert old.xls out.xlsx` 会写出带日期单元格、冻结表头和 CJK 字体的 `.xlsx`。详见 [Excel 兼容性](docs/excel-compat.md)（英文）。
 
 ## 导入 Snowflake 和数据库
 

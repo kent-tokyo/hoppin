@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- README: when Hoppin fits and when it does not; password-protected workbooks are no longer listed among the files Apache POI cannot open.
+- A guide to writing definitions with an AI assistant (`docs/ai-assistant.md`), and more PyPI keywords.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added

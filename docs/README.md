@@ -41,6 +41,7 @@ For installation and a first run, start with the [project README](../README.md).
 - [Audit log](audit.md)
 - [Moving between environments](promote.md)
 - [AI clients (MCP)](mcp.md)
+- [Writing definitions with an AI assistant](ai-assistant.md)
 - [Library of pipelines and workflows](library.md)
 - [AI chat](ai-chat.md)
 - [Comparing outputs](output-comparison.md)
