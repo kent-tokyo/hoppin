@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A build without the `javascript` feature (the default of `cargo install`) ran
+  a `javascript` step as if it were not there: the run succeeded without the
+  step's columns. It now stops with an error, as for `ldap` and `mongodb`
+  steps. The wheels and release binaries include the feature and were not
+  affected.
 - Import: Metadata Injection keeps the settings of the template's fields that are not injected, and reads injected `0` and `1` switches of Replace in string.
 - Import: vectors written to FalkorDB are stored with `vecf32()`, as Hop does; before, its vector index did not see them.
 - The workflow's variables now reach the pipelines of a `run-tests` action.
