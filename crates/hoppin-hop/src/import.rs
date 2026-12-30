@@ -866,7 +866,7 @@ fn condition_typed(
             Some(f) => column(f),
             None => {
                 let v = c.child("value");
-                let text = v.and_then(|v| v.text_of("text")).unwrap_or("");
+                let text = v.and_then(|v| v.raw_text_of("text")).unwrap_or("");
                 let ty = v.and_then(|v| v.text_of("type")).unwrap_or("String");
                 // The constant is stored as the text of its own type,
                 // which is what a String field is compared with.

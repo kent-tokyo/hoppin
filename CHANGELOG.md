@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `concat()` takes a separator that holds a quote, written doubled (`concat(name, """")`), so Hop group-by steps that join with `"` run.
+- `hop import` keeps the line breaks and spaces of a filter condition's constant; a condition on a line break matched every row before.
+
+### Changed
+
+- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 2,054 pipelines are compared.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added
