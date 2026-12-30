@@ -138,6 +138,19 @@ pub(super) fn to_sql(v: Value, ty: DataType) -> Result<Sql, String> {
 }
 
 /// `d` with zeros up to `scale` decimal places.
+/// The error [`to_sql`] would give for a value already of type `ty`.
+pub(super) fn check(v: &Value, ty: DataType) -> Result<(), String> {
+    match (v, ty) {
+        (Value::Null, _)
+        | (Value::Bool(_), DataType::Boolean)
+        | (Value::Int(_), DataType::Integer)
+        | (Value::Text(_), DataType::String)
+        | (Value::Date(_), DataType::Date)
+        | (Value::Timestamp(_), DataType::Timestamp) => Ok(()),
+        _ => to_sql(v.clone(), ty).map(|_| ()),
+    }
+}
+
 fn padded(mut d: String, scale: u32) -> String {
     let have = d.split_once('.').map_or(0, |(_, f)| f.len());
     let want = scale as usize;
@@ -234,7 +247,7 @@ pub(super) struct Conversion {
 
 /// An exact sum. SQLite's own adds floats.
 #[derive(Default)]
-struct Sum {
+pub(super) struct Sum {
     /// In units of 10^-10.
     small: i128,
     /// What has more places.
@@ -247,7 +260,7 @@ struct Sum {
 const SMALL_PLACES: u32 = 10;
 
 impl Sum {
-    fn add(&mut self, v: ValueRef<'_>, sign: i64) -> Result<(), String> {
+    pub(super) fn add(&mut self, v: ValueRef<'_>, sign: i64) -> Result<(), String> {
         let units = 10i128.pow(SMALL_PLACES);
         match v {
             ValueRef::Null => return Ok(()),
@@ -282,7 +295,7 @@ impl Sum {
         expr::exact_add(small, self.rest).ok_or_else(long)
     }
 
-    fn sum(&self) -> Result<Sql, String> {
+    pub(super) fn sum(&self) -> Result<Sql, String> {
         if self.count == 0 {
             return Ok(Sql::Null);
         }
@@ -296,7 +309,7 @@ impl Sum {
         blob(&d).map_err(|e| format!("sum(): {e}"))
     }
 
-    fn average(&self) -> Result<Sql, String> {
+    pub(super) fn average(&self) -> Result<Sql, String> {
         if self.count == 0 {
             return Ok(Sql::Null);
         }

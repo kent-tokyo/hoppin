@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holding it in memory: one block of 1,000,000 rows peaked at 22 MB instead
   of 147 MB, with the same files.
 - The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 2,123 pipelines are compared.
+- The `sql` step runs simple queries over one table (plain columns, calculations, `WHERE`, `GROUP BY`, `ORDER BY`, `DISTINCT`, `LIMIT`) without SQLite, with the same results. On 1,000,000 rows, grouping and `DISTINCT` took less than half as long; other queries gained less, and sorting or calculating can use more memory.
 
 ### Fixed
 
