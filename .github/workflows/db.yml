@@ -52,6 +52,7 @@ on:
       - "crates/hoppin-engine/src/neo4j/**"
       - "crates/hoppin-engine/src/tls.rs"
       - "crates/hoppin-cli/tests/nosql.rs"
+      - "crates/hoppin-cli/tests/kill_anywhere.rs"
   pull_request:
     paths:
       - "crates/hoppin-db/**"
@@ -97,7 +98,12 @@ on:
       - "crates/hoppin-engine/src/neo4j/**"
       - "crates/hoppin-engine/src/tls.rs"
       - "crates/hoppin-cli/tests/nosql.rs"
+      - "crates/hoppin-cli/tests/kill_anywhere.rs"
   workflow_dispatch:
+  # Weekly, so that recovery after kills is tried against the servers even when
+  # no database code changes (Monday 04:30 JST).
+  schedule:
+    - cron: "30 19 * * 0"
 
 concurrency:
   group: db-${{ github.event.pull_request.number || github.ref }}
@@ -241,6 +247,10 @@ jobs:
       - run: cargo llvm-cov --no-report -p hoppin-engine --test db_steps --locked
       - run: cargo llvm-cov --no-report -p hoppin-engine --lib --locked -- reconcile_snapshot::tests
       - run: cargo llvm-cov --no-report -p hoppin --test incremental --features fault-injection --locked
+      - name: Kill loads at arbitrary moments and start them again
+        env:
+          HOPPIN_KILL_SCENARIOS: ${{ github.event_name == 'schedule' && '20' || '3' }}
+        run: cargo llvm-cov --no-report -p hoppin --test kill_anywhere --locked
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"

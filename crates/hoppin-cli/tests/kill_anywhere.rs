@@ -1,6 +1,10 @@
 //! Loads killed at arbitrary moments and started again, until one finishes:
 //! no row is lost, and none is written twice. The fault-injection tests stop
 //! a run at chosen points; this one stops it wherever it happens to be.
+//!
+//! It uses SQLite, and also PostgreSQL and MySQL when
+//! `HOPPIN_TEST_POSTGRES_URL` / `HOPPIN_TEST_MYSQL_URL` name a server (the
+//! Databases workflow does, weekly with more scenarios).
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -70,30 +74,61 @@ fn run_through_kills(args: &[&str], seed: u64) -> u32 {
     panic!("no run finished");
 }
 
-fn setup(d: &Path, extra: &str) -> (String, String) {
+/// A database for one scenario, with its own source and target tables.
+struct Load {
+    url: String,
+    source: String,
+    target: String,
+    /// Unique, so that nothing an earlier scenario kept applies to this one.
+    job: String,
+    file: String,
+}
+
+/// The databases to run against: SQLite (`None`) and the servers configured.
+fn servers() -> Vec<Option<String>> {
+    let configured = ["HOPPIN_TEST_POSTGRES_URL", "HOPPIN_TEST_MYSQL_URL"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
+    std::iter::once(None).chain(configured.map(Some)).collect()
+}
+
+fn setup(d: &Path, server: Option<&str>, job: &str, extra: &str) -> Load {
     let _ = std::fs::remove_dir_all(d);
     std::fs::create_dir_all(d).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", d.join("db.sqlite").display());
-    let mut statements = vec![
-        "CREATE TABLE src (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL)".to_string(),
-        "CREATE TABLE out (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL)".to_string(),
-    ];
+    let url = match server {
+        Some(url) => url.to_string(),
+        None => format!("sqlite://{}?mode=rwc", d.join("db.sqlite").display()),
+    };
+    let (source, target) = (format!("src_{job}"), format!("out_{job}"));
+    let mut statements = Vec::new();
+    for table in [&source, &target] {
+        statements.push(format!("DROP TABLE IF EXISTS {table}"));
+        statements.push(format!(
+            "CREATE TABLE {table} (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL)"
+        ));
+    }
     // Three rows to a stamp, so that batches end inside a group of ties.
     let rows: Vec<String> = (0..60).map(|i| format!("({i}, {})", i / 3)).collect();
-    statements.push(format!("INSERT INTO src VALUES {}", rows.join(", ")));
+    statements.push(format!("INSERT INTO {source} VALUES {}", rows.join(", ")));
     sql(&url, &statements);
     let file = d.join("load.toml");
     std::fs::write(
         &file,
         format!(
-            "name = \"load\"\n[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '{url}'\n\
-             table = \"src\"\nincremental = \"stamp\"\n\
-             [[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = '{url}'\ntable = \"out\"\n\
+            "name = \"{job}\"\n[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '{url}'\n\
+             table = \"{source}\"\nincremental = \"stamp\"\n\
+             [[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = '{url}'\ntable = \"{target}\"\n\
              {extra}[[hops]]\nfrom = \"in\"\nto = \"out\"\n"
         ),
     )
     .unwrap();
-    (url, file.to_str().unwrap().to_string())
+    Load {
+        url,
+        source,
+        target,
+        job: job.to_string(),
+        file: file.to_str().unwrap().to_string(),
+    }
 }
 
 fn scenarios() -> u64 {
@@ -103,51 +138,60 @@ fn scenarios() -> u64 {
         .unwrap_or(3)
 }
 
-fn check(url: &str, seed: u64, killed: u32) {
+fn check(load: &Load, seed: u64, killed: u32) {
     let query = |t: &str| format!("SELECT id, stamp FROM {t} ORDER BY id");
     assert_eq!(
-        export(url, &query("out")),
-        export(url, &query("src")),
-        "seed {seed} after {killed} kills"
+        export(&load.url, &query(&load.target)),
+        export(&load.url, &query(&load.source)),
+        "seed {seed} after {killed} kills of {}",
+        load.job
     );
+    sql(
+        &load.url,
+        &[&load.source, &load.target].map(|t| format!("DROP TABLE {t}")),
+    );
+}
+
+/// Runs every scenario against every database.
+fn scenarios_of(kind: &str, extra: &str, args: impl Fn(&Load) -> Vec<String>) {
+    let d = std::env::temp_dir().join(format!("hoppin-kill-{kind}-{}", std::process::id()));
+    for (n, server) in servers().iter().enumerate() {
+        let mut total = 0;
+        for seed in 0..scenarios() {
+            let job = format!("kill_{kind}_{}_{n}_{seed}", std::process::id());
+            let load = setup(&d, server.as_deref(), &job, extra);
+            let args = args(&load);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let killed = run_through_kills(&args, seed);
+            check(&load, seed, killed);
+            total += killed;
+        }
+        // Without a kill the test would show nothing.
+        assert!(total > 0, "no run was killed (database {n})");
+        println!("database {n}: {total} runs killed");
+    }
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]
 fn atomic_incremental_writes_each_row_once_however_often_it_is_killed() {
-    let d = std::env::temp_dir().join(format!("hoppin-kill-atomic-{}", std::process::id()));
-    let mut total = 0;
-    for seed in 0..scenarios() {
-        let (url, file) = setup(&d, "");
-        let args = [
+    scenarios_of("atomic", "", |load| {
+        [
             "run",
             "--atomic-incremental",
-            "job",
+            &load.job,
             "--batch-size",
             "4",
-            &file,
-        ];
-        let killed = run_through_kills(&args, seed);
-        check(&url, seed, killed);
-        total += killed;
-    }
-    // Without a kill the test would show nothing.
-    assert!(total > 0, "no run was killed");
-    println!("{total} runs killed");
-    std::fs::remove_dir_all(d).unwrap();
+            &load.file,
+        ]
+        .map(str::to_string)
+        .to_vec()
+    });
 }
 
 #[test]
 fn an_upsert_with_a_checkpoint_ends_complete_however_often_it_is_killed() {
-    let d = std::env::temp_dir().join(format!("hoppin-kill-upsert-{}", std::process::id()));
-    let mut total = 0;
-    for seed in 0..scenarios() {
-        let (url, file) = setup(&d, "mode = \"upsert\"\nkeys = [\"id\"]\n");
-        let killed = run_through_kills(&["run", &file], seed);
-        check(&url, seed, killed);
-        total += killed;
-    }
-    // Without a kill the test would show nothing.
-    assert!(total > 0, "no run was killed");
-    println!("{total} runs killed");
-    std::fs::remove_dir_all(d).unwrap();
+    scenarios_of("upsert", "mode = \"upsert\"\nkeys = [\"id\"]\n", |load| {
+        ["run", &load.file].map(str::to_string).to_vec()
+    });
 }

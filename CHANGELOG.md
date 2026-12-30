@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI now also fails when a command-line option or an HTTP route disappears, or
   a Python default value or return type changes
   ([compatibility](docs/compatibility.md)).
+- The test that kills loads and starts them again also runs against PostgreSQL
+  and MySQL, weekly with more scenarios.
 
 ## [0.8.35] - 2026-12-30
 
