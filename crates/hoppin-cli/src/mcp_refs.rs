@@ -195,6 +195,7 @@ impl Refs {
             | StepKind::JsonInput { file: f, .. }
             | StepKind::JsonOutput { file: f, .. }
             | StepKind::JsonGroupFile { file: f, .. }
+            | StepKind::JsonBlockFile { file: f, .. }
             | StepKind::XmlOutput { file: f, .. }
             | StepKind::ParquetInput { file: f, .. }
             | StepKind::XmlInput { file: f, .. }

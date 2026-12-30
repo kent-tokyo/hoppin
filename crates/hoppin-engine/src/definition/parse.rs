@@ -639,8 +639,9 @@ fn parse_step(
     };
     let kind = match f.ty.as_str() {
         "csv-input" | "excel-input" | "csv-output" | "excel-output" | "json-input"
-        | "json-output" | "json-group-output" | "xml-output" | "xml-input" | "parquet-input"
-        | "parquet-output" | "data-grid" | "properties-input" | "file-list" => files::step(&f)?,
+        | "json-output" | "json-group-output" | "json-block-output" | "xml-output"
+        | "xml-input" | "parquet-input" | "parquet-output" | "data-grid" | "properties-input"
+        | "file-list" => files::step(&f)?,
         "fixed-width-input" | "fixed-width-output" | "dbf-input" | "avro-input" | "avro-output"
         | "access-input" | "arrow-input" | "arrow-output" | "regex-input" | "sas-input"
         | "spss-input" | "stata-input" | "shapefile-input" | "geojson-input"

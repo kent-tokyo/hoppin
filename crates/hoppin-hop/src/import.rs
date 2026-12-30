@@ -42,8 +42,8 @@ pub(crate) use context::{DbCtx, HopTypes, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
 pub(crate) use finish::spread;
 use finish::{
-    declared_types, end_branches, fold_file_names, integer_fields, pass_rows_on, place,
-    split_repeated, tidy, typed_fields, yes,
+    bignumber_fields, declared_types, end_branches, fold_file_names, integer_fields, pass_rows_on,
+    place, split_repeated, tidy, typed_fields, yes,
 };
 pub(crate) use finish::{file_name, hop_type, named};
 pub use guards::{import_with_year_guards, year_guard_fingerprint};
@@ -605,7 +605,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }])
     };
     if matches!(s.type_id.as_str(), "GroupBy" | "MemoryGroupBy") {
-        return crate::import_std::group_by(s, &db.integer_fields, notes);
+        return crate::import_std::group_by(s, &db.integer_fields, &db.bignumber_fields, notes);
     }
     if s.type_id == "ConcatFields" {
         return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));

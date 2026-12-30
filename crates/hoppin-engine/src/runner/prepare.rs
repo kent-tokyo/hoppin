@@ -511,6 +511,12 @@ pub(super) fn prepare(
                             Some(s) => s.clone(),
                             None => staging.insert(crate::remote::Staging::new()?).clone(),
                         };
+                        if matches!(k, StepKind::JsonBlockFile { options, .. } if options.size > 0)
+                        {
+                            return Err(format!(
+                                "numbered JSON files cannot be written to {remote}"
+                            ));
+                        }
                         staged += 1;
                         Endpoint::Remote {
                             local: s.path(staged, &remote),

@@ -7,6 +7,7 @@ const MAIN: Record<string, string[]> = {
   'csv-output': ['file', 'encoding', 'delimiter'],
   'json-input': ['file', 'format', 'path'],
   'json-group-output': ['file', 'config'],
+  'json-block-output': ['file', 'fields'],
   'xml-output': ['file', 'template'],
   'xml-input': ['file', 'loop', 'fields'],
   'fixed-width-input': ['file', 'encoding', 'fields', 'copybook'],

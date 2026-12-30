@@ -31,6 +31,9 @@ pub enum AggFn {
     StdDevSample,
     /// Hop sample deviation returns NaN for one non-null value.
     StdDevSampleHop,
+    /// The average as Hop rounds it for BigNumber: to as many significant
+    /// digits as the sum has.
+    AvgHop,
     /// The first / last value, empty values included.
     FirstValue,
     LastValue,
@@ -53,6 +56,7 @@ pub(super) const AGGS: &[(&str, AggFn)] = &[
     ("stddev", AggFn::StdDev),
     ("stddev_sample", AggFn::StdDevSample),
     ("stddev_sample_hop", AggFn::StdDevSampleHop),
+    ("avg_hop", AggFn::AvgHop),
     ("first_value", AggFn::FirstValue),
     ("last_value", AggFn::LastValue),
 ];
@@ -64,6 +68,28 @@ pub struct Aggregate {
     pub column: Option<String>,
     /// Separator for `concat` (default `, `).
     pub separator: Option<String>,
+}
+
+/// Hop's BigNumber division of a sum by a count: as many significant digits
+/// as the longer of the two has, half even; a whole result has no places.
+fn hop_mean(exact: Decimal, sum: Decimal, count: i64) -> Decimal {
+    let digits = |n: u128| n.checked_ilog10().unwrap_or(0) + 1;
+    let precision = digits(sum.mantissa().unsigned_abs()).max(digits(count.unsigned_abs() as u128));
+    let mut mean = exact
+        .round_sf_with_strategy(
+            precision,
+            rust_decimal::RoundingStrategy::MidpointNearestEven,
+        )
+        .unwrap_or(exact)
+        .normalize();
+    if mean.fract().is_zero() {
+        return mean.trunc();
+    }
+    // An exact quotient keeps the places of the sum.
+    if mean.scale() < sum.scale() && mean.checked_mul(Decimal::from(count)) == Some(sum) {
+        mean.rescale(sum.scale());
+    }
+    mean
 }
 
 /// Decode an aggregate column while distinguishing a quoted `*` from count(*).
@@ -299,7 +325,7 @@ impl State {
             AggFn::Sum => State::Sum(None),
             AggFn::Count | AggFn::CountRows => State::Count(0),
             AggFn::CountDistinct => State::Distinct(BTreeSet::new()),
-            AggFn::Avg => State::Avg(None, 0),
+            AggFn::Avg | AggFn::AvgHop => State::Avg(None, 0),
             AggFn::Min => State::Min(Value::Null),
             AggFn::Max => State::Max(Value::Null),
             AggFn::First | AggFn::FirstValue => State::First(None),
@@ -474,7 +500,12 @@ impl State {
                 Some(Num::Float(f)) => Value::Float(f / c as f64),
                 Some(n) => match n.dec() {
                     Some(d) => {
-                        dec_value(divide(d, Decimal::from(c)).map_err(|e| format!("avg(): {e}"))?)
+                        let mut mean =
+                            divide(d, Decimal::from(c)).map_err(|e| format!("avg(): {e}"))?;
+                        if f == AggFn::AvgHop {
+                            mean = hop_mean(mean, d, c);
+                        }
+                        dec_value(mean)
                     }
                     None => Value::Null,
                 },
@@ -605,7 +636,7 @@ impl State {
                 let n = int(next());
                 State::Distinct((0..n).map(|_| next().to_string()).collect())
             }
-            AggFn::Avg => {
+            AggFn::Avg | AggFn::AvgHop => {
                 let s = value_num(&next());
                 State::Avg(s, int(next()))
             }

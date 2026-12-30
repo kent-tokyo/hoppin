@@ -169,6 +169,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "json-output" => &["file", "format"],
         "json-group-output" => &["file", "config", "key-elements", "newline", "create-empty"],
+        "json-block-output" => &["file", "fields", "key", "size", "create-empty"],
         "xml-output" => &["file", "template", "compact", "empty-elements"],
         "xml-input" => &["file", "loop", "fields", "headers"],
         "parquet-input" => &["file", "columns", "headers"],

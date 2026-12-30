@@ -661,6 +661,7 @@ const en = {
   'pe.col.missing': 'Step "{step}": there is no column "{name}".',
   'pe.col.fix': 'Change to "{to}"',
   'pe.col.list': 'Columns here: {names}',
+  'st.json-block-output': 'JSON block files',
   'st.json-group-output': 'JSON group output',
   'st.copy-field': 'Copy column',
   'st.set-constant': 'Set a fixed value',

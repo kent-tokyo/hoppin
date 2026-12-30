@@ -20,6 +20,7 @@ use crate::spill::{DEFAULT_MEMORY, Run, row_size};
 use crate::transform::{Rows, Transform};
 pub use config::*;
 use hoppin_core::data::{DataError, Location, Row, Schema, Value};
+pub use json_block::BlockFile;
 pub use profile::{ColumnProfile, Frequency, HistogramBin, ProfileReport, Profiler};
 
 pub fn build(def: &Definition) -> Result<Box<dyn Transform + Send>, String> {

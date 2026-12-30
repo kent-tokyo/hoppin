@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A `json-block-output` step, and the import of Hop's JSON Output into files.
 - CI now also fails when a command-line option or an HTTP route disappears, or
   a Python default value or return type changes
   ([compatibility](docs/compatibility.md)).
@@ -23,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failing row are the same. 3,000 rows took 2.5 s instead of 3.1 s on a local
   server with an HNSW index, and 2.8 s instead of 36 s with about 1 ms of
   delay on the connection.
+
+### Fixed
+
+- Import: the average of a `BigNumber` in Group by is rounded as Hop rounds it (to as many significant digits as the sum), and Calculator's square root of an Integer is rounded to a whole number. The new `avg_hop` aggregate does the former.
 
 ## [0.8.35] - 2026-12-30
 

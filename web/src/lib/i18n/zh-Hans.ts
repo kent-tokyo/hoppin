@@ -663,6 +663,7 @@ const zhHans: Dict = {
   'pe.col.missing': '步骤“{step}”：没有列“{name}”。',
   'pe.col.fix': '改为“{to}”',
   'pe.col.list': '可用的列：{names}',
+  'st.json-block-output': 'JSON 分块文件输出',
   'st.json-group-output': 'JSON 分组输出',
   'st.copy-field': '复制列',
   'st.set-constant': '设置固定值',

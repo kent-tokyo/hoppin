@@ -240,6 +240,13 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// Hop JSON Output to a file (see [`crate::reliability::BlockFile`]).
+    JsonBlockFile {
+        file: String,
+        options: Box<crate::reliability::JsonBlockOptions>,
+        /// An empty file when there are no rows.
+        create_empty: bool,
+    },
     /// Hop Enhanced JSON file output.
     JsonGroupFile {
         file: String,
@@ -851,6 +858,7 @@ pub const STEP_TYPES: &[&str] = &[
     "json-input",
     "json-output",
     "json-group-output",
+    "json-block-output",
     "xml-output",
     "xml-input",
     "parquet-input",
@@ -1049,6 +1057,7 @@ impl StepKind {
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
             StepKind::JsonGroupFile { .. } => "json-group-output",
+            StepKind::JsonBlockFile { .. } => "json-block-output",
             StepKind::XmlOutput { .. } => "xml-output",
             StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
@@ -1167,6 +1176,7 @@ impl StepKind {
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
             | StepKind::JsonGroupFile { file, .. }
+            | StepKind::JsonBlockFile { file, .. }
             | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
@@ -1288,6 +1298,7 @@ impl StepKind {
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
                 | StepKind::JsonGroupFile { .. }
+                | StepKind::JsonBlockFile { .. }
                 | StepKind::XmlOutput { .. }
                 | StepKind::ParquetOutput { .. }
                 | StepKind::FormatOutput(_)

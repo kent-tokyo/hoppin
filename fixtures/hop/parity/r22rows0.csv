@@ -1,0 +1,14 @@
+id,s,part,nr
+1,Kiwi Fruit,Kiwi,1
+1,Kiwi Fruit,Fruit,2
+2, kiwi ,,1
+2, kiwi ,kiwi,2
+2, kiwi ,,3
+3,MANGO,MANGO,1
+4,mango,mango,1
+5,pear,plum,pear,plum,1
+6,,,1
+7,fig,fig,1
+8,fig,fig,1
+9,date 2025,date,1
+9,date 2025,2025,2

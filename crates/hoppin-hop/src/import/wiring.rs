@@ -51,6 +51,7 @@ pub(super) fn db_context<'a>(
             })
             .collect(),
         integer_fields: integer_fields(file),
+        bignumber_fields: bignumber_fields(file),
         typed_fields: typed_fields(file),
         declared: declared_types(file),
         formats: formats::incoming_formats(file),

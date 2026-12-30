@@ -16,6 +16,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         "json-input" => json_input_step(f)?,
         "json-output" => json_output_step(f)?,
         "json-group-output" => json_group_output_step(f)?,
+        "json-block-output" => json_block_output_step(f)?,
         "xml-output" => xml_output_step(f)?,
         "xml-input" => xml_input_step(f)?,
         "parquet-input" => StepKind::ParquetInput {
@@ -407,6 +408,29 @@ fn json_group_output_step(f: &Fields) -> Result<StepKind, String> {
         config: Box::new(config),
         key_elements,
         newline,
+        create_empty,
+    })
+}
+
+fn json_block_output_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let mut table = toml::map::Map::new();
+    for key in ["fields", "key", "size"] {
+        if let Some(v) = f.get(key) {
+            table.insert(key.into(), v.clone());
+        }
+    }
+    let options: crate::reliability::JsonBlockOptions = toml::Value::Table(table)
+        .try_into()
+        .map_err(|e| format!("{what}: invalid JSON block settings: {e}"))?;
+    let create_empty = match f.get("create-empty") {
+        None => false,
+        Some(Value::Boolean(v)) => *v,
+        _ => return Err(format!("{what}: create-empty must be true or false")),
+    };
+    Ok(StepKind::JsonBlockFile {
+        file: f.file()?,
+        options: Box::new(options),
         create_empty,
     })
 }

@@ -143,6 +143,7 @@ file = "out/売上_${YM}.csv"
 | `kafka-output` | `servers`、`topic`（または行ごとのトピックを表す列 `topic-column`）、`message`（レコードの値として送る列）、`key`（任意。同じキーのレコードは同じパーティションへ）。行ごとにレコードを送り（1,000 件ずつまとめて）、行はそのまま次へ渡す。レコードは実行の最後ではなく、行が流れるたびに送られる。ブランチの終点にできる |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`）。`header-when-empty = true`（`hop-compat` と併用）は行がなくても見出しを書く |
 | `excel-output` | `file`（`.xlsx`） |
+| `json-block-output` | `file`、`fields` と `key`（`json-block` と同じ）、`size`、`create-empty`（行がないときに空のファイルを作る）。Hop の JSON Output と同じようにブロックをファイルに書く。`size` があると `name_0.json`、`name_1.json` のように番号を付け、なければ `file` に書く |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
 | `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
@@ -452,7 +453,7 @@ memory = "512MB"
 
 集計関数: `sum(列)`、`avg(列)`、`min`、`max`、`count(列)`（列が空でない行数）、`count()`（全行数）、`count_distinct(列)`、`first(列)`、`last(列)`（最初・最後の空でない値）、`first_value(列)`、`last_value(列)`（空の値も含む）、`concat(列[, 区切り])`（省略時は `, `）、`median(列)`、`percentile(列, 90)`（Apache Hop と同じく隣り合う値の間を補間）、`percentile_nearest(列, 90)`（最近接順位法。グループ内の値のどれか）、`stddev(列)`（母標準偏差）、`stddev_sample(列)`（標本標準偏差。1 行だけのグループは空）。`sum` と `avg` は正確な 10 進数で計算し（`avg` は `/` と同じ丸め方。28 桁を超える合計はエラー）、数値でない値（`1,234` などの業務表記は数値扱い）がある行はリジェクトする。`min` と `max` は数値は値の順、日付は日付順、文字列は文字コード順で比べる。
 
-Hop の `STD_DEV_SAMPLE` は `stddev_sample_hop(列)` として取り込む。値が1つの場合は浮動小数点の `NaN`、値がない場合は NULL を返す。通常の `stddev_sample` は値が1つの場合に NULL を返す。`round` は NaN を保持し、`to_text(value, places)` は `NaN` と書く。JSON 出力では非有限数を引き続き `null` として書く。
+Hop の `BigNumber` の平均は `avg_hop(列)` として取り込む。Hop と同じく、合計の有効桁数に丸める（偶数丸め）。Hop の `STD_DEV_SAMPLE` は `stddev_sample_hop(列)` として取り込む。値が1つの場合は浮動小数点の `NaN`、値がない場合は NULL を返す。通常の `stddev_sample` は値が1つの場合に NULL を返す。`round` は NaN を保持し、`to_text(value, places)` は `NaN` と書く。JSON 出力では非有限数を引き続き `null` として書く。
 
 `sort` と `group-by` は `memory`（既定 `256MB`。`KB`・`MB`・`GB`）まで行をメモリに置く。超えた分は並べ替えた塊を一時ファイルに書いてから併合するので、メモリより大きい入力も扱える（その分ディスク I/O が増える）。一時ファイルはシステムの一時フォルダー（`TMPDIR` / `TEMP`）に作り、実行の終わりに（失敗したときも）削除する。
 

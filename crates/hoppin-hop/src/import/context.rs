@@ -20,6 +20,8 @@ pub(crate) struct DbCtx<'a> {
     /// Fields an input of the pipeline declares as Integer (Hop's group
     /// by averages them as integers).
     pub(crate) integer_fields: std::collections::BTreeSet<String>,
+    /// The same for BigNumber, whose average Hop rounds.
+    pub(crate) bignumber_fields: std::collections::BTreeSet<String>,
     /// Fields some transform declares as JSON or UUID, by name.
     pub(crate) typed_fields: std::collections::HashMap<String, String>,
     /// The declared Hop type of the fields, by name.
@@ -194,6 +196,7 @@ pub(super) fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::JsonInput { file, .. }
         | StepKind::JsonOutput { file, .. }
         | StepKind::JsonGroupFile { file, .. }
+        | StepKind::JsonBlockFile { file, .. }
         | StepKind::XmlOutput { file, .. }
         | StepKind::PropertiesInput { file, .. }
         | StepKind::ParquetInput { file, .. }
