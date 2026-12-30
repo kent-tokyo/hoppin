@@ -217,6 +217,15 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             file: f(file),
             format: o(format, f),
         },
+        StepKind::JsonBlockFile {
+            file,
+            options,
+            create_empty,
+        } => StepKind::JsonBlockFile {
+            file: f(file),
+            options: options.clone(),
+            create_empty: *create_empty,
+        },
         StepKind::JsonGroupFile {
             file,
             config,

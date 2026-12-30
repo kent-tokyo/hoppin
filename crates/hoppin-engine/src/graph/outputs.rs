@@ -116,6 +116,24 @@ impl FileOut for JsonOut {
     }
 }
 
+pub(super) struct JsonBlockFileOut(pub(super) crate::reliability::BlockFile);
+
+impl FileOut for JsonBlockFileOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.write(row).map(|_| None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0.finish()
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        let files = self.0.take_files();
+        (!files.is_empty()).then(|| Pending::Files(files))
+    }
+}
+
 pub(super) struct JsonGroupFileOut(pub(super) crate::json_group::JsonFile);
 
 impl FileOut for JsonGroupFileOut {

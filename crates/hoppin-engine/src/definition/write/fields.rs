@@ -4,6 +4,23 @@ use super::*;
 
 pub(super) fn step(o: &mut String, kind: &StepKind) {
     match kind {
+        StepKind::JsonBlockFile {
+            file,
+            options,
+            create_empty,
+        } => {
+            let _ = writeln!(o, "file = {}", q(file));
+            let fields =
+                toml::Value::try_from(&options.fields).expect("JSON block fields serialize");
+            let _ = writeln!(o, "fields = {fields}");
+            let _ = writeln!(o, "key = {}", q(&options.key));
+            if options.size > 0 {
+                let _ = writeln!(o, "size = {}", options.size);
+            }
+            if *create_empty {
+                let _ = writeln!(o, "create-empty = true");
+            }
+        }
         StepKind::JsonGroupFile {
             file,
             config,

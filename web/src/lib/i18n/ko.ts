@@ -663,6 +663,7 @@ const ko: Dict = {
   'pe.col.missing': '단계 “{step}”: “{name}” 열이 없습니다.',
   'pe.col.fix': '“{to}”(으)로 바꾸기',
   'pe.col.list': '사용할 수 있는 열: {names}',
+  'st.json-block-output': 'JSON 블록 파일 출력',
   'st.json-group-output': 'JSON 그룹 출력',
   'st.copy-field': '열 복사',
   'st.set-constant': '고정값 설정',

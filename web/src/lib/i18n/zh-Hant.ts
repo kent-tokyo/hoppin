@@ -663,6 +663,7 @@ const zhHant: Dict = {
   'pe.col.missing': '步驟「{step}」：沒有欄位「{name}」。',
   'pe.col.fix': '改為「{to}」',
   'pe.col.list': '可用的欄位：{names}',
+  'st.json-block-output': 'JSON 分塊檔案輸出',
   'st.json-group-output': 'JSON 群組輸出',
   'st.copy-field': '複製欄位',
   'st.set-constant': '設定固定值',

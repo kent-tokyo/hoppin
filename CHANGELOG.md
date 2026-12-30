@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `javascript` step: `time-limit` stops the run when the script has taken that many seconds over all rows.
+- A `json-block-output` step, and the import of Hop's JSON Output into files.
 - Import: Metadata Injection whose rows the pipeline goes on to use is imported, as are injected Table Input settings, Filter rows targets and conditions.
 - Import: Hop's Graph Vector Search for Neo4j, Memgraph and FalkorDB becomes a `neo4j-cypher` step. Its new `keep-unmatched` setting keeps the rows that find nothing.
 

@@ -194,6 +194,7 @@ pub(super) fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::JsonInput { file, .. }
         | StepKind::JsonOutput { file, .. }
         | StepKind::JsonGroupFile { file, .. }
+        | StepKind::JsonBlockFile { file, .. }
         | StepKind::XmlOutput { file, .. }
         | StepKind::PropertiesInput { file, .. }
         | StepKind::ParquetInput { file, .. }

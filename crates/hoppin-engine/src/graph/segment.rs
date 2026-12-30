@@ -431,6 +431,15 @@ impl Segment {
                 let path = path.clone();
                 start(Box::new(move || Box::new(JsonOut(writer, path))))?
             }
+            StepKind::JsonBlockFile {
+                options,
+                create_empty,
+                ..
+            } => Box::new(JsonBlockFileOut(crate::reliability::BlockFile::new(
+                path.clone(),
+                options.as_ref().clone(),
+                *create_empty,
+            ))),
             StepKind::JsonGroupFile {
                 config,
                 key_elements,

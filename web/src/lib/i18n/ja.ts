@@ -663,6 +663,7 @@ const ja: Dict = {
   'pe.col.missing': 'ステップ「{step}」：列「{name}」はありません。',
   'pe.col.fix': '「{to}」に直す',
   'pe.col.list': '使える列：{names}',
+  'st.json-block-output': 'JSON ブロックのファイル出力',
   'st.json-group-output': 'JSON グループ出力',
   'st.copy-field': '列のコピー',
   'st.set-constant': '固定値の設定',

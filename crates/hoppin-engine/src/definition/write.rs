@@ -182,6 +182,7 @@ impl PipelineDef {
                 StepKind::FormatInput(i) => formats::input(&mut o, i),
                 StepKind::FormatOutput(out) => formats::output(&mut o, out),
                 k @ (StepKind::JsonGroupFile { .. }
+                | StepKind::JsonBlockFile { .. }
                 | StepKind::Select { .. }
                 | StepKind::Remove { .. }
                 | StepKind::FromResult { .. }
