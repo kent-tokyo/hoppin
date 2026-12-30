@@ -95,6 +95,7 @@ pub(super) fn compile(q: &Query, tables: &[Table], functions: &Functions) -> Res
         numbers: BTreeSet::new(),
         next: 0,
         depth: 0,
+        volatile: 0,
     };
     let out = c.query(q)?;
     let mut columns: Vec<(String, DataType)> = Vec::new();
@@ -187,6 +188,8 @@ struct Part {
     bare: Vec<(usize, String)>,
     aggregate: bool,
     window: bool,
+    /// Calls `random()` or the like, so it may not be written twice.
+    volatile: bool,
     label: String,
 }
 
@@ -198,6 +201,7 @@ impl Part {
             bare: Vec::new(),
             aggregate: false,
             window: false,
+            volatile: false,
             label: String::new(),
         };
         p.take(from);
@@ -217,6 +221,7 @@ impl Part {
             self.bare.extend(p.bare.iter().cloned());
             self.aggregate |= p.aggregate;
             self.window |= p.window;
+            self.volatile |= p.volatile;
         }
     }
 
@@ -281,6 +286,8 @@ struct Compiler<'a> {
     numbers: BTreeSet<(usize, usize)>,
     next: usize,
     depth: usize,
+    /// Calculations so far whose value changes from call to call.
+    volatile: usize,
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -423,9 +430,15 @@ impl Compiler<'_> {
                 if self.ctes.iter().any(|c| same(&c.name, &t.alias.name.value)) {
                     return Err(format!("WITH defines `{}` twice", t.alias.name.value));
                 }
+                let before = self.volatile;
                 let q = self.query(&t.query)?;
                 let sql_name = format!("w{}", self.number());
-                parts.push(format!("{sql_name} AS ({})", q.sql));
+                let keep = if self.volatile > before {
+                    "MATERIALIZED "
+                } else {
+                    ""
+                };
+                parts.push(format!("{sql_name} AS {keep}({})", q.sql));
                 self.ctes.push(Cte {
                     name: t.alias.name.value.clone(),
                     sql_name,
@@ -1005,8 +1018,16 @@ impl Compiler<'_> {
                 alias: a,
                 sample: None,
             } => {
+                let before = self.volatile;
                 let q = self.query(subquery)?;
-                source = format!("({})", q.sql);
+                source = if self.volatile > before {
+                    // SQLite would otherwise merge the query into this one
+                    // and call `random()` once per use.
+                    let m = format!("m{}", self.number());
+                    format!("(WITH {m} AS MATERIALIZED ({}) SELECT * FROM {m})", q.sql)
+                } else {
+                    format!("({})", q.sql)
+                };
                 found = numbered(&q.columns);
                 shown = String::new();
                 alias = a;
@@ -1160,11 +1181,15 @@ impl Compiler<'_> {
         x.resolve(&schema_of(&args))
             .map_err(|m| format!("`{label}`: {}", values::name_columns(m, &names_of(&args))))?;
         let ty = x.data_type();
-        Ok(Part {
+        let volatile = crate::expr::is_volatile(&src);
+        self.volatile += usize::from(volatile);
+        let mut p = Part {
             code: Code::Calc(src, bind, args),
             label,
             ..Part::sql(String::new(), Some(ty), from)
-        })
+        };
+        p.volatile |= volatile;
+        Ok(p)
     }
 
     /// Several values as text for [`crate::expr`].
@@ -1728,7 +1753,15 @@ impl Compiler<'_> {
                 self.level().open.push(alias);
                 let p = self.expr(&e);
                 self.level().open.pop();
-                return p;
+                let p = p?;
+                if p.volatile {
+                    return Err(format!(
+                        "`{n}` is the name of a value that changes each time it is calculated \
+                         (random(), uuid(), now(), ...); to use it twice, calculate it in a query \
+                         in brackets first: SELECT {n}, ... FROM (SELECT ... AS {n} FROM input)"
+                    ));
+                }
+                return Ok(p);
             }
         }
         if let Some(t) = table
@@ -1991,8 +2024,10 @@ impl Compiler<'_> {
     /// queries around it (as a part without code).
     fn subquery(&mut self, q: &Query) -> Res<(Output, Part)> {
         let marks: Vec<usize> = self.levels.iter().map(|l| l.read_inside.len()).collect();
+        let before = self.volatile;
         let out = self.query(q)?;
         let mut p = Part::sql(String::new(), None, &[]);
+        p.volatile = self.volatile > before;
         for (l, from) in marks.into_iter().enumerate() {
             let read = &self.levels[l].read_inside[from..];
             p.bare.extend(read.iter().map(|n| (l, n.clone())));

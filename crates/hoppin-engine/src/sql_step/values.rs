@@ -184,6 +184,7 @@ fn cut(e: &Expr) -> bool {
         Expr::Arith(_, expr::Arith::Div, _) => true,
         Expr::Arith(a, _, b) => cut(a) || cut(b),
         Expr::Neg(a) => cut(a),
+        Expr::Bind(_, args, body) => cut(body) || args.iter().any(|a| cut(&a.1)),
         Expr::Case(arms, other) => {
             arms.iter().any(|(_, v)| cut(v)) || other.as_ref().is_some_and(|e| cut(e))
         }

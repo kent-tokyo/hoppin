@@ -22,6 +22,8 @@ use toml::{Table, Value};
 use crate::expr::{self, Tok};
 use crate::suggest::closest;
 
+/// Names of the values computed once (see [`expr::Expr::Bind`]).
+const BOUND: &str = "hop__p";
 /// Longest expression a call may turn into.
 const MAX_CHARS: usize = 100_000;
 /// Largest file of functions.
@@ -342,7 +344,7 @@ impl Functions {
             ));
         }
         let toks = expr::tokenize_at(&f.body)?;
-        let mut parts = Vec::new();
+        let mut used: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
         for (i, (t, r)) in toks.iter().enumerate() {
             let p = match t {
                 Tok::Quoted(p) => p,
@@ -355,10 +357,40 @@ impl Functions {
                 _ => continue,
             };
             if let Some(k) = f.params.iter().position(|x| x == p) {
-                parts.push((r.clone(), format!("({})", args[k])));
+                used.push((k, r.clone()));
             }
         }
-        let out = format!("({})", splice(&f.body, parts));
+        // A value that changes from call to call, read twice, is computed
+        // once: `x - x` of `random()` is 0.
+        let once: Vec<usize> = (0..args.len())
+            .filter(|&k| {
+                used.iter().filter(|u| u.0 == k).count() > 1 && expr::is_volatile(&args[k])
+            })
+            .collect();
+        // Names no inner binding uses.
+        let first = args
+            .iter()
+            .chain([&f.body])
+            .flat_map(|t| t.split(BOUND).skip(1))
+            .filter_map(|t| t.split('`').next()?.parse::<usize>().ok())
+            .max()
+            .map_or(0, |n| n + 1);
+        let name = |k: usize| format!("`{BOUND}{}`", first + k);
+        let parts = used
+            .into_iter()
+            .map(|(k, r)| match once.contains(&k) {
+                true => (r, name(k)),
+                false => (r, format!("({})", args[k])),
+            })
+            .collect();
+        let mut out = format!("({})", splice(&f.body, parts));
+        if !once.is_empty() {
+            let bound: Vec<String> = once
+                .iter()
+                .map(|&k| format!("{}, {}", name(k), args[k]))
+                .collect();
+            out = format!("{}({}, {out})", expr::BIND, bound.join(", "));
+        }
         if out.len() > MAX_CHARS {
             return Err(format!("{}() makes too long an expression", f.name));
         }

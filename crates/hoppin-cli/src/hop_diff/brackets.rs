@@ -105,6 +105,11 @@ fn node(e: &Expr) -> Node {
             Node::Apply(format!("{op:?} {not}"), vec![node(a), node(b)])
         }
         Expr::Call(f, args) => call(f.name(), args),
+        Expr::Bind(_, args, body) => {
+            let mut parts: Vec<Node> = args.iter().map(|a| node(&a.1)).collect();
+            parts.push(node(body));
+            Node::Apply("bind".into(), parts)
+        }
         Expr::Case(arms, other) => {
             // `String(x)` of 0.8.16: `case when x is null then 'null' else
             // to_text(x) end`.
