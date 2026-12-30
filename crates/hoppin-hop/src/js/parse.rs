@@ -368,6 +368,14 @@ impl Parser {
                         false,
                     ));
                 }
+                // A field beside itself is one object: equal and identical.
+                if matches!((&**a, &**b), (E::Word(x), E::Word(y)) if x == y) && self.boxed(a) {
+                    match o.as_str() {
+                        "==" | "===" => return Ok(("true".into(), false)),
+                        "!=" | "!==" => return Ok(("false".into(), false)),
+                        _ => {}
+                    }
+                }
                 let flags = u8::from(self.boxed(a)) + 2 * u8::from(self.boxed(b));
                 let left_boxed = u8::from(self.boxed(a));
                 let (x, xt) = self.typed_operand(a)?;

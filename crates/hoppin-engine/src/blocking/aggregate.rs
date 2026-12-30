@@ -142,9 +142,22 @@ impl Aggregate {
         let quoted_sep = || -> Option<(&str, String)> {
             let q = inner.chars().last().filter(|c| matches!(c, '\'' | '"'))?;
             let body = &inner[..inner.len() - 1];
-            let start = body.rfind(q)?;
+            // Back to the opening quote; a doubled quote is one of the text.
+            let mut rest = body;
+            let mut sep = Vec::new();
+            let start = loop {
+                let c = rest.chars().next_back()?;
+                rest = &rest[..rest.len() - c.len_utf8()];
+                if c == q {
+                    match rest.strip_suffix(q) {
+                        Some(before) => rest = before,
+                        None => break rest.len(),
+                    }
+                }
+                sep.push(c);
+            };
             let col = body[..start].trim_end().strip_suffix(',')?;
-            Some((col.trim(), body[start + 1..].to_string()))
+            Some((col.trim(), sep.iter().rev().collect()))
         };
         if let AggFn::Percentile(_) | AggFn::NearestRank(_) = func {
             let (c, p) = inner.rsplit_once(',').ok_or_else(|| {

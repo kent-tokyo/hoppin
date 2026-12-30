@@ -1,0 +1,14 @@
+id,s,r
+1,東京都千代田区丸の内1-1, 丸ビル10F,東京都千代田区丸の内"1"-"1", 丸ビル"1"0F
+2,大阪府大阪市北区梅田 "グランフロント",大阪府大阪市北区梅田 "グランフロント"
+3,1行目
+2行目,"1"行目
+2行目
+4,a,b,"c",d,a,b,"c",d
+5,"quoted","quoted"
+6, leading and trailing , leading and trailing 
+7,tab	here,tab	here
+8,,,,
+9,","
+10,it's; semi|pipe,it's; semi|pipe
+11,,

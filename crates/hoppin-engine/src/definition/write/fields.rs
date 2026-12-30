@@ -215,6 +215,12 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             if !config.start.is_empty() {
                 let _ = writeln!(o, "start = {}", q(&config.start));
             }
+            if let Some(seconds) = config.time_limit {
+                let _ = writeln!(o, "time-limit = {seconds}");
+            }
+            if config.hop_columns {
+                let _ = writeln!(o, "hop-columns = true");
+            }
             let outputs: Vec<String> = config
                 .outputs
                 .iter()
