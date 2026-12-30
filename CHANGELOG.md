@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The test that kills loads and starts them again also runs against PostgreSQL
   and MySQL, weekly with more scenarios.
 
+### Changed
+
+- pgvector upserts imported from Hop send the statements of 500 rows in one
+  round trip (the new `db-query` setting `batch-size`, for
+  `transaction = true` on PostgreSQL). The written table and the error for a
+  failing row are the same. 3,000 rows took 2.5 s instead of 3.1 s on a local
+  server with an HNSW index, and 2.8 s instead of 36 s with about 1 ms of
+  delay on the connection.
+
 ## [0.8.35] - 2026-12-30
 
 ### Added

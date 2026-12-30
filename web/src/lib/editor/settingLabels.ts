@@ -420,6 +420,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'neo4j-cypher.name-columns': ['Labels taken from columns', '列から取るラベル', '取自列的标签', '取自欄位的標籤', '열에서 가져오는 레이블'],
   'neo4j-cypher.returns': ['Returned columns', '結果の列', '返回列', '傳回欄位', '반환 열'],
   'neo4j-cypher.unwind': ['Batch parameter name (UNWIND)', 'まとめて渡すパラメーター名（UNWIND）', '批量参数名（UNWIND）', '批次參數名稱（UNWIND）', '일괄 매개변수 이름(UNWIND)'],
+  'db-query.batch-size': ['Rows per round trip', '1往復で送る行数', '每次往返的行数', '每次往返的列數', '왕복당 행 수'],
   'neo4j-cypher.batch-size': ['Rows per batch', '1回にまとめる行数', '每批行数', '每批列數', '배치당 행 수'],
   'neo4j-cypher.keep-unmatched': ['Keep rows with no result', '結果がない行を残す', '保留无结果的行', '保留沒有結果的列', '결과 없는 행 유지'],
   'ldap-input.base': ['Search base', '検索の起点（ベース DN）', '搜索基准 DN', '搜尋基準 DN', '검색 기준 DN'],
