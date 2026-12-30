@@ -1,0 +1,15 @@
+id,s,r
+1,abc abc,abc_abc
+2,,
+3,b,b
+4,東京 駅,東京_駅
+5,,
+6,,
+7,apple pie,apple_pie
+8,12,12
+9,abc abc,abc_abc
+10,apple pie,apple_pie
+11,Zeta,Zeta
+12,x_y z,x_y_z
+13,,
+14,東京 駅,東京_駅

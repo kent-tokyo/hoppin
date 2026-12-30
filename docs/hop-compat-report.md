@@ -20,6 +20,10 @@ Measured on 2026-12-30 with the development version after 0.8.36 (commit `f760cb
 
 **<!-- hop-import-rate -->70.6 %<!-- /hop-import-rate -->** of files import (1,780 of 2,521), and 32.2 % (811) import without warnings. 91.2 % of transform uses (5,606 of 6,144) have an equivalent. This counts import analysis only; how outputs are compared with Hop's is described in [Differential checks](hop-differential.md). Approximate conversions that could give different results are not counted. The sections below are earlier measurements.
 
+## Hop's sample project
+
+A second corpus, closer to what a user writes: the sample pipelines and workflows that Apache Hop's plugins ship (438 files, `samples/` folders of the same tag). On 2026-12-30, 166 of them (37.9 %) import, all with warnings. The largest single blocker is the samples' own H2 database connection, which Hoppin cannot open (at least 30 files); after that come plugins Hoppin does not support (Redis, SSH, AI, web-service checks and others). These are Hop's examples, not a customer's project; no real user project has been measured.
+
 ## v0.8.3 baseline for Phase 9
 
 Measured with the published PyPI package `hoppin==0.8.3` and Apache Hop's `2.20.0-rc1` tag at commit `f7b464dbf123de6832f79dc0e53a0673066c9d51`. The source release should be compared separately before treating this checkout as the same corpus.
