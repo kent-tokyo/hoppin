@@ -487,13 +487,18 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                 .steps
                 .iter()
                 .zip(&plan.schemas)
-                .map(|(s, schema)| {
+                .zip(&plan.how)
+                .map(|((s, schema), how)| {
                     let columns: Vec<serde_json::Value> = schema
                         .fields
                         .iter()
                         .map(|f| serde_json::json!({ "name": f.name, "type": f.ty.to_string() }))
                         .collect();
-                    serde_json::json!({ "name": s.name, "type": s.kind.type_name(), "columns": columns })
+                    let mut step = serde_json::json!({ "name": s.name, "type": s.kind.type_name(), "columns": columns });
+                    if let Some(how) = how {
+                        step["how"] = serde_json::json!(how);
+                    }
+                    step
                 })
                 .collect();
             return Ok(print_check(
@@ -505,13 +510,16 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             ));
         }
         println!("{label}: {} -> {}", ends(&plan.inputs), ends(&plan.outputs));
-        for (s, schema) in plan.steps.iter().zip(&plan.schemas) {
+        for ((s, schema), how) in plan.steps.iter().zip(&plan.schemas).zip(&plan.how) {
             let cols: Vec<String> = schema
                 .fields
                 .iter()
                 .map(|f| format!("{} {}", f.name, f.ty))
                 .collect();
             println!("  {} ({}): {}", s.name, s.kind.type_name(), cols.join(", "));
+            if let Some(how) = how {
+                println!("    runs {how}");
+            }
         }
         println!("ok: every step's columns check out; nothing was written");
         return Ok(print_findings(&found, &checking));

@@ -10,6 +10,7 @@ fn make_plan(def: &PipelineDef) -> Plan {
         .cloned()
         .collect::<Vec<_>>();
     Plan {
+        how: Vec::new(),
         functions: Vec::new(),
         base_dir: Default::default(),
         steps,
