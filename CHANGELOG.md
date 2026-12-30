@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: the [data integrity guide](docs/data-integrity.md) shows which Rust code each formal check covers, with diagrams.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added
