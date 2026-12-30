@@ -21,6 +21,7 @@ pub mod design;
 pub mod dimension;
 pub mod download;
 pub mod dynamodb;
+mod edit_distance;
 pub mod elasticsearch;
 pub mod expr;
 pub mod firebird;

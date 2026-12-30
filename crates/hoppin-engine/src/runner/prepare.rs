@@ -307,6 +307,18 @@ pub(super) fn prepare(
     if def.steps.is_empty() {
         return Err("the pipeline has no steps".into());
     }
+    // A step this build cannot run must not be skipped: its rows would pass
+    // through unchanged and the run would succeed.
+    for step in &def.steps {
+        if let Some(feature) = step.kind.missing_feature() {
+            return Err(format!(
+                "step `{}`: {} needs a build with the {feature} feature \
+                 (cargo install hoppin --features {feature})",
+                step.name,
+                step.kind.type_name()
+            ));
+        }
+    }
     let values = Values {
         def,
         opts,

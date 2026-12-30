@@ -1,4 +1,6 @@
 //! Industry-neutral text matching with explicit work and cell-size bounds.
+use crate::edit_distance::Pattern;
+
 pub(crate) const MAX_CHARS: usize = 512;
 pub(crate) const MAX_KEYS: usize = 10000;
 pub(crate) const WORK: usize = 4_000_000;
@@ -70,16 +72,6 @@ fn similarity(a: &str, b: &str, remaining: &mut usize) -> Result<f64, String> {
     if a.is_empty() || b.is_empty() {
         return Ok(0.0);
     }
-    let mut previous = (0..=b.len()).collect::<Vec<_>>();
-    let mut next = vec![0; b.len() + 1];
-    for (i, x) in a.iter().enumerate() {
-        next[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            next[j + 1] = (next[j] + 1)
-                .min(previous[j + 1] + 1)
-                .min(previous[j] + usize::from(x != y));
-        }
-        std::mem::swap(&mut previous, &mut next);
-    }
-    Ok(1.0 - previous[b.len()] as f64 / a.len().max(b.len()) as f64)
+    let distance = Pattern::new(&a).distance(&b);
+    Ok(1.0 - distance as f64 / a.len().max(b.len()) as f64)
 }

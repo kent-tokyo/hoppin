@@ -111,7 +111,7 @@ fn sql_type(d: Dialect, c: &ColumnDef, is_key: bool) -> String {
         ColumnType::Date => "DATE".into(),
         ColumnType::Timestamp { .. } => if my { "DATETIME(6)" } else { "TIMESTAMP" }.into(),
         ColumnType::Other if lower.starts_with("bool") || lower == "tinyint(1)" => "BOOLEAN".into(),
-        ColumnType::Other => match c.length {
+        ColumnType::Other | ColumnType::TextTime { .. } => match c.length {
             Some(n)
                 if !lower.contains("var") && (lower.starts_with("char") || lower == "bpchar") =>
             {
@@ -145,7 +145,7 @@ fn sqlserver_type(c: &ColumnDef, is_key: bool) -> String {
         {
             "BIT".into()
         }
-        ColumnType::Other => match c.length {
+        ColumnType::Other | ColumnType::TextTime { .. } => match c.length {
             Some(n)
                 if n <= 4000
                     && !lower.contains("var")
@@ -181,7 +181,7 @@ fn oracle_type(c: &ColumnDef) -> String {
         {
             "NUMBER(1)".into()
         }
-        ColumnType::Other => match c.length {
+        ColumnType::Other | ColumnType::TextTime { .. } => match c.length {
             Some(n)
                 if n <= 2000
                     && !lower.contains("var")

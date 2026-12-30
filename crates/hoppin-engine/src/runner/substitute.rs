@@ -872,6 +872,7 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 date: o(&d.date, f),
                 start: f(&d.start),
                 end: f(&d.end),
+                trim: d.trim,
             }))
         }
         StepKind::Window { group, columns } => StepKind::Window {

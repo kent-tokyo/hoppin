@@ -331,7 +331,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],
-        "javascript" => &["script", "start", "outputs"],
+        "javascript" => &["script", "start", "outputs", "time-limit"],
         "pivot" | "hop-pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
@@ -424,6 +424,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "unwind",
             "batch-size",
             "keep-input",
+            "keep-unmatched",
         ],
         "db-query" => &[
             "single-statement",
@@ -472,6 +473,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "date",
             "start",
             "end",
+            "trim",
         ],
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",

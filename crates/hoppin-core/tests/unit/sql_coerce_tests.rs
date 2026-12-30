@@ -174,3 +174,23 @@ fn a_second_fraction_the_column_would_round_is_refused() {
     assert!(at(Some(0), "2026-12-31 23:59:59.7").is_err());
     assert!(at(Some(3), "2026-12-31 23:59:59.0001").is_err());
 }
+
+#[test]
+fn text_times_are_kept_as_written_unless_they_would_be_rounded() {
+    let ty = ColumnType::TextTime { fraction: 3 };
+    for raw in [
+        "2026-12-31 23:59:59.700",
+        "2026-12-31T23:59:59.1230000 +09:00",
+        "2026-12-31 23:59",
+        "2026/12/31",
+        "31 Dec 2026 10:00:00.5",
+    ] {
+        assert_eq!(coerce(ty, raw), Ok(Value::Text(raw.into())), "{raw}");
+    }
+    for raw in ["2026-12-31 23:59:59.7001", "10:00:00.0005+09:00"] {
+        assert!(coerce(ty, raw).unwrap_err().contains("rounded"), "{raw}");
+    }
+    let whole = ColumnType::TextTime { fraction: 0 };
+    assert!(coerce(whole, "2026-12-31 23:59:59.7").is_err());
+    assert!(coerce(whole, "2026-12-31 23:59:59.000").is_ok());
+}

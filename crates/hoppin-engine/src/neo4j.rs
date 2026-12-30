@@ -410,6 +410,9 @@ pub struct CypherOptions {
     pub batch_size: usize,
     /// With `unwind`: the rows go on unchanged, as with Hop's Neo4j Output.
     pub keep_input: bool,
+    /// A row the statement returns nothing for stays, with the returned
+    /// columns empty.
+    pub keep_unmatched: bool,
     /// Name and column: each `` `{{name}}` `` in the statement becomes the
     /// column's text, quoted as a label or relationship type.
     pub name_columns: Vec<(String, String)>,
@@ -740,15 +743,34 @@ impl Transform for Cypher {
                 Outcome::Many(returned)
             });
         }
-        let records = self
-            .execute(&statement, &J::Object(parameters))
-            .map_err(|e| self.err(Some(row.row), e))?;
+        // An empty vector finds nothing; the database is not asked.
+        let no_vector = self.o.keep_unmatched
+            && self.inputs.iter().any(|(i, how)| {
+                *how == Send::Vector
+                    && match &row.values[*i] {
+                        Value::Null => true,
+                        v => v.to_string().trim_matches(['[', ']', ' ']).is_empty(),
+                    }
+            });
+        let records = if no_vector {
+            Records::default()
+        } else {
+            self.execute(&statement, &J::Object(parameters))
+                .map_err(|e| self.err(Some(row.row), e))?
+        };
         if self.o.returns.is_empty() {
             return Ok(Outcome::Keep(row));
         }
-        let rows = self
-            .values(&records)
-            .map_err(|e| self.err(Some(row.row), e))?
+        let mut found = if no_vector {
+            Vec::new()
+        } else {
+            self.values(&records)
+                .map_err(|e| self.err(Some(row.row), e))?
+        };
+        if found.is_empty() && self.o.keep_unmatched {
+            found.push(vec![Value::Null; self.types.len()]);
+        }
+        let rows = found
             .into_iter()
             .map(|values| {
                 let mut out = row.clone();

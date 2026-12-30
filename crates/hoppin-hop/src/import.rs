@@ -40,6 +40,7 @@ pub(crate) mod text;
 use context::replace_text;
 pub(crate) use context::{DbCtx, HopTypes, connection_parameter};
 use data::{data_set_input, data_set_output, enhanced_json, mask_fields};
+pub(crate) use finish::spread;
 use finish::{
     declared_types, end_branches, fold_file_names, integer_fields, pass_rows_on, place,
     split_repeated, tidy, typed_fields, yes,
@@ -201,7 +202,10 @@ fn convert_with_year_guards(
                 note: None,
             }])
         } else {
-            step(s, &mut notes, &mut db)
+            step(s, &mut notes, &mut db).map(|mut v| {
+                v.extend(group_order(file, s));
+                v
+            })
         };
         // In a draft, a placeholder stands for what cannot be converted.
         let converted = converted.or_else(|e| {
@@ -301,6 +305,10 @@ fn convert_with_year_guards(
     })
     // A draft does not run, so its placeholders need no input.
     .and_then(|i| if file.draft { Ok(i) } else { tidy(i) })
+    .map(|mut i| {
+        spread(&mut i.definition.layout, &mut i.definition.canvas_notes);
+        i
+    })
 }
 
 /// `sftp://user:secret@host/x` → `sftp://user@host/x`; `None` when there is
@@ -535,6 +543,58 @@ fn sftp_put(s: &Step, notes: &mut Vec<String>, db: &DbCtx) -> Result<Vec<StepDef
     }])
 }
 
+/// Hop's Group by gives its groups as they arrive, Hoppin's `group-by` by
+/// the keys, ascending: after a Sort rows that orders a key the other way,
+/// the groups are sorted that way again.
+fn group_order(file: &HopFile, s: &Step) -> Option<StepDef> {
+    let all_rows = s.element.text_of("all_rows").map(str::trim) == Some("Y");
+    if s.type_id != "GroupBy" || all_rows {
+        return None;
+    }
+    let mut sources = file.enabled_hops().filter(|h| h.to == s.name);
+    let source = sources.next().filter(|_| sources.next().is_none())?;
+    let sort = file.steps.iter().find(|x| x.name == source.from)?;
+    if sort.type_id != "SortRows" {
+        return None;
+    }
+    let children = |e: &Element, list: &str| -> Vec<Element> {
+        e.child(list)
+            .into_iter()
+            .flat_map(|l| l.children_named("field"))
+            .cloned()
+            .collect()
+    };
+    let keys = children(&s.element, "group");
+    let sorted = children(&sort.element, "fields");
+    let mut columns = Vec::new();
+    let mut differs = false;
+    for key in &keys {
+        let name = key.text_of("name")?.trim();
+        // The last entry of a repeated column is the one Hop follows.
+        let entry = sorted
+            .iter()
+            .rfind(|f| f.text_of("name").map(str::trim) == Some(name))?;
+        let mut column = name.to_string();
+        if entry.text_of("ascending").map(str::trim) == Some("N") {
+            column.push_str(" desc");
+            differs = true;
+        }
+        if entry.text_of("case_sensitive").map(str::trim) == Some("N") {
+            column.push_str(" ignore-case");
+            differs = true;
+        }
+        columns.push(column);
+    }
+    differs.then(|| StepDef {
+        name: format!("{} (order)", s.name),
+        kind: StepKind::Sort {
+            columns,
+            memory: None,
+        },
+        note: None,
+    })
+}
+
 fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let one = |kind: StepKind| {
@@ -631,6 +691,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "XMLOutput" => crate::import_xml::plain(s, notes),
         "Neo4jCypherOutput" => graph::cypher(s, notes, db),
+        "GraphVectorSearch" => graph::vector_search(s, notes, db),
         "Neo4jCypherBuilder" => graph::builder(s, notes, db),
         "Neo4JOutput" => graph::output(s, notes, db),
         "LDAPInput" => directory::input(s, notes),

@@ -458,3 +458,31 @@ fn fills_question_marks_outside_quotes() {
     );
     assert_eq!(statement_kind("/* \"License\" */ insert into t"), Some(0));
 }
+
+#[test]
+fn only_statements_that_stay_in_a_mysql_transaction_are_allowed() {
+    for sql in [
+        "INSERT INTO t VALUES (1)",
+        "-- note; drop\n update t set a = 'commit'",
+        "/* c */ (SELECT 1)",
+        "WITH s AS (SELECT 1) SELECT * FROM s",
+        "SET @n = 1",
+        "replace into t values (1)",
+    ] {
+        assert_eq!(mysql_commits(sql), None, "{sql}");
+    }
+    for sql in [
+        "CREATE TABLE t (a int)",
+        "truncate t",
+        "COMMIT",
+        "BEGIN",
+        "CALL p()",
+        "SET autocommit = 1",
+        "SET @@autocommit = 1",
+        "SET @a = 1, autocommit = 1",
+        "/*! COMMIT */",
+        "# note\nINSERT INTO t VALUES (1)",
+    ] {
+        assert!(mysql_commits(sql).is_some(), "{sql}");
+    }
+}

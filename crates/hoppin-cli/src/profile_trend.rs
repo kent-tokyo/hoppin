@@ -1,5 +1,7 @@
 //! `hoppin profile-trend`: how profiles of the same data change from run to run.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{Value, json};
 
 const HELP: &str = "\
@@ -58,7 +60,7 @@ fn read_report(path: &str) -> Result<Value, String> {
     if value["rows_seen"].as_u64().is_none() || !value["columns"].is_array() {
         return Err(fail("not a profile report".into()));
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for c in value["columns"].as_array().into_iter().flatten() {
         let name = c["column"]
             .as_str()
@@ -70,11 +72,15 @@ fn read_report(path: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-fn column<'a>(report: &'a Value, name: &str) -> Option<&'a Value> {
+/// The columns of a report by name (looked up once per column of the other
+/// reports, so a scan each time would grow with the square of the columns).
+fn by_name(report: &Value) -> HashMap<&str, &Value> {
     report["columns"]
-        .as_array()?
-        .iter()
-        .find(|c| c["column"] == name)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((c["column"].as_str()?, c)))
+        .collect()
 }
 
 /// A limit as the decimal fraction written: `digits / scale`.
@@ -114,12 +120,15 @@ fn nulls(report: &Value, column: &Value) -> Option<(u128, u128)> {
 }
 
 /// The NULL rate, from the counts when the report has them.
-fn percent(report: &Value, column: &Value) -> String {
+fn null_rate(report: &Value, column: &Value) -> Option<f64> {
     nulls(report, column)
         .filter(|(_, sampled)| *sampled > 0)
         .map(|(n, sampled)| n as f64 / sampled as f64)
         .or_else(|| column["null_rate"].as_f64())
-        .map_or_else(|| "?".into(), |r| format!("{:.2}%", r * 100.0))
+}
+
+fn percent(report: &Value, column: &Value) -> String {
+    null_rate(report, column).map_or_else(|| "?".into(), |r| format!("{:.2}%", r * 100.0))
 }
 
 struct Limits {
@@ -157,9 +166,10 @@ fn exceeded(files: &[String], reports: &[Value], limits: &Limits) -> Result<Vec<
                 found.push(format!("{file}: rows changed from {a} to {b}"));
             }
         }
+        let now_columns = by_name(after);
         for c in before["columns"].as_array().into_iter().flatten() {
             let name = c["column"].as_str().unwrap_or_default();
-            let Some(now) = column(after, name) else {
+            let Some(&now) = now_columns.get(name) else {
                 found.push(format!("{file}: column `{name}` is gone"));
                 continue;
             };
@@ -258,13 +268,14 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         .map(|f| read_report(f))
         .collect::<Result<_, _>>()?;
     let mut names: Vec<&str> = Vec::new();
+    let mut named = HashSet::new();
     for c in reports
         .iter()
         .filter_map(|r| r["columns"].as_array())
         .flatten()
     {
         let name = c["column"].as_str().unwrap_or_default();
-        if !names.contains(&name) {
+        if named.insert(name) {
             names.push(name);
         }
     }
@@ -275,8 +286,9 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             .iter()
             .zip(&reports)
             .map(|(file, r)| {
-                json!({"file": file, "rows": r["rows_seen"], "complete": r["complete"], "columns": r["columns"].as_array().into_iter().flatten().map(|c| json!({
-                    "column": c["column"], "type": c["inferred_type"], "null_rate": c["null_rate"], "unique_rate": c["unique_rate"],
+                // The NULL rate is the one the text output and the limits use.
+                json!({"file": file, "rows": r["rows_seen"], "sampled_rows": r["sampled_rows"], "complete": r["complete"], "columns": r["columns"].as_array().into_iter().flatten().map(|c| json!({
+                    "column": c["column"], "type": c["inferred_type"], "null_count": c["null_count"], "null_rate": null_rate(r, c), "unique_rate": c["unique_rate"],
                 })).collect::<Vec<_>>()})
             })
             .collect();
@@ -293,10 +305,11 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             };
             println!("{file}: {} rows{sampled}", r["rows_seen"]);
         }
+        let indexed: Vec<_> = reports.iter().map(by_name).collect();
         for name in names {
             println!("\ncolumn `{name}`");
-            for (file, r) in files.iter().zip(&reports) {
-                match column(r, name) {
+            for ((file, r), columns) in files.iter().zip(&reports).zip(&indexed) {
+                match columns.get(name) {
                     Some(c) => println!(
                         "  {file}: {}, NULL {}, distinct {:.2}%",
                         c["inferred_type"].as_str().unwrap_or("?"),

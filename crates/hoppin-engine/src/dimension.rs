@@ -66,6 +66,8 @@ pub struct DimensionSpec {
     pub date: Option<String>,
     pub start: String,
     pub end: String,
+    /// Ignore leading and trailing spaces of text values (the default).
+    pub trim: bool,
 }
 
 fn error(reason: String) -> DataError {
@@ -76,7 +78,23 @@ fn error(reason: String) -> DataError {
 /// `1.5`) unless the column holds text, where `001` and `1` differ. NULL and
 /// empty text differ too, except where the database stores one as the other.
 fn norm(s: Option<&str>, column: Compare) -> Option<String> {
-    let t = s?.trim();
+    let s = s?;
+    let t = match column {
+        // Spaces kept, except those a fixed-length column pads with.
+        Compare {
+            text: true,
+            keep_spaces: true,
+            fixed,
+            ..
+        } => {
+            if fixed {
+                s.trim_end_matches(' ')
+            } else {
+                s
+            }
+        }
+        _ => s.trim(),
+    };
     if t.is_empty() && column.empty_is_null {
         return None;
     }
@@ -97,6 +115,10 @@ fn norm(s: Option<&str>, column: Compare) -> Option<String> {
 struct Compare {
     /// The column holds text.
     text: bool,
+    /// `trim = false`: spaces make values different.
+    keep_spaces: bool,
+    /// The column is `CHAR(n)`, which pads its values with spaces.
+    fixed: bool,
     /// Oracle: empty text is stored as NULL.
     empty_is_null: bool,
 }
@@ -107,6 +129,15 @@ fn is_text(declared: &str) -> bool {
     ["char", "text", "clob", "string", "enum"]
         .iter()
         .any(|t| d.contains(t))
+}
+
+/// Whether a declared column type pads with spaces (`CHAR`, not `VARCHAR`).
+fn is_fixed(declared: &str) -> bool {
+    let d = declared.to_ascii_lowercase();
+    !d.contains("var")
+        && ["char", "nchar", "bpchar", "character"]
+            .iter()
+            .any(|t| d.starts_with(t))
 }
 
 /// Whether `from <= date <= end`. Text that is no date or time is not judged.
@@ -280,13 +311,19 @@ impl Dimension {
                     - spec.update_all.len();
                 let compare: Vec<Compare> = wanted[from..]
                     .iter()
-                    .map(|c| Compare {
-                        text: defs
+                    .map(|c| {
+                        let declared = defs
                             .iter()
                             .find(|def| def.name == *c)
                             .or_else(|| defs.iter().find(|def| def.name.eq_ignore_ascii_case(c)))
-                            .is_some_and(|def| is_text(&def.declared)),
-                        empty_is_null,
+                            .map(|def| def.declared.as_str())
+                            .unwrap_or_default();
+                        Compare {
+                            text: is_text(declared),
+                            keep_spaces: !spec.trim,
+                            fixed: is_fixed(declared),
+                            empty_is_null,
+                        }
                     })
                     .collect();
                 Ok((max, rows, date_only, compare))

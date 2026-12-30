@@ -72,8 +72,19 @@ def index_problems(root):
             yield f'docs/{name}: no docs/{other}'
 
 
+def count_problems(root):
+    """The number of compared pipelines that docs/hop-differential.md states."""
+    doc, folder = root / 'docs' / 'hop-differential.md', root / 'fixtures' / 'hop' / 'parity'
+    if not folder.is_dir():
+        return
+    found = len(list(folder.glob('*.hpl')))
+    stated = re.search(r'<!-- parity-pipelines -->([\d,]+)<!--', doc.read_text(encoding='utf-8'))
+    if not stated or int(stated[1].replace(',', '')) != found:
+        yield f'docs/hop-differential.md: state {found:,} between the parity-pipelines marks'
+
+
 def problems(root, files):
-    return [*broken_links(root, files), *index_problems(root)]
+    return [*broken_links(root, files), *index_problems(root), *count_problems(root)]
 
 
 def main():

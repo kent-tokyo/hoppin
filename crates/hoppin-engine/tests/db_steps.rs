@@ -1092,3 +1092,65 @@ sum-columns=['amount']
         );
     }
 }
+
+#[test]
+fn a_mysql_db_query_transaction_writes_all_rows_or_none() {
+    for var in ["HOPPIN_TEST_MYSQL_URL", "HOPPIN_TEST_MARIADB_URL"] {
+        let Ok(url) = std::env::var(var) else {
+            continue;
+        };
+        let dir = std::env::temp_dir().join(format!("hoppin-my-tx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let table = format!("hoppin_tx_{}", std::process::id());
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            db.execute(&format!("DROP TABLE IF EXISTS {table}"))
+                .await
+                .unwrap();
+            db.execute(&format!("CREATE TABLE {table} (id INT PRIMARY KEY)"))
+                .await
+                .unwrap();
+        });
+        let def = |sql: &str| {
+            parse(&format!(
+                r#"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "write"
+type = "db-query"
+url = '{url}'
+execute = true
+transaction = true
+params = ["id"]
+query = "{sql}"
+"#
+            ))
+            .unwrap()
+        };
+        let opts = RunOptions {
+            base_dir: dir.clone(),
+            ..RunOptions::default()
+        };
+        let count = || query(&url, &format!("SELECT COUNT(*) FROM {table}"));
+        let insert = format!("INSERT INTO {table} VALUES (?)");
+        // The last row repeats a key: nothing stays.
+        std::fs::write(dir.join("input.csv"), "id\n1\n2\n3\n1\n").unwrap();
+        assert!(run(&def(&insert), &opts).is_err(), "{var}");
+        assert_eq!(count(), vec![vec![Some("0".into())]], "{var}");
+        std::fs::write(dir.join("input.csv"), "id\n1\n2\n3\n").unwrap();
+        run(&def(&insert), &opts).unwrap();
+        assert_eq!(count(), vec![vec![Some("3".into())]], "{var}");
+        // A statement that would commit is refused before it runs.
+        let error = run(&def(&format!("TRUNCATE TABLE {table}")), &opts).unwrap_err();
+        assert!(error.contains("can commit by itself"), "{error}");
+        assert_eq!(count(), vec![vec![Some("3".into())]], "{var}");
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            db.execute(&format!("DROP TABLE {table}")).await.unwrap();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -42,10 +42,19 @@ pub(super) fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
 pub(super) fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut columns = Vec::new();
-    let mut names = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     let mut ignore_case = Vec::new();
+    // A column listed twice keeps its first place, and Hop compares it the
+    // way the last entry says.
+    let mut sort_fields = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a sort field without a name")?;
+        match sort_fields.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 = f,
+            None => sort_fields.push((name, f)),
+        }
+    }
+    for (name, f) in sort_fields {
         names.push(name.to_string());
         let mut column = name.to_string();
         if txt(f, "ascending").is_some_and(|a| a == "N") {
@@ -188,7 +197,18 @@ pub(crate) fn group_by(
             "MAX" => format!("max({})", subject()?),
             "COUNT_ALL" => format!("count({})", subject()?),
             "COUNT_ANY" => "count()".to_string(),
-            "COUNT_DISTINCT" => format!("count_distinct({})", subject()?),
+            "COUNT_DISTINCT" => {
+                // Hop's sorted Group by leaves the count of a group with no
+                // values empty; its Memory Group By writes 0.
+                if s.type_id == "GroupBy" && !all_rows {
+                    let out = format!("`{}`", name.replace('`', "``"));
+                    whole.push((
+                        name.to_string(),
+                        format!("case when {out} = 0 then null else {out} end"),
+                    ));
+                }
+                format!("count_distinct({})", subject()?)
+            }
             "FIRST" => format!("first({})", subject()?),
             "LAST" => format!("last({})", subject()?),
             "CONCAT_COMMA" => format!("concat({}, ', ')", subject()?),

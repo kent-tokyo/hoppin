@@ -1333,11 +1333,12 @@ async fn second_fractions_of_date_time_columns_are_known() {
     let _guard = LOCK.lock().await;
     for (name, url) in urls() {
         let mut db = Db::connect(&url).await.unwrap();
-        let declared = match db.dialect() {
-            Dialect::MySql => "DATETIME(3)",
-            Dialect::Postgres => "TIMESTAMP(3)",
-            // SQL Server's `datetime2` is loaded as text (it keeps the clock
-            // time of a value with an offset), so its fraction is not checked.
+        let (declared, expected) = match db.dialect() {
+            Dialect::MySql => ("DATETIME(3)", ColumnType::Timestamp { fraction: Some(3) }),
+            Dialect::Postgres => ("TIMESTAMP(3)", ColumnType::Timestamp { fraction: Some(3) }),
+            // Loaded as written (an offset is dropped by the server), with
+            // the fraction checked.
+            Dialect::SqlServer => ("datetime2(3)", ColumnType::TextTime { fraction: 3 }),
             _ => continue,
         };
         db.execute("DROP TABLE IF EXISTS hoppin_fraction")
@@ -1347,14 +1348,7 @@ async fn second_fractions_of_date_time_columns_are_known() {
             .await
             .unwrap();
         let types = db.column_types("hoppin_fraction").await.unwrap();
-        assert_eq!(
-            types,
-            [(
-                "at".to_string(),
-                ColumnType::Timestamp { fraction: Some(3) }
-            )],
-            "{name}"
-        );
+        assert_eq!(types, [("at".to_string(), expected)], "{name}");
         db.execute("DROP TABLE hoppin_fraction").await.unwrap();
     }
 }

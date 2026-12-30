@@ -586,11 +586,20 @@ pub fn import_hop(path: &Path) -> Answer {
             a.notes = notes;
             a
         }
-        Err(e) => Answer {
-            pipeline: None,
-            toml: String::new(),
-            problem: Some(Problem::from_engine(e, None)),
-            notes: Vec::new(),
+        // Still shown on the canvas, with what cannot be converted marked.
+        Err(e) => match hoppin_hop::draft::of_hop(path) {
+            Ok((toml, notes)) => {
+                let mut a = parse_text(&toml);
+                a.problem = Some(Problem::from_engine(e, a.pipeline.as_ref()));
+                a.notes = notes;
+                a
+            }
+            Err(_) => Answer {
+                pipeline: None,
+                toml: String::new(),
+                problem: Some(Problem::from_engine(e, None)),
+                notes: Vec::new(),
+            },
         },
     }
 }

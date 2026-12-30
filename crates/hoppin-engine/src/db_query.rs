@@ -17,7 +17,7 @@ use copy::checked_snowflake_copy;
 #[cfg(test)]
 use copy::{CheckedCopySession, validate_copy_report};
 pub use copy::{checked_copy_source, protect_copy_no_purge};
-use sql::{code_chars, scan_sql, snowflake_statements, statement_kind, statements};
+use sql::{code_chars, mysql_commits, scan_sql, snowflake_statements, statement_kind, statements};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DbQueryOptions {
@@ -38,7 +38,7 @@ pub struct DbQueryOptions {
     /// Send the script verbatim as a single Snowflake statement.
     pub single_statement: bool,
     /// With `execute`: every row's statements in one transaction, committed
-    /// when the run succeeds (PostgreSQL and SQLite).
+    /// when the run succeeds (PostgreSQL, SQLite, MySQL and MariaDB).
     pub transaction: bool,
     /// Keep Hoppin parameter syntax in the SQL as literal text.
     pub literal_sql: bool,
@@ -314,13 +314,13 @@ impl Transform for DbQuery {
         }
         if self.o.transaction
             && (!self.o.execute
-                || !["postgres:", "postgresql:", "sqlite:"]
+                || !["postgres:", "postgresql:", "sqlite:", "mysql:", "mariadb:"]
                     .iter()
                     .any(|s| self.o.url.starts_with(s)))
         {
             return Err(self.err(
                 None,
-                "transaction requires execute on PostgreSQL or SQLite".into(),
+                "transaction requires execute on PostgreSQL, SQLite, MySQL or MariaDB".into(),
             ));
         }
         if self.o.params.len() == 1 && self.o.params[0] == "*" {
@@ -571,6 +571,14 @@ impl Transform for DbQuery {
             let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
                 return Err(self.err(Some(row.row), "not connected".into()));
             };
+            if self.o.transaction
+                && ["mysql:", "mariadb:"]
+                    .iter()
+                    .any(|s| self.o.url.starts_with(s))
+                && let Some(why) = sqls.iter().find_map(|s| mysql_commits(s))
+            {
+                return Err(self.err(Some(row.row), format!("with `transaction = true`: {why}")));
+            }
             if self.o.transaction && !self.open {
                 rt.block_on(db.execute("BEGIN"))
                     .map_err(|e| self.err(Some(row.row), e.to_string()))?;
