@@ -7,6 +7,9 @@ use crate::transform::{Outcome, Rows, Transform};
 use hoppin_core::data::{DataError, DataType, Row, Schema, Value};
 use std::fmt::Write as _;
 
+/// How much of a block is gathered before it is written to its file.
+const CHUNK: usize = 64 * 1024;
+
 pub(super) struct JsonBlock {
     c: JsonBlockOptions,
     /// (`"element":`, input column), in the order they are written.
@@ -26,6 +29,49 @@ impl JsonBlock {
             count: 0,
             last: None,
         }
+    }
+
+    /// Adds the row's object to the block.
+    fn push(&mut self, row: &Row) -> Result<(), DataError> {
+        if self.count == 0 {
+            self.json.push('{');
+            quote(&mut self.json, &self.c.key);
+            self.json.push_str(":[");
+        } else {
+            self.json.push(',');
+        }
+        self.json.push('{');
+        for (i, (key, at)) in self.fields.iter().enumerate() {
+            if i > 0 {
+                self.json.push(',');
+            }
+            self.json.push_str(key);
+            match &row.values[*at] {
+                Value::Null => self.json.push_str("null"),
+                Value::Bool(b) => {
+                    let _ = write!(self.json, "{b}");
+                }
+                Value::Int(n) => {
+                    let _ = write!(self.json, "{n}");
+                }
+                Value::Decimal(d) => self.json.push_str(d),
+                Value::Float(x) if x.is_finite() => self.json.push_str(&java_double(*x)),
+                Value::Float(_) => self.json.push_str("null"),
+                Value::Text(t) => quote(&mut self.json, t),
+                Value::Date(_) | Value::Timestamp(_) => {
+                    return Err(err(
+                        "a date is written with its column's format in Hop; turn it into text first",
+                    ));
+                }
+            }
+        }
+        self.json.push('}');
+        self.count += 1;
+        Ok(())
+    }
+
+    fn full(&self) -> bool {
+        self.c.size > 0 && self.count == self.c.size
     }
 
     fn take(&mut self) -> Option<Row> {
@@ -120,43 +166,9 @@ impl Transform for JsonBlock {
     }
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
-        if self.count == 0 {
-            self.json.push('{');
-            quote(&mut self.json, &self.c.key);
-            self.json.push_str(":[");
-        } else {
-            self.json.push(',');
-        }
-        self.json.push('{');
-        for (i, (key, at)) in self.fields.iter().enumerate() {
-            if i > 0 {
-                self.json.push(',');
-            }
-            self.json.push_str(key);
-            match &row.values[*at] {
-                Value::Null => self.json.push_str("null"),
-                Value::Bool(b) => {
-                    let _ = write!(self.json, "{b}");
-                }
-                Value::Int(n) => {
-                    let _ = write!(self.json, "{n}");
-                }
-                Value::Decimal(d) => self.json.push_str(d),
-                Value::Float(x) if x.is_finite() => self.json.push_str(&java_double(*x)),
-                Value::Float(_) => self.json.push_str("null"),
-                Value::Text(t) => quote(&mut self.json, t),
-                Value::Date(_) | Value::Timestamp(_) => {
-                    return Err(err(
-                        "a date is written with its column's format in Hop; turn it into text first",
-                    ));
-                }
-            }
-        }
-        self.json.push('}');
-        self.count += 1;
-        let full = self.c.size > 0 && self.count == self.c.size;
+        self.push(&row)?;
         self.last = Some(row);
-        match full.then(|| self.take()).flatten() {
+        match self.full().then(|| self.take()).flatten() {
             Some(row) => Ok(Outcome::Keep(row)),
             None => Ok(Outcome::Hold),
         }
@@ -172,6 +184,8 @@ impl Transform for JsonBlock {
 pub struct BlockFile {
     block: JsonBlock,
     target: std::path::PathBuf,
+    /// The file of the block being written, once some of it is.
+    open: Option<hoppin_core::output::OutputFile>,
     files: Vec<hoppin_core::output::OutputFile>,
     written: usize,
     /// A file is made, empty, when there are no rows.
@@ -183,6 +197,7 @@ impl BlockFile {
         Self {
             block: JsonBlock::new(options),
             target,
+            open: None,
             files: Vec::new(),
             written: 0,
             create_empty,
@@ -193,40 +208,54 @@ impl BlockFile {
         self.block.output_schema(schema).map(|_| ())
     }
 
+    /// Writes the block out as it grows, so it is never held whole.
     pub fn write(&mut self, row: &Row) -> Result<(), DataError> {
-        if let Outcome::Keep(mut row) = self.block.apply(row.clone())? {
-            self.put(row.values.pop())?;
+        self.block.push(row)?;
+        if self.block.full() {
+            self.close()?;
+        } else if self.block.json.len() >= CHUNK {
+            self.flush()?;
         }
         Ok(())
     }
 
-    fn put(&mut self, value: Option<Value>) -> Result<(), DataError> {
+    /// Writes what there is of the block, opening its file first.
+    fn flush(&mut self) -> Result<(), DataError> {
         use std::io::Write;
-        let text = match value {
-            Some(Value::Text(text)) => text,
-            _ => String::new(),
+        let file = match &mut self.open {
+            Some(file) => file,
+            open => {
+                let target = if self.block.c.size > 0 {
+                    numbered(&self.target, self.written)
+                } else {
+                    self.target.clone()
+                };
+                let file = hoppin_core::output::OutputFile::create(&target)
+                    .map_err(|e| err(e.to_string()))?;
+                open.insert(file)
+            }
         };
-        let failed = |e: String| err(&e);
-        let target = if self.block.c.size > 0 {
-            numbered(&self.target, self.written)
-        } else {
-            self.target.clone()
-        };
-        let mut file =
-            hoppin_core::output::OutputFile::create(&target).map_err(|e| failed(e.to_string()))?;
-        file.write_all(text.as_bytes())
-            .map_err(|e| failed(e.to_string()))?;
-        self.files.push(file);
+        file.write_all(self.block.json.as_bytes())
+            .map_err(|e| err(e.to_string()))?;
+        self.block.json.clear();
+        Ok(())
+    }
+
+    /// Ends the block's file.
+    fn close(&mut self) -> Result<(), DataError> {
+        if self.block.count > 0 {
+            self.block.json.push_str("]}");
+        }
+        self.flush()?;
+        self.files.extend(self.open.take());
+        self.block.count = 0;
         self.written += 1;
         Ok(())
     }
 
     pub fn finish(&mut self) -> Result<(), DataError> {
-        if let Some(mut row) = self.block.take() {
-            self.put(row.values.pop())?;
-        }
-        if self.written == 0 && self.create_empty {
-            self.put(None)?;
+        if self.block.count > 0 || (self.written == 0 && self.create_empty) {
+            self.close()?;
         }
         Ok(())
     }

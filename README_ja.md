@@ -15,7 +15,7 @@
 
 ![実行後のパイプライン編集画面。売上明細の CSV を絞り込み、支店ごとの集計を Excel に、返品を CSV に出力している。各ステップの下に行数、下部に集計結果のプレビューを表示](docs/images/pipeline-editor.ja.png)
 
-> Hoppin は開発中（0.x、現在のリリースは 0.8.36）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.8.37）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## 他のツールからの乗り換え
 
@@ -38,6 +38,23 @@
 - **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き
 - **欠落・重複への検証**: 停止、再試行、同時実行で何が起きるかを要となる処理について TLA+ でモデル検査し、期間指定・洗い替え・丸めは Lean 4 で証明してプログラムと照合。[検証した範囲と限界](docs/data-integrity.ja.md)
 - **パイプライン・ワークフロー・Web エディター**: 結合、ルックアップ、集計、ピボット、緩やかに変化するディメンション、リトライ、スケジュール実行を TOML ファイルまたはビジュアルなキャンバスで
+
+## Hoppin が向く場合と向かない場合
+
+向いている場合:
+
+- CSV、Excel、JSON、Parquet、データベースを読み、データベースや DWH へ取り込むバッチ処理
+- 毎月のファイルを、指定した期間だけ安全に洗い替える
+- 古い文字コードの日本語・中国語・韓国語・欧州の業務データを扱う
+- Apache Hop のプロジェクトを、JVM 不要のシングルバイナリへ移行したい
+
+別のツールを検討する場合:
+
+- リアルタイムのストリーム処理や、複数マシンでの実行が必要
+- コードで DataFrame を使って分析する（[ベンチマーク](benchmarks/README.ja.md)では 100 万行で Polars と DuckDB のほうが速い）
+- 安定した 1.0 版が必要（Hoppin は 0.x）、または Hoppin が取り込めない Apache Hop の変換を使っている
+
+Hoppin（p が 2 つ）は、オンラインイベント会社の Hopin とは無関係です。
 
 ## 多言語・CJK データ
 
@@ -104,7 +121,7 @@ gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパ
 
 ## Excel ファイル
 
-`hoppin inspect` と `hoppin convert` は Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）も読めます。Apache POI で開けないファイルにも対応しています: Strict OOXML、コードページ指定の Excel 95 `.xls`、中身が HTML や CSV の `.xls`、パスワード付きブック、和暦の日付書式。`hoppin convert old.xls out.xlsx` は日付セル・固定した見出し行・CJK フォント付きの `.xlsx` を書き出します。詳細は [Excel 互換性](docs/excel-compat.ja.md)。
+`hoppin inspect` と `hoppin convert` は Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）も読めます。Apache POI で開けないファイルにも対応しています: Strict OOXML、コードページ指定の Excel 95 `.xls`、中身が HTML や CSV の `.xls`、和暦の日付書式。パスワード付きブックも開けます。`hoppin convert old.xls out.xlsx` は日付セル・固定した見出し行・CJK フォント付きの `.xlsx` を書き出します。詳細は [Excel 互換性](docs/excel-compat.ja.md)。
 
 ## Snowflake・データベースへの取り込み
 
@@ -190,6 +207,8 @@ df = hoppin.read_excel("売上.xlsx", sheet="明細").to_pandas()
 Rust のプロジェクトからは、`hoppin` クレートで同じ定義を実行できる。詳しくは [Rust から使う](docs/rust.ja.md)。
 
 ## Apache Hop からの移行
+
+Apache Hop 2.20 の結合テストにあるパイプラインとワークフローのうち、`hop import` で取り込めるのは <!-- hop-import-rate -->70.6 %<!-- /hop-import-rate --> です（[互換性レポート](docs/hop-compat-report.ja.md)）。
 
 [Apache Hop 移行チュートリアル](docs/hop-migration-tutorial.ja.md)では、サンプルの変換から Hop と Hoppin の出力比較までを試せます。
 

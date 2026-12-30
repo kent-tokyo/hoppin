@@ -18,7 +18,8 @@ use copy::checked_snowflake_copy;
 use copy::{CheckedCopySession, validate_copy_report};
 pub use copy::{checked_copy_source, protect_copy_no_purge};
 use sql::{
-    code_chars, joins, mysql_commits, scan_sql, snowflake_statements, statement_kind, statements,
+    code_chars, joins, mysql_commits, mysql_written, scan_sql, snowflake_statements,
+    statement_kind, statements,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -94,6 +95,8 @@ pub struct DbQuery {
     qi: Option<usize>,
     /// A transaction is open on `db`.
     open: bool,
+    /// Tables a MySQL transaction writes that were found able to roll back.
+    checked: std::collections::HashSet<(Option<String>, String)>,
     /// With `batch_size`: the rows not yet sent and their statements.
     batch: Vec<(u64, Vec<String>)>,
     batch_bytes: usize,
@@ -114,9 +117,29 @@ impl DbQuery {
             types: Vec::new(),
             qi: None,
             open: false,
+            checked: Default::default(),
             batch: Vec::new(),
             batch_bytes: 0,
         }
+    }
+
+    /// Refuses, before anything is written, what MySQL or MariaDB would keep
+    /// although the transaction is rolled back: a statement that commits, or
+    /// a write to a table without transactions.
+    fn stays_in_transaction(&mut self, sqls: &[String]) -> Result<(), String> {
+        if let Some(why) = sqls.iter().find_map(|s| mysql_commits(s)) {
+            return Err(format!("with `transaction = true`: {why}"));
+        }
+        let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
+            return Err("not connected".into());
+        };
+        for table in sqls.iter().flat_map(|s| mysql_written(s)) {
+            if !self.checked.contains(&table) {
+                rt.block_on(rolls_back(db, &table))?;
+                self.checked.insert(table);
+            }
+        }
+        Ok(())
     }
 
     /// Sends the waiting statements. When one fails, they are run again one
@@ -620,17 +643,17 @@ impl Transform for DbQuery {
                         .map_err(|e| self.err(Some(row.row), e))?,
                 );
             }
-            let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
-                return Err(self.err(Some(row.row), "not connected".into()));
-            };
             if self.o.transaction
                 && ["mysql:", "mariadb:"]
                     .iter()
                     .any(|s| self.o.url.starts_with(s))
-                && let Some(why) = sqls.iter().find_map(|s| mysql_commits(s))
             {
-                return Err(self.err(Some(row.row), format!("with `transaction = true`: {why}")));
+                self.stays_in_transaction(&sqls)
+                    .map_err(|why| self.err(Some(row.row), why))?;
             }
+            let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
+                return Err(self.err(Some(row.row), "not connected".into()));
+            };
             if self.o.transaction && !self.open {
                 rt.block_on(db.execute("BEGIN"))
                     .map_err(|e| self.err(Some(row.row), e.to_string()))?;
@@ -721,6 +744,34 @@ impl Transform for DbQuery {
             rt: self.rt.take()?,
             db: self.db.take()?,
         }))
+    }
+}
+
+/// Fails when `table` is of an engine without transactions, such as MyISAM.
+/// A name that is not a table (an alias, a view) passes.
+async fn rolls_back(db: &mut Db, table: &(Option<String>, String)) -> Result<(), String> {
+    let (schema, name) = table;
+    let dialect = db.dialect();
+    let schema = schema
+        .as_deref()
+        .map_or_else(|| "DATABASE()".to_owned(), |s| dialect.quote_str(s));
+    let sql = format!(
+        "SELECT t.ENGINE FROM information_schema.TABLES t \
+         JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE \
+         WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {} AND e.TRANSACTIONS <> 'YES'",
+        dialect.quote_str(name)
+    );
+    let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
+    match rows
+        .first()
+        .and_then(|r| r.first())
+        .and_then(Option::as_deref)
+    {
+        Some(engine) => Err(format!(
+            "with `transaction = true`: table `{name}` uses {engine}, which cannot roll back; \
+             change it with ALTER TABLE ... ENGINE=InnoDB"
+        )),
+        None => Ok(()),
     }
 }
 

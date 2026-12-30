@@ -8,17 +8,21 @@ Measured on 2026-12-18 for 0.7.3 (up to PR #175).
 
 ## Latest measurement
 
-Measured on 2026-12-30 with the development version after 0.8.34 (commit `cd08e26e`), on Apache Hop's `2.20.0-rc1` tag (`f7b464d`).
+Measured on 2026-12-30 with the development version after 0.8.36 (commit `f760cba5`), on Apache Hop's `2.20.0-rc1` tag (`f7b464d`).
 
 | Status | Pipelines | Workflows | Total |
 | --- | ---: | ---: | ---: |
 | Ready | 330 | 481 | 811 |
-| Ready with warnings | 803 | 159 | 962 |
-| Partial | 186 | 216 | 402 |
+| Ready with warnings | 810 | 159 | 969 |
+| Partial | 179 | 216 | 395 |
 | Planned | 0 | 0 | 0 |
 | Unsupported | 251 | 95 | 346 |
 
-**70.3 %** of files import (1,773 of 2,521), and 32.2 % (811) import without warnings. 91.2 % of transform uses (5,606 of 6,144) have an equivalent. This counts import analysis only; how outputs are compared with Hop's is described in [Differential checks](hop-differential.md). Approximate conversions that could give different results are not counted. The sections below are earlier measurements.
+**<!-- hop-import-rate -->70.6 %<!-- /hop-import-rate -->** of files import (1,780 of 2,521), and 32.2 % (811) import without warnings. 91.2 % of transform uses (5,606 of 6,144) have an equivalent. This counts import analysis only; how outputs are compared with Hop's is described in [Differential checks](hop-differential.md). Approximate conversions that could give different results are not counted. The sections below are earlier measurements.
+
+## Hop's sample project
+
+A second corpus, closer to what a user writes: the sample pipelines and workflows that Apache Hop's plugins ship (438 files, `samples/` folders of the same tag). On 2026-12-30, 166 of them (37.9 %) import, all with warnings. The largest single blocker is the samples' own H2 database connection, which Hoppin cannot open (at least 30 files); after that come plugins Hoppin does not support (Redis, SSH, AI, web-service checks and others). These are Hop's examples, not a customer's project; no real user project has been measured.
 
 ## v0.8.3 baseline for Phase 9
 

@@ -15,7 +15,7 @@ Website: [hoppin-data.com](https://hoppin-data.com/)
 
 ![The Hoppin pipeline editor after a run: a sales CSV file is filtered and totaled by branch, the totals go to Excel and the returns to CSV, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
 
-> Hoppin is in development (0.x; the current release is 0.8.36). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.8.37). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Moving from another tool
 
@@ -38,6 +38,23 @@ Hop has the widest coverage; Talend and KNIME cover basic file and database jobs
 - **Safe reloads**: replace only the chosen months (or days) in one transaction, after checking the new data, with a load history and webhook notifications.
 - **Checked against lost and duplicated rows**: stops, retries and concurrent runs of the critical steps are model-checked with TLA+, and period selection, replacement and rounding are proved in Lean 4 and compared with the program. See [what is checked and what is not](docs/data-integrity.md).
 - **Pipelines, workflows and a web editor**: joins, lookups, aggregates, pivots, slowly changing dimensions, retries and schedules, in a TOML file or on a visual canvas.
+
+## When Hoppin fits, and when it does not
+
+Hoppin fits when you:
+
+- run batch jobs that read CSV, Excel, JSON, Parquet or databases and load a database or warehouse;
+- reload monthly files safely, replacing only the chosen period;
+- handle Japanese, Chinese, Korean or European business data in old encodings;
+- want to move Apache Hop projects to a single binary without a JVM.
+
+Look elsewhere when you:
+
+- need real-time stream processing or execution across several machines;
+- analyze data with DataFrames in code (at 1 million rows Polars and DuckDB are faster in our [benchmark](benchmarks/README.md));
+- need a stable 1.0 product (Hoppin is 0.x), or Apache Hop transforms that Hoppin does not import.
+
+Hoppin (two p's) is not related to Hopin, the online events company.
 
 ## Multilingual and CJK data
 
@@ -104,7 +121,7 @@ Compare two CSV outputs by parsed fields with `hoppin compare-csv` ([details](do
 
 ## Excel files
 
-`hoppin inspect` and `hoppin convert` read Excel files too (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`), including files Apache POI cannot open: Strict OOXML, Excel 95 `.xls` with a code page, `.xls` files that are really HTML or CSV, password-protected workbooks, and Japanese era date formats. `hoppin convert old.xls out.xlsx` writes `.xlsx` with date cells, a frozen header and CJK fonts. See [Excel compatibility](docs/excel-compat.md).
+`hoppin inspect` and `hoppin convert` read Excel files too (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`), including files Apache POI cannot open: Strict OOXML, Excel 95 `.xls` with a code page, `.xls` files that are really HTML or CSV, and Japanese era date formats. It also opens password-protected workbooks. `hoppin convert old.xls out.xlsx` writes `.xlsx` with date cells, a frozen header and CJK fonts. See [Excel compatibility](docs/excel-compat.md).
 
 ## Loading into Snowflake and databases
 
@@ -190,6 +207,8 @@ The rows stay in Hoppin's engine until you ask for them; tables convert to panda
 Rust projects can run the same definitions with the `hoppin` crate. See [Using Hoppin from Rust](docs/rust.md).
 
 ## Moving from Apache Hop
+
+`hop import` converts <!-- hop-import-rate -->70.6 %<!-- /hop-import-rate --> of the pipelines and workflows in Apache Hop 2.20's own integration tests ([compatibility report](docs/hop-compat-report.md)).
 
 Follow the [Apache Hop migration tutorial](docs/hop-migration-tutorial.md) to import a sample pipeline and compare its CSV output in Hop and Hoppin.
 

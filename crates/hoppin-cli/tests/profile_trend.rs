@@ -45,4 +45,10 @@ fn trend_of_two_runs() {
         text.contains("NULL rate rose from 0.00% to 50.00%"),
         "{text}"
     );
+    let (code, text) = hoppin(
+        dir.path(),
+        &["profile-trend", "--require-dataset", "a.csv", "b.csv"],
+    );
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("a.csv: no dataset name"), "{text}");
 }

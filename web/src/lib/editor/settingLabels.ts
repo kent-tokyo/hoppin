@@ -454,6 +454,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'javascript.script': ['Script (run for each row)', 'スクリプト（行ごとに実行）', '脚本（逐行执行）', '腳本（逐列執行）', '스크립트(행마다 실행)'],
   'javascript.start': ['Start script (run once)', '開始スクリプト（最初に1回）', '开始脚本（执行一次）', '開始腳本（執行一次）', '시작 스크립트(한 번 실행)'],
   'javascript.time-limit': ['Time limit, all rows (seconds)', '全行あわせた時間の上限（秒）', '全部行的总时间上限（秒）', '全部列的總時間上限（秒）', '전체 행 시간 제한(초)'],
+  'javascript.hop-columns': ['Columns as Hop sees them', '列を Hop と同じ扱いにする', '按 Hop 的方式处理列', '依 Hop 的方式處理欄位', 'Hop과 같은 방식으로 열 처리'],
   'javascript.outputs': ['Output columns', '出力列', '输出列', '輸出欄', '출력 열'],
   'fuzzy-lookup.from': ['Lookup step', '参照ステップ', '参照步骤', '參照步驟', '참조 단계'],
   'fuzzy-lookup.column': ['Column to match', '照合する列', '要匹配的列', '要比對的欄', '대조할 열'],

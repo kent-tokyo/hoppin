@@ -9,14 +9,14 @@ hoppin profile-trend: compare the reports of the profile step across runs
 
 Usage:
   hoppin profile-trend [--max-null-increase RATE] [--max-row-change RATE]
-                       [--fail-on-type-change] [--require-complete] [--json]
-                       REPORT REPORT...
+                       [--fail-on-type-change] [--require-complete]
+                       [--require-dataset] [--json] REPORT REPORT...
 
 Give the reports oldest first. Each is the output of a pipeline that ends in a
 `profile` step, written as CSV or JSON, one report per file. Rates are
 fractions such as 0.05 (5%) and are compared exactly, from the counts.
 Reports that name different datasets (`dataset` of the profile step) are not
-compared. A column with no sampled rows cannot be compared, which counts as
+compared; with --require-dataset, neither is a report that names none. A column with no sampled rows cannot be compared, which counts as
 beyond the limit.
 Exit status: 0, 2 when a limit is exceeded, 1 invalid input.";
 
@@ -238,6 +238,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         require_complete: false,
     };
     let mut as_json = false;
+    let mut require_dataset = false;
     let mut files = Vec::new();
     let mut args = args.iter();
     while let Some(a) = args.next() {
@@ -255,6 +256,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             "--max-row-change" => limits.row_change = Some(rate()?),
             "--fail-on-type-change" => limits.type_change = true,
             "--require-complete" => limits.require_complete = true,
+            "--require-dataset" => require_dataset = true,
             "--json" => as_json = true,
             o if o.starts_with('-') => return Err(format!("unknown option {o}")),
             _ => files.push(a.clone()),
@@ -267,6 +269,15 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         .iter()
         .map(|f| read_report(f))
         .collect::<Result<_, _>>()?;
+    if require_dataset {
+        for (file, r) in files.iter().zip(&reports) {
+            if r["dataset"].as_str().is_none_or(|d| d.trim().is_empty()) {
+                return Err(format!(
+                    "{file}: no dataset name (set `dataset` of the profile step)"
+                ));
+            }
+        }
+    }
     let mut names: Vec<&str> = Vec::new();
     let mut named = HashSet::new();
     for c in reports
@@ -287,7 +298,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             .zip(&reports)
             .map(|(file, r)| {
                 // The NULL rate is the one the text output and the limits use.
-                json!({"file": file, "rows": r["rows_seen"], "sampled_rows": r["sampled_rows"], "complete": r["complete"], "columns": r["columns"].as_array().into_iter().flatten().map(|c| json!({
+                json!({"file": file, "dataset": r["dataset"], "rows": r["rows_seen"], "sampled_rows": r["sampled_rows"], "complete": r["complete"], "columns": r["columns"].as_array().into_iter().flatten().map(|c| json!({
                     "column": c["column"], "type": c["inferred_type"], "null_count": c["null_count"], "null_rate": null_rate(r, c), "unique_rate": c["unique_rate"],
                 })).collect::<Vec<_>>()})
             })

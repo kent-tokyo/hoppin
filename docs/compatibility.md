@@ -52,4 +52,8 @@ deliberate, although the API is not promised.
 Loads into a real Snowflake account are not part of the release tests; they use
 stand-ins. Test your own loads there before relying on them.
 
-`hoppin serve` has not yet been run continuously for 24 or 72 hours.
+`hoppin serve` has not yet been run continuously for 24 or 72 hours. A weekly
+job runs one pipeline in it again and again for 20 minutes and fails when the
+memory keeps growing. The same check runs for any time on a Linux machine:
+`python3 scripts/soak.py target/release/hoppin --minutes 1440` (the samples go
+to `soak.csv`).

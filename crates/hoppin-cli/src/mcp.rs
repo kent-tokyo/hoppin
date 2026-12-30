@@ -77,17 +77,28 @@ pub fn parse(args: &[String]) -> Result<Option<Config>, String> {
     let mut c = Config::default();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        match arg.as_str() {
+        // Clients that install from the MCP registry may join a flag and its
+        // value: `--root=DIR` is the same as `--root DIR`.
+        let (name, joined) = match arg.split_once('=') {
+            Some((name @ ("--root" | "--review-dir"), dir)) => (name, Some(dir)),
+            _ => (arg.as_str(), None),
+        };
+        let mut folder = || {
+            joined
+                .or_else(|| it.next().map(String::as_str))
+                .filter(|dir| !dir.is_empty())
+        };
+        match name {
             "-h" | "--help" => return Ok(None),
             "--allow-execute" => c.allow_execute = true,
             "--review-dir" => {
-                let dir = it.next().ok_or("--review-dir needs a folder")?;
+                let dir = folder().ok_or("--review-dir needs a folder")?;
                 c.reviews = Some(
                     canonicalize(Path::new(dir)).map_err(|e| format!("--review-dir {dir}: {e}"))?,
                 );
             }
             "--root" => {
-                let dir = it.next().ok_or("--root needs a folder")?;
+                let dir = folder().ok_or("--root needs a folder")?;
                 let canon =
                     canonicalize(Path::new(dir)).map_err(|e| format!("--root {dir}: {e}"))?;
                 if !canon.is_dir() {

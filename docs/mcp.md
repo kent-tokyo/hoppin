@@ -14,6 +14,12 @@ English | [Japanese](mcp.ja.md)
 
 Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 
+### Install without Rust
+
+From the first release after 0.8.36, each [release](https://github.com/kent-tokyo/hoppin/releases/latest) has a `hoppin-<version>.mcpb` file for clients that install MCPB bundles, such as Claude Desktop: open the file, choose the data folder, and optionally enter a database URL. The one file runs on macOS (Apple silicon and Intel), Windows x64 and Linux x64. The bundle does not offer the tools that run loads, pipelines or workflows; for those, install the command and start it with `--allow-execute`. The programs in it are not signed by Apple or Microsoft, so the system can ask before the first start.
+
+For the setups above, install the command first with `cargo install hoppin --locked`, or use the Windows ZIP. In the [MCP Registry](https://registry.modelcontextprotocol.io/) the server is `io.github.kent-tokyo/hoppin`, starting with the first release after 0.8.36.
+
 | Tool | What it does |
 | --- | --- |
 | `doctor` | version, encodings, connectors |

@@ -28,15 +28,14 @@ Cases with different expected exits, missing outputs, malformed data or differen
 
 ## Saved Hop output (runs in CI)
 
-`fixtures/hop/parity/` holds <!-- parity-pipelines -->2,004<!-- /parity-pipelines --> small pipelines (calculations, rounding, filters with NULL values, date comparisons, sorting, type changes, number formats, string steps) and the CSV that Apache Hop 2.20 wrote for each. `cargo test -p hoppin --test hop_parity` imports and runs them with Hoppin and compares the output row by row, without Java or Hop (only the groups of a Memory Group By, which Hop returns in no particular order, are compared as a set). `scripts/check_docs.py` fails when the number above differs from the files. When a pipeline is added, create its `.csv` by running it in Apache Hop; never copy Hoppin's output.
+`fixtures/hop/parity/` holds <!-- parity-pipelines -->3,090<!-- /parity-pipelines --> small pipelines (calculations, rounding, filters with NULL values, date comparisons, sorting, type changes, number formats, string steps) and the CSV that Apache Hop 2.20 wrote for each. `cargo test -p hoppin --test hop_parity` imports and runs them with Hoppin and compares the output row by row, without Java or Hop (only the groups of a Memory Group By, which Hop returns in no particular order, are compared as a set). `scripts/check_docs.py` fails when the number above differs from the files. When a pipeline is added, create its `.csv` by running it in Apache Hop; never copy Hoppin's output.
 
 Intended differences, not covered by these files:
 
 - Apache Hop 2.20 rounds `BigNumber` multiplication and division to the precision of the inputs (`7.0 × 2.0` is `10.0`). Hoppin keeps the exact result (`14`).
 - Hoppin rejects a row whose result needs more than 28 digits, where Hop rounds or wraps around.
 - A script the importer translates into expressions computes decimals exactly (`0.1 + 0.2` is `0.3`); Hop's JavaScript uses floating point (`0.30000000000000004`).
-- In a `javascript` step `typeof` of a column is `string`, `number` or `boolean`; in Hop it is `object`.
-- In Hop's JavaScript a column is a Java object: `0` and empty text from a column count as true, `Number.isInteger` and `includes` do not find a whole number, and a Date column compared with another date is always false. A `javascript` step (and a translation that keeps a column in a variable through a condition such as `x = n == null ? 0 : n`) uses plain values instead. The import names the columns a script tests this way.
+- In Hop's JavaScript a column is a Java object: `0` and empty text from a column count as true, a column is never `===` a plain value, `Number.isInteger` and `includes` do not find a whole number, and a Date column compared with another date is always false. An imported `javascript` step does the same (`hop-columns = true`). A translation that keeps a column in a variable through a condition such as `x = n == null ? 0 : n` uses plain values instead; the import names the columns such a script tests this way.
 - `localeCompare`, and the last digit of `Math.cbrt`, `Math.log2` and `Math.log10`, can differ: the engines use other libraries.
 - A `BigNumber` median or cumulative result can be written `9` where Hop writes `9.0`, and Split fields keeps the space of a blank piece that Hop drops.
 - Text with leading zeros (`007`) is not turned into a number.

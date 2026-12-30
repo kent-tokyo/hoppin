@@ -102,7 +102,7 @@ file = "out/売上_${YM}.csv"
 | `json-block` | `fields`（`[{ element = "id", column = "id" }]`）、`key`（既定 `data`）、`size`（0 は全行）、`column`（既定 `json`）。`size` 行ごとに、その最後の行へ JSON `{"data":[{…}]}` を足した 1 行を出す（Hop の JSON Output と同じ形）。日付は先に文字列にする |
 | `text-chunk` | `column` のテキストを最大 `size` 文字（1000）に分け、1 個を 1 行にする。`strategy` は `character`（空白で切る、`overlap` 200）、`paragraph`（空行か `separator` で切る）、`markdown`（見出しの並びを付けた節ごと）。`chunk-column`（`chunk_text`）のほか、必要なら `index-column`、`position-column`、`id-column`（`source-id-column` の値、なければ連番）、`count-column`。空のテキストは空の 1 行になる。Hop の Text Chunker と同じ |
 | `db-lookup` | `url` と `table`（または `query`）、ほかは `from` を除いて `lookup` と同じ。表は実行の最初に 1 回だけ読む。[結合とルックアップ](#結合とルックアップ) を参照 |
-| `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い。`transaction = true`（`execute` と併用。PostgreSQL、SQLite、MySQL、MariaDB）は全行を 1 つのトランザクションにし、実行が成功したときにコミットする。MySQL と MariaDB では、他の文は単独でコミットすることがあるため、`SELECT`、`INSERT`、`UPDATE`、`DELETE`、`REPLACE`、`WITH`、`VALUES`、`SET @name` だけが使える。表は InnoDB などトランザクション対応のエンジンが必要。併せて `batch-size = 500`（PostgreSQL のみ。行数の列は指定不可）を書くと、最大その行数分の文を 1 回の往復で送る。エラーは失敗した行を示すが、報告の時点で後ろのステップにはその行数分まで先の行が渡っていることがある |
+| `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い。`transaction = true`（`execute` と併用。PostgreSQL、SQLite、MySQL、MariaDB）は全行を 1 つのトランザクションにし、実行が成功したときにコミットする。MySQL と MariaDB では、他の文は単独でコミットすることがあるため、`SELECT`、`INSERT`、`UPDATE`、`DELETE`、`REPLACE`、`WITH`、`VALUES`、`SET @name` だけが使える。表は InnoDB などトランザクション対応のエンジンが必要（それ以外の表に書く文は実行前に拒否する）。併せて `batch-size = 500`（PostgreSQL のみ。行数の列は指定不可）を書くと、最大その行数分の文を 1 回の往復で送る。エラーは失敗した行を示すが、報告の時点で後ろのステップにはその行数分まで先の行が渡っていることがある |
 | `ldap-input` | `url`（`ldap://host:389` か `ldaps://host:636`）、`user`、`password`（匿名検索では `user` を省く）、`base`、`filter`、`scope`（`subtree`、`one`、`object`）、`attributes`（`{ 列 = "属性" }`。`dn` はエントリー名）。1 エントリーを文字列の 1 行にする。複数の値は `separator`（`;`）でつなぐ。`hex` は 16 進の文字列にする列。`page-size`、`limit`、`time-limit`。`--features ldap` を付けたビルドが必要である。サーバーが 60 秒応答しなければ実行を終える |
 | `ldap-output` | `url`、`user`、`password` は同じ。`operation`（`insert`、`upsert`、`update`、`add`、`delete`、`remove-attribute`、`rename`）、`dn`（列）、`attributes`（`{ 列 = "属性" }`。値は `separator` で複数に分ける）、`update`（`upsert` が既存のエントリーに書く列）、名前の変更では `new-dn` と `delete-old-rdn`、`fail-if-missing`。行は 1 件ずつ書き込み、トランザクションはない |
 | `mongodb-input` | `url`（`mongodb://host:27017` か `mongodb+srv://…`）、`user`、`password`、`auth-database`、`database`、`collection`、`query`（絞り込み条件。`pipeline = true` なら集計ステージの並び）、`projection`、`columns`（`{ 列 = "items[0].name" }`）、`document`（ドキュメント全体を JSON で入れる列）。`--features mongodb` を付けたビルドが必要である |
@@ -164,7 +164,7 @@ file = "out/売上_${YM}.csv"
 
 **LDAP、MongoDB、JavaScript。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが入っている。`cargo install` では `--features ldap,mongodb,javascript` を付けないと入らない。
 
-**`javascript`。** スクリプトは `calc` より遅い。100 万行で掛け算 1 回と大文字化 1 回を行うと、スクリプトは約 6.7 秒、`calc` の式は約 0.8 秒だった（1 台での測定、2026-12）。`script` は行ごとに、`start` は最初の行の前に一度だけ実行する。スクリプトに現れる列は変数になる。`outputs` は変数から取り出す列を並べる: `{ variable = "r", column = "name", type = "string", replace = false }`（`string`、`integer`、`number`、`boolean`、`date`、`timestamp`。`column` を省くと変数名になる）。`replace(テキスト, 正規表現, 置換, …)` と `truncDate(日付, レベル)` は Hop と同じように使える。スクリプトはファイルの読み書きもネットワークも使えない。メモリは 256 MB まで、1 行あたり 10 秒までである。`time-limit`（秒、指定しなければ無効）を付けると、全行あわせてその時間を超えたときも実行を止める。エンジンは Hop の Rhino ではなく QuickJS で、Java のクラスと Hop 独自の関数は使えない。
+**`javascript`。** スクリプトは `calc` より遅い。100 万行で掛け算 1 回と大文字化 1 回を行うと、スクリプトは約 6.7 秒、`calc` の式は約 0.8 秒だった（1 台での測定、2026-12）。`script` は行ごとに、`start` は最初の行の前に一度だけ実行する。スクリプトに現れる列は変数になる。`outputs` は変数から取り出す列を並べる: `{ variable = "r", column = "name", type = "string", replace = false }`（`string`、`integer`、`number`、`boolean`、`date`、`timestamp`。`column` を省くと変数名になる）。`replace(テキスト, 正規表現, 置換, …)` と `truncDate(日付, レベル)` は Hop と同じように使える。スクリプトはファイルの読み書きもネットワークも使えない。メモリは 256 MB まで、1 行あたり 10 秒までである。`time-limit`（秒、指定しなければ無効）を付けると、全行あわせてその時間を超えたときも実行を止める。`hop-columns = true`（`hop import` が付ける）では、列を Hop と同じくオブジェクトとしてスクリプトに渡す。`0` や空文字でも真になり、`typeof` は `object` になり、素の値とは `===` にならず、日付の列は他の日付より前とも後とも判定されない。エンジンは Hop の Rhino ではなく QuickJS で、Java のクラスと Hop 独自の関数は使えない。
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 
@@ -415,7 +415,7 @@ with = "店舗"
 - `ORDER BY` がないとき、行の順序は決まっていません。
 - 副問い合わせや `WITH` で作った `random()`、`uuid()` の値は、どこで読んでも同じです。その名前を 1 つの `SELECT` で 2 回使うことはできません。先に、かっこの中の問い合わせで計算してください。
 
-クエリは、最後の行が届いてから実行します。読む行は `memory`（既定 256 MB）まではメモリーに、超えた分は一時ファイルに置きます。列名や関数名の間違いは、`hoppin run --check` でクエリを実行せずに見つかります。グループごとの単純な合計だけなら、`group-by` のほうが速く処理できます。
+クエリは、最後の行が届いてから実行します。1 つの表に対する単純なクエリ（列と計算、`WHERE`、`GROUP BY`、`ORDER BY`、`DISTINCT`、`LIMIT`）は Hoppin が直接実行します。結果は同じで、速くなります。読む行は `memory`（既定 256 MB）まではメモリーに、超えた分は一時ファイルに置きます。列名や関数名の間違いは、`hoppin run --check` でクエリを実行せずに見つかります。グループごとの単純な合計だけなら、`group-by` のほうが速く処理できます。
 
 ## 関数
 
@@ -453,7 +453,7 @@ aggregates = { "売上" = "sum(金額)", "件数" = "count()", "顧客数" = "co
 memory = "512MB"
 ```
 
-集計関数: `sum(列)`、`avg(列)`、`min`、`max`、`count(列)`（列が空でない行数）、`count()`（全行数）、`count_distinct(列)`、`first(列)`、`last(列)`（最初・最後の空でない値）、`first_value(列)`、`last_value(列)`（空の値も含む）、`concat(列[, 区切り])`（省略時は `, `）、`median(列)`、`percentile(列, 90)`（Apache Hop と同じく隣り合う値の間を補間）、`percentile_nearest(列, 90)`（最近接順位法。グループ内の値のどれか）、`stddev(列)`（母標準偏差）、`stddev_sample(列)`（標本標準偏差。1 行だけのグループは空）。`sum` と `avg` は正確な 10 進数で計算し（`avg` は `/` と同じ丸め方。28 桁を超える合計はエラー）、数値でない値（`1,234` などの業務表記は数値扱い）がある行はリジェクトする。`min` と `max` は数値は値の順、日付は日付順、文字列は文字コード順で比べる。
+集計関数: `sum(列)`、`avg(列)`、`min`、`max`、`count(列)`（列が空でない行数）、`count()`（全行数）、`count_distinct(列)`、`first(列)`、`last(列)`（最初・最後の空でない値）、`first_value(列)`、`last_value(列)`（空の値も含む）、`concat_distinct(列[, 区切り])`（重複を除き昇順）、`concat(列[, 区切り])`（省略時は `, `）、`median(列)`、`percentile(列, 90)`（Apache Hop と同じく隣り合う値の間を補間）、`percentile_nearest(列, 90)`（最近接順位法。グループ内の値のどれか）、`stddev(列)`（母標準偏差）、`stddev_sample(列)`（標本標準偏差。1 行だけのグループは空）。`sum` と `avg` は正確な 10 進数で計算し（`avg` は `/` と同じ丸め方。28 桁を超える合計はエラー）、数値でない値（`1,234` などの業務表記は数値扱い）がある行はリジェクトする。`min` と `max` は数値は値の順、日付は日付順、文字列は文字コード順で比べる。
 
 Hop の `BigNumber` の平均は `avg_hop(列)` として取り込む。Hop と同じく、合計の有効桁数に丸める（偶数丸め）。Hop の `STD_DEV_SAMPLE` は `stddev_sample_hop(列)` として取り込む。値が1つの場合は浮動小数点の `NaN`、値がない場合は NULL を返す。通常の `stddev_sample` は値が1つの場合に NULL を返す。`round` は NaN を保持し、`to_text(value, places)` は `NaN` と書く。JSON 出力では非有限数を引き続き `null` として書く。
 

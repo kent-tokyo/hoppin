@@ -486,3 +486,38 @@ fn only_statements_that_stay_in_a_mysql_transaction_are_allowed() {
         assert!(mysql_commits(sql).is_some(), "{sql}");
     }
 }
+
+#[test]
+fn the_tables_a_mysql_statement_writes() {
+    let t = |d: Option<&str>, n: &str| (d.map(str::to_owned), n.to_owned());
+    for (sql, want) in [
+        (
+            "INSERT INTO t (a, b) VALUES (1, 'into x')",
+            vec![t(None, "t")],
+        ),
+        (
+            "insert ignore `my db`.`売上` VALUES (1)",
+            vec![t(Some("my db"), "売上")],
+        ),
+        (
+            "REPLACE INTO d.t SELECT * FROM other",
+            vec![t(Some("d"), "t")],
+        ),
+        (
+            "UPDATE LOW_PRIORITY t SET a = (SELECT 1 FROM u)",
+            vec![t(None, "t")],
+        ),
+        (
+            "UPDATE a, b SET a.x = b.x",
+            vec![t(None, "a"), t(None, "b")],
+        ),
+        (
+            "DELETE FROM t WHERE id IN (SELECT id FROM u)",
+            vec![t(None, "t")],
+        ),
+        ("-- delete from x\nSELECT 1", vec![]),
+        ("SET @a = 1", vec![]),
+    ] {
+        assert_eq!(mysql_written(sql), want, "{sql}");
+    }
+}

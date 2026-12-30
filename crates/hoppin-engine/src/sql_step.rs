@@ -10,7 +10,8 @@
 //!
 //! The rows go into a private SQLite database (in memory up to a budget,
 //! then in a temporary file), and the query runs when the last one is in.
-//! See [`compile`] for what happens to the query on the way.
+//! See [`compile`] for what happens to the query on the way, and
+//! [`native`] for the simple queries that do not need the database.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +30,7 @@ use crate::transform::{Outcome, Rows, Transform};
 use crate::user_functions::Functions;
 
 mod compile;
+mod native;
 mod values;
 
 pub(crate) use compile::is_sql_function;
@@ -169,6 +171,12 @@ pub struct SqlStep {
     /// many it can read, and how many were loaded.
     wanted: Option<u64>,
     loaded: u64,
+    /// For a simple query, which then does not use `fallback` unless its
+    /// plan leaves the result to SQLite.
+    native: Option<native::Native>,
+    fallback: Option<Connection>,
+    /// Off to have SQLite run every query.
+    simple: bool,
     stop: Arc<AtomicBool>,
     cancel: Option<Arc<AtomicBool>>,
 }
@@ -213,9 +221,19 @@ impl SqlStep {
             loader: None,
             wanted: None,
             loaded: 0,
+            native: None,
+            fallback: None,
+            simple: true,
             stop: Arc::default(),
             cancel: None,
         })
+    }
+
+    /// Has SQLite run the query even when it is simple enough to do without,
+    /// to compare the two.
+    pub fn sqlite_only(mut self) -> SqlStep {
+        self.simple = false;
+        self
     }
 
     /// Prepares the database and the query; gives the columns of the result.
@@ -246,6 +264,7 @@ impl SqlStep {
              PRAGMA case_sensitive_like = ON; BEGIN"
         ))
         .map_err(message)?;
+        let calcs = c.calcs.clone();
         values::register(&conn, c.calcs, c.conversions, &self.places).map_err(message)?;
         for (i, used) in c.used.into_iter().enumerate() {
             let side = &mut self.sides[i];
@@ -267,10 +286,34 @@ impl SqlStep {
         }
         conn.prepare(&c.sql).map_err(message)?;
         self.wanted = self.second.is_none().then(|| first_rows(&c.sql)).flatten();
-        self.select = c.sql;
         self.types = c.columns.iter().map(|c| c.1).collect();
-        let inserts = [0, 1].map(|i| self.sides[i].insert.clone());
-        self.loader = Some(Loader::start(conn, inserts));
+        let names = c.columns.clone();
+        let names: Vec<(String, DataType)> = names.into_iter().map(|c| (c.0, c.1)).collect();
+        // A query calculating changing values is left to SQLite: should the
+        // result not fit in memory, it starts again from the rows.
+        let plan = (self.simple && self.second.is_none() && !c.volatile)
+            .then(|| {
+                let side = &self.sides[0];
+                let columns: Vec<(String, DataType)> = side
+                    .used
+                    .iter()
+                    .map(|&i| (format!("c{i}"), side.schema.fields[i].ty))
+                    .collect();
+                with_stack(|| Ok(native::Plan::read(&c.sql, &calcs, &columns, names)))
+            })
+            .transpose()?
+            .flatten();
+        self.select = c.sql;
+        match plan {
+            Some(plan) => {
+                self.native = Some(native::Native::new(plan, self.places.clone(), self.memory));
+                self.fallback = Some(conn);
+            }
+            None => {
+                let inserts = [0, 1].map(|i| self.sides[i].insert.clone());
+                self.loader = Some(Loader::start(conn, inserts));
+            }
+        }
         Ok(Schema::new(
             c.columns
                 .into_iter()
@@ -294,9 +337,11 @@ impl SqlStep {
             return Ok(());
         }
         let mut batch = Vec::with_capacity(s.waiting.len());
+        let native = &mut self.native;
         let mut waiting = std::mem::take(&mut s.waiting);
         for mut row in waiting.drain(..) {
             let mut values = Vec::with_capacity(s.used.len().max(1));
+            let mut kept = Vec::with_capacity(if native.is_some() { s.used.len() } else { 0 });
             for &i in &s.used {
                 let v = std::mem::replace(&mut row.values[i], Value::Null);
                 match &v {
@@ -308,14 +353,28 @@ impl SqlStep {
                     v => self.places.see(v),
                 }
                 let f = &s.schema.fields[i];
-                values.push(values::to_sql(v, f.ty).map_err(|e| {
+                let at = |e| {
                     DataError::new(
                         Location::default()
                             .with_row(row.row)
                             .with_column(f.name.clone()),
                         e,
                     )
-                })?);
+                };
+                if native.is_some() {
+                    let v = crate::expr::conform_into(v, f.ty);
+                    values::check(&v, f.ty).map_err(at)?;
+                    kept.push(v);
+                } else {
+                    values.push(values::to_sql(v, f.ty).map_err(at)?);
+                }
+            }
+            if let Some(native) = native {
+                native.add(Row {
+                    row: row.row,
+                    values: std::mem::take(&mut kept),
+                })?;
+                continue;
             }
             if values.is_empty() {
                 values.push(rusqlite::types::Value::Null);
@@ -327,11 +386,57 @@ impl SqlStep {
             }
         }
         s.waiting = waiting;
+        if native.is_some() {
+            return Ok(());
+        }
         let loader = self.loader.as_ref().ok_or_else(|| err("not prepared"))?;
         if !batch.is_empty() && loader.send.send((side, batch)).is_err() {
             // The thread stopped: say why.
             self.loaded_database()?;
         }
+        Ok(())
+    }
+
+    /// Gives SQLite the rows kept for a result the plan leaves to it.
+    fn replay(&mut self, native: native::Native) -> Result<(), DataError> {
+        let conn = self.fallback.take().ok_or_else(|| err("not prepared"))?;
+        let inserts = [0, 1].map(|i| self.sides[i].insert.clone());
+        let loader = Loader::start(conn, inserts);
+        let side = &self.sides[0];
+        let types: Vec<DataType> = side
+            .used
+            .iter()
+            .map(|&i| side.schema.fields[i].ty)
+            .collect();
+        let mut batch = Vec::with_capacity(BATCH);
+        let mut add = |row: &Row| -> Result<bool, DataError> {
+            let mut values = row
+                .values
+                .iter()
+                .zip(&types)
+                .map(|(v, ty)| values::to_sql(v.clone(), *ty))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?;
+            if values.is_empty() {
+                values.push(rusqlite::types::Value::Null);
+            }
+            batch.push(values);
+            if batch.len() == BATCH {
+                // A thread that stopped says why when it is joined.
+                return Ok(loader.send.send((0, std::mem::take(&mut batch))).is_ok());
+            }
+            Ok(true)
+        };
+        for row in native.kept.iter() {
+            let row = row?;
+            if !add(&row)? {
+                break;
+            }
+        }
+        if !batch.is_empty() {
+            let _ = loader.send.send((0, batch));
+        }
+        self.loader = Some(loader);
         Ok(())
     }
 
@@ -434,6 +539,23 @@ impl Transform for SqlStep {
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         self.load(0)?;
         self.load(1)?;
+        if let Some(native) = &mut self.native {
+            let watched: Vec<Arc<AtomicBool>> = [&self.stop]
+                .into_iter()
+                .chain(&self.cancel)
+                .cloned()
+                .collect();
+            match native.prepare(&watched) {
+                Ok(()) => {
+                    return self.native.as_mut().expect("just used").rows(watched);
+                }
+                Err(native::Failure::Error(e)) => return Err(e),
+                Err(native::Failure::Left) => {
+                    let native = self.native.take().expect("just used");
+                    self.replay(native)?;
+                }
+            }
+        }
         let mut conn = self.loaded_database()?;
         let dropped = Arc::new(AtomicBool::new(false));
         let watched: Vec<Arc<AtomicBool>> = [&self.stop, &dropped]
@@ -546,3 +668,7 @@ impl Drop for Results {
 #[cfg(test)]
 #[path = "../tests/unit/sql_step_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/sql_native_tests.rs"]
+mod native_tests;

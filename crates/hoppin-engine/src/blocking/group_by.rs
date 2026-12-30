@@ -211,7 +211,7 @@ impl Transform for GroupBy {
                 | AggFn::StdDev
                 | AggFn::StdDevSample
                 | AggFn::StdDevSampleHop => DataType::Float,
-                AggFn::Concat => DataType::String,
+                AggFn::Concat | AggFn::ConcatDistinct => DataType::String,
             };
             if fields.iter().any(|f: &Field| f.name == *name) {
                 return Err(DataError::new(

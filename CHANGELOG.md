@@ -7,8 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.37] - 2026-12-30
+
+### Added
+
+- `profile-trend --require-dataset` refuses a report that names no dataset, and
+  `--json` gives each run's `dataset`.
+- Tests: a database connection cut while loading leaves no row behind
+  (PostgreSQL, MySQL), and `scripts/soak.py` checks weekly that the memory of
+  `hoppin serve` does not keep growing.
+- After each release, the `Performance history` workflow times it against the
+  release before on a GitHub runner and adds the result to the
+  `bench-history` branch.
+- Releases also publish `hoppin mcp` to the MCP Registry as `io.github.kent-tokyo/hoppin`, so AI clients can find it. `hoppin mcp` accepts `--root=DIR` and `--review-dir=DIR` too.
+- Each release has a `hoppin-<version>.mcpb` file, which installs `hoppin mcp` in Claude Desktop and other clients without Rust, on macOS, Windows x64 and Linux x64 ([AI clients](docs/mcp.md#install-without-rust)).
+- `concat_distinct()` in `group-by` (each value once, ascending), and `hop import` reads Hop's `CONCAT_DISTINCT`.
+
+### Changed
+
+- On machines with three or more CPUs, the first type conversions,
+  calculations and filters after an input run on several threads, and CSV
+  rows are built there. Output, row order, counts and rejected rows are
+  unchanged. With 1,000,000 rows on 4 CPUs, a `calc` pipeline took 0.45 s
+  instead of 0.71 s, `filter` 0.40 s instead of 0.53 s and `distinct`
+  0.27 s instead of 0.39 s, using about 20 MB more memory. Sorts, joins and
+  windows take about as long as before.
+- Docs: the [data integrity guide](docs/data-integrity.md) shows which Rust code each formal check covers, with diagrams.
+- `fuzzy-lookup` with `levenshtein` is faster on large lookup tables: names
+  that cannot be within `max` edits are passed over by the characters they
+  hold, and from 5,000 lookup rows the rest are compared on several CPUs.
+  20,000 rows against 100,000 names took 2.6 s instead of 35 s on 4 CPUs,
+  with the same output.
+- `json-block-output` writes each block's file as the block grows instead of
+  holding it in memory: one block of 1,000,000 rows peaked at 22 MB instead
+  of 147 MB, with the same files.
+- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 3,090 pipelines are compared.
+- The `sql` step runs simple queries over one table (plain columns, calculations, `WHERE`, `GROUP BY`, `ORDER BY`, `DISTINCT`, `LIMIT`) without SQLite, with the same results. On 1,000,000 rows, grouping and `DISTINCT` took less than half as long; other queries gained less, and sorting or calculating can use more memory.
+
 ### Fixed
 
+- MySQL / MariaDB: `db-query` with `transaction = true` now stops before writing
+  to a table that cannot roll back (MyISAM, Aria), instead of leaving its rows
+  behind after a failure.
+- An imported JavaScript step sees the columns as Hop's does (`hop-columns = true`): `0` and empty text are true, `===` with a plain value is false, and date comparisons are false. A translated script finds a column equal to itself.
+- The `time-limit` of a `javascript` step was ignored when read from a pipeline file and dropped when one was written.
+- `hop import` takes a pipeline with no transforms: it makes one that does nothing, as Hop runs it.
+- `concat()` takes a separator that holds a quote, written doubled (`concat(name, """")`), so Hop group-by steps that join with `"` run.
+- `hop import` keeps the line breaks and spaces of a filter condition's constant; a condition on a line break matched every row before.
 - `replace`, `replace-plan` and `db load` now expand patterns such as
   `'data/sales_*.csv'` themselves, as the other file commands do, so quoted
   patterns and Windows shells work.
@@ -1732,7 +1777,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.36...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.37...HEAD
+[0.8.37]: https://github.com/kent-tokyo/hoppin/compare/v0.8.36...v0.8.37
 [0.8.36]: https://github.com/kent-tokyo/hoppin/compare/v0.8.35...v0.8.36
 [0.8.35]: https://github.com/kent-tokyo/hoppin/compare/v0.8.34...v0.8.35
 [0.8.34]: https://github.com/kent-tokyo/hoppin/compare/v0.8.33...v0.8.34

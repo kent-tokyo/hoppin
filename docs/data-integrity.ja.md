@@ -46,6 +46,51 @@
 | 増分読み込みの末尾に、同じ値とキーを持つ行が複数ある | 後から追加される同様の行は読み落とすと警告します |
 | 数値と文字列が混在する SQLite の列 | `hoppin db check --table` で警告します。通常の実行では警告しません |
 
+## 検証とコードの対応
+
+どの検証も「起きてはいけないこと」から出発し、対象の Rust コードに結び付けています。
+
+```mermaid
+flowchart LR
+    A["起きてはいけないこと<br/>行の欠落・二重書き込み・値の変化"] --> B["TLA+ のモデル<br/>処理の順序"] --> D["壊れたモデルが違反する状況を<br/>Rust のテストで再現"] --> F["対象のコードが変わると CI で実行"]
+    A --> C["Lean 4 の証明<br/>計算"] --> E["Rust の出力を<br/>証明したモデルと照合"] --> F
+```
+
+データの流れのどこを検証しているか:
+
+```mermaid
+flowchart LR
+    R["<b>読み込み</b><br/>増分の位置: Checkpoint, checkpoint<br/>ファイルのない月: missing"] --> T["<b>変換</b><br/>keys, decimal, join, spill<br/>rounding, dimension, gate<br/>ステップのグラフ: Graph"] --> W["<b>書き込み</b><br/>period, replace, upsert, csv<br/>AtomicIncremental, Recovery<br/>SnowflakeReplace"]
+    C["<b>実行と管理</b><br/>Scheduler, access<br/>Approval, Promote"] -.-> R
+```
+
+| 検証 | Rust のコード | コードとのつなぎ方 |
+|---|---|---|
+| [TLA+ `AtomicIncremental`](../formal/tla/README.md) | [`hoppin-engine/src/incremental.rs`](../crates/hoppin-engine/src/incremental.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [TLA+ `Checkpoint`](../formal/tla/README.md) | [`hoppin-engine/src/checkpoint.rs`](../crates/hoppin-engine/src/checkpoint.rs), [`hoppin-engine/src/runner.rs`](../crates/hoppin-engine/src/runner.rs), [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [TLA+ `Recovery`](../formal/tla/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [TLA+ `Scheduler`](../formal/tla/README.md) | [`hoppin-server/src/schedule/tick.rs`](../crates/hoppin-server/src/schedule/tick.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [TLA+ `Graph`](../formal/tla/README.md) | [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [TLA+ `Approval`](../formal/tla/README.md) | [`hoppin-server/src/approval.rs`](../crates/hoppin-server/src/approval.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [TLA+ `Promote`](../formal/tla/README.md) | [`hoppin-server/src/promote.rs`](../crates/hoppin-server/src/promote.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [TLA+ `SnowflakeReplace`](../formal/tla/README.md) | [`hoppin-engine/src/snowflake_staged_replace.rs`](../crates/hoppin-engine/src/snowflake_staged_replace.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [Lean 4 `period`](../formal/period/README.md) | [`hoppin-core/src/period.rs`](../crates/hoppin-core/src/period.rs) | Rust のコードとの照合 |
+| [Lean 4 `replace`](../formal/replace/README.md) | [`hoppin-core/src/sql/plan/replace.rs`](../crates/hoppin-core/src/sql/plan/replace.rs) | Rust のコードとの照合 |
+| [Lean 4 `missing`](../formal/missing/README.md) | [`hoppin-cli/src/replace_plan.rs`](../crates/hoppin-cli/src/replace_plan.rs), [`hoppin-snowflake/src/replace.rs`](../crates/hoppin-snowflake/src/replace.rs) | Rust のコードとの照合 |
+| [Lean 4 `checkpoint`](../formal/checkpoint/README.md) | [`hoppin-engine/src/checkpoint.rs`](../crates/hoppin-engine/src/checkpoint.rs), [`hoppin-engine/src/db_step/source.rs`](../crates/hoppin-engine/src/db_step/source.rs) | Rust のコードとの照合 |
+| [Lean 4 `csv`](../formal/csv/README.md) | [`hoppin-csv/src/write.rs`](../crates/hoppin-csv/src/write.rs) | Rust のコードとの照合 |
+| [Lean 4 `keys`](../formal/keys/README.md) | [`hoppin-engine/src/blocking/sort.rs`](../crates/hoppin-engine/src/blocking/sort.rs) | Rust のコードとの照合 |
+| [Lean 4 `decimal`](../formal/decimal/README.md) | [`hoppin-core/src/sql/coerce.rs`](../crates/hoppin-core/src/sql/coerce.rs), [`hoppin-engine/src/expr.rs`](../crates/hoppin-engine/src/expr.rs) | Rust のコードとの照合 |
+| [Lean 4 `join`](../formal/join/README.md) | [`hoppin-engine/src/join/merge.rs`](../crates/hoppin-engine/src/join/merge.rs) | Rust のコードとの照合 |
+| [Lean 4 `spill`](../formal/spill/README.md) | [`hoppin-engine/src/blocking.rs`](../crates/hoppin-engine/src/blocking.rs), [`hoppin-engine/src/spill.rs`](../crates/hoppin-engine/src/spill.rs) | Rust のコードとの照合 |
+| [Lean 4 `rounding`](../formal/rounding/README.md) | [`hoppin-engine/src/funcs.rs`](../crates/hoppin-engine/src/funcs.rs) | Rust のコードとの照合 |
+| [Lean 4 `dimension`](../formal/dimension/README.md) | [`hoppin-engine/src/dimension.rs`](../crates/hoppin-engine/src/dimension.rs) | Rust のコードとの照合 |
+| [Lean 4 `gate`](../formal/gate/README.md) | [`hoppin-engine/src/reliability/gate.rs`](../crates/hoppin-engine/src/reliability/gate.rs) | Rust のコードとの照合 |
+| [Lean 4 `upsert`](../formal/upsert/README.md) | [`hoppin-core/src/sql/plan/merge.rs`](../crates/hoppin-core/src/sql/plan/merge.rs) | Rust のコードとの照合 |
+| [Lean 4 `access`](../formal/access/README.md) | [`hoppin-server/src/users.rs`](../crates/hoppin-server/src/users.rs), [`hoppin-server/src/approval.rs`](../crates/hoppin-server/src/approval.rs) | Rust のコードとの照合 |
+
+このつなぎは、選んだケースでのテストです。Rust のコードそのものの証明ではありません。
+
 ## 限界
 
 - モデルは Rust のコードそのものではありません。テストと照合で両者をつないでいますが、モデルの証明はプログラムの証明ではありません。

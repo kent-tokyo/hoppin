@@ -259,6 +259,21 @@ fn convert_with_year_guards(
         ));
     }
 
+    // Hop runs a pipeline with no transforms and does nothing; a definition
+    // needs a step, so it gets one that makes no rows.
+    if file.steps.is_empty() {
+        notes.push("the pipeline has no transforms; it does nothing".into());
+        steps.push(StepDef {
+            name: "nothing".into(),
+            kind: StepKind::DataGrid {
+                columns: vec!["nothing".into()],
+                rows: Vec::new(),
+                repeat: 1,
+            },
+            note: None,
+        });
+    }
+
     feed_from_last_steps(&mut steps, &spans);
 
     connect_hops(file, &spans, &mut steps, &mut hops, &mut notes);
@@ -866,7 +881,7 @@ fn condition_typed(
             Some(f) => column(f),
             None => {
                 let v = c.child("value");
-                let text = v.and_then(|v| v.text_of("text")).unwrap_or("");
+                let text = v.and_then(|v| v.raw_text_of("text")).unwrap_or("");
                 let ty = v.and_then(|v| v.text_of("type")).unwrap_or("String");
                 // The constant is stored as the text of its own type,
                 // which is what a String field is compared with.

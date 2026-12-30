@@ -57,6 +57,51 @@ tests, not proofs.
 | Several rows with the same value and key at the end of an incremental read | The run warns that a later one like them would be missed |
 | A SQLite column holding both numbers and text | `hoppin db check --table` warns; a normal run does not |
 
+## How the checks connect to the code
+
+Each check starts from something that must not happen, and is tied to the Rust code it is about:
+
+```mermaid
+flowchart LR
+    A["A thing that must not happen<br/>lost row, double write, changed value"] --> B["TLA+ model<br/>order of steps"] --> D["Rust tests put the code in each<br/>situation a broken model fails in"] --> F["CI, when the covered code changes"]
+    A --> C["Lean 4 proof<br/>calculations"] --> E["Outputs of the Rust code compared<br/>with the proved model"] --> F
+```
+
+Where the checks sit on the way of the data:
+
+```mermaid
+flowchart LR
+    R["<b>Read</b><br/>incremental position: Checkpoint, checkpoint<br/>missing month: missing"] --> T["<b>Transform</b><br/>keys, decimal, join, spill<br/>rounding, dimension, gate<br/>step graph: Graph"] --> W["<b>Write</b><br/>period, replace, upsert, csv<br/>AtomicIncremental, Recovery<br/>SnowflakeReplace"]
+    C["<b>Running and control</b><br/>Scheduler, access<br/>Approval, Promote"] -.-> R
+```
+
+| Check | Rust code | Tied to the code by |
+|---|---|---|
+| [TLA+ `AtomicIncremental`](../formal/tla/README.md) | [`hoppin-engine/src/incremental.rs`](../crates/hoppin-engine/src/incremental.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [TLA+ `Checkpoint`](../formal/tla/README.md) | [`hoppin-engine/src/checkpoint.rs`](../crates/hoppin-engine/src/checkpoint.rs), [`hoppin-engine/src/runner.rs`](../crates/hoppin-engine/src/runner.rs), [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [TLA+ `Recovery`](../formal/tla/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [TLA+ `Scheduler`](../formal/tla/README.md) | [`hoppin-server/src/schedule/tick.rs`](../crates/hoppin-server/src/schedule/tick.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [TLA+ `Graph`](../formal/tla/README.md) | [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [TLA+ `Approval`](../formal/tla/README.md) | [`hoppin-server/src/approval.rs`](../crates/hoppin-server/src/approval.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [TLA+ `Promote`](../formal/tla/README.md) | [`hoppin-server/src/promote.rs`](../crates/hoppin-server/src/promote.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [TLA+ `SnowflakeReplace`](../formal/tla/README.md) | [`hoppin-engine/src/snowflake_staged_replace.rs`](../crates/hoppin-engine/src/snowflake_staged_replace.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [Lean 4 `period`](../formal/period/README.md) | [`hoppin-core/src/period.rs`](../crates/hoppin-core/src/period.rs) | comparison with the Rust code |
+| [Lean 4 `replace`](../formal/replace/README.md) | [`hoppin-core/src/sql/plan/replace.rs`](../crates/hoppin-core/src/sql/plan/replace.rs) | comparison with the Rust code |
+| [Lean 4 `missing`](../formal/missing/README.md) | [`hoppin-cli/src/replace_plan.rs`](../crates/hoppin-cli/src/replace_plan.rs), [`hoppin-snowflake/src/replace.rs`](../crates/hoppin-snowflake/src/replace.rs) | comparison with the Rust code |
+| [Lean 4 `checkpoint`](../formal/checkpoint/README.md) | [`hoppin-engine/src/checkpoint.rs`](../crates/hoppin-engine/src/checkpoint.rs), [`hoppin-engine/src/db_step/source.rs`](../crates/hoppin-engine/src/db_step/source.rs) | comparison with the Rust code |
+| [Lean 4 `csv`](../formal/csv/README.md) | [`hoppin-csv/src/write.rs`](../crates/hoppin-csv/src/write.rs) | comparison with the Rust code |
+| [Lean 4 `keys`](../formal/keys/README.md) | [`hoppin-engine/src/blocking/sort.rs`](../crates/hoppin-engine/src/blocking/sort.rs) | comparison with the Rust code |
+| [Lean 4 `decimal`](../formal/decimal/README.md) | [`hoppin-core/src/sql/coerce.rs`](../crates/hoppin-core/src/sql/coerce.rs), [`hoppin-engine/src/expr.rs`](../crates/hoppin-engine/src/expr.rs) | comparison with the Rust code |
+| [Lean 4 `join`](../formal/join/README.md) | [`hoppin-engine/src/join/merge.rs`](../crates/hoppin-engine/src/join/merge.rs) | comparison with the Rust code |
+| [Lean 4 `spill`](../formal/spill/README.md) | [`hoppin-engine/src/blocking.rs`](../crates/hoppin-engine/src/blocking.rs), [`hoppin-engine/src/spill.rs`](../crates/hoppin-engine/src/spill.rs) | comparison with the Rust code |
+| [Lean 4 `rounding`](../formal/rounding/README.md) | [`hoppin-engine/src/funcs.rs`](../crates/hoppin-engine/src/funcs.rs) | comparison with the Rust code |
+| [Lean 4 `dimension`](../formal/dimension/README.md) | [`hoppin-engine/src/dimension.rs`](../crates/hoppin-engine/src/dimension.rs) | comparison with the Rust code |
+| [Lean 4 `gate`](../formal/gate/README.md) | [`hoppin-engine/src/reliability/gate.rs`](../crates/hoppin-engine/src/reliability/gate.rs) | comparison with the Rust code |
+| [Lean 4 `upsert`](../formal/upsert/README.md) | [`hoppin-core/src/sql/plan/merge.rs`](../crates/hoppin-core/src/sql/plan/merge.rs) | comparison with the Rust code |
+| [Lean 4 `access`](../formal/access/README.md) | [`hoppin-server/src/users.rs`](../crates/hoppin-server/src/users.rs), [`hoppin-server/src/approval.rs`](../crates/hoppin-server/src/approval.rs) | comparison with the Rust code |
+
+These ties are tests over chosen cases. They do not prove the Rust code.
+
 ## Limits
 
 - A model is not the Rust code. Tests and comparisons tie the two together,

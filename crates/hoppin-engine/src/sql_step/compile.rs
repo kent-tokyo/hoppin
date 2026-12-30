@@ -81,6 +81,8 @@ pub(super) struct Compiled {
     pub used: Vec<BTreeSet<usize>>,
     /// Text columns read as numbers: table and column.
     pub numbers: BTreeSet<(usize, usize)>,
+    /// Whether a value changes from one calculation to the next.
+    pub volatile: bool,
 }
 
 pub(super) fn compile(q: &Query, tables: &[Table], functions: &Functions) -> Res<Compiled> {
@@ -114,6 +116,7 @@ pub(super) fn compile(q: &Query, tables: &[Table], functions: &Functions) -> Res
         conversions: c.conversions,
         used: c.used,
         numbers: c.numbers,
+        volatile: c.volatile > 0,
     })
 }
 

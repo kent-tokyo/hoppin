@@ -143,6 +143,10 @@ Pentaho、Talend、KNIME、Polars、DuckDB は計測していません。
 | [`load/load_tests.py`](load/README.md) | SQLite・PostgreSQL・MySQL・SQL Server・Oracle へのロード。合計・重複・中断・増分も検査 |
 | [`snowflake/`](snowflake/README.md) | Hoppin と Hop の Snowflake へのロード（アカウントが必要） |
 
+公開のたびに `Performance history` ワークフローが直前の版と速度を比べ、結果を
+[`bench-history` ブランチ](https://github.com/kent-tokyo/hoppin/tree/bench-history)
+に追記します(このブランチは、追加後の最初の公開でできます)。
+
 ```sh
 benchmarks/run.sh              # 1,000,000 行。1,000 万行なら benchmarks/run.sh 10000000
 

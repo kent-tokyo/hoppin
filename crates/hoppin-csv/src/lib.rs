@@ -639,6 +639,20 @@ impl Default for RawBatch {
 }
 
 impl RawBatch {
+    /// One that holds nothing and has allocated nothing.
+    fn empty() -> Self {
+        RawBatch {
+            text: Vec::new(),
+            checked: String::new(),
+            owned: Arc::default(),
+            ends: Vec::new(),
+            rows: Vec::new(),
+            error: None,
+            next: 0,
+            rows_encoding: TextEncoding::Utf8,
+        }
+    }
+
     /// Checks the whole batch once, rather than each field of it.
     fn check(&mut self) -> io::Result<()> {
         if !self.text.is_empty() {
@@ -1302,6 +1316,75 @@ impl CsvReader {
             }
         }
         Ok(())
+    }
+}
+
+/// Whole rows taken from a [`CsvReader`], all of them good, to be made into
+/// strings on any thread.
+pub struct RawRows {
+    batch: RawBatch,
+    recycle: mpsc::Sender<RawBatch>,
+}
+
+impl RawRows {
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.batch.rows.len()
+    }
+
+    /// The records, as iterating the reader would have returned them.
+    pub fn into_records(mut self) -> io::Result<Vec<Record>> {
+        let mut records = Vec::with_capacity(self.len());
+        while self.batch.next < self.batch.rows.len() {
+            match self.batch.pop() {
+                Some(Ok(Row::Good(r))) => records.push(r),
+                Some(Err(e)) => return Err(e),
+                _ => unreachable!("only good rows are taken"),
+            }
+        }
+        // The parser may already be gone at the end.
+        let _ = self.recycle.send(self.batch);
+        Ok(records)
+    }
+}
+
+impl CsvReader {
+    /// The rows of the next batch, without building them, or `None` when
+    /// they have to be read one by one: at the end, with a bad row or an
+    /// error among them, or without a parser thread.
+    pub fn take_rows(&mut self) -> Option<RawRows> {
+        if self.done || self.headers.is_empty() {
+            return None;
+        }
+        let RowStream::Threaded {
+            batches,
+            recycle,
+            current,
+            ..
+        } = &mut self.rows
+        else {
+            return None;
+        };
+        if !current.has_more() {
+            // The end and a failed parser thread are left to `next`.
+            let batch = batches.recv().ok()?;
+            let used = std::mem::replace(current, batch);
+            // The thread may already be gone at the end.
+            if used.rows.capacity() > 0 {
+                let _ = recycle.send(used);
+            }
+        }
+        let whole = current.next == 0
+            && !current.rows.is_empty()
+            && current.error.is_none()
+            && current.rows.iter().all(|r| matches!(r.kind, RowKind::Good));
+        if !whole {
+            return None;
+        }
+        Some(RawRows {
+            batch: std::mem::replace(current, RawBatch::empty()),
+            recycle: recycle.clone(),
+        })
     }
 }
 

@@ -132,7 +132,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         }
         "javascript" => {
             let mut table = toml::map::Map::new();
-            for key in ["script", "start", "outputs"] {
+            for key in ["script", "start", "outputs", "time-limit", "hop-columns"] {
                 if let Some(v) = f.get(key) {
                     table.insert(key.into(), v.clone());
                 }

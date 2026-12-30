@@ -8,11 +8,33 @@ use std::collections::HashMap;
 /// The most matches `all` and `concat` keep, as in Hop.
 const MAX_MATCHES: usize = 100;
 
+/// With this many entries, comparing a row costs enough to share rows out
+/// among threads.
+const MANY_ENTRIES: usize = 5_000;
+/// Rows held back to be compared together, for each thread.
+const ROWS_PER_THREAD: usize = 256;
+const MOST_THREADS: usize = 8;
+
 struct Entry {
     key: String,
     /// The key as compared: lowercased, or its phonetic code.
     compared: Vec<u16>,
     values: Vec<Value>,
+}
+
+/// Which characters a text holds, one of 128 bits for each.
+fn characters(text: &[u16]) -> u128 {
+    text.iter().fold(0, |held, &c| {
+        held | 1 << (u32::from(c).wrapping_mul(0x9E37_79B1) >> 25)
+    })
+}
+
+/// Whether more than `n` bits are set, without counting them all.
+fn more_than(mut bits: u128, n: i64) -> bool {
+    for _ in 0..n.min(128) {
+        bits &= bits.wrapping_sub(1);
+    }
+    bits != 0
 }
 
 #[derive(Clone)]
@@ -88,9 +110,14 @@ pub struct FuzzyLookup {
     key: usize,
     values: Vec<usize>,
     entries: Vec<Entry>,
+    /// Levenshtein: the length and [`characters`] of each entry, side by
+    /// side so that most entries are passed over without being read.
+    held_by: Vec<(u128, usize)>,
     /// Soundex: the entries of each code, in the order read.
     codes: HashMap<Vec<u16>, Vec<usize>>,
     held: Vec<Row>,
+    /// Above 1, rows are compared in groups on this many threads.
+    threads: usize,
     complete: bool,
 }
 
@@ -103,8 +130,10 @@ impl FuzzyLookup {
             key: 0,
             values: Vec::new(),
             entries: Vec::new(),
+            held_by: Vec::new(),
             codes: HashMap::new(),
             held: Vec::new(),
+            threads: 1,
             complete: false,
         }
     }
@@ -157,16 +186,23 @@ impl FuzzyLookup {
             }
         } else {
             let pattern = Pattern::new(&wanted);
-            for (i, entry) in self.entries.iter().enumerate() {
+            let held = characters(&wanted);
+            for (i, &(other, len)) in self.held_by.iter().enumerate() {
                 // Only a smaller distance than the worst kept one gets in.
                 let max = match heap.0.first() {
                     Some(worst) if heap.0.len() >= keep => self.options.max.min(worst.rank() - 1),
                     _ => self.options.max,
                 };
                 // The lengths alone differ by this many edits.
-                if entry.compared.len().abs_diff(wanted.len()) as i64 > max {
+                if len.abs_diff(wanted.len()) as i64 > max {
                     continue;
                 }
+                // Each edit takes away, or brings in, one character at
+                // most, so this many are needed as well.
+                if more_than(held & !other, max) || more_than(other & !held, max) {
+                    continue;
+                }
+                let entry = &self.entries[i];
                 let d = pattern.distance_within(&entry.compared, max.max(0) as usize) as i64;
                 if d < self.options.min || d > max {
                     continue;
@@ -218,12 +254,37 @@ impl FuzzyLookup {
             .collect())
     }
 
-    fn all(&self, rows: Vec<Row>) -> Result<Vec<Row>, DataError> {
-        let mut out = Vec::new();
-        for row in rows {
-            out.extend(self.matched(row)?);
+    /// The output rows of `rows`, in their order.
+    fn all(&self, mut rows: Vec<Row>) -> Result<Vec<Row>, DataError> {
+        let each = |rows: Vec<Row>| {
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                out.extend(self.matched(row)?);
+            }
+            Ok::<_, DataError>(out)
+        };
+        if self.threads < 2 || rows.len() < 2 {
+            return each(rows);
         }
-        Ok(out)
+        let size = rows.len().div_ceil(self.threads);
+        std::thread::scope(|scope| {
+            let mut parts = Vec::with_capacity(self.threads);
+            while rows.len() > size {
+                let rest = rows.split_off(size);
+                let part = std::mem::replace(&mut rows, rest);
+                parts.push(scope.spawn(move || each(part)));
+            }
+            let last = each(rows);
+            let mut out = Vec::new();
+            for part in parts {
+                out.extend(
+                    part.join()
+                        .unwrap_or_else(|p| std::panic::resume_unwind(p))?,
+                );
+            }
+            out.extend(last?);
+            Ok(out)
+        })
     }
 }
 
@@ -310,6 +371,8 @@ impl Transform for FuzzyLookup {
         if self.options.algorithm == FuzzyAlgorithm::Soundex {
             let entry = self.entries.len();
             self.codes.entry(compared.clone()).or_default().push(entry);
+        } else {
+            self.held_by.push((characters(&compared), compared.len()));
         }
         self.entries.push(Entry {
             compared,
@@ -321,6 +384,13 @@ impl Transform for FuzzyLookup {
 
     fn second_done(&mut self) -> Result<Rows<'_>, DataError> {
         self.complete = true;
+        // Soundex looks its code up, which one thread does at once.
+        if self.options.algorithm == FuzzyAlgorithm::Levenshtein
+            && self.entries.len() >= MANY_ENTRIES
+        {
+            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+            self.threads = cpus.min(MOST_THREADS);
+        }
         let held = std::mem::take(&mut self.held);
         Ok(Box::new(self.all(held)?.into_iter().map(Ok)))
     }
@@ -330,10 +400,88 @@ impl Transform for FuzzyLookup {
             self.held.push(row);
             return Ok(Outcome::Hold);
         }
+        if self.threads > 1 {
+            self.held.push(row);
+            if self.held.len() < self.threads * ROWS_PER_THREAD {
+                return Ok(Outcome::Hold);
+            }
+            let held = std::mem::take(&mut self.held);
+            return Ok(Outcome::Many(self.all(held)?));
+        }
         let mut rows = self.matched(row)?;
         Ok(match rows.len() {
             1 => Outcome::Keep(rows.pop().expect("one row")),
             _ => Outcome::Many(rows),
         })
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        let held = std::mem::take(&mut self.held);
+        Ok(Box::new(self.all(held)?.into_iter().map(Ok)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Names of a few characters, the same every run.
+    fn name(i: usize) -> String {
+        const CHARS: [char; 9] = ['a', 'b', 'c', 'd', 'あ', 'ア', '株', '式', '社'];
+        let mut n = i.wrapping_mul(2_654_435_761);
+        (0..3 + i % 5)
+            .map(|_| {
+                n /= 3;
+                let c = CHARS[n % CHARS.len()];
+                n = n.wrapping_mul(31).wrapping_add(i);
+                c
+            })
+            .collect()
+    }
+
+    #[test]
+    fn passes_over_no_entry_within_reach() {
+        let units = |i| name(i).encode_utf16().collect::<Vec<u16>>();
+        for a in 0..300 {
+            let pattern = Pattern::new(&units(a));
+            for b in 0..300 {
+                let max = pattern.distance(&units(b)) as i64;
+                let (x, y) = (characters(&units(a)), characters(&units(b)));
+                assert!(!more_than(x & !y, max) && !more_than(y & !x, max));
+            }
+        }
+        assert!(more_than(0b111, 2));
+        assert!(!more_than(0b111, 3));
+    }
+
+    #[test]
+    fn several_threads_give_the_rows_of_one() {
+        let mut lookup = FuzzyLookup::new(FuzzyLookupOptions {
+            from: "m".into(),
+            column: "q".into(),
+            lookup_column: "q".into(),
+            algorithm: FuzzyAlgorithm::Levenshtein,
+            mode: FuzzyMode::All,
+            min: 0,
+            max: 2,
+            max_matches: 4,
+            separator: ",".into(),
+            case_sensitive: false,
+            match_column: "match".into(),
+            score_column: Some("score".into()),
+            values: Vec::new(),
+        });
+        let row = |row, text: String| Row {
+            row,
+            values: vec![Value::Text(text)],
+        };
+        for i in 0..500 {
+            lookup.apply_second(row(i as u64, name(i))).unwrap();
+        }
+        let asked = || (0..203).map(|i| row(i as u64, name(i * 7))).collect();
+        let one = lookup.all(asked()).unwrap();
+        lookup.threads = 4;
+        assert_eq!(lookup.all(asked()).unwrap(), one);
+        assert!(one.len() >= 203);
     }
 }

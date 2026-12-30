@@ -127,6 +127,91 @@ pub(super) fn mysql_commits(sql: &str) -> Option<String> {
     }
 }
 
+/// The tables a MySQL / MariaDB statement writes, as (database, name): the
+/// one after `INSERT` / `REPLACE`, and every name before `SET` of an `UPDATE`
+/// or before `WHERE` of a `DELETE` (more than are written, when tables are
+/// joined there).
+pub(super) fn mysql_written(sql: &str) -> Vec<(Option<String>, String)> {
+    let mut tokens: Vec<(String, bool)> = Vec::new(); // (text, was quoted)
+    let (mut word, mut quoted) = (String::new(), false);
+    let mut depth = 0i32;
+    for (_, c, code) in code_chars(sql) {
+        if quoted {
+            if c == '`' {
+                quoted = false;
+                tokens.push((std::mem::take(&mut word), true));
+            } else {
+                word.push(c);
+            }
+            continue;
+        }
+        if code && (c.is_alphanumeric() || c == '_' || c == '$') {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            tokens.push((std::mem::take(&mut word), false));
+        }
+        match c {
+            '`' if code => quoted = true,
+            '(' if code => depth += 1,
+            ')' if code => depth -= 1,
+            '.' if code => tokens.push((".".into(), false)),
+            _ => {}
+        }
+        // What a subquery or a column list names is not written.
+        if depth > 0 && c == '(' && code {
+            tokens.push(("(".into(), false));
+        }
+    }
+    if !word.is_empty() {
+        tokens.push((word, false));
+    }
+    let is = |t: &(String, bool), words: &[&str]| {
+        !t.1 && words.iter().any(|w| t.0.eq_ignore_ascii_case(w))
+    };
+    let Some(at) = tokens
+        .iter()
+        .position(|t| is(t, &["insert", "replace", "update", "delete"]))
+    else {
+        return Vec::new();
+    };
+    let one = is(&tokens[at], &["insert", "replace"]);
+    let mut rest = tokens[at + 1..]
+        .iter()
+        .skip_while(|t| {
+            is(
+                t,
+                &[
+                    "low_priority",
+                    "high_priority",
+                    "delayed",
+                    "ignore",
+                    "quick",
+                    "into",
+                    "from",
+                ],
+            )
+        })
+        .take_while(|t| !is(t, &["set", "where", "order", "limit", "("]))
+        .peekable();
+    let mut names = Vec::new();
+    while let Some((first, _)) = rest.next() {
+        if rest.peek().is_some_and(|t| t.0 == "." && !t.1) {
+            rest.next();
+            if let Some((name, _)) = rest.next() {
+                names.push((Some(first.clone()), name.clone()));
+            }
+        } else {
+            names.push((None, first.clone()));
+        }
+        if one {
+            break;
+        }
+    }
+    names
+}
+
 pub(super) fn statement_kind(sql: &str) -> Option<usize> {
     let mut depth = 0i32;
     let mut word = String::new();
