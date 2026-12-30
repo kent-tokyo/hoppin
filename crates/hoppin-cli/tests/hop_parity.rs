@@ -67,8 +67,10 @@ fn output_matches_apache_hop() {
             file.strip_suffix(".hpl").map(str::to_string)
         })
         .collect();
-    // `jsm_` files run a script, which needs the `javascript` feature.
-    names.retain(|n| cfg!(feature = "javascript") || !n.starts_with("jsm_"));
+    // `jsm_` and `jsn2_` files run a script, which needs the `javascript` feature.
+    names.retain(|n| {
+        cfg!(feature = "javascript") || !(n.starts_with("jsm_") || n.starts_with("jsn2_"))
+    });
     names.sort();
     assert!(names.len() >= 50, "only {} fixtures", names.len());
 
