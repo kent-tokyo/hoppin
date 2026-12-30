@@ -1,8 +1,9 @@
 //! Loads whose connection to the database is cut part way: the run fails,
 //! nothing of it stays, and running it again loads every row once.
 //!
-//! It needs a server: `HOPPIN_TEST_POSTGRES_URL` / `HOPPIN_TEST_MYSQL_URL`
-//! (the Databases workflow sets them). Without one it does nothing.
+//! It needs a server: `HOPPIN_TEST_{POSTGRES,MYSQL,SQLSERVER,ORACLE}_URL`
+//! (the Databases workflow sets them). Without one it does nothing. The
+//! `db-query` transaction is PostgreSQL's and MySQL's only here.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -77,24 +78,43 @@ fn cut_after(url: &str, limit: usize) -> (String, Arc<AtomicUsize>) {
     (format!("{}{here}{}", &url[..at], &url[end..]), sent)
 }
 
-fn servers() -> Vec<String> {
-    ["HOPPIN_TEST_POSTGRES_URL", "HOPPIN_TEST_MYSQL_URL"]
+const TRANSACTIONS: [&str; 2] = ["POSTGRES", "MYSQL"];
+const LOADS: [&str; 4] = ["POSTGRES", "MYSQL", "SQLSERVER", "ORACLE"];
+
+fn servers(names: &[&str]) -> Vec<String> {
+    names
         .iter()
-        .filter_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+        .filter_map(|name| std::env::var(format!("HOPPIN_TEST_{name}_URL")).ok())
+        .filter(|url| !url.is_empty())
         .collect()
 }
 
 /// Loads `rows` rows with the step `write`, cut after `limit` bytes.
-fn check(kind: &str, rows: usize, limit: usize, write: impl Fn(&str, &str) -> String) {
+fn check(
+    names: &[&str],
+    kind: &str,
+    rows: usize,
+    limit: usize,
+    write: impl Fn(&str, &str) -> String,
+) {
     let dir = tempfile::tempdir().unwrap();
     let data: String = (0..rows).map(|i| format!("{i},名前{i}\n")).collect();
     std::fs::write(dir.path().join("in.csv"), format!("id,name\n{data}")).unwrap();
-    for (n, url) in servers().iter().enumerate() {
-        let table = format!("cut_{kind}_{}_{n}", std::process::id());
+    for (n, url) in servers(names).iter().enumerate() {
+        let mut table = format!("cut_{kind}_{}_{n}", std::process::id());
+        // Oracle keeps unquoted names in upper case.
+        if url.starts_with("oracle") {
+            table.make_ascii_uppercase();
+        }
+        let text = if url.starts_with("sqlserver") {
+            "NVARCHAR(100)"
+        } else {
+            "VARCHAR(100)"
+        };
         sql(url, &format!("DROP TABLE IF EXISTS {table}"));
         sql(
             url,
-            &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, name VARCHAR(100))"),
+            &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, name {text})"),
         );
         let file = dir.path().join("load.toml");
         let load = |target: &str| {
@@ -123,14 +143,14 @@ fn check(kind: &str, rows: usize, limit: usize, write: impl Fn(&str, &str) -> St
 
 #[test]
 fn a_cut_db_output_leaves_no_row() {
-    check("output", 200_000, 1_000_000, |url, table| {
+    check(&LOADS, "output", 200_000, 1_000_000, |url, table| {
         format!("type = \"db-output\"\nurl = '{url}'\ntable = \"{table}\"\n")
     });
 }
 
 #[test]
 fn a_cut_db_query_transaction_leaves_no_row() {
-    check("query", 3_000, 100_000, |url, table| {
+    check(&TRANSACTIONS, "query", 3_000, 100_000, |url, table| {
         format!(
             "type = \"db-query\"\nurl = '{url}'\nexecute = true\ntransaction = true\n\
              params = [\"id\", \"name\"]\nquery = \"INSERT INTO {table} VALUES (?, ?)\"\n"

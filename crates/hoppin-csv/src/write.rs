@@ -105,6 +105,7 @@ pub struct LineEncoder {
     quote_all: bool,
     ending: String,
     hop: OnceCell<HopPieces>,
+    options: ConvertOptions,
 }
 
 impl LineEncoder {
@@ -154,6 +155,7 @@ impl LineEncoder {
             }
             .into(),
             hop: OnceCell::new(),
+            options: options.clone(),
         }
     }
 
@@ -306,6 +308,11 @@ impl LineEncoder {
         }
         line.extend_from_slice(ending);
         Ok(())
+    }
+
+    /// What makes another encoder of the same lines.
+    pub(crate) fn options(&self) -> &ConvertOptions {
+        &self.options
     }
 
     /// Write a literal trailer without adding CSV quoting or a record terminator.

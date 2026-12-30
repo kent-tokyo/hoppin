@@ -19,7 +19,7 @@ use copy::{CheckedCopySession, validate_copy_report};
 pub use copy::{checked_copy_source, protect_copy_no_purge};
 use sql::{
     code_chars, joins, mysql_commits, mysql_written, scan_sql, snowflake_statements,
-    statement_kind, statements,
+    statement_kind, statements, view_names,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -747,32 +747,56 @@ impl Transform for DbQuery {
     }
 }
 
-/// Fails when `table` is of an engine without transactions, such as MyISAM.
-/// A name that is not a table (an alias, a view) passes.
+/// Fails when `table` is of an engine without transactions, such as MyISAM,
+/// or is a view over such a table (a write through it could not be undone).
+/// A name that is neither (an alias) passes, and so does a view whose
+/// definition the user may not see (`SHOW VIEW`).
 async fn rolls_back(db: &mut Db, table: &(Option<String>, String)) -> Result<(), String> {
-    let (schema, name) = table;
     let dialect = db.dialect();
-    let schema = schema
-        .as_deref()
-        .map_or_else(|| "DATABASE()".to_owned(), |s| dialect.quote_str(s));
-    let sql = format!(
-        "SELECT t.ENGINE FROM information_schema.TABLES t \
-         JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE \
-         WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {} AND e.TRANSACTIONS <> 'YES'",
-        dialect.quote_str(name)
-    );
-    let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
-    match rows
-        .first()
-        .and_then(|r| r.first())
-        .and_then(Option::as_deref)
-    {
-        Some(engine) => Err(format!(
-            "with `transaction = true`: table `{name}` uses {engine}, which cannot roll back; \
-             change it with ALTER TABLE ... ENGINE=InnoDB"
-        )),
-        None => Ok(()),
+    let mut left = vec![table.clone()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(next) = left.pop() {
+        if !seen.insert(next.clone()) {
+            continue;
+        }
+        let (schema, name) = &next;
+        let schema = schema
+            .as_deref()
+            .map_or_else(|| "DATABASE()".to_owned(), |s| dialect.quote_str(s));
+        let sql = format!(
+            "SELECT CASE WHEN e.TRANSACTIONS <> 'YES' THEN t.ENGINE END, v.VIEW_DEFINITION \
+             FROM information_schema.TABLES t \
+             LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE \
+             LEFT JOIN information_schema.VIEWS v \
+               ON v.TABLE_SCHEMA = t.TABLE_SCHEMA AND v.TABLE_NAME = t.TABLE_NAME \
+             WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {}",
+            dialect.quote_str(name)
+        );
+        let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
+        let Some(row) = rows.first() else {
+            continue;
+        };
+        if let Some(engine) = row.first().and_then(Option::as_deref) {
+            let written = &table.1;
+            let through = if &next == table {
+                String::new()
+            } else {
+                format!(" (read by the view `{written}`)")
+            };
+            return Err(format!(
+                "with `transaction = true`: table `{name}`{through} uses {engine}, which cannot \
+                 roll back; change it with ALTER TABLE ... ENGINE=InnoDB"
+            ));
+        }
+        if let Some(definition) = row.get(1).and_then(Option::as_deref) {
+            left.extend(
+                view_names(definition)
+                    .into_iter()
+                    .map(|(s, n)| (Some(s), n)),
+            );
+        }
     }
+    Ok(())
 }
 
 /// The open transaction of a `db-query` step: dropped without a commit, the

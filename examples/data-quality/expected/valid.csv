@@ -1,0 +1,4 @@
+customer_id,name,email,signup_date,plan,monthly_fee
+C-001,Aoki Trading,info@aoki.example,2026-01-15,pro,9800
+C-001,Aoki Trading,info@aoki.example,2026-01-15,pro,9800
+C-006,Fujii Ltd,fujii@fujii.example,2026-05-20,basic,3000

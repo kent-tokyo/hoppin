@@ -1,0 +1,3 @@
+order_id,sale_date,store,category,amount,error_step,error_column,error_reason
+S-0005,2026-12-03,Osaka,sample,0,check,category,"category: `sample` is not one of: sale, return"
+,2026-12-04,Tokyo,sale,3000,check,order_id,order_id: is empty
