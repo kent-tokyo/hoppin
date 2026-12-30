@@ -1,0 +1,28 @@
+[functions]
+"税込(金額)" = "round(金額 * 1.1)"
+
+[[steps]]
+name = "店舗"
+type = "csv-input"
+file = "stores.csv"
+
+[[steps]]
+name = "売上"
+type = "csv-input"
+file = "sales.csv"
+
+[[steps]]
+name = "支店別"
+type = "sql"
+sql = """
+SELECT m.地域, SUM(税込(s.金額)) AS 合計, COUNT(*) AS 件数
+FROM 売上 AS s
+JOIN 店舗 AS m ON m.支店 = s.支店
+GROUP BY m.地域
+ORDER BY 合計 DESC"""
+with = "店舗"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"

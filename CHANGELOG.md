@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- CI now also fails when a command-line option or an HTTP route disappears, or
+  a Python default value or return type changes
+  ([compatibility](docs/compatibility.md)).
+
 ## [0.8.35] - 2026-12-30
 
 ### Added
