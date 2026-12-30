@@ -212,6 +212,59 @@ pub(super) fn mysql_written(sql: &str) -> Vec<(Option<String>, String)> {
     names
 }
 
+/// Every `a`.`b` in a view's definition as MySQL / MariaDB store it (the first
+/// two names of a longer chain). The tables the view reads are among them;
+/// the rest are aliases and columns, which name no table.
+pub(super) fn view_names(definition: &str) -> Vec<(String, String)> {
+    let mut chars = definition.chars().peekable();
+    // Quoted names in a row, joined by dots.
+    let (mut chain, mut pairs): (Vec<String>, Vec<(String, String)>) = Default::default();
+    let mut end = |chain: &mut Vec<String>| {
+        if chain.len() > 1 {
+            pairs.push((chain[0].clone(), chain[1].clone()));
+        }
+        chain.clear();
+    };
+    let mut dotted = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '`' => {
+                if !dotted {
+                    end(&mut chain);
+                }
+                let mut name = String::new();
+                while let Some(c) = chars.next() {
+                    // A backquote in a name is written twice.
+                    if c == '`' && chars.next_if_eq(&'`').is_none() {
+                        break;
+                    }
+                    name.push(c);
+                }
+                chain.push(name);
+                dotted = false;
+            }
+            '.' if !chain.is_empty() && !dotted => dotted = true,
+            '\'' => {
+                end(&mut chain);
+                dotted = false;
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == '\'' && chars.next_if_eq(&'\'').is_none() {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                end(&mut chain);
+                dotted = false;
+            }
+        }
+    }
+    end(&mut chain);
+    pairs
+}
+
 pub(super) fn statement_kind(sql: &str) -> Option<usize> {
     let mut depth = 0i32;
     let mut word = String::new();

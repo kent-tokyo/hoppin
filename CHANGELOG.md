@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On MySQL and MariaDB, a `db-query` step with `transaction = true` now refuses
+  to write through a view that reads a table without transactions (MyISAM,
+  Aria), instead of leaving its rows behind when the run fails.
+
+### Added
+
+- Tests: a load into SQL Server or Oracle whose connection is cut leaves no row
+  behind, and a run on several CPUs gives the same files, counts and rejected
+  rows as on one.
+
 ### Changed
 
 - With three or more CPUs, CSV outputs that cannot reject a row (UTF-8, no
