@@ -736,9 +736,35 @@ pub fn prepare_captured_run(
         .and_then(|_| file.sync_all())
         .map_err(|e| e.to_string())?;
     drop(file);
+    #[cfg(feature = "fault-injection")]
+    hold("ready", ":0")?;
     std::fs::rename(&temporary, &path).map_err(|e| e.to_string())?;
     sync_directory(dir)?;
     Ok(prepared)
+}
+
+/// Holds the process at a named point until the test lets it go on or kills
+/// it (`formal/quint`). `HOPPIN_TEST_RECOVERY_STEPS` names a directory: the
+/// n-th point is written to `n` there, and `n.go` lets the process go on.
+#[cfg(feature = "fault-injection")]
+fn hold(point: &str, marker: &str) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static POINT: AtomicU64 = AtomicU64::new(0);
+    let Some(dir) = std::env::var_os("HOPPIN_TEST_RECOVERY_STEPS") else {
+        return Ok(());
+    };
+    let dir = Path::new(&dir);
+    let n = POINT.fetch_add(1, Ordering::Relaxed);
+    let output = marker.rsplit(':').next().unwrap_or_default();
+    let temporary = dir.join(format!("{n}.tmp"));
+    std::fs::write(&temporary, format!("{point} {output}"))
+        .and_then(|_| std::fs::rename(&temporary, dir.join(n.to_string())))
+        .map_err(|e| e.to_string())?;
+    let go = dir.join(format!("{n}.go"));
+    while !go.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -844,6 +870,8 @@ pub fn apply_captured_run(
     let mut applied = Vec::new();
     for (index, output) in run.outputs.iter().enumerate() {
         let marker = format!("{}:{index}", run.run_id);
+        #[cfg(feature = "fault-injection")]
+        hold("look", &marker)?;
         let url = connections.get(&output.step).expect("validated");
         applied.push(append_captured_rows_checked(
             &dir.join(&output.file),
@@ -998,6 +1026,8 @@ fn append_captured_rows_checked(
             Err("recovery marker belongs to a different output".into())
         };
     }
+    #[cfg(feature = "fault-injection")]
+    hold("write", marker)?;
     let mut writer = DbWriter::start_with_identity(
         url,
         table,
@@ -1027,6 +1057,10 @@ fn append_captured_rows_checked(
         loop {
             std::thread::park();
         }
+    }
+    #[cfg(feature = "fault-injection")]
+    if rows.as_ref().is_ok_and(|current| current == &info) && writer.prepare().is_ok() {
+        hold("transaction", marker)?;
     }
     match rows {
         Ok(current) if current == info => match writer.commit() {

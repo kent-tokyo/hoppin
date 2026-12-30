@@ -1,0 +1,1 @@
+//! See `tests/recovery.rs`.

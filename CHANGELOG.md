@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A Quint model of `--recoverable` and `--resume` (`formal/quint/`), whose
+  traces are replayed on real `hoppin` processes: they are stopped and killed
+  at the steps of the model, and files, database and exit are compared.
+
 ## [0.8.38] - 2026-12-31
 
 ### Fixed

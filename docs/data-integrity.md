@@ -6,8 +6,8 @@ A load that stops half way, runs twice or meets an unexpected file can leave
 rows missing or written twice. This page lists the situations Hoppin handles,
 what to use for each, and what was checked with formal methods.
 
-Formal methods here means two things: [TLA+](../formal/tla/README.md) model
-checking of the order of steps (what happens on a stop, two runs at once, a
+Formal methods here means two things: [TLA+](../formal/tla/README.md) (and,
+for one design, [Quint](../formal/quint/README.md)) model checking of the order of steps (what happens on a stop, two runs at once, a
 retry), and [Lean 4](../formal/README.md) proofs of calculations compared with
 the program's answers. They check the design of these parts, not the whole
 engine. Read [the limits](#limits) with them.
@@ -20,7 +20,7 @@ engine. Read [the limits](#limits) with them.
 | An ordinary [incremental load](pipelines.md#incremental-loads) moves its saved position past rows that were not written | On by default; use an upsert output | TLA+ `Checkpoint` |
 | An incremental load reads rows again, or skips rows added later with the same value or a NULL | On by default; give [`incremental-key`](pipelines.md#incremental-loads) to tell equal values apart | Lean 4 [checkpoint](../formal/checkpoint/README.md) |
 | Grouping, joins or `unique` count two different keys as one | Pipeline execution | Lean 4 [keys](../formal/keys/README.md) |
-| A stopped database load is resumed twice and writes twice | [`--recoverable` and `--resume`](recoverable-runs.md) | TLA+ `Recovery` |
+| A stopped database load is resumed twice and writes twice | [`--recoverable` and `--resume`](recoverable-runs.md) | TLA+ `Recovery`, Quint [recovery](../formal/quint/README.md) |
 | A staged Snowflake replacement stops and leaves half old, half new data | The [staged replacement](hop-snowflake-migration-safety.md) workflow action | TLA+ `SnowflakeReplace` |
 | A period replace deletes rows outside the chosen months, or a second run changes the result | [`hoppin replace` / `hoppin db load`](period-replace.md) | Lean 4 [period](../formal/period/README.md) and [replace](../formal/replace/README.md) |
 | A month with no file has its data deleted | `--on-missing` (default `skip`) | Lean 4 [missing periods](../formal/missing/README.md) |
@@ -80,6 +80,7 @@ flowchart LR
 | [TLA+ `AtomicIncremental`](../formal/tla/README.md) | [`hoppin-engine/src/incremental.rs`](../crates/hoppin-engine/src/incremental.rs) | [tests](../formal/tla/tests.txt) for each broken design |
 | [TLA+ `Checkpoint`](../formal/tla/README.md) | [`hoppin-engine/src/checkpoint.rs`](../crates/hoppin-engine/src/checkpoint.rs), [`hoppin-engine/src/runner.rs`](../crates/hoppin-engine/src/runner.rs), [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | [tests](../formal/tla/tests.txt) for each broken design |
 | [TLA+ `Recovery`](../formal/tla/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | [tests](../formal/tla/tests.txt) for each broken design |
+| [Quint `recovery`](../formal/quint/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | random traces of the model replayed on the `hoppin` command |
 | [TLA+ `Scheduler`](../formal/tla/README.md) | [`hoppin-server/src/schedule/tick.rs`](../crates/hoppin-server/src/schedule/tick.rs) | [tests](../formal/tla/tests.txt) for each broken design |
 | [TLA+ `Graph`](../formal/tla/README.md) | [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | [tests](../formal/tla/tests.txt) for each broken design |
 | [TLA+ `Approval`](../formal/tla/README.md) | [`hoppin-server/src/approval.rs`](../crates/hoppin-server/src/approval.rs) | [tests](../formal/tla/tests.txt) for each broken design |
