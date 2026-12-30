@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `profile-trend --require-dataset` refuses a report that names no dataset, and
+  `--json` gives each run's `dataset`.
+
+### Fixed
+
+- MySQL / MariaDB: `db-query` with `transaction = true` now stops before writing
+  to a table that cannot roll back (MyISAM, Aria), instead of leaving its rows
+  behind after a failure.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added

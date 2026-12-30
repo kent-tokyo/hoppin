@@ -265,7 +265,8 @@
     "--json",
     "--max-null-increase",
     "--max-row-change",
-    "--require-complete"
+    "--require-complete",
+    "--require-dataset"
   ],
   "replace": [
     "--add-column",

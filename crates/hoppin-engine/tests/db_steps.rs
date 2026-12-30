@@ -1147,9 +1147,30 @@ query = "{sql}"
         let error = run(&def(&format!("TRUNCATE TABLE {table}")), &opts).unwrap_err();
         assert!(error.contains("can commit by itself"), "{error}");
         assert_eq!(count(), vec![vec![Some("3".into())]], "{var}");
+        // A table that cannot roll back is refused before anything is written.
+        let myisam = format!("{table}_myisam");
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            db.execute(&format!("DROP TABLE IF EXISTS {myisam}"))
+                .await
+                .unwrap();
+            db.execute(&format!("CREATE TABLE {myisam} (id INT) ENGINE=MyISAM"))
+                .await
+                .unwrap();
+        });
+        let both = format!("INSERT INTO {table} VALUES (? + 10); INSERT INTO {myisam} VALUES (1)");
+        let error = run(&def(&both), &opts).unwrap_err();
+        assert!(error.contains("cannot roll back"), "{error}");
+        assert_eq!(count(), vec![vec![Some("3".into())]], "{var}");
+        assert_eq!(
+            query(&url, &format!("SELECT COUNT(*) FROM {myisam}")),
+            vec![vec![Some("0".into())]],
+            "{var}"
+        );
         block(async {
             let mut db = Db::connect(&url).await.unwrap();
             db.execute(&format!("DROP TABLE {table}")).await.unwrap();
+            db.execute(&format!("DROP TABLE {myisam}")).await.unwrap();
         });
         std::fs::remove_dir_all(dir).unwrap();
     }
