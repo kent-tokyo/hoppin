@@ -208,6 +208,8 @@ Rust projects can run the same definitions with the `hoppin` crate. See [Using H
 
 ## Moving from Apache Hop
 
+`hop import` converts <!-- hop-import-rate -->70.6 %<!-- /hop-import-rate --> of the pipelines and workflows in Apache Hop 2.20's own integration tests ([compatibility report](docs/hop-compat-report.md)).
+
 Follow the [Apache Hop migration tutorial](docs/hop-migration-tutorial.md) to import a sample pipeline and compare its CSV output in Hop and Hoppin.
 
 ```sh

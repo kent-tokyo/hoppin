@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bench-history` branch.
 - Releases also publish `hoppin mcp` to the MCP Registry as `io.github.kent-tokyo/hoppin`, so AI clients can find it. `hoppin mcp` accepts `--root=DIR` and `--review-dir=DIR` too.
 - Each release has a `hoppin-<version>.mcpb` file, which installs `hoppin mcp` in Claude Desktop and other clients without Rust, on macOS, Windows x64 and Linux x64 ([AI clients](docs/mcp.md#install-without-rust)).
+- `concat_distinct()` in `group-by` (each value once, ascending), and `hop import` reads Hop's `CONCAT_DISTINCT`.
 
 ### Changed
 
@@ -40,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `json-block-output` writes each block's file as the block grows instead of
   holding it in memory: one block of 1,000,000 rows peaked at 22 MB instead
   of 147 MB, with the same files.
-- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 2,123 pipelines are compared.
+- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 3,090 pipelines are compared.
 - The `sql` step runs simple queries over one table (plain columns, calculations, `WHERE`, `GROUP BY`, `ORDER BY`, `DISTINCT`, `LIMIT`) without SQLite, with the same results. On 1,000,000 rows, grouping and `DISTINCT` took less than half as long; other queries gained less, and sorting or calculating can use more memory.
 
 ### Fixed
@@ -50,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   behind after a failure.
 - An imported JavaScript step sees the columns as Hop's does (`hop-columns = true`): `0` and empty text are true, `===` with a plain value is false, and date comparisons are false. A translated script finds a column equal to itself.
 - The `time-limit` of a `javascript` step was ignored when read from a pipeline file and dropped when one was written.
+- `hop import` takes a pipeline with no transforms: it makes one that does nothing, as Hop runs it.
 - `concat()` takes a separator that holds a quote, written doubled (`concat(name, """")`), so Hop group-by steps that join with `"` run.
 - `hop import` keeps the line breaks and spaces of a filter condition's constant; a condition on a line break matched every row before.
 
