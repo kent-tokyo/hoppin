@@ -1,11 +1,17 @@
 name: Publish to MCP Registry
 
-# Lists the released version in the MCP Registry (server.json), once the crate
-# is on crates.io. GitHub's OIDC token is the login, so there is no secret.
-# The versions in server.json are filled in here from Cargo.toml.
+# Builds the MCPB bundle (`hoppin mcp` for AI clients, installed without Rust),
+# attaches it to the GitHub Release, and lists the crate and the bundle in the
+# MCP Registry (server.json). GitHub's OIDC token is the login to the registry,
+# so there is no secret. The versions in server.json are filled in here.
 #
-# Runs after every Release run, also a failed one: a missing macOS runner
-# does not hold back crates.io. A version already listed is left alone.
+# Runs after every Release run, also a failed one, and does nothing when the
+# version is not out yet or already listed. It is separate from the release, so
+# a missing macOS runner only delays the listing. A listed version cannot be
+# changed, so the listing waits for the bundle.
+#
+# A pull request that changes the packaging builds and tests the bundle, with
+# the Windows binary of the latest release, and publishes nothing.
 
 on:
   workflow_run:
@@ -13,38 +19,53 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/publish-mcp.yml
+      - packaging/mcpb/**
+      - server.json
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-mcp
-  cancel-in-progress: false
+  group: publish-mcp-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  CARGO_TERM_COLOR: always
   PUBLISHER_VERSION: v1.8.28
   PUBLISHER_SHA256: 8ba42ca239ce11eea875c006dd258e7992ee0bbac2ebc8adcb3a5aeeb9493943
 
 jobs:
-  publish:
-    name: publish to the MCP Registry
-    if: github.ref == 'refs/heads/main'
+  check:
+    name: Is there a version to list?
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write # login to the registry
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.v.outputs.build }}
+      version: ${{ steps.v.outputs.version }}
+      ref: ${{ steps.v.outputs.ref }}
+      windows: ${{ steps.v.outputs.windows }}
     steps:
-      # Always main, never the commit of the run that started this.
+      # Main (or the pull request), never the commit of the run that started this.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
           persist-credentials: false
-      - name: Is there a version to list?
-        id: v
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           name=$(jq -r .name server.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "windows=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           code=$(curl -s -o /dev/null -w '%{http_code}' -A 'hoppin-release (github.com/kent-tokyo/hoppin)' \
             "https://crates.io/api/v1/crates/hoppin/$version")
           if [ "$code" = "404" ]; then
@@ -60,18 +81,161 @@ jobs:
             echo "$name $version is already listed"
             exit 0
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Publish
-        if: steps.v.outputs.version != ''
+          echo "ref=refs/tags/v$version" >> "$GITHUB_OUTPUT"
+          echo "windows=v$version" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  # Without the web UI, which `hoppin mcp` does not use.
+  linux:
+    name: binary (linux)
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    # The oldest glibc GitHub offers, so that the binary runs on more systems.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked -p hoppin
+      - run: python3 packaging/mcpb/bundle.py test-binary target/release/hoppin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mcpb-linux
+          path: target/release/hoppin
+          overwrite: true
+
+  macos:
+    name: binary (macos)
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release --locked -p hoppin --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Join both into one binary
+        run: |
+          lipo -create -output hoppin target/{aarch64,x86_64}-apple-darwin/release/hoppin
+          # Apple silicon starts only signed programs; this is a local signature.
+          codesign --force --sign - hoppin
+          codesign --verify --strict hoppin
+          lipo -info hoppin
+      - run: python3 packaging/mcpb/bundle.py test-binary ./hoppin
+      - name: Test the Intel half
+        run: |
+          if arch -x86_64 /usr/bin/true; then
+            python3 packaging/mcpb/bundle.py test-binary -- arch -x86_64 ./hoppin
+          else
+            echo "::warning::no Rosetta on this runner: the Intel half was not started"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mcpb-macos
+          path: hoppin
+          overwrite: true
+
+  bundle:
+    name: MCPB bundle
+    needs: [check, linux, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: mcpb-*
+          path: bin
+      - name: Pack
         env:
-          VERSION: ${{ steps.v.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          WINDOWS: ${{ needs.check.outputs.windows }}
+        run: |
+          # The released, smoke-tested hoppin.exe.
+          gh release download "$WINDOWS" --repo "$GITHUB_REPOSITORY" --pattern 'hoppin-*-windows-x64.zip' --output windows.zip
+          unzip -q -j windows.zip '*/hoppin.exe' -d bin/windows
+          chmod +x bin/mcpb-linux/hoppin
+          python3 packaging/mcpb/bundle.py build --version "$VERSION" --linux bin/mcpb-linux/hoppin \
+            --macos bin/mcpb-macos/hoppin --windows bin/windows/hoppin.exe --out "hoppin-$VERSION.mcpb"
+          unzip -q "hoppin-$VERSION.mcpb" manifest.json icon.png -d unpacked
+          npx --yes @anthropic-ai/mcpb@2.1.2 validate unpacked/manifest.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bundle
+          path: hoppin-*.mcpb
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+
+  test:
+    name: install test (${{ matrix.os }})
+    needs: [check, bundle]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundle
+      - env:
+          PYTHONUTF8: "1"
+          VERSION: ${{ needs.check.outputs.version }}
+        shell: bash
+        # A pull request takes hoppin.exe from the latest release, whose
+        # version can be older than the manifest's.
+        run: python packaging/mcpb/bundle.py test "hoppin-$VERSION.mcpb" ${{ github.event_name == 'pull_request' && '--any-version' || '' }}
+
+  publish:
+    name: GitHub Release + MCP Registry
+    needs: [check, test]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # attach the bundle
+      id-token: write # login to the registry
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundle
+      - name: Attach the bundle to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v$VERSION" "hoppin-$VERSION.mcpb" --clobber --repo "$GITHUB_REPOSITORY"
+      - name: List in the MCP Registry
         run: |
           curl -fsSL --retry 3 -o publisher.tar.gz \
             "https://github.com/modelcontextprotocol/registry/releases/download/$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
           echo "$PUBLISHER_SHA256  publisher.tar.gz" | sha256sum --check
           tar xzf publisher.tar.gz mcp-publisher
-          jq --arg v "$VERSION" '.version = $v | .packages[].version = $v' server.json > stamped.json
-          mv stamped.json server.json
+          python3 packaging/mcpb/bundle.py server-json "hoppin-$VERSION.mcpb" --version "$VERSION"
           ./mcp-publisher validate
           ./mcp-publisher login github-oidc
           # crates.io can take a moment to serve the README of a new version.

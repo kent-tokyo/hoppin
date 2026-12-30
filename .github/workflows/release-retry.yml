@@ -7,7 +7,7 @@ name: Retry release without a runner
 
 on:
   workflow_run:
-    workflows: [Release, Release Python]
+    workflows: [Release, Release Python, Publish to MCP Registry]
     types: [completed]
     branches: [main]
 

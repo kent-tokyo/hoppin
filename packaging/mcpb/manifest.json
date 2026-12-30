@@ -1,0 +1,49 @@
+{
+  "manifest_version": "0.3",
+  "name": "hoppin",
+  "display_name": "Hoppin ETL",
+  "version": "0.0.0",
+  "description": "Inspect and convert CSV and Excel files, check and preview ETL pipelines, plan loads, and import Apache Hop projects.",
+  "long_description": "Runs on your computer and works only inside the folder you choose. New files are written there; existing files are never overwritten. This extension does not run loads, pipelines or workflows: it checks, previews and plans them.\n\nThe database URL is optional. Only the tools that check a database or plan a load into one use it.",
+  "author": { "name": "kent-tokyo", "url": "https://github.com/kent-tokyo" },
+  "repository": { "type": "git", "url": "https://github.com/kent-tokyo/hoppin" },
+  "homepage": "https://hoppin-data.com/",
+  "documentation": "https://github.com/kent-tokyo/hoppin/blob/main/docs/mcp.md",
+  "support": "https://github.com/kent-tokyo/hoppin/issues",
+  "icon": "icon.png",
+  "license": "Apache-2.0",
+  "keywords": ["etl", "csv", "excel", "snowflake", "apache-hop"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/linux/hoppin",
+    "mcp_config": {
+      "command": "${__dirname}/server/linux/hoppin",
+      "args": ["mcp", "--root", "${user_config.folder}"],
+      "env": {
+        "HOPPIN_DB_URL": "${user_config.db_url}"
+      },
+      "platform_overrides": {
+        "darwin": { "command": "${__dirname}/server/macos/hoppin" },
+        "win32": { "command": "${__dirname}/server/windows/hoppin.exe" }
+      }
+    }
+  },
+  "tools": [],
+  "compatibility": { "platforms": ["darwin", "win32", "linux"] },
+  "user_config": {
+    "folder": {
+      "type": "directory",
+      "title": "Data folder",
+      "description": "Hoppin reads files and writes new ones only inside this folder.",
+      "required": true
+    },
+    "db_url": {
+      "type": "string",
+      "title": "Database URL (optional)",
+      "description": "For example postgres://user:password@host/database",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    }
+  }
+}

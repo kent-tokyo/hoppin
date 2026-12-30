@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Releases also publish `hoppin mcp` to the MCP Registry as `io.github.kent-tokyo/hoppin`, so AI clients can find it. `hoppin mcp` accepts `--root=DIR` and `--review-dir=DIR` too.
+- Each release has a `hoppin-<version>.mcpb` file, which installs `hoppin mcp` in Claude Desktop and other clients without Rust, on macOS, Windows x64 and Linux x64 ([AI clients](docs/mcp.md#install-without-rust)).
 
 ## [0.8.36] - 2026-12-30
 

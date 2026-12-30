@@ -111,6 +111,10 @@ server. After `cargo install hoppin --locked`, for Claude Code:
 claude mcp add hoppin -- hoppin mcp --root ~/data
 ```
 
+Without Rust, open the `.mcpb` file of the
+[latest release](https://github.com/kent-tokyo/hoppin/releases/latest) in Claude
+Desktop or another client that installs MCPB bundles.
+
 The client can inspect and convert files, preview pipelines, plan loads and
 import Apache Hop files. Tools that run loads or pipelines are off unless you add
 `--allow-execute`. See the [MCP guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/mcp.md).
