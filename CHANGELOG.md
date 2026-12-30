@@ -15,12 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (PostgreSQL, MySQL), and `scripts/soak.py` checks weekly that the memory of
   `hoppin serve` does not keep growing.
 
-### Fixed
-
-- MySQL / MariaDB: `db-query` with `transaction = true` now stops before writing
-  to a table that cannot roll back (MyISAM, Aria), instead of leaving its rows
-  behind after a failure.
-
 ### Changed
 
 - On machines with three or more CPUs, the first type conversions,
@@ -30,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of 0.71 s, `filter` 0.40 s instead of 0.53 s and `distinct`
   0.27 s instead of 0.39 s, using about 20 MB more memory. Sorts, joins and
   windows take about as long as before.
+- Docs: the [data integrity guide](docs/data-integrity.md) shows which Rust code each formal check covers, with diagrams.
+
+### Fixed
+
+- MySQL / MariaDB: `db-query` with `transaction = true` now stops before writing
+  to a table that cannot roll back (MyISAM, Aria), instead of leaving its rows
+  behind after a failure.
 
 ## [0.8.36] - 2026-12-30
 
