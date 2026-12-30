@@ -344,6 +344,7 @@ impl Refs {
             | StepKind::DetectLastRow { .. }
             | StepKind::CloneRows { .. }
             | StepKind::JsonExplode { .. }
+            | StepKind::XmlExplode { .. }
             | StepKind::YamlFields { .. }
             | StepKind::HopFieldSplit { .. }
             | StepKind::CsvFields { .. }

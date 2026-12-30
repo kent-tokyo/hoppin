@@ -226,6 +226,15 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             )
             .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
+        StepKind::XmlExplode {
+            column,
+            r#loop,
+            fields,
+            from_file,
+        } => Some(Box::new(
+            crate::xml::XmlExplode::new(column.clone(), r#loop.clone(), fields.clone(), *from_file)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
         StepKind::YamlFields { column, fields } => Some(Box::new(
             crate::json::YamlFields::new(column.clone(), fields.clone())
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,

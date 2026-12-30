@@ -64,6 +64,7 @@ const MAIN: Record<string, string[]> = {
   'split-rows': ['column', 'separator', 'to'],
   'clone-rows': ['count', 'count-column'],
   'json-explode': ['column', 'path', 'fields'],
+  'xml-explode': ['column', 'loop', 'fields'],
   pivot: ['key', 'value', 'columns', 'group'],
   'hop-pivot': ['key', 'value', 'columns', 'group'],
   'db-query': ['url', 'query', 'params'],

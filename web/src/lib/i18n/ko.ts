@@ -601,6 +601,7 @@ const ko: Dict = {
   'st.run-each': "행마다 실행",
   'st.run-tests': "테스트 실행",
   'st.yaml-fields': 'YAML 필드 추출',
+  'st.xml-explode': "열의 XML을 행으로 펼치기",
   'st.json-explode': "JSON 배열을 행으로 펼치기",
   'st.from-result': "이전 파이프라인의 행",
   'st.to-result': "워크플로에 행 전달",

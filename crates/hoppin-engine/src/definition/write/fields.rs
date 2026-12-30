@@ -146,6 +146,22 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             let _ = writeln!(o, "column = {}\nresult = {}", q(column), q(result));
             opt(o, "file-type", file_type);
         }
+        StepKind::XmlExplode {
+            column,
+            r#loop,
+            fields,
+            from_file,
+        } => {
+            let _ = writeln!(o, "column = {}\nloop = {}", q(column), q(r#loop));
+            let items: Vec<String> = fields
+                .iter()
+                .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                .collect();
+            let _ = writeln!(o, "fields = {{ {} }}", items.join(", "));
+            if *from_file {
+                let _ = writeln!(o, "from-file = true");
+            }
+        }
         StepKind::JsonExplode {
             column,
             path,

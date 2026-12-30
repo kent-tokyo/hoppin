@@ -560,11 +560,15 @@ pub(super) fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec
         e.text_of(k)
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("y"))
     };
-    if yes("IsInFields") || yes("readurl") {
-        return Err("reads XML from a field or a URL; only files for now".into());
+    if yes("readurl") {
+        return Err("reads XML from a URL; only files and fields for now".into());
     }
+    let from_field = yes("IsInFields");
     // One file, or a folder and a mask (read one after the other).
-    let file = input_file(e)?;
+    let file = match from_field {
+        true => String::new(),
+        false => input_file(e)?,
+    };
     if file.contains("/**/") {
         note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
     }
@@ -611,14 +615,29 @@ pub(super) fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec
     if yes("rownum") || yes("include") {
         note("the row number and file name fields are not carried over".into());
     }
-    let mut out = vec![StepDef {
-        name: s.name.clone(),
-        kind: StepKind::XmlInput {
+    let kind = if from_field {
+        let column = e
+            .text_of("XmlField")
+            .map(str::trim)
+            .ok_or("no XML field is set")?
+            .to_string();
+        StepKind::XmlExplode {
+            column,
+            r#loop: lp,
+            fields,
+            from_file: yes("IsAFile"),
+        }
+    } else {
+        StepKind::XmlInput {
             headers: Vec::new(),
             file,
             r#loop: lp,
             fields,
-        },
+        }
+    };
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind,
         note: None,
     }];
     out.extend(super::text::declared_conversions(

@@ -691,6 +691,17 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             keep_empty: *keep_empty,
             keep: *keep,
         },
+        StepKind::XmlExplode {
+            column,
+            r#loop,
+            fields,
+            from_file,
+        } => StepKind::XmlExplode {
+            column: f(column),
+            r#loop: f(r#loop),
+            fields: fields.iter().map(|(a, b)| (a.clone(), f(b))).collect(),
+            from_file: *from_file,
+        },
         StepKind::YamlFields { column, fields } => StepKind::YamlFields {
             column: f(column),
             fields: fields

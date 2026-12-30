@@ -601,6 +601,7 @@ const ja: Dict = {
   'st.run-each': "行ごとに実行",
   'st.run-tests': "テストを実行",
   'st.yaml-fields': 'YAML フィールドを抽出',
+  'st.xml-explode': "列の XML を行に展開",
   'st.json-explode': "JSON 配列を行に展開",
   'st.from-result': "前のパイプラインの行",
   'st.to-result': "ワークフローに行を渡す",

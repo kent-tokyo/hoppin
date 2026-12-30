@@ -125,6 +125,7 @@ impl LocalPreview<'_> {
             | StepKind::DetectLastRow { .. }
             | StepKind::CloneRows { .. }
             | StepKind::JsonExplode { .. }
+            | StepKind::XmlExplode { .. }
             | StepKind::YamlFields { .. }
             | StepKind::CsvFields { .. }
             | StepKind::HopFieldSplit { .. }

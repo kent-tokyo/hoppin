@@ -199,6 +199,7 @@ impl PipelineDef {
                 | StepKind::SplitRows { .. }
                 | StepKind::FileExists { .. }
                 | StepKind::JsonExplode { .. }
+                | StepKind::XmlExplode { .. }
                 | StepKind::YamlFields { .. }
                 | StepKind::HopFieldSplit { .. }
                 | StepKind::CsvFields { .. }

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `xml-explode`: one row per XML element found in a column, or in the file it names; `hop import` reads "Get data from XML" with a field as its source.
+
+### Fixed
+
+- `hop import` takes a Dummy that no hop leads to: no rows come from it, as in Hop. Before, the converted file could not be read.
+
 ## [0.8.37] - 2026-12-30
 
 ### Added
