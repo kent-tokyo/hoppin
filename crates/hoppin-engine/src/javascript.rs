@@ -37,6 +37,16 @@ pub struct JavaScriptConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub time_limit: Option<u64>,
+    /// Give the script the columns as Hop does: as objects, so a column is
+    /// true even when it is `0` or empty text, is never `===` a plain value,
+    /// and a date column is never before or after anything. `hop import`
+    /// sets it.
+    #[serde(
+        default,
+        rename = "hop-columns",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub hop_columns: bool,
 }
 
 pub(crate) const TYPES: &[&str] = &[
@@ -77,7 +87,16 @@ function __date(y, m, d, h, mi, s, ms) {
   v.setFullYear(y, m - 1, d);
   return v;
 }
+function __object(v) {
+  if (v === null) return null;
+  if (v instanceof Date) {
+    Object.defineProperty(v, "valueOf", { value: function () { return NaN; } });
+    return v;
+  }
+  return Object(v);
+}
 function __take(v) {
+  if (v instanceof Number || v instanceof String || v instanceof Boolean) v = v.valueOf();
   if (v === undefined || v === null) return null;
   if (v instanceof Date) {
     if (isNaN(v.getTime())) return null;
@@ -274,6 +293,17 @@ function truncDate(date, level) {
         .map_err(|e| explain(ctx, e))
     }
 
+    /// Wrap the column just set, as Hop hands columns to a script.
+    fn as_object(ctx: &Ctx<'_>, name: &str) -> Result<(), String> {
+        let wrap = || -> rquickjs::Result<()> {
+            let globals = ctx.globals();
+            let object: Function = globals.get("__object")?;
+            let value: rquickjs::Value = globals.get(name)?;
+            globals.set(name, object.call::<_, rquickjs::Value>((value,))?)
+        };
+        wrap().map_err(|e| explain(ctx, e))
+    }
+
     fn take<'js>(ctx: &Ctx<'js>, output: &JsOutput) -> Result<Value, String> {
         let take: Function = ctx.globals().get("__take").map_err(|e| explain(ctx, e))?;
         // A variable the script never set is empty.
@@ -407,6 +437,9 @@ function truncDate(date, level) {
             let made = context.with(|ctx| -> Result<Vec<Value>, String> {
                 for (i, name) in &self.inputs {
                     set(&ctx, name, &row.values[*i])?;
+                    if self.config.hop_columns {
+                        as_object(&ctx, name)?;
+                    }
                 }
                 run(&ctx, &self.config.script)?;
                 self.config.outputs.iter().map(|o| take(&ctx, o)).collect()
@@ -453,6 +486,7 @@ mod tests {
             start: String::new(),
             outputs: vec![],
             time_limit: Some(1),
+            hop_columns: false,
         });
         let input = Schema::new(vec![Field::new("a".to_string(), DataType::Integer)]);
         step.output_schema(&input).unwrap();
@@ -474,6 +508,7 @@ mod tests {
                 replace: false,
             }],
             time_limit: None,
+            hop_columns: false,
         });
         let input = Schema::new(vec![Field::new("a".to_string(), DataType::Integer)]);
         step.output_schema(&input).map_err(|e| e.to_string())?;

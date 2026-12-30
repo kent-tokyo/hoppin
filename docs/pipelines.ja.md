@@ -164,7 +164,7 @@ file = "out/売上_${YM}.csv"
 
 **LDAP、MongoDB、JavaScript。** 配布バイナリ、Docker イメージ、Python の wheel にはこれらのステップが入っている。`cargo install` では `--features ldap,mongodb,javascript` を付けないと入らない。
 
-**`javascript`。** スクリプトは `calc` より遅い。100 万行で掛け算 1 回と大文字化 1 回を行うと、スクリプトは約 6.7 秒、`calc` の式は約 0.8 秒だった（1 台での測定、2026-12）。`script` は行ごとに、`start` は最初の行の前に一度だけ実行する。スクリプトに現れる列は変数になる。`outputs` は変数から取り出す列を並べる: `{ variable = "r", column = "name", type = "string", replace = false }`（`string`、`integer`、`number`、`boolean`、`date`、`timestamp`。`column` を省くと変数名になる）。`replace(テキスト, 正規表現, 置換, …)` と `truncDate(日付, レベル)` は Hop と同じように使える。スクリプトはファイルの読み書きもネットワークも使えない。メモリは 256 MB まで、1 行あたり 10 秒までである。`time-limit`（秒、指定しなければ無効）を付けると、全行あわせてその時間を超えたときも実行を止める。エンジンは Hop の Rhino ではなく QuickJS で、Java のクラスと Hop 独自の関数は使えない。
+**`javascript`。** スクリプトは `calc` より遅い。100 万行で掛け算 1 回と大文字化 1 回を行うと、スクリプトは約 6.7 秒、`calc` の式は約 0.8 秒だった（1 台での測定、2026-12）。`script` は行ごとに、`start` は最初の行の前に一度だけ実行する。スクリプトに現れる列は変数になる。`outputs` は変数から取り出す列を並べる: `{ variable = "r", column = "name", type = "string", replace = false }`（`string`、`integer`、`number`、`boolean`、`date`、`timestamp`。`column` を省くと変数名になる）。`replace(テキスト, 正規表現, 置換, …)` と `truncDate(日付, レベル)` は Hop と同じように使える。スクリプトはファイルの読み書きもネットワークも使えない。メモリは 256 MB まで、1 行あたり 10 秒までである。`time-limit`（秒、指定しなければ無効）を付けると、全行あわせてその時間を超えたときも実行を止める。`hop-columns = true`（`hop import` が付ける）では、列を Hop と同じくオブジェクトとしてスクリプトに渡す。`0` や空文字でも真になり、`typeof` は `object` になり、素の値とは `===` にならず、日付の列は他の日付より前とも後とも判定されない。エンジンは Hop の Rhino ではなく QuickJS で、Java のクラスと Hop 独自の関数は使えない。
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 

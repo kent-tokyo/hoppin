@@ -9,12 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An imported JavaScript step sees the columns as Hop's does (`hop-columns = true`): `0` and empty text are true, `===` with a plain value is false, and date comparisons are false. A translated script finds a column equal to itself.
+- The `time-limit` of a `javascript` step was ignored when read from a pipeline file and dropped when one was written.
 - `concat()` takes a separator that holds a quote, written doubled (`concat(name, """")`), so Hop group-by steps that join with `"` run.
 - `hop import` keeps the line breaks and spaces of a filter condition's constant; a condition on a line break matched every row before.
 
 ### Changed
 
-- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 2,054 pipelines are compared.
+- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 2,123 pipelines are compared.
 
 ## [0.8.36] - 2026-12-30
 
