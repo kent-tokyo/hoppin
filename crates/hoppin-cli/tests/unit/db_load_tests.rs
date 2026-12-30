@@ -299,3 +299,38 @@ fn high_precision_amounts_are_exact_or_refused() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn patterns_are_expanded_in_replace_and_append() {
+    let dir = std::env::temp_dir().join(format!("hoppin-dbglob-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["sales_202610.csv", "sales_202611.csv"] {
+        std::fs::write(dir.join(f), "m,a\n202611,1\n").unwrap();
+    }
+    let pattern = dir.join("sales_*.csv").to_string_lossy().into_owned();
+    let common = ["--table", "t", "--columns", "m,a"];
+
+    let mut raw = args(&common);
+    raw.extend(args(&[
+        "--month-column",
+        "m",
+        "--period",
+        "202611",
+        "--today",
+        "202612",
+    ]));
+    raw.push(pattern.clone());
+    let job = replace_job("mysql://h/db".into(), Dialect::MySql, &raw)
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.files.len(), 1);
+    assert!(job.files[0].ends_with("sales_202611.csv"));
+
+    let mut raw = args(&common);
+    raw.push(pattern);
+    let job = append_job("postgres://h/db".into(), Dialect::Postgres, &raw)
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.files.len(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

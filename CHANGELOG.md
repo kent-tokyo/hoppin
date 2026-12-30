@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hop import` takes a pipeline with no transforms: it makes one that does nothing, as Hop runs it.
 - `concat()` takes a separator that holds a quote, written doubled (`concat(name, """")`), so Hop group-by steps that join with `"` run.
 - `hop import` keeps the line breaks and spaces of a filter condition's constant; a condition on a line break matched every row before.
+- `replace`, `replace-plan` and `db load` now expand patterns such as
+  `'data/sales_*.csv'` themselves, as the other file commands do, so quoted
+  patterns and Windows shells work.
+- A file whose name contains `[` or `]` is read as a file, not as a pattern.
 
 ## [0.8.36] - 2026-12-30
 

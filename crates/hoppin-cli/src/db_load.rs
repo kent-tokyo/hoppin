@@ -258,6 +258,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
     if files.is_empty() {
         return Err("no input files".into());
     }
+    let files = crate::csv_cmd::expand_patterns(&files, false)?;
     if by_position {
         column_map = column_map.by_position();
     }
