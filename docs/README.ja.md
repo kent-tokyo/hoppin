@@ -41,6 +41,7 @@
 - [監査ログ](audit.ja.md)
 - [環境間の移送](promote.ja.md)
 - [AI クライアント（MCP）](mcp.ja.md)
+- [AI アシスタントに定義を書かせる](ai-assistant.ja.md)
 - [パイプラインとワークフローの一覧](library.ja.md)
 - [AI チャット](ai-chat.ja.md)
 - [出力の比較](output-comparison.ja.md)
