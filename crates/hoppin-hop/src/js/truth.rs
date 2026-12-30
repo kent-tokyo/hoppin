@@ -23,8 +23,8 @@ fn tokens(code: &str) -> Vec<T<'_>> {
             c.len_utf8()
         } else if rest.starts_with("//") {
             rest.find('\n').unwrap_or(rest.len())
-        } else if rest.starts_with("/*") {
-            rest[2..].find("*/").map_or(rest.len(), |i| i + 4)
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            body.find("*/").map_or(rest.len(), |i| i + 4)
         } else if c == '"'
             || c == '\''
             || c == '`'
