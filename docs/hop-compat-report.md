@@ -20,6 +20,12 @@ Measured on 2026-12-30 with the development version after 0.8.36 (commit `f760cb
 
 **<!-- hop-import-rate -->70.6 %<!-- /hop-import-rate -->** of files import (1,780 of 2,521), and 32.2 % (811) import without warnings. 91.2 % of transform uses (5,606 of 6,144) have an equivalent. This counts import analysis only; how outputs are compared with Hop's is described in [Differential checks](hop-differential.md). Approximate conversions that could give different results are not counted. The sections below are earlier measurements.
 
+## Public projects on GitHub
+
+The measure closest to a real migration: Hop projects that people have published. On 2026-12-31, 110 public repositories found by searching GitHub for `.hpl` / `.hwf` files were measured (course work as well as working projects). Copies of Apache Hop's own tests and samples, and files that appear twice, are left out. Of the 1,850 files that remain, 1,022 (55.2 %) import, 166 of them without warnings. Of the 94 projects with three or more files, 20 import completely and 33 import at least 80 %.
+
+The largest blockers are not the ones of Hop's test projects: scripts in SuperScript and AI transforms (each in one or two projects), sending mail, text input that adds the file name as a column, listing several folders in one step and writing Parquet copy numbers. This is import analysis only: the imported pipelines were not run against these projects' data.
+
 ## Hop's sample project
 
 A second corpus, closer to what a user writes: the sample pipelines and workflows that Apache Hop's plugins ship (438 files, `samples/` folders of the same tag). On 2026-12-30, 166 of them (37.9 %) import, all with warnings. The largest single blocker is the samples' own H2 database connection, which Hoppin cannot open (at least 30 files); after that come plugins Hoppin does not support (Redis, SSH, AI, web-service checks and others). These are Hop's examples, not a customer's project; no real user project has been measured.

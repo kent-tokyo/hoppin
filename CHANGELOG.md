@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- 4,080 pipelines are compared with Apache Hop (759 of them run a script); the compatibility report measures public Hop projects on GitHub.
+
 ### Added
 
 - `run_started()` in expressions; `hop import` reads "system date (fixed)" of Get system data.

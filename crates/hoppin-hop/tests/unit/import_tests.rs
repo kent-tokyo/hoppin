@@ -308,11 +308,11 @@ fn system_info_import_runs_as_source_and_per_input_row() {
     assert_eq!(schema.fields.len(), 1);
     assert_eq!(schema.fields[0].name, "row");
     assert!(matches!(rows[0][0], Value::Timestamp(_)));
-    let unsupported = HopFile::parse(b"<pipeline><info><name>x</name></info><transform><name>info</name><type>SystemInfo</type><fields><field><name>t</name><type>system date (fixed)</type></field></fields></transform></pipeline>").unwrap();
+    let unsupported = HopFile::parse(b"<pipeline><info><name>x</name></info><transform><name>info</name><type>SystemInfo</type><fields><field><name>t</name><type>end date range</type></field></fields></transform></pipeline>").unwrap();
     assert!(
         convert(&unsupported, &Project::find(&path), &dir, &[])
             .unwrap_err()
-            .contains("system date (fixed)")
+            .contains("end date range")
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
