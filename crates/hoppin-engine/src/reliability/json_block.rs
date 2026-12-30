@@ -11,7 +11,8 @@ pub(super) struct JsonBlock {
     c: JsonBlockOptions,
     /// (`"element":`, input column), in the order they are written.
     fields: Vec<(String, usize)>,
-    items: String,
+    /// The block so far: `{"name":[`, then its objects.
+    json: String,
     count: usize,
     last: Option<Row>,
 }
@@ -21,7 +22,7 @@ impl JsonBlock {
         Self {
             c,
             fields: Vec::new(),
-            items: String::new(),
+            json: String::new(),
             count: 0,
             last: None,
         }
@@ -29,10 +30,8 @@ impl JsonBlock {
 
     fn take(&mut self) -> Option<Row> {
         let mut row = self.last.take()?;
-        let mut json = String::from("{");
-        quote(&mut json, &self.c.key);
-        let _ = write!(json, ":[{}]}}", self.items);
-        self.items.clear();
+        self.json.push_str("]}");
+        let json = std::mem::take(&mut self.json);
         self.count = 0;
         row.values.push(Value::Text(json));
         Some(row)
@@ -121,27 +120,31 @@ impl Transform for JsonBlock {
     }
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
-        if self.count > 0 {
-            self.items.push(',');
+        if self.count == 0 {
+            self.json.push('{');
+            quote(&mut self.json, &self.c.key);
+            self.json.push_str(":[");
+        } else {
+            self.json.push(',');
         }
-        self.items.push('{');
+        self.json.push('{');
         for (i, (key, at)) in self.fields.iter().enumerate() {
             if i > 0 {
-                self.items.push(',');
+                self.json.push(',');
             }
-            self.items.push_str(key);
+            self.json.push_str(key);
             match &row.values[*at] {
-                Value::Null => self.items.push_str("null"),
+                Value::Null => self.json.push_str("null"),
                 Value::Bool(b) => {
-                    let _ = write!(self.items, "{b}");
+                    let _ = write!(self.json, "{b}");
                 }
                 Value::Int(n) => {
-                    let _ = write!(self.items, "{n}");
+                    let _ = write!(self.json, "{n}");
                 }
-                Value::Decimal(d) => self.items.push_str(d),
-                Value::Float(x) if x.is_finite() => self.items.push_str(&java_double(*x)),
-                Value::Float(_) => self.items.push_str("null"),
-                Value::Text(t) => quote(&mut self.items, t),
+                Value::Decimal(d) => self.json.push_str(d),
+                Value::Float(x) if x.is_finite() => self.json.push_str(&java_double(*x)),
+                Value::Float(_) => self.json.push_str("null"),
+                Value::Text(t) => quote(&mut self.json, t),
                 Value::Date(_) | Value::Timestamp(_) => {
                     return Err(err(
                         "a date is written with its column's format in Hop; turn it into text first",
@@ -149,7 +152,7 @@ impl Transform for JsonBlock {
                 }
             }
         }
-        self.items.push('}');
+        self.json.push('}');
         self.count += 1;
         let full = self.c.size > 0 && self.count == self.c.size;
         self.last = Some(row);

@@ -31,6 +31,12 @@ pub enum ColumnType {
     Timestamp {
         fraction: Option<u32>,
     },
+    /// SQL Server `datetime2` and `datetimeoffset`: loaded as written (the
+    /// server reads the text), but not finer than `fraction` decimals of a
+    /// second, which it would round away.
+    TextTime {
+        fraction: u32,
+    },
     /// Text and every other type: loaded as is.
     Other,
 }
@@ -47,6 +53,7 @@ impl fmt::Display for ColumnType {
             ColumnType::Float => f.write_str("FLOAT"),
             ColumnType::Date => f.write_str("DATE"),
             ColumnType::Timestamp { .. } => f.write_str("TIMESTAMP"),
+            ColumnType::TextTime { .. } => f.write_str("datetime2"),
             ColumnType::Other => f.write_str("text"),
         }
     }
@@ -116,6 +123,20 @@ impl ColumnType {
     }
 }
 
+/// How many decimals of a second `text` writes, trailing zeros aside: the
+/// digits after the `.` that follows a `:` (`10:00:00.1230 +09:00` is 3).
+fn second_decimals(text: &str) -> usize {
+    let Some(colon) = text.rfind(':') else {
+        return 0;
+    };
+    // The last `:` may be the one of an offset: look from the first one.
+    let from = text[..colon].find(':').unwrap_or(colon);
+    text[from..].split_once('.').map_or(0, |(_, rest)| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.trim_end_matches('0').len()
+    })
+}
+
 /// Convert one source value for a column of type `ty`.
 ///
 /// Numbers accept business formats ([`parse_number`]); dates accept the
@@ -129,6 +150,16 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
     };
     match ty {
         ColumnType::Other => Ok(Value::Text(raw.to_string())),
+        ColumnType::TextTime { fraction } => {
+            if second_decimals(raw) > fraction as usize {
+                Err(format!(
+                    "{raw:?} has more decimal places of a second than the column keeps \
+                     ({fraction}), so it would be rounded"
+                ))
+            } else {
+                Ok(Value::Text(raw.to_string()))
+            }
+        }
         ColumnType::Integer => {
             let n = number()?;
             let (int, frac) = n.split_once('.').unwrap_or((&n, ""));

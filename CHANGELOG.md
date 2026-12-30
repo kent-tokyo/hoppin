@@ -17,6 +17,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A function given a value such as `random()` or `uuid()` and reading it twice (`"diff(x)" = "x - x"`) now calculates the value once; it used to draw a new one for each use.
 - In a `sql` step, a `random()` value from a subquery or `WITH` is the same wherever it is read. Using the name of such a value twice in one `SELECT` is now an error that says how to write it, instead of two different values.
 
+## [0.8.35] - 2026-12-30
+
+### Added
+
+- `db-query` with `transaction = true` also works on MySQL and MariaDB.
+  Statements that would commit by themselves are refused.
+- `dimension` has `trim = false`, which makes leading and trailing spaces of
+  text values count.
+- `javascript` step: `time-limit` stops the run when the script has taken that many seconds over all rows.
+- Web UI: a Hop file with steps that cannot be converted now opens as a
+  drawing that cannot be run, with those steps in red dashed boxes and the
+  reason for each. Steps with import remarks carry a warning mark, and the
+  remarks are shown in the step's settings. The import notes link to the
+  output comparison.
+- A JavaScript error names the script line, and the editor shows that line.
+- Import: Metadata Injection whose rows the pipeline goes on to use is imported, as are injected Table Input settings, Filter rows targets and conditions.
+- Import: Hop's Graph Vector Search for Neo4j, Memgraph and FalkorDB becomes a `neo4j-cypher` step. Its new `keep-unmatched` setting keeps the rows that find nothing.
+
+### Changed
+
+- `fuzzy-lookup` is faster: edits are counted 64 characters at a time, candidates that are too long or too short are passed over, and Soundex codes are looked up in an index (2,000 rows against 20,000 Japanese names: 4.6 to 7 times). Matches, scores and their order are unchanged.
+- `json-block` no longer copies the finished block, which lowers its peak memory (1,000,000 rows in one block: 314 to 266 MB). The output is unchanged.
+- `profile-trend --json` gives the NULL rate that the text output and the limits
+  use (from the counts), with `null_count` and `sampled_rows`.
+- Imported Hop layouts whose step cards would cover each other are spread
+  apart, keeping the arrangement.
+
+### Fixed
+
+- A build without the `javascript` feature (the default of `cargo install`) ran
+  a `javascript` step as if it were not there: the run succeeded without the
+  step's columns. It now stops with an error, as for `ldap` and `mongodb`
+  steps. The wheels and release binaries include the feature and were not
+  affected.
+- Import: Metadata Injection keeps the settings of the template's fields that are not injected, and reads injected `0` and `1` switches of Replace in string.
+- Import: vectors written to FalkorDB are stored with `vecf32()`, as Hop does; before, its vector index did not see them.
+- The workflow's variables now reach the pipelines of a `run-tests` action.
+- Upsert, update and delete on MySQL and MariaDB index the staged keys, so a target without a key or index no longer takes quadratic time (200,000 rows ran for over 10 minutes).
+- A time with more second decimals than a SQL Server `datetime2` or
+  `datetimeoffset` column keeps stops the load instead of being rounded.
+- `profile-trend` no longer slows down with the square of the column count.
+- Import: Group by leaves the distinct count of a group with no values empty, and Calculator percentages with a Number result stay Numbers (`500.0`), as in Hop.
+- Import: Group by after a descending or case-insensitive Sort rows gives its groups in that order, as Hop does (they came out ascending).
+- Import: a column listed twice in Hop's Sort rows is compared the way its last entry says, as Hop does. Before, rows could come out in another order.
+
+### Security
+
+- `zbus` 6.11.0, which fixes [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740) (the Linux keyring could be cut off or use up memory on one D-Bus message).
+
 ## [0.8.34] - 2026-12-29
 
 ### Added
@@ -1654,7 +1703,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.34...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.35...HEAD
+[0.8.35]: https://github.com/kent-tokyo/hoppin/compare/v0.8.34...v0.8.35
 [0.8.34]: https://github.com/kent-tokyo/hoppin/compare/v0.8.33...v0.8.34
 [0.8.33]: https://github.com/kent-tokyo/hoppin/compare/v0.8.32...v0.8.33
 [0.8.32]: https://github.com/kent-tokyo/hoppin/compare/v0.8.31...v0.8.32

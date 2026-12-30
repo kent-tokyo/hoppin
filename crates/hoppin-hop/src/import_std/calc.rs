@@ -222,9 +222,10 @@ pub(super) fn calculation(
         }
     };
     // The rounding above must not turn a Number result into a whole one.
-    let expr = if matches!(ty, "ADD" | "SUBTRACT" | "MULTIPLY")
-        && txt(c, "value_type") == Some("Number")
+    let expr = if (matches!(ty, "ADD" | "SUBTRACT" | "MULTIPLY")
         && declared(txt(c, "field_a")) == Some("Integer")
+        || matches!(ty, "PERCENT_1" | "PERCENT_2" | "PERCENT_3"))
+        && txt(c, "value_type") == Some("Number")
     {
         format!("to_float({expr})")
     } else {

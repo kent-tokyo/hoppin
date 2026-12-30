@@ -241,6 +241,20 @@ pub(super) fn plan_merge_inner(
             ),
         });
     }
+    // MySQL joins the stage to the target row by row. Without an index on
+    // either side that is quadratic (200k rows ran for over 10 minutes), so
+    // index the stage's keys after loading it.
+    if d.is_mysql_family() {
+        let load = plan
+            .steps
+            .iter()
+            .position(|s| matches!(s, Step::LoadStage { .. }))
+            .expect("an append plan loads a stage");
+        plan.steps.insert(
+            load + 1,
+            Step::FirstThatWorks(stage_indexes(d, stage, keys)),
+        );
+    }
     // Swap the append plan's insert for the writes and the checks; its
     // history row says which mode ran.
     let begin = plan
@@ -273,4 +287,31 @@ pub(super) fn plan_merge_inner(
     }
     plan.failure_record.values = plan.failure_record.values.replacen("'(append)'", &label, 1);
     Ok(plan)
+}
+
+/// `ALTER TABLE` statements indexing a stage table's keys, best first: all
+/// keys, then one key (TEXT columns need a prefix length, others refuse one).
+fn stage_indexes(d: Dialect, stage: &str, keys: &[String]) -> Vec<String> {
+    let names: Vec<String> = keys.iter().map(|k| d.quote_ident(k)).collect();
+    let add = |columns: String| format!("ALTER TABLE {stage} ADD INDEX ({columns})");
+    let mut out = vec![add(names.join(", "))];
+    if names.len() > 1 {
+        out.extend(names.iter().map(|n| add(n.clone())));
+    }
+    out.extend(names.iter().map(|n| add(format!("{n}(191)"))));
+    out
+}
+
+#[cfg(test)]
+mod stage_index_tests {
+    use super::*;
+
+    #[test]
+    fn mysql_stage_keys_are_indexed_with_fallbacks() {
+        let sqls = stage_indexes(Dialect::MySql, "`s`", &["id".into(), "code".into()]);
+        assert_eq!(sqls[0], "ALTER TABLE `s` ADD INDEX (`id`, `code`)");
+        assert_eq!(sqls[1], "ALTER TABLE `s` ADD INDEX (`id`)");
+        assert_eq!(sqls[3], "ALTER TABLE `s` ADD INDEX (`id`(191))");
+        assert_eq!(sqls.len(), 5);
+    }
 }

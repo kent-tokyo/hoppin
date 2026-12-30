@@ -937,6 +937,14 @@ impl Db {
                 let fraction = r.next().flatten().and_then(|f| f.parse().ok());
                 let ty = match ColumnType::from_declared(&declared) {
                     ColumnType::Timestamp { .. } => ColumnType::Timestamp { fraction },
+                    ColumnType::Other
+                        if d == Dialect::SqlServer
+                            && (lower == "datetime2" || lower == "datetimeoffset") =>
+                    {
+                        fraction.map_or(ColumnType::Other, |fraction| ColumnType::TextTime {
+                            fraction,
+                        })
+                    }
                     ty => ty,
                 };
                 Some((name, ty))

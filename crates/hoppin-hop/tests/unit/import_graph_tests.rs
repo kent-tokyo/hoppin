@@ -172,6 +172,32 @@ fn neo4j_graph_output_maps_the_model() {
         "UNWIND $props AS pr\nMERGE (n0:`A` { `id`: pr.p0 })\nSET n0.`n` = pr.p1\nMERGE (n1:`B` { `id`: pr.p2 })\nFOREACH (_ IN CASE WHEN pr.p3 = 'it\\'s' THEN [1] ELSE [] END | MERGE (n0)-[r0:`HAS`]->(n1))"
     );
     assert_eq!(c.params.len(), 4);
+
+    // FalkorDB indexes only the vectors `vecf32` stored.
+    std::fs::create_dir_all(dir.join("metadata/graph-database-connection")).unwrap();
+    std::fs::write(
+        dir.join("metadata/graph-database-connection/f.json"),
+        r#"{"name":"f","graphDatabase":{"FALKORDB":{"hostname":"h","graphName":"g"}}}"#,
+    )
+    .unwrap();
+    let model = dir.join("metadata/neo4j-graph-model/m.json");
+    let text = std::fs::read_to_string(&model).unwrap().replace(
+        r#""name":"n","type":"String""#,
+        r#""name":"n","type":"Vector""#,
+    );
+    std::fs::write(&model, text).unwrap();
+    let xml = xml.replace("<connection>c</connection>", "<connection>f</connection>");
+    let mut step = step;
+    step.element = crate::xml::parse(xml.as_bytes()).unwrap();
+    let steps = graph_output(&step, &mut notes, &mut db).unwrap();
+    let StepKind::Cypher(c) = &steps[0].kind else {
+        panic!("not a Cypher step")
+    };
+    assert!(
+        c.query.contains("SET n0.`n` = vecf32(pr.p1)"),
+        "{}",
+        c.query
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

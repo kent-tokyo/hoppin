@@ -333,6 +333,27 @@ fn hop_canvas_positions_become_the_layout() {
     assert!(d.to_toml().contains("[layout]"));
 }
 
+#[test]
+fn a_crowded_drawing_is_spread_so_that_cards_do_not_cover_each_other() {
+    let mut layout = vec![
+        ("a".to_string(), (0, 0)),
+        ("b".to_string(), (100, 0)),
+        ("c".to_string(), (100, 48)),
+    ];
+    spread(&mut layout, &mut []);
+    for (i, (_, a)) in layout.iter().enumerate() {
+        for (_, b) in &layout[i + 1..] {
+            assert!(
+                a.0.abs_diff(b.0) >= 200 || a.1.abs_diff(b.1) >= 96,
+                "{layout:?}"
+            );
+        }
+    }
+    let mut roomy = vec![("a".to_string(), (0, 0)), ("b".to_string(), (256, 0))];
+    spread(&mut roomy, &mut []);
+    assert_eq!(roomy[1].1, (256, 0));
+}
+
 /// Fixes found when Hop's unit tests were compared by type: fixed
 /// decimals in a data grid, an empty mapped value is NULL, a forced
 /// enclosure, and rounding with a number-to-text mask.

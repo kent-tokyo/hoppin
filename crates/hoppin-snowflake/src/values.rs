@@ -89,7 +89,7 @@ pub async fn columns_info<E: Executor>(
 /// read or refuse, unless the user gave the format of the file.
 pub fn fit_text(ty: ColumnType, format: &ValueFormat, raw: &str) -> Result<String, String> {
     match ty {
-        ColumnType::Other => Ok(raw.to_string()),
+        ColumnType::Other | ColumnType::TextTime { .. } => Ok(raw.to_string()),
         ColumnType::Integer | ColumnType::Decimal { .. } => {
             let plain = format.is_default().then(|| expand_exponent(raw)).flatten();
             format

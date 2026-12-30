@@ -14,7 +14,7 @@ pub(super) fn strict_input_compatible(ty: ColumnType, value: &Value) -> bool {
             value,
             Value::Null | Value::Text(_) | Value::Date(_) | Value::Timestamp(_)
         ),
-        ColumnType::Other => true,
+        ColumnType::Other | ColumnType::TextTime { .. } => true,
     }
 }
 

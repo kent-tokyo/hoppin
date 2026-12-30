@@ -107,6 +107,46 @@ pub(super) fn place(s: &Step, made: &[StepDef], layout: &mut hoppin_engine::defi
     }
 }
 
+/// The room a card of the web UI's editor takes, with the counts under it.
+const CARD: (f64, f64) = (200.0, 96.0);
+
+/// Where cards would cover each other, spreads the whole drawing along one
+/// axis, or both, so that the shape Hop showed stays as it was. Steps Hop
+/// drew on the very same spot stay there.
+pub(crate) fn spread(
+    layout: &mut hoppin_engine::definition::Layout,
+    notes: &mut [hoppin_engine::definition::CanvasNote],
+) {
+    // A drawing is never made more than three times as large again.
+    const MOST: f64 = 3.0;
+    let (mut fx, mut fy) = (1.0_f64, 1.0_f64);
+    for (i, (_, a)) in layout.iter().enumerate() {
+        for (_, b) in &layout[i + 1..] {
+            let (dx, dy) = (a.0.abs_diff(b.0) as f64, a.1.abs_diff(b.1) as f64);
+            if dx >= CARD.0 || dy >= CARD.1 || (dx == 0.0 && dy == 0.0) {
+                continue;
+            }
+            let (x, y) = (CARD.0 / dx, CARD.1 / dy);
+            if x <= y {
+                fx = fx.max(x.min(MOST));
+            } else {
+                fy = fy.max(y.min(MOST));
+            }
+        }
+    }
+    if fx == 1.0 && fy == 1.0 {
+        return;
+    }
+    let by = |v: i64, f: f64| (v as f64 * f).ceil() as i64;
+    for (_, at) in layout.iter_mut() {
+        *at = (by(at.0, fx), by(at.1, fy));
+    }
+    for note in notes {
+        note.x = note.x.map(|v| by(v, fx));
+        note.y = note.y.map(|v| by(v, fy));
+    }
+}
+
 pub(super) fn tidy(mut imported: Imported) -> Result<Imported, String> {
     let def = &mut imported.definition;
     let order: Vec<String> = def
