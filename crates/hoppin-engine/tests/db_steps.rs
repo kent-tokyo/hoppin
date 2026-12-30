@@ -1167,6 +1167,41 @@ query = "{sql}"
             vec![vec![Some("0".into())]],
             "{var}"
         );
+        // Nor is a view over it, even through another view. A view over a
+        // table that can roll back is written.
+        let (inner, outer, good) = (
+            format!("{table}_v1"),
+            format!("{table}_v2"),
+            format!("{table}_good"),
+        );
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            for sql in [
+                format!("CREATE OR REPLACE VIEW {inner} AS SELECT id FROM {myisam}"),
+                format!("CREATE OR REPLACE VIEW {outer} AS SELECT id FROM {inner}"),
+                format!("CREATE OR REPLACE VIEW {good} AS SELECT id FROM {table}"),
+            ] {
+                db.execute(&sql).await.unwrap();
+            }
+        });
+        for view in [&inner, &outer] {
+            let error = run(&def(&format!("INSERT INTO {view} VALUES (1)")), &opts).unwrap_err();
+            assert!(error.contains("cannot roll back"), "{error}");
+            assert!(error.contains(&format!("view `{view}`")), "{error}");
+        }
+        assert_eq!(
+            query(&url, &format!("SELECT COUNT(*) FROM {myisam}")),
+            vec![vec![Some("0".into())]],
+            "{var}"
+        );
+        run(&def(&format!("INSERT INTO {good} VALUES (? + 20)")), &opts).unwrap();
+        assert_eq!(count(), vec![vec![Some("6".into())]], "{var}");
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            for view in [&good, &outer, &inner] {
+                db.execute(&format!("DROP VIEW {view}")).await.unwrap();
+            }
+        });
         block(async {
             let mut db = Db::connect(&url).await.unwrap();
             db.execute(&format!("DROP TABLE {table}")).await.unwrap();

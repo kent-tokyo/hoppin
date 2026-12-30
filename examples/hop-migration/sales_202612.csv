@@ -1,0 +1,5 @@
+order_id,category,amount,note
+S-0001,sale,12000,
+S-0002,return,-500,Negative amount
+S-0003,sample,0,Excluded category
+S-0004,sale,1980,

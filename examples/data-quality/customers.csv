@@ -1,0 +1,8 @@
+customer_id,name,email,signup_date,plan,monthly_fee
+C-001,Aoki Trading,info@aoki.example,2026-01-15,pro,9800
+C-002,Baba Foods,baba-foods.example,2026-02-01,basic,3000
+C-003,,hello@chiba.example,2026-03-10,basic,3000
+C-004,Doi Works,doi@doi.example,2025-12-31,pro,9800
+C-005,Endo Labs,endo@endo.example,2026-04-05,free,-100
+C-001,Aoki Trading,info@aoki.example,2026-01-15,pro,9800
+C-006,Fujii Ltd,fujii@fujii.example,2026-05-20,basic,3000

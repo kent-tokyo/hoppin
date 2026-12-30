@@ -1,0 +1,72 @@
+# Check a customer list. Rows that pass go to out/valid.csv, rows that break a
+# rule go to out/rejected.csv with the column and the reason, and customer ids
+# that appear more than once are listed in out/duplicates.csv.
+
+[[steps]]
+name = "read"
+type = "csv-input"
+file = "customers.csv"
+
+[[steps]]
+name = "check"
+type = "validate"
+all = true
+rules = [
+  { column = "customer_id", required = true, pattern = "C-\\d{3}" },
+  { column = "name", required = true },
+  { column = "email", pattern = "[^@\\s]+@[^@\\s]+", message = "email needs an @" },
+  { column = "signup_date", type = "date", min = "2026-01-01" },
+  { column = "plan", allowed = ["free", "basic", "pro"] },
+  { column = "monthly_fee", type = "integer", min = "0" },
+]
+
+[[steps]]
+name = "valid"
+type = "csv-output"
+file = "out/valid.csv"
+
+[[steps]]
+name = "rejected"
+type = "csv-output"
+file = "out/rejected.csv"
+
+[[steps]]
+name = "count by id"
+type = "group-by"
+group = ["customer_id"]
+aggregates = { "rows" = "count()" }
+
+[[steps]]
+name = "only repeated"
+type = "filter"
+condition = "rows > 1"
+
+[[steps]]
+name = "duplicates"
+type = "csv-output"
+file = "out/duplicates.csv"
+
+[[hops]]
+from = "read"
+to = "check"
+
+[[hops]]
+from = "check"
+to = "valid"
+
+[[hops]]
+from = "check"
+to = "rejected"
+when = "error"
+
+[[hops]]
+from = "read"
+to = "count by id"
+
+[[hops]]
+from = "count by id"
+to = "only repeated"
+
+[[hops]]
+from = "only repeated"
+to = "duplicates"

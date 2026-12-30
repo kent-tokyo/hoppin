@@ -2,3 +2,4 @@
 fixtures/** -text
 *.bat text eol=crlf
 packaging/windows/*.txt text eol=crlf
+examples/** -text

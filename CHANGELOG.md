@@ -20,6 +20,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `hop import` takes a Dummy that no hop leads to: no rows come from it, as in Hop. Before, the converted file could not be read.
 
+## [0.8.38] - 2026-12-31
+
+### Fixed
+
+- On MySQL and MariaDB, a `db-query` step with `transaction = true` now refuses
+  to write through a view that reads a table without transactions (MyISAM,
+  Aria), instead of leaving its rows behind when the run fails.
+
+### Added
+
+- Sample projects in `examples/`: Excel to MySQL (also built through an AI
+  client), Apache Hop migration and data quality checks, with expected results
+  that the tests compare.
+- The READMEs name the MCP Registry entry and the `.mcpb` download, and show
+  recorded `hoppin mcp` tool calls.
+- Tests: a load into SQL Server or Oracle whose connection is cut leaves no row
+  behind, and a run on several CPUs gives the same files, counts and rejected
+  rows as on one.
+
+### Changed
+
+- With three or more CPUs, CSV outputs that cannot reject a row (UTF-8, no
+  NULL tokens, trimming or validation) turn rows into text on several
+  threads, and `sort` prepares its keys on several threads. Files are
+  unchanged. With 1,000,000 rows on 4 CPUs, a sort took 1.55 s instead of
+  1.79 s, a join 1.28 s instead of 1.42 s and a plain CSV copy 0.46 s instead
+  of 0.50 s; pipelines that write many rows use about 15 MB more memory.
+
 ## [0.8.37] - 2026-12-30
 
 ### Added
@@ -1790,7 +1818,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.37...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.38...HEAD
+[0.8.38]: https://github.com/kent-tokyo/hoppin/compare/v0.8.37...v0.8.38
 [0.8.37]: https://github.com/kent-tokyo/hoppin/compare/v0.8.36...v0.8.37
 [0.8.36]: https://github.com/kent-tokyo/hoppin/compare/v0.8.35...v0.8.36
 [0.8.35]: https://github.com/kent-tokyo/hoppin/compare/v0.8.34...v0.8.35

@@ -133,36 +133,64 @@ pub fn cmp_rows(keys: &[Key], a: &[Value], b: &[Value]) -> Ordering {
 /// there.
 pub fn sort_rows(keys: &[Key], rows: &mut [Row]) {
     // The keys that are plain text in every row can be packed.
+    let threads = sort_threads(rows.len());
+    let plain = |index: usize, rows: &[Row]| {
+        rows.iter()
+            .all(|r| matches!(&r.values[index], Value::Text(s) if !s.contains('\0')))
+    };
     let packed = keys
         .iter()
         .take_while(|k| {
             !k.ignore_case
-                && rows
-                    .iter()
-                    .all(|r| matches!(&r.values[k.index], Value::Text(s) if !s.contains('\0')))
+                && in_parts(rows, threads, |part| plain(k.index, part))
+                    .into_iter()
+                    .all(|p| p)
         })
         .count();
     if packed == 0 || u32::try_from(rows.len()).is_err() {
         rows.sort_by(|a, b| cmp_rows(keys, &a.values, &b.values));
         return;
     }
-    let ranks: Vec<_> = keys[..packed]
-        .iter()
-        .map(|k| ranks(rows, k.index))
-        .collect();
+    // One thread for each key: a key with many values stops early.
+    let ranks: Vec<_> = if threads < 2 {
+        keys[..packed]
+            .iter()
+            .map(|k| ranks(rows, k.index))
+            .collect()
+    } else {
+        let rows: &[Row] = rows;
+        std::thread::scope(|scope| {
+            let each: Vec<_> = keys[..packed]
+                .iter()
+                .map(|k| scope.spawn(move || ranks(rows, k.index)))
+                .collect();
+            each.into_iter()
+                .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect()
+        })
+    };
     // With a rank for every key, the prefix is the whole key.
     let complete = packed == keys.len() && keys.len() <= 8 && ranks.iter().all(Option::is_some);
-    let mut order: Vec<(u64, u64, u32)> = rows
-        .iter()
-        .zip(0u32..)
-        .map(|(r, i)| {
+    let mut order: Vec<(u64, u64, u32)> = vec![(0, 0, 0); rows.len()];
+    let fill = |first: usize, out: &mut [(u64, u64, u32)], part: &[Row]| {
+        for (i, (o, r)) in out.iter_mut().zip(part).enumerate() {
             let (high, low) = prefix(&keys[..packed], &ranks, &r.values);
-            (high, low, i)
-        })
-        .collect();
+            *o = (high, low, (first + i) as u32);
+        }
+    };
+    if threads < 2 {
+        fill(0, &mut order, rows);
+    } else {
+        let size = rows.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let fill = &fill;
+            for (n, (out, part)) in order.chunks_mut(size).zip(rows.chunks(size)).enumerate() {
+                scope.spawn(move || fill(n * size, out, part));
+            }
+        });
+    }
     drop(ranks);
     // The row's position breaks ties, which keeps the sort stable.
-    let threads = sort_threads(order.len());
     if complete {
         sort_in_parts(&mut order, threads, Ord::cmp);
     } else {
@@ -187,6 +215,24 @@ pub fn sort_rows(keys: &[Key], rows: &mut [Row]) {
             at = from;
         }
     }
+}
+
+/// What `of` says about each of `threads` parts of `rows`.
+fn in_parts<T: Send>(rows: &[Row], threads: usize, of: impl Fn(&[Row]) -> T + Sync) -> Vec<T> {
+    if threads < 2 {
+        return vec![of(rows)];
+    }
+    let of = &of;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = rows
+            .chunks(rows.len().div_ceil(threads))
+            .map(|part| scope.spawn(move || of(part)))
+            .collect();
+        parts
+            .into_iter()
+            .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
 }
 
 /// Rows below this are sorted on the calling thread.

@@ -15,7 +15,7 @@
 
 ![実行後のパイプライン編集画面。売上明細の CSV を絞り込み、支店ごとの集計を Excel に、返品を CSV に出力している。各ステップの下に行数、下部に集計結果のプレビューを表示](docs/images/pipeline-editor.ja.png)
 
-> Hoppin は開発中（0.x、現在のリリースは 0.8.37）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.8.38）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## 他のツールからの乗り換え
 
@@ -244,6 +244,14 @@ CSV / TSV / Excel の読み取り結果の確認、キャンバスでのパイ�
 ```sh
 claude mcp add hoppin -- hoppin mcp --root ~/data
 ```
+
+[MCP Registry](https://registry.modelcontextprotocol.io/) に `io.github.kent-tokyo/hoppin` として登録しています。Claude Desktop など MCPB に対応したクライアントでは、[最新リリース](https://github.com/kent-tokyo/hoppin/releases/latest)の `hoppin-<バージョン>.mcpb` を開くだけで使えます。Rust は不要です。
+
+![Excel から MySQL へのロードを確認する MCP ツール呼び出し](docs/images/mcp-excel-to-mysql.gif)
+
+## サンプル
+
+入力ファイルと期待する結果が付いた[サンプルプロジェクト](examples/README.ja.md)があります：[Excel から MySQL](examples/excel-to-mysql/README.ja.md)、[Apache Hop からの移行](examples/hop-migration/README.ja.md)、[データ品質の検査](examples/data-quality/README.ja.md)。
 
 ## ドキュメント
 

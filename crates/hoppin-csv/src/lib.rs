@@ -34,7 +34,7 @@ use hoppin_encoding::{
 
 pub use infer::{ColumnInference, ColumnType};
 pub use inspect::{Inspection, inspect, inspect_with_types};
-pub use record::{CsvSink, CsvSource};
+pub use record::{CsvLines, CsvSink, CsvSource};
 
 /// Whether the first row holds column names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

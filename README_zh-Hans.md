@@ -15,7 +15,7 @@
 
 ![运行后的管道编辑器：筛选销售明细 CSV，按分店汇总后写入 Excel，退货写入 CSV；每个步骤下方显示行数，底部预览汇总结果](docs/images/pipeline-editor.zh-Hans.png)
 
-> Hoppin 仍在开发中（0.x，当前版本为 0.8.37）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
+> Hoppin 仍在开发中（0.x，当前版本为 0.8.38）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
 
 ## 从其他工具迁移
 
@@ -238,6 +238,14 @@ hoppin serve --open        # http://localhost:4580/
 ```sh
 claude mcp add hoppin -- hoppin mcp --root ~/data
 ```
+
+该服务器已登记在 [MCP Registry](https://registry.modelcontextprotocol.io/)，名称为 `io.github.kent-tokyo/hoppin`。在 Claude Desktop 等支持 MCPB 的客户端中，从[最新版本](https://github.com/kent-tokyo/hoppin/releases/latest)下载 `hoppin-<版本>.mcpb` 并打开即可，无需安装 Rust。
+
+![检查从 Excel 导入 MySQL 的 MCP 工具调用](docs/images/mcp-excel-to-mysql.gif)
+
+## 示例
+
+附带输入文件和预期结果的[示例项目](examples/README.md)（英文）：[Excel 到 MySQL](examples/excel-to-mysql/README.md)、[从 Apache Hop 迁移](examples/hop-migration/README.md)、[数据质量检查](examples/data-quality/README.md)。
 
 ## 文档
 

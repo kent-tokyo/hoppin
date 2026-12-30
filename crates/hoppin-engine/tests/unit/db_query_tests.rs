@@ -521,3 +521,15 @@ fn the_tables_a_mysql_statement_writes() {
         assert_eq!(mysql_written(sql), want, "{sql}");
     }
 }
+
+#[test]
+fn a_views_tables_are_among_its_dotted_names() {
+    let got = view_names(
+        "select `d`.`v`.`a` AS `a`,'`x`.`y`' AS `b` from `d`.`v` `t` \
+         where `t`.`a` in (select `d`.`od``d`.`a` from `d`.`od``d`)",
+    );
+    for (schema, name) in [("d", "v"), ("d", "od`d")] {
+        assert!(got.contains(&(schema.into(), name.into())), "{got:?}");
+    }
+    assert!(!got.contains(&("x".into(), "y".into())), "{got:?}");
+}

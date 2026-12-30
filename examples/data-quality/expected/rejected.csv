@@ -1,0 +1,5 @@
+customer_id,name,email,signup_date,plan,monthly_fee,error_step,error_column,error_reason
+C-002,Baba Foods,baba-foods.example,2026-02-01,basic,3000,check,email,email needs an @
+C-003,,hello@chiba.example,2026-03-10,basic,3000,check,name,name: is empty
+C-004,Doi Works,doi@doi.example,2025-12-31,pro,9800,check,signup_date,signup_date: `2025-12-31` is less than 2026-01-01
+C-005,Endo Labs,endo@endo.example,2026-04-05,free,-100,check,monthly_fee,monthly_fee: `-100` is less than 0

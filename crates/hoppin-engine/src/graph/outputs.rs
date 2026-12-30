@@ -9,6 +9,18 @@ pub(super) trait FileOut {
     fn finish(&mut self) -> Result<(), DataError>;
     fn pending(&mut self) -> Option<Pending>;
 
+    /// A function that turns rows into this output's bytes, for another
+    /// thread; [`FileOut::append`] writes them. `None` when encoding and
+    /// writing are one.
+    fn encoder(&self) -> Option<super::threaded::MakeEncode> {
+        None
+    }
+
+    /// Writes the bytes of at least one row from [`FileOut::encoder`].
+    fn append(&mut self, _bytes: &[u8]) -> Result<(), DataError> {
+        unreachable!("an output without an encoder")
+    }
+
     /// Reports a write that failed after [`FileOut::write`] had returned,
     /// when the run is failing for another reason.
     fn settle(&mut self) -> Result<(), DataError> {
@@ -71,6 +83,23 @@ impl std::io::Write for CsvTarget {
 impl FileOut for CsvOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
         RecordSink::begin(self.0.as_mut().expect("open"), schema)
+    }
+    fn encoder(&self) -> Option<super::threaded::MakeEncode> {
+        let lines = self.0.as_ref().expect("open").lines();
+        Some(Box::new(move || {
+            let mut lines = lines.sink();
+            Box::new(move |rows| {
+                for row in rows {
+                    if let Some(reason) = RecordSink::write(&mut lines, row)? {
+                        return Err(DataError::new(Location::default(), reason));
+                    }
+                }
+                Ok(lines.take_lines())
+            })
+        }))
+    }
+    fn append(&mut self, bytes: &[u8]) -> Result<(), DataError> {
+        self.0.as_mut().expect("open").append(bytes)
     }
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
         RecordSink::write(self.0.as_mut().expect("open"), row)
