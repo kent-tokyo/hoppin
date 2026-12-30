@@ -67,6 +67,23 @@ fastest way to read or convert a CSV file. Mac M4, 16 GB.
 - The Snowflake rows load through the same S3 stage and end with the same
   data, but the two products check and record a load differently.
 
+### Compared with Polars 2.2.0 and DuckDB 2.0.1
+
+At 1 million rows Polars and DuckDB, which use all four CPUs, are faster than
+Hoppin in every one of these tasks. Hoppin 0.8.34 usually needs less memory,
+and at 100,000 rows its own steps are the fastest, because it starts in 5 ms.
+CSV in, CSV out, same rows. [Record](engines-2026-12-30.md)
+
+| Task, 1M rows | Hoppin steps | Polars | Hoppin `sql` | DuckDB |
+|---|---:|---:|---:|---:|
+| Filter rows | 0.53 s | 0.30 s | 1.25 s | 0.41 s |
+| Calculate two columns | 0.73 s | 0.28 s | 1.65 s | 0.43 s |
+| Group by two columns | 0.32 s | 0.21 s | 1.56 s | 0.26 s |
+| Sort by three text columns | 1.31 s | 0.36 s | 2.30 s | 0.50 s |
+| Left join a 100,000-row table | 1.15 s | 0.31 s | 1.60 s | 0.43 s |
+| Distinct values of three columns | 0.48 s | 0.22 s | 0.95 s | 0.26 s |
+| Previous value per group | 1.52 s | 0.46 s | 3.51 s | 0.67 s |
+
 ### Compared with Faucet 1.19.0
 
 Faucet is a native Rust program too, so this difference is not about Java or
@@ -186,6 +203,8 @@ extension characters and quoted commas.
 
 | Date | Record | Machine |
 |---|---|---|
+| 2026-12-30 | [Polars 2.2.0, DuckDB 2.0.1 and Hoppin 0.8.34](engines-2026-12-30.md) | Cloud VM |
+| 2026-12-30 | [`fuzzy-lookup` before and after the speed-up](fuzzy-2026-12-30.md) | Cloud VM |
 | 2026-12-29 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.33](faucet-2026-12-29.md) | Cloud VM |
 | 2026-12-29 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.33](hop-2026-12-29-0.8.33.md) | Cloud VM |
 | 2026-12-26 | [The same pipelines in Apache Hop 2.20 and Hoppin 0.8.18](hop-2026-12-26-0.8.18.md) | Cloud VM |
