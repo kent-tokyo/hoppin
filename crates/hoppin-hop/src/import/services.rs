@@ -668,8 +668,26 @@ pub(super) fn script_values(
     note: &mut dyn FnMut(String),
 ) -> Result<Vec<StepDef>, String> {
     let mut notes = Vec::new();
+    let truth = |derived_only| {
+        let scripts: String = s
+            .element
+            .child("jsScripts")
+            .into_iter()
+            .flat_map(|l| l.children_named("jsScript"))
+            .filter_map(|x| x.text_of("jsScript_script"))
+            .collect::<Vec<_>>()
+            .join("\n;\n");
+        let names = crate::js::truth_tested(&scripts, derived_only);
+        (!names.is_empty()).then(|| {
+            format!(
+                "`{}` is used as true or false: Hop counts 0 and empty text from a column as true, here they are false; compare with a value instead (for example != null)",
+                names.join("`, `")
+            )
+        })
+    };
     match translated_script(s, &mut |n| notes.push(n)) {
         Ok(steps) => {
+            notes.extend(truth(true));
             notes.into_iter().for_each(note);
             Ok(steps)
         }
@@ -680,6 +698,9 @@ pub(super) fn script_values(
                     "runs as a javascript step (QuickJS; Hop uses Rhino, so compare the results)"
                         .into(),
                 );
+                if let Some(text) = truth(false) {
+                    note(text);
+                }
                 Ok(steps)
             }
             Err(Some(also)) => Err(format!("{why}; as JavaScript: {also}")),

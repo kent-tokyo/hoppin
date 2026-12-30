@@ -6,9 +6,11 @@
 mod lex;
 mod parse;
 mod status;
+mod truth;
 use lex::{Tok, lex};
 use parse::{E, Parser, quote};
 pub use status::{RowStatus, row_status};
+pub(crate) use truth::truth_tested;
 
 /// One script statement, translated: the variable and its expression.
 #[derive(Debug, Clone, PartialEq)]
