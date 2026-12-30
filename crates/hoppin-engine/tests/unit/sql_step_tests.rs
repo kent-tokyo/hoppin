@@ -489,28 +489,111 @@ fn no_rows() {
 }
 
 #[test]
-fn too_many_digits_are_an_error() {
-    let long = |ty, v: &str| input(&[("a", ty)], &[&[v]]);
-    let wide = DataType::Decimal {
-        precision: 38,
-        scale: 4,
+fn more_than_15_digits_are_kept() {
+    let long = |v: &[&str]| {
+        let rows: Vec<&[&str]> = v.iter().map(std::slice::from_ref).collect();
+        input(
+            &[(
+                "a",
+                DataType::Decimal {
+                    precision: 38,
+                    scale: 10,
+                },
+            )],
+            &rows,
+        )
     };
-    let e = run_with(
-        "SELECT a FROM 売上",
-        long(wide, "1234567890123.4567"),
-        None,
-        &[],
+    let r = |sql: &str, v: &[&str]| text(&run_with(sql, long(v), None, &[]).unwrap());
+    let close = [
+        "1234567890123.4567",
+        "1234567890123.4568",
+        "-1234567890123.4567",
+        "-1234567890123.4568",
+        "0.0000000001",
+        "0",
+        "-0.0000000001",
+    ];
+    assert_eq!(
+        r("SELECT a FROM 売上 ORDER BY a", &close),
+        "-1234567890123.4568000000|-1234567890123.4567000000|-0.0000000001|0.0000000000|\
+         0.0000000001|1234567890123.4567000000|1234567890123.4568000000"
     );
-    let e = e.err().unwrap();
-    assert!(e.contains("more than 15 digits") && e.contains('a'), "{e}");
-    // A column the query does not read is not looked at.
-    let t = run_with(
-        "SELECT COUNT(*) n FROM 売上",
-        long(wide, "1234567890123.4567"),
-        None,
-        &[],
+    assert_eq!(
+        r("SELECT MIN(a) lo, MAX(a) hi, SUM(a) s FROM 売上", &close),
+        "-1234567890123.4568000000,1234567890123.4568000000,0.0000000000"
     );
-    assert_eq!(text(&t.unwrap()), "1");
+    assert_eq!(
+        r(
+            "SELECT COUNT(*) n FROM 売上 WHERE a > 1234567890123.4567 AND a <> 0",
+            &close
+        ),
+        "1"
+    );
+    // 38 digits are kept and compared, but not calculated with.
+    let wide = [
+        "1234567890123456789012345678.0000000002",
+        "1234567890123456789012345678.0000000001",
+    ];
+    assert_eq!(
+        r("SELECT a FROM 売上 ORDER BY a", &wide),
+        "1234567890123456789012345678.0000000001|1234567890123456789012345678.0000000002"
+    );
+    let e = run_with("SELECT a * 2 FROM 売上", long(&wide), None, &[]);
+    assert!(e.is_err(), "{:?}", e.map(|t| text(&t)));
+    // Beside whole numbers, decimals are numbers too.
+    let mixed = ["2.5", "1"];
+    assert_eq!(
+        r("SELECT a FROM 売上 WHERE a > 2 OR a = 1 ORDER BY a", &mixed),
+        "1.0|2.5"
+    );
+}
+
+#[test]
+fn whole_numbers_and_decimals_mix() {
+    let r = |sql: &str| {
+        let data = input(
+            &[
+                ("i", DataType::Integer),
+                (
+                    "d",
+                    DataType::Decimal {
+                        precision: 10,
+                        scale: 1,
+                    },
+                ),
+                ("f", DataType::Float),
+            ],
+            &[&["1", "1.5", "1.25"], &["3", "2.5", "3.0"]],
+        );
+        text(&run_with(sql, data, None, &[]).unwrap())
+    };
+    assert_eq!(r("SELECT i FROM 売上 WHERE i > d"), "3");
+    assert_eq!(r("SELECT i FROM 売上 WHERE d > f"), "1");
+    assert_eq!(r("SELECT i FROM 売上 WHERE f = i"), "3");
+    assert_eq!(r("SELECT i FROM 売上 WHERE d IN (i, 2.5)"), "3");
+    assert_eq!(
+        r("SELECT CASE WHEN i > 2 THEN i ELSE d END v FROM 売上 ORDER BY v"),
+        "1.5|3.0"
+    );
+    assert_eq!(
+        r("SELECT i v FROM 売上 UNION SELECT d FROM 売上 ORDER BY v"),
+        "1.0|1.5|2.5|3.0"
+    );
+    assert_eq!(
+        r("SELECT i FROM 売上 WHERE i IN (SELECT d + 0.5 FROM 売上)"),
+        "3"
+    );
+    assert_eq!(r("SELECT greatest(i, d) v FROM 売上 ORDER BY v"), "1.5|3.0");
+    assert_eq!(
+        r("SELECT lag(i, 1, d) OVER (ORDER BY i) v FROM 売上 ORDER BY v"),
+        "1.0|1.5"
+    );
+    assert_eq!(r("SELECT SUM(i) + SUM(d) s FROM 売上"), "8.0");
+}
+
+#[test]
+fn whole_numbers_keep_64_bits() {
+    let long = |ty, v: &str| input(&[("a", ty)], &[&[v]]);
     // Whole numbers keep all of their 64 bits.
     let t = run_with(
         "SELECT a, a + 1 b, SUM(a) c FROM 売上 GROUP BY a",

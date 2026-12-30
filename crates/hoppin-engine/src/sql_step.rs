@@ -298,7 +298,7 @@ impl SqlStep {
                     v => self.places.see(v),
                 }
                 let f = &s.schema.fields[i];
-                values.push(values::to_sql(v, f.ty, false).map_err(|e| {
+                values.push(values::to_sql(v, f.ty).map_err(|e| {
                     DataError::new(
                         Location::default()
                             .with_row(row.row)

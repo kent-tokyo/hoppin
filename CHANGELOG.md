@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `sql` step keeps decimals of up to 38 digits exactly (it stopped with an error above 15). Quotients and averages have as many places as in `calc`.
+
 ### Fixed
 
 - A function given a value such as `random()` or `uuid()` and reading it twice (`"diff(x)" = "x - x"`) now calculates the value once; it used to draw a new one for each use.

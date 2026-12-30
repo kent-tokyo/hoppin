@@ -339,6 +339,22 @@ fn text_literal(s: &str) -> Res<String> {
     Ok(format!("'{}'", s.replace('\'', "''")))
 }
 
+/// The type both of two numbers must have to be compared, if one is not a
+/// whole number.
+fn number_type(x: DataType, y: DataType) -> Option<DataType> {
+    let float = |t| t == DataType::Float;
+    let decimal = |t| matches!(t, DataType::Decimal { .. });
+    if float(x) || float(y) {
+        Some(DataType::Float)
+    } else if decimal(x) {
+        Some(x)
+    } else if decimal(y) {
+        Some(y)
+    } else {
+        None
+    }
+}
+
 /// The one type of several values (CASE, UNION, coalesce).
 fn unify(a: Ty, b: Ty) -> Res<Ty> {
     let (Some(x), Some(y)) = (a, b) else {
@@ -524,6 +540,8 @@ impl Compiler<'_> {
                         r.columns.len()
                     ));
                 }
+                let left_types: Vec<Ty> = l.columns.iter().map(|c| c.1).collect();
+                let right_types: Vec<Ty> = r.columns.iter().map(|c| c.1).collect();
                 let columns = l
                     .columns
                     .into_iter()
@@ -534,9 +552,11 @@ impl Compiler<'_> {
                         Ok((name, ty))
                     })
                     .collect::<Res<Vec<_>>>()?;
+                let l = self.widened(&l.sql, &left_types, &columns);
+                let r = self.widened(&r.sql, &right_types, &columns);
                 self.ordered(
                     Output {
-                        sql: format!("SELECT * FROM ({}) {word} SELECT * FROM ({})", l.sql, r.sql),
+                        sql: format!("{l} {word} {r}"),
                         columns,
                         single: false,
                     },
@@ -548,6 +568,25 @@ impl Compiler<'_> {
                 unsupported(format!("`{}`", short(&other.to_string())))
             )),
         }
+    }
+
+    /// One side of a UNION, its numbers kept as the result's are.
+    fn widened(&mut self, sql: &str, from: &[Ty], to: &[(String, Ty)]) -> String {
+        let columns: Vec<String> = from
+            .iter()
+            .zip(to)
+            .enumerate()
+            .map(|(i, (from, (_, to)))| match (from, to) {
+                (Some(DataType::Integer | DataType::Boolean), Some(DataType::Decimal { .. })) => {
+                    format!("hop_dec_of(o{i}) AS o{i}")
+                }
+                (Some(DataType::Decimal { .. }), Some(DataType::Float)) => {
+                    format!("hop_float(o{i}) AS o{i}")
+                }
+                _ => format!("o{i}"),
+            })
+            .collect();
+        format!("SELECT {} FROM ({sql})", columns.join(", "))
     }
 
     /// `ORDER BY` after a UNION or a query in brackets: output columns only.
@@ -1107,7 +1146,7 @@ impl Compiler<'_> {
                 Value::Int(i) if *i < 0 => format!("({i})"),
                 Value::Int(i) => i.to_string(),
                 Value::Decimal(d) => {
-                    values::to_sql(v.clone(), p.known(), false)?;
+                    values::to_sql(v.clone(), p.known())?;
                     format!("hop_dec('{d}')")
                 }
                 v => text_literal(&v.to_string())?,
@@ -1305,6 +1344,34 @@ impl Compiler<'_> {
         }
     }
 
+    /// `p` as SQLite keeps a value of type `to`, when both are numbers:
+    /// decimals are blobs, which would sort after every whole number.
+    fn coerce(&mut self, p: Part, to: DataType) -> Res<Part> {
+        let decimal = |t: DataType| matches!(t, DataType::Decimal { .. });
+        let from = match p.ty {
+            Some(t) => t,
+            None => return Ok(p),
+        };
+        let wrap = match (from, to) {
+            (DataType::Integer | DataType::Boolean, DataType::Decimal { .. }) => {
+                if let Code::Lit(Value::Int(i)) = p.code {
+                    return Ok(Part {
+                        label: p.label.clone(),
+                        ..typed(Value::Decimal(i.to_string()), to)
+                    });
+                }
+                "hop_dec_of"
+            }
+            (f, DataType::Float) if decimal(f) => "hop_float",
+            _ => return Ok(p),
+        };
+        let sql = format!("{wrap}({})", self.text(&p)?);
+        Ok(Part {
+            label: p.label.clone(),
+            ..Part::sql(sql, Some(to), &[&p])
+        })
+    }
+
     /// Two values made comparable: text next to a number, a date or a
     /// boolean is read as one.
     fn alike(&mut self, a: Part, b: Part) -> Res<(Part, Part)> {
@@ -1316,10 +1383,21 @@ impl Compiler<'_> {
                 let t = DataType::Timestamp;
                 (self.moment(a, t)?, self.moment(b, t)?)
             }
+            (Kind::Number, Kind::Number)
+            | (Kind::Number, Kind::Boolean)
+            | (Kind::Boolean, Kind::Number) => match number_type(x, y) {
+                Some(t) => (self.coerce(a, t)?, self.coerce(b, t)?),
+                None => (a, b),
+            },
             (p, q) if p == q => (a, b),
-            (Kind::Number, Kind::Boolean) | (Kind::Boolean, Kind::Number) => (a, b),
-            (Kind::Text, Kind::Number) => (self.as_number(a)?, b),
-            (Kind::Number, Kind::Text) => (a, self.as_number(b)?),
+            (Kind::Text, Kind::Number) => {
+                let a = self.as_number(a)?;
+                return self.alike(a, b);
+            }
+            (Kind::Number, Kind::Text) => {
+                let b = self.as_number(b)?;
+                return self.alike(a, b);
+            }
             (Kind::Text, Kind::Date) => {
                 let a = self.moment(a, y)?;
                 return if a.ty == b.ty {
@@ -1917,7 +1995,16 @@ impl Compiler<'_> {
                         a.label
                     ));
                 }
-                let sql = format!("({not}{} IN ({}))", self.text(&a)?, q.sql);
+                let mut sql = q.sql;
+                let mut a = a;
+                if let (Some(s), Some(t)) = (a.ty, ty)
+                    && kind(s) == Kind::Number
+                    && let Some(to) = number_type(s, t)
+                {
+                    a = self.coerce(a, to)?;
+                    sql = self.widened(&sql, &[ty], &[(String::new(), Some(to))]);
+                }
+                let sql = format!("({not}{} IN ({sql}))", self.text(&a)?);
                 Ok(Part::sql(sql, yes, &[&a, &inner]))
             }
             _ => Err(unsupported("this form of IN")),
@@ -2015,6 +2102,11 @@ impl Compiler<'_> {
                         .convert(p, t, false, String::new())
                         .map_err(|e| format!("{what}: {e}"))?;
                 }
+            }
+        }
+        if let Some(t) = ty {
+            for p in values.iter_mut() {
+                *p = self.coerce(p.clone(), t)?;
             }
         }
         Ok(ty)
@@ -2284,6 +2376,7 @@ impl Compiler<'_> {
                         let mut both = [parts[0].clone(), default];
                         let ty = self.one_type(&mut both, written)?;
                         let default = self.text(&both[1])?;
+                        let v = self.text(&both[0])?;
                         (format!("{name}({v}, {n}, {default})"), ty)
                     }
                 }
@@ -2365,6 +2458,21 @@ impl Compiler<'_> {
                     Following(Some(n)) => format!("{} FOLLOWING", count(n, "a window frame")?),
                 })
             };
+            let offset = |b: &ast::WindowFrameBound| {
+                use ast::WindowFrameBound::{Following, Preceding};
+                matches!(b, Preceding(Some(_)) | Following(Some(_)))
+            };
+            if f.units.to_string() == "RANGE"
+                && (offset(&f.start_bound) || f.end_bound.as_ref().is_some_and(offset))
+                && from
+                    .iter()
+                    .any(|p| matches!(p.ty, Some(DataType::Decimal { .. })))
+            {
+                return Err(format!(
+                    "{}; use ROWS, or ORDER BY CAST(... AS integer)",
+                    unsupported("RANGE with a distance over decimals")
+                ));
+            }
             let start = bound(&f.start_bound)?;
             sql += &match &f.end_bound {
                 Some(end) => format!(" {} BETWEEN {start} AND {}", f.units, bound(end)?),
