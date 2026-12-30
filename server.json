@@ -1,0 +1,67 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kent-tokyo/hoppin",
+  "title": "Hoppin ETL",
+  "description": "Inspect and convert CSV/Excel, check and preview ETL pipelines, plan loads, import Apache Hop.",
+  "repository": {
+    "url": "https://github.com/kent-tokyo/hoppin",
+    "source": "github",
+    "subfolder": "crates/hoppin-cli"
+  },
+  "websiteUrl": "https://github.com/kent-tokyo/hoppin/blob/main/docs/mcp.md",
+  "version": "0.8.36",
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "hoppin",
+      "version": "0.8.36",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--root",
+          "description": "Folder the server may read and write new files in. Every path stays inside it.",
+          "format": "filepath",
+          "isRequired": true,
+          "isRepeated": true,
+          "placeholder": "/Users/me/data"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "HOPPIN_DB_URL",
+          "description": "Database URL for db_check and db_load_plan",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "HOPPIN_SNOWFLAKE_ACCOUNT",
+          "description": "Snowflake account identifier, such as myorg-myaccount",
+          "isRequired": false
+        },
+        {
+          "name": "HOPPIN_SNOWFLAKE_USER",
+          "description": "Snowflake user name",
+          "isRequired": false
+        },
+        {
+          "name": "HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH",
+          "description": "Private key file (PKCS#8 PEM) for Snowflake key-pair authentication",
+          "isRequired": false,
+          "format": "filepath"
+        },
+        {
+          "name": "HOPPIN_SNOWFLAKE_WAREHOUSE",
+          "description": "Snowflake warehouse",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}
