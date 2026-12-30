@@ -601,6 +601,7 @@ const zhHans: Dict = {
   'st.run-each': "逐行运行",
   'st.run-tests': "运行测试",
   'st.yaml-fields': '提取 YAML 字段',
+  'st.xml-explode': "展开列中的 XML",
   'st.json-explode': "展开 JSON 数组",
   'st.from-result': "上一个管道的行",
   'st.to-result': "将行传给工作流",

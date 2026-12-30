@@ -8,7 +8,7 @@ const ROW_STEPS = new Set([
   'filter', 'select', 'remove', 'rename', 'cast', 'calc', 'sql', 'sort', 'group-by', 'group-by-all', 'join', 'lookup',
   'append', 'unique', 'unique-consecutive', 'constant', 'set-constant', 'copy-field', 'map', 'if-null', 'mask',
   'split', 'flatten', 'split-rows', 'switch', 'sequence', 'validate', 'pivot', 'unpivot', 'window', 'repeat',
-  'json-explode', 'yaml-fields', 'detect-last-row', 'clone-rows',
+  'json-explode', 'xml-explode', 'yaml-fields', 'detect-last-row', 'clone-rows',
 ]);
 
 /** `step` and everything before it, or null when one of them may not be run unasked. */

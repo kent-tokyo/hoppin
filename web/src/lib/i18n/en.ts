@@ -599,6 +599,7 @@ const en = {
   'st.run-each': "Run for each row",
   'st.run-tests': "Run tests",
   'st.yaml-fields': 'Extract YAML fields',
+  'st.xml-explode': "Explode XML from a column",
   'st.json-explode': "Explode a JSON array",
   'st.from-result': "Rows from the previous pipeline",
   'st.to-result': "Hand rows to the workflow",

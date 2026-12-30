@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   256 MB). Outputs do not change. With 1,000,000 rows on 4 CPUs, `1g` took a
   sort from 1.52 s to 1.18 s and a join from 1.48 s to 1.05 s, with about 100
   and 220 MB more memory.
+- `xml-explode`: one row per XML element found in a column, or in the file it names; `hop import` reads "Get data from XML" with a field as its source.
 
 ### Changed
 
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A `sql` `SUM` or `AVG` of very many very large decimals could overflow its running total.
+- `hop import` takes a Dummy that no hop leads to: no rows come from it, as in Hop. Before, the converted file could not be read.
 
 ## [0.8.38] - 2026-12-31
 
