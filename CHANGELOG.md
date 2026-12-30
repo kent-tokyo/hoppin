@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The `sql` step keeps decimals of up to 38 digits exactly (it stopped with an error above 15). Quotients and averages have as many places as in `calc`.
+- The `sql` step loads rows while the next ones are read, and a plain `SELECT ... LIMIT` loads only the rows it can use.
 
 ### Fixed
 

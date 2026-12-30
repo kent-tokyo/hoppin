@@ -713,3 +713,25 @@ fn stops_when_cancelled_or_dropped() {
     assert!(r.next().unwrap().is_ok());
     drop(r);
 }
+
+/// A plain `LIMIT` loads only the rows it can reach.
+#[test]
+fn limit_reads_the_first_rows() {
+    for (sql, wanted) in [
+        ("SELECT 数量 FROM 売上 LIMIT 2", Some(2)),
+        ("SELECT 数量 FROM 売上 LIMIT 1 OFFSET 2", Some(3)),
+        ("SELECT 数量 FROM 売上 WHERE 数量 > 1 LIMIT 2", None),
+        ("SELECT 数量 FROM 売上 ORDER BY 数量 LIMIT 2", None),
+        ("SELECT DISTINCT 支店 FROM 売上 LIMIT 2", None),
+        ("SELECT COUNT(*) FROM 売上 LIMIT 2", None),
+        ("SELECT 支店 FROM 売上 GROUP BY 支店 LIMIT 2", None),
+        ("SELECT (SELECT 1) FROM 売上 LIMIT 2", None),
+    ] {
+        let mut s = SqlStep::new(sql, &[], None).unwrap();
+        s.input_names(&["売上"], None);
+        s.output_schema(&sales().schema).unwrap();
+        assert_eq!(s.wanted, wanted, "{sql}");
+    }
+    assert_eq!(q("SELECT 数量 FROM 売上 LIMIT 1 OFFSET 2"), "3");
+    assert_eq!(q("SELECT COUNT(*) FROM 売上 LIMIT 2"), "4");
+}
