@@ -182,6 +182,14 @@ pub(crate) fn build_cached(
                 as Box<dyn crate::transform::Transform + Send>),
             _ => transform(&step)?,
         };
+        if let Some(t) = &mut t {
+            let main: Vec<&str> = incoming
+                .iter()
+                .map(|(from, _)| from.as_str())
+                .filter(|from| Some(*from) != second_name.as_deref())
+                .collect();
+            t.input_names(&main, second_name.as_deref());
+        }
         if let (Some(t), Some(second)) = (&mut t, &second) {
             t.second_input(second)
                 .map_err(|e| format!("step `{}`: {}", step.name, e.message))?;

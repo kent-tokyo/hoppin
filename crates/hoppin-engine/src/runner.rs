@@ -24,7 +24,7 @@ mod transforms;
 pub(crate) use capture::CachedSource;
 pub use capture::{BoundedCapture, CachedRows, Capture, Captured, LocalPreview};
 pub use prepare::lookup_table_step;
-use prepare::{expand, prepare};
+use prepare::{expand, own_functions, prepare, with_files, write_out_functions};
 pub(crate) use sources::open_source;
 pub use sources::{read_output, with_output_file};
 pub(crate) use substitute::referenced;
@@ -429,6 +429,9 @@ fn without_values(reason: &str) -> String {
 pub struct Plan {
     pub steps: Vec<StepDef>,
     pub base_dir: PathBuf,
+    /// The pipeline's functions, those of its files included. The steps'
+    /// expressions have their calls written out already.
+    pub functions: Vec<(String, String)>,
     pub links: Vec<HopDef>,
     /// Steps that deal rows out in turn instead of copying.
     pub distribute: Vec<String>,
@@ -500,7 +503,9 @@ pub fn resolve_replay_steps(def: &PipelineDef, opts: &RunOptions) -> Result<Vec<
             text.to_string()
         })
     };
-    let steps = expanded
+    let functions = own_functions(&expanded, &mut sub);
+    let files: Vec<String> = expanded.function_files.iter().map(|f| sub(f)).collect();
+    let mut steps: Vec<StepDef> = expanded
         .order()?
         .into_iter()
         .map(|step| {
@@ -517,6 +522,8 @@ pub fn resolve_replay_steps(def: &PipelineDef, opts: &RunOptions) -> Result<Vec<
     if !missing.is_empty() {
         return Err(format!("no value for {}", missing.join(", ")));
     }
+    let functions = with_files(functions, &files, &opts.base_dir, &values)?;
+    write_out_functions(&mut steps, &functions)?;
     Ok(steps)
 }
 
@@ -653,6 +660,8 @@ fn run_cached_inner(
         let mut resolved = def.clone();
         resolved.steps = plan.steps.clone();
         resolved.parameters.clear();
+        resolved.functions = plan.functions.clone();
+        resolved.function_files.clear();
         resolved.hops = plan.links.clone();
         let base = hoppin_core::paths::canonicalize(&plan.base_dir)
             .map_err(|e| format!("quality review base directory: {e}"))?;

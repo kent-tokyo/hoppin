@@ -107,6 +107,8 @@ pub(super) fn cut(p: &Pipeline, target: &str, dir: &Path) -> Result<Cut, String>
         name: p.name.clone(),
         description: None,
         parameters: p.parameters.clone(),
+        functions: p.functions.clone(),
+        function_files: p.function_files.clone(),
         ..Pipeline::default()
     };
     let mut sinks = 0usize;

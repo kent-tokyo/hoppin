@@ -111,6 +111,7 @@
               {#each changes.changed as c (c.step)}<li>{t('ver.changed', { step: c.step, keys: c.keys.join(', ') })}</li>{/each}
               {#if changes.links}<li>{t('ver.links')}</li>{/if}
               {#if changes.parameters}<li>{t('ver.parameters')}</li>{/if}
+              {#if changes.functions}<li>{t('ver.functions')}</li>{/if}
               {#if changes.about}<li>{t('ver.about')}</li>{/if}
             </ul>
           {/if}

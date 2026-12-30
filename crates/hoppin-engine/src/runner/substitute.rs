@@ -30,8 +30,11 @@ pub(crate) fn referenced(def: &PipelineDef) -> Vec<String> {
     for s in &def.steps {
         let _ = map_text(&s.kind, &mut scan);
     }
-    for (_, v) in &def.parameters {
+    for (_, v) in def.parameters.iter().chain(&def.functions) {
         scan(v);
+    }
+    for file in &def.function_files {
+        scan(file);
     }
     names.into_inner()
 }
@@ -617,6 +620,12 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             default: o(default, f),
             contains: *contains,
         },
+        StepKind::Sql(s) => StepKind::Sql(Box::new(crate::sql_step::SqlOptions {
+            sql: f(&s.sql),
+            with: o(&s.with, f),
+            memory: o(&s.memory, f),
+            functions: s.functions.clone(),
+        })),
         StepKind::Append { head, tail, memory } => StepKind::Append {
             head: f(head),
             tail: f(tail),

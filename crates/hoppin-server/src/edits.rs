@@ -34,6 +34,7 @@ const ROW_STEPS: &[&str] = &[
     "cast",
     "filter",
     "calc",
+    "sql",
     "map",
     "if-null",
     "if-null-type",
@@ -158,6 +159,9 @@ fn hide(p: &Pipeline, secrets: &[String]) -> Pipeline {
     for (_, v) in &mut p.parameters {
         *v = hide_text(v, secrets);
     }
+    for (_, v) in &mut p.functions {
+        *v = hide_text(v, secrets);
+    }
     for f in p.steps.iter_mut().flat_map(|s| &mut s.fields) {
         f.value = hide_text(&f.value, secrets);
     }
@@ -195,6 +199,11 @@ pub(crate) fn restored(old: &Pipeline, new: &Pipeline) -> Result<Pipeline, Strin
         let kept = seen.parameters.iter().position(|(n, s)| n == k && s == v);
         if let Some(i) = kept {
             *v = old.parameters[i].1.clone();
+        }
+    }
+    for f in &mut p.functions {
+        if let Some(i) = seen.functions.iter().position(|s| s == f) {
+            f.1.clone_from(&old.functions[i].1);
         }
     }
     for s in &mut p.steps {
@@ -284,6 +293,19 @@ pub(crate) fn check(old: &Pipeline, new: &Pipeline) -> Result<(), String> {
     }
     if old.parameters != new.parameters {
         return Err("your role does not let you change the parameters".into());
+    }
+    if old.function_files != new.function_files {
+        return Err("your role does not let you change which function files are read".into());
+    }
+    // `${NAME}` can be a password of the environment.
+    if let Some((k, _)) = new
+        .functions
+        .iter()
+        .find(|f| f.1.contains("${") && !old.functions.contains(f))
+    {
+        return Err(format!(
+            "function `{k}`: your role does not let you add `${{...}}`"
+        ));
     }
     let free = free_types(new);
     let mut left: Vec<&Step> = old.steps.iter().collect();

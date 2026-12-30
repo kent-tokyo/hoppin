@@ -149,6 +149,9 @@ pub(crate) fn secrets(p: &Pipeline) -> Vec<String> {
     for (k, v) in &p.parameters {
         walk(k, &Value::String(v.clone()), &mut out);
     }
+    for (k, v) in &p.functions {
+        walk(k, &Value::String(v.clone()), &mut out);
+    }
     for (step, f) in p
         .steps
         .iter()

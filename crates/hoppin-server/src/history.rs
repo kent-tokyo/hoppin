@@ -548,6 +548,9 @@ pub fn without_passwords(p: &Pipeline) -> Pipeline {
             *v = mask_urls(v);
         }
     }
+    for (_, v) in &mut p.functions {
+        *v = mask_urls(v);
+    }
     for s in &mut p.steps {
         let kind =
             s.ty.split('-')

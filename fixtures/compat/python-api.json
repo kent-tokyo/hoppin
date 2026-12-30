@@ -1,0 +1,278 @@
+{
+ "HopImport": null,
+ "HopImport.file": null,
+ "HopImport.kind": null,
+ "HopImport.notes": null,
+ "HopImport.run": [
+  "params=",
+  "check=",
+  "on_rejected="
+ ],
+ "HopImport.save": [
+  "force="
+ ],
+ "HopImport.toml": null,
+ "HopImport.validate": [
+  "params="
+ ],
+ "HoppinError": null,
+ "Pipeline": null,
+ "Pipeline.append": [
+  "other",
+  "name="
+ ],
+ "Pipeline.arrow_stream": [
+  "params=",
+  "batch_size="
+ ],
+ "Pipeline.calc": [
+  "columns=",
+  "name=",
+  "**more"
+ ],
+ "Pipeline.cast": [
+  "columns=",
+  "name=",
+  "**more"
+ ],
+ "Pipeline.check": [
+  "params="
+ ],
+ "Pipeline.collect": [
+  "params="
+ ],
+ "Pipeline.collect_arrow": [
+  "params="
+ ],
+ "Pipeline.collect_polars": [
+  "params="
+ ],
+ "Pipeline.columns": null,
+ "Pipeline.constant": [
+  "columns=",
+  "name=",
+  "**more"
+ ],
+ "Pipeline.filter": [
+  "condition",
+  "name="
+ ],
+ "Pipeline.group_by": [
+  "group=",
+  "aggregates=",
+  "name=",
+  "memory=",
+  "**more"
+ ],
+ "Pipeline.if_null": [
+  "columns=",
+  "all=",
+  "name="
+ ],
+ "Pipeline.iter_batches": [
+  "params=",
+  "batch_size="
+ ],
+ "Pipeline.join": [
+  "other",
+  "keys=",
+  "how=",
+  "right_keys=",
+  "name="
+ ],
+ "Pipeline.lookup": [
+  "other",
+  "keys",
+  "values",
+  "defaults=",
+  "name="
+ ],
+ "Pipeline.params": [
+  "**values"
+ ],
+ "Pipeline.remove": [
+  "*columns",
+  "name="
+ ],
+ "Pipeline.rename": [
+  "columns=",
+  "name=",
+  "**more"
+ ],
+ "Pipeline.run": [
+  "params=",
+  "on_rejected="
+ ],
+ "Pipeline.save": [
+  "path",
+  "name="
+ ],
+ "Pipeline.select": [
+  "*columns",
+  "name="
+ ],
+ "Pipeline.sort": [
+  "*columns",
+  "memory=",
+  "name="
+ ],
+ "Pipeline.step": [
+  "type",
+  "name=",
+  "**settings"
+ ],
+ "Pipeline.to_toml": [
+  "name="
+ ],
+ "Pipeline.unique": [
+  "*columns",
+  "name="
+ ],
+ "Pipeline.write_csv": [
+  "file",
+  "encoding=",
+  "delimiter=",
+  "params=",
+  "name=",
+  "**settings"
+ ],
+ "Pipeline.write_db": [
+  "url",
+  "table",
+  "mode=",
+  "keys=",
+  "truncate=",
+  "params=",
+  "name=",
+  "**settings"
+ ],
+ "Pipeline.write_excel": [
+  "file",
+  "sheet=",
+  "params=",
+  "name=",
+  "**settings"
+ ],
+ "Pipeline.write_json": [
+  "file",
+  "format=",
+  "params=",
+  "name=",
+  "**settings"
+ ],
+ "Pipeline.write_parquet": [
+  "file",
+  "compression=",
+  "params=",
+  "name="
+ ],
+ "RejectedRowsWarning": null,
+ "Table": null,
+ "Table.column": [
+  "name"
+ ],
+ "Table.head": [
+  "n="
+ ],
+ "Table.rows": null,
+ "Table.schema": null,
+ "Table.shape": null,
+ "Table.to_arrow": [],
+ "Table.to_dict": [],
+ "Table.to_dicts": [],
+ "Table.to_pandas": [
+  "dtype_backend="
+ ],
+ "Table.to_polars": [],
+ "__version__": null,
+ "analyze_hop": [
+  "path",
+  "env_file="
+ ],
+ "import_hop": [
+  "path",
+  "env_file="
+ ],
+ "read_csv": [
+  "file",
+  "**kw"
+ ],
+ "read_db": [
+  "url",
+  "query=",
+  "table=",
+  "**kw"
+ ],
+ "read_excel": [
+  "file",
+  "**kw"
+ ],
+ "read_json": [
+  "file",
+  "**kw"
+ ],
+ "read_parquet": [
+  "file",
+  "**kw"
+ ],
+ "read_xml": [
+  "file",
+  "loop",
+  "fields",
+  "**kw"
+ ],
+ "run": [
+  "path",
+  "params=",
+  "env_file=",
+  "full=",
+  "check=",
+  "on_rejected="
+ ],
+ "scan_csv": [
+  "file",
+  "encoding=",
+  "delimiter=",
+  "header=",
+  "name=",
+  "**settings"
+ ],
+ "scan_db": [
+  "url",
+  "query=",
+  "table=",
+  "name=",
+  "**settings"
+ ],
+ "scan_excel": [
+  "file",
+  "sheet=",
+  "header_row=",
+  "range=",
+  "name=",
+  "**settings"
+ ],
+ "scan_json": [
+  "file",
+  "format=",
+  "path=",
+  "name=",
+  "**settings"
+ ],
+ "scan_parquet": [
+  "file",
+  "columns=",
+  "name="
+ ],
+ "scan_xml": [
+  "file",
+  "loop",
+  "fields",
+  "name="
+ ],
+ "source": [
+  "type",
+  "name=",
+  "**settings"
+ ]
+}

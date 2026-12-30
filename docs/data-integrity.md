@@ -43,6 +43,20 @@ Besides these, a period replace checks the files before touching the target
 transaction and records a load history. [`hoppin run --check`](design-check.md)
 warns about designs that add rows twice on a retry.
 
+## Values
+
+What Hoppin does with a value it cannot keep as it is. These are checked by
+tests, not proofs.
+
+| Value | What happens |
+|---|---|
+| A number or result that needs more than 28 digits in arithmetic (`calc`, `sum`, `avg`) | The row is rejected or the run stops; nothing is rounded silently. `/` and `avg` round to the places [pipelines](pipelines.md) describes |
+| NULL and an empty text in a `dimension` key or tracked column | Two different values (Oracle stores them as one, so they are one there) |
+| `"001"` and `"1"` in a text column of a `dimension` | Two different values; number columns compare as numbers |
+| A time with more second decimals than the MySQL or PostgreSQL column keeps | The load stops. A SQL Server `datetime2` column is **not** checked and rounds |
+| Several rows with the same value and key at the end of an incremental read | The run warns that a later one like them would be missed |
+| A SQLite column holding both numbers and text | `hoppin db check --table` warns; a normal run does not |
+
 ## Limits
 
 - A model is not the Rust code. Tests and comparisons tie the two together,

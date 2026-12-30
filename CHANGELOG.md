@@ -22,6 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Import: Group by after a descending or case-insensitive Sort rows gives its groups in that order, as Hop does (they came out ascending).
 - Import: a column listed twice in Hop's Sort rows is compared the way its last entry says, as Hop does. Before, rows could come out in another order.
 
+## [0.8.34] - 2026-12-29
+
+### Added
+
+- A `sql` step transforms the rows of the step before with a `SELECT` (grouping, joins with a second step, subqueries, window functions). Decimals stay exact: calculations are those of the `calc` step, and a value with more than 15 significant digits is an error instead of being rounded.
+- Functions of your own: a `[functions]` section gives an expression a name, to call from `calc`, `filter`, `repeat` and `sql` steps. `function-files` shares them between pipelines. Both can be edited in the web UI.
+- [Lost and duplicated rows](docs/data-integrity.md) now says what happens to
+  values that cannot be kept as they are.
+- The public Python API of each release is recorded and checked in CI, so a
+  removed or renamed function or parameter fails the build.
+- A new [Faucet comparison](benchmarks/faucet-2026-12-29.md) with 0.8.33.
+
 ## [0.8.33] - 2026-12-29
 
 ### Added
@@ -1647,7 +1659,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.33...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.34...HEAD
+[0.8.34]: https://github.com/kent-tokyo/hoppin/compare/v0.8.33...v0.8.34
 [0.8.33]: https://github.com/kent-tokyo/hoppin/compare/v0.8.32...v0.8.33
 [0.8.32]: https://github.com/kent-tokyo/hoppin/compare/v0.8.31...v0.8.32
 [0.8.31]: https://github.com/kent-tokyo/hoppin/compare/v0.8.30...v0.8.31

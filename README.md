@@ -15,7 +15,7 @@ Website: [hoppin-data.com](https://hoppin-data.com/)
 
 ![The Hoppin pipeline editor after a run: a sales CSV file is filtered and totaled by branch, the totals go to Excel and the returns to CSV, with the row count under each step and a preview of the totals](docs/images/pipeline-editor.en.png)
 
-> Hoppin is in development (0.x; the current release is 0.8.33). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.8.34). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Moving from another tool
 
@@ -159,7 +159,7 @@ hoppin run --json --env-file prod.env monthly.toml
 hoppin vars --env-file prod.env monthly.toml  # every value it would run with, and where it came from
 ```
 
-- **Steps**: CSV, Excel and database inputs and outputs; `select`, `rename`, `cast`, `filter`, `calc` (exact decimal arithmetic and more than 50 functions), `map`, `if-null`; `sort`, `group-by`, `unique`; `join`, `lookup`, `db-lookup`; `switch`, `append`; `validate`; `sequence`, `split`, `split-rows`, `json-explode` (JSON arrays into rows); `pivot`, `unpivot`; `window` (`lag` / `lead`); `diff` (identical / changed / new / deleted); `dimension` (slowly changing dimension, type 2). Steps that hold rows stay within `memory` (default 256 MB) and spill to temporary files beyond it.
+- **Steps**: CSV, Excel and database inputs and outputs; `select`, `rename`, `cast`, `filter`, `calc` (exact decimal arithmetic and more than 50 functions), `map`, `if-null`; `sort`, `group-by`, `unique`; `sql` (a `SELECT` over the rows); `join`, `lookup`, `db-lookup`; `switch`, `append`; `validate`; `sequence`, `split`, `split-rows`, `json-explode` (JSON arrays into rows); `pivot`, `unpivot`; `window` (`lag` / `lead`); `diff` (identical / changed / new / deleted); `dimension` (slowly changing dimension, type 2). Steps that hold rows stay within `memory` (default 256 MB) and spill to temporary files beyond it.
 - **Checked outputs**: file and database outputs are prepared before finalization. Multiple outputs commit in sequence, so a commit failure can leave earlier outputs written. Workflow actions and external API calls can also have effects before a later failure; inspect run history before retrying.
 - **Workflows**: run a pipeline or child workflow, SQL, check / copy / move / delete files, check web sites (status, certificate expiry), create folders, log, wait, notify a webhook, success, fail; hops on success, failure or always; `retries`, `retry-wait` and `parallel = true` branches.
 - **Variables**: `--param`, then environment variables, then `--env-file`, then the file's defaults; `${NAME:-text}` fallbacks. Secrets are masked in `hoppin vars`.

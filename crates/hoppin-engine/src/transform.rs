@@ -103,6 +103,10 @@ pub trait Transform {
         Ok(Box::new(std::iter::empty()))
     }
 
+    /// The names of the steps whose rows arrive (the main input's, then the
+    /// second input's), given before [`Transform::output_schema`].
+    fn input_names(&mut self, _main: &[&str], _second: Option<&str>) {}
+
     /// Steps with two inputs (joins, lookups): the columns of the second
     /// input, given before [`Transform::output_schema`].
     fn second_input(&mut self, _schema: &Schema) -> Result<(), DataError> {
