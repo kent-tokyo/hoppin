@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to a table that cannot roll back (MyISAM, Aria), instead of leaving its rows
   behind after a failure.
 
+### Changed
+
+- On machines with three or more CPUs, the first type conversions,
+  calculations and filters after an input run on several threads, and CSV
+  rows are built there. Output, row order, counts and rejected rows are
+  unchanged. With 1,000,000 rows on 4 CPUs, a `calc` pipeline took 0.45 s
+  instead of 0.71 s, `filter` 0.40 s instead of 0.53 s and `distinct`
+  0.27 s instead of 0.39 s, using about 20 MB more memory. Sorts, joins and
+  windows take about as long as before.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added
@@ -38,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `sql` step keeps decimals of up to 38 digits exactly (it stopped with an error above 15). Quotients and averages have as many places as in `calc`.
 - The `sql` step loads rows while the next ones are read, and a plain `SELECT ... LIMIT` loads only the rows it can use.
+
 - pgvector upserts imported from Hop send the statements of 500 rows in one
   round trip (the new `db-query` setting `batch-size`, for
   `transaction = true` on PostgreSQL). The written table and the error for a

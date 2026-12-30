@@ -6,11 +6,11 @@ use std::path::Path;
 
 use hoppin_core::data::{
     DataError, DataType, Field, Item, Location, RecordSink, RecordSource, Rejected, Row as DataRow,
-    Schema, Value,
+    Schema, Unbuilt, Value,
 };
 
 use crate::write::{ConvertOptions, LineEncoder};
-use crate::{BadReason, CsvOptions, CsvReader, RecordWindow, Row};
+use crate::{BadReason, CsvOptions, CsvReader, Record, RecordWindow, Row};
 
 /// Reads a CSV file as records. Every column is `string`; values matching
 /// the NULL rule are [`Value::Null`]. Use a `Cast` transform for types.
@@ -80,25 +80,7 @@ impl RecordSource for CsvSource {
         };
         let row = row.map_err(|e| DataError::new(Location::file(&self.name), e.to_string()))?;
         Ok(Some(match row {
-            Row::Good(rec) => {
-                let options = self.reader.options();
-                let nulls = !options.null_values.is_empty();
-                let values = rec
-                    .fields
-                    .into_iter()
-                    .map(|f| {
-                        if nulls && options.is_null(&f) {
-                            Value::Null
-                        } else {
-                            Value::Text(f)
-                        }
-                    })
-                    .collect();
-                Item::Row(DataRow {
-                    row: rec.line,
-                    values,
-                })
-            }
+            Row::Good(rec) => Item::Row(data_row(rec, self.reader.options())),
             Row::Bad(bad) => {
                 let mut location = Location::file(&self.name).with_row(bad.line);
                 if let BadReason::InvalidBytes { column, .. } = bad.reason {
@@ -113,8 +95,45 @@ impl RecordSource for CsvSource {
         }))
     }
 
+    fn next_unbuilt(&mut self) -> Option<Unbuilt> {
+        let raw = self.reader.take_rows()?;
+        let options = self.reader.options().clone();
+        let name = self.name.clone();
+        Some(Unbuilt {
+            rows: raw.len(),
+            build: Box::new(move || {
+                let records = raw
+                    .into_records()
+                    .map_err(|e| DataError::new(Location::file(&name), e.to_string()))?;
+                Ok(records
+                    .into_iter()
+                    .map(|rec| Item::Row(data_row(rec, &options)))
+                    .collect())
+            }),
+        })
+    }
+
     fn name(&self) -> String {
         self.name.clone()
+    }
+}
+
+fn data_row(rec: Record, options: &CsvOptions) -> DataRow {
+    let nulls = !options.null_values.is_empty();
+    let values = rec
+        .fields
+        .into_iter()
+        .map(|f| {
+            if nulls && options.is_null(&f) {
+                Value::Null
+            } else {
+                Value::Text(f)
+            }
+        })
+        .collect();
+    DataRow {
+        row: rec.line,
+        values,
     }
 }
 

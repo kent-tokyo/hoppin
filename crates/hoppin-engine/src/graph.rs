@@ -30,6 +30,7 @@ use crate::{Outcome, RunReport, Transform};
 
 mod build;
 mod outputs;
+mod parallel;
 mod reject_log;
 mod segment;
 mod threaded;

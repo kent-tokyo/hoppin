@@ -283,6 +283,13 @@ pub struct SourceVersion {
     pub verified: bool,
     pub columns: Vec<(String, String)>,
 }
+/// Rows a source has read but not yet built, so that another thread can
+/// build them. None of them is rejected.
+pub struct Unbuilt {
+    pub rows: usize,
+    pub build: Box<dyn FnOnce() -> Result<Vec<Item>, DataError> + Send>,
+}
+
 /// A reader: CSV file, Excel sheet, ...
 pub trait RecordSource {
     /// A pinned data version when this reader exposes one.
@@ -295,6 +302,12 @@ pub trait RecordSource {
 
     /// The next row or rejected row; `Ok(None)` at the end.
     fn next_item(&mut self) -> Result<Option<Item>, DataError>;
+
+    /// The next rows, still to be built. `None` leaves them, and the end or
+    /// an error of the input, to [`Self::next_item`].
+    fn next_unbuilt(&mut self) -> Option<Unbuilt> {
+        None
+    }
 
     /// Name used in messages (usually the file name).
     fn name(&self) -> String;

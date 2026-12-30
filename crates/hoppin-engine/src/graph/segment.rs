@@ -743,40 +743,54 @@ pub(super) fn spawn_input(
         if seg.shared.profile_steps {
             rep.processing_ns = Some(0);
         }
-        let (mut reports, result) = run_segment(seg, |seg, sink| {
-            for _ in 0..BATCH {
-                let Some(item) = timed(&mut rep.processing_ns, || source.next_item())? else {
-                    return Ok(false);
-                };
-                rep.rows_in += 1;
-                match item {
-                    Item::Row(r) => {
-                        rep.rows_out += 1;
-                        seg.push(r, sink)?;
-                    }
-                    Item::Rejected(r) => match sink {
-                        Sink::Outs(o) if seg.units.is_empty() && !o.errors.is_empty() => {
-                            rep.to_error += 1;
-                            let values = r.raw.into_iter().map(Value::Text).collect();
-                            o.send_error(
-                                values,
-                                width,
-                                r.location.row.unwrap_or(0),
-                                &step.name,
-                                r.location.column,
-                                r.reason,
-                            )?;
-                        }
-                        _ => {
-                            rep.reject(r.location.column.as_deref(), &r.reason);
-                            seg.shared.reject(&step.name, r);
-                        }
-                    },
-                }
+        let steps = parallel::eligible(&seg);
+        let copies = match steps {
+            0 => None,
+            // A step that cannot be made again runs on this thread.
+            n => parallel::copies(&seg, n).ok(),
+        };
+        let (mut reports, result) = match copies {
+            Some(copies) => {
+                let shared = seg.shared.clone();
+                parallel::run(seg, steps, copies, &step.name, |deal| {
+                    deal_rows(&mut *source, &mut rep, &shared, deal);
+                })
             }
-            seg.shared.report(&rep);
-            Ok(true)
-        });
+            None => run_segment(seg, |seg, sink| {
+                for _ in 0..BATCH {
+                    let Some(item) = timed(&mut rep.processing_ns, || source.next_item())? else {
+                        return Ok(false);
+                    };
+                    rep.rows_in += 1;
+                    match item {
+                        Item::Row(r) => {
+                            rep.rows_out += 1;
+                            seg.push(r, sink)?;
+                        }
+                        Item::Rejected(r) => match sink {
+                            Sink::Outs(o) if seg.units.is_empty() && !o.errors.is_empty() => {
+                                rep.to_error += 1;
+                                let values = r.raw.into_iter().map(Value::Text).collect();
+                                o.send_error(
+                                    values,
+                                    width,
+                                    r.location.row.unwrap_or(0),
+                                    &step.name,
+                                    r.location.column,
+                                    r.reason,
+                                )?;
+                            }
+                            _ => {
+                                rep.reject(r.location.column.as_deref(), &r.reason);
+                                seg.shared.reject(&step.name, r);
+                            }
+                        },
+                    }
+                }
+                seg.shared.report(&rep);
+                Ok(true)
+            }),
+        };
         if let Some(id) = reference_id
             && let Some(data) = source.reference_version()
         {
@@ -792,4 +806,49 @@ pub(super) fn spawn_input(
         .recv()
         .unwrap_or_else(|_| Err(format!("step `{name}`: the input stopped before opening")));
     (InputThread { go: go_tx, handle }, schema)
+}
+
+/// Reads the input a batch at a time and deals it out to the threads that
+/// run the first steps.
+fn deal_rows(
+    source: &mut dyn hoppin_core::data::RecordSource,
+    rep: &mut StepReport,
+    shared: &Shared,
+    deal: &mut parallel::Deal,
+) {
+    while shared.check().is_ok() {
+        if let Some(unbuilt) = timed(&mut rep.processing_ns, || source.next_unbuilt()) {
+            rep.rows_in += unbuilt.rows as u64;
+            rep.rows_out += unbuilt.rows as u64;
+            if !deal.send(parallel::Feed::Unbuilt(unbuilt.build)) {
+                return;
+            }
+            shared.report(rep);
+            continue;
+        }
+        let mut rows = Vec::with_capacity(BATCH);
+        let mut end = None;
+        while rows.len() < BATCH && end.is_none() {
+            match timed(&mut rep.processing_ns, || source.next_item()) {
+                Ok(Some(item)) => {
+                    rep.rows_in += 1;
+                    match &item {
+                        Item::Row(_) => rep.rows_out += 1,
+                        Item::Rejected(r) => rep.reject(r.location.column.as_deref(), &r.reason),
+                    }
+                    rows.push(item);
+                }
+                Ok(None) => end = Some(parallel::Feed::End),
+                Err(e) => end = Some(parallel::Feed::Failed(e.to_string())),
+            }
+        }
+        if !deal.send(parallel::Feed::Rows(rows)) {
+            return;
+        }
+        if let Some(end) = end {
+            deal.send(end);
+            return;
+        }
+        shared.report(rep);
+    }
 }
