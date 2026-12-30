@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `run --check` says for each `sql` step whether Hoppin runs the query itself or SQLite does, and why (`how` in the JSON output).
+- `hoppin run --threads N` (or `HOPPIN_THREADS`) sets how many threads a run
+  works with; 1 splits no work up and uses the least memory.
+  `--step-memory SIZE` (or `HOPPIN_STEP_MEMORY`) sets what sort, join and
+  other holding steps keep in memory before writing temporary files (default
+  256 MB). Outputs do not change. With 1,000,000 rows on 4 CPUs, `1g` took a
+  sort from 1.52 s to 1.18 s and a join from 1.48 s to 1.05 s, with about 100
+  and 220 MB more memory.
 
 ### Changed
 

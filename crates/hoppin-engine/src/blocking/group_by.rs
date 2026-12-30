@@ -46,7 +46,7 @@ impl GroupBy {
             key_buf: String::new(),
             nums: Vec::new(),
             size: 0,
-            budget: memory.unwrap_or(DEFAULT_MEMORY),
+            budget: memory.unwrap_or_else(step_memory),
             dir: std::env::temp_dir(),
             runs: Vec::new(),
             seq: 0,

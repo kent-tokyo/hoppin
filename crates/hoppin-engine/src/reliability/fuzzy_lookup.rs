@@ -388,8 +388,11 @@ impl Transform for FuzzyLookup {
         if self.options.algorithm == FuzzyAlgorithm::Levenshtein
             && self.entries.len() >= MANY_ENTRIES
         {
-            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-            self.threads = cpus.min(MOST_THREADS);
+            let threads = hoppin_core::limits::threads();
+            self.threads = match hoppin_core::limits::asked_threads() {
+                Some(_) => threads,
+                None => threads.min(MOST_THREADS),
+            };
         }
         let held = std::mem::take(&mut self.held);
         Ok(Box::new(self.all(held)?.into_iter().map(Ok)))

@@ -495,6 +495,17 @@ Both steps need a hop from each of their two inputs (a join: from `left` and `ri
 - Key columns must have the same type on both sides (add a `cast` step otherwise; the error says which).
 - **No deadlocks.** The two inputs of a join or lookup are read as their rows arrive, never one after the other, so a join of a step with itself (or with something computed from it, such as a group-by) does not stop the run, a known pitfall in Apache Hop.
 
+## Threads and memory
+
+`hoppin run` uses several threads where that helps. Outputs are the same with any number.
+
+| Setting | Meaning |
+|---|---|
+| `--threads N`, `HOPPIN_THREADS` | 1 to 64. `1` splits no work up and uses the least memory. Unset: one for each CPU, with a limit for each kind of work. More than the CPUs seldom helps and uses more memory. |
+| `--step-memory SIZE`, `HOPPIN_STEP_MEMORY` | What a sort, join, group or other holding step keeps in memory before it writes temporary files: `256m` unless set. A step's own `memory` wins. A join gives each side half. `sql` steps do not use it. |
+
+Some steps and readers use a thread of their own besides these. With 1,000,000 rows on 4 CPUs, a sort took 2.45 s with `--threads 1`, 1.52 s with 4 (both about 310 MB) and 1.18 s with `--step-memory 1g` (413 MB); a join took 2.83 s, 1.48 s (about 210 MB) and 1.05 s (431 MB). A pipeline that only passes rows on used about 25 MB with 1 thread and 35 to 55 MB with 4.
+
 ## Arrays into rows
 
 JSON often holds a list inside each record: the lines of an order, the items of an invoice. Hoppin can make each element a row of its own, repeating the record's other columns.

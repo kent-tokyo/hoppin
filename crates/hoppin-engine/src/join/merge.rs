@@ -70,7 +70,7 @@ impl Join {
         memory: Option<usize>,
     ) -> Join {
         // Each side gets half of the budget.
-        let half = memory.unwrap_or(DEFAULT_MEMORY) / 2;
+        let half = memory.unwrap_or_else(step_memory) / 2;
         let sort =
             |k: &[String]| Sort::new(k.iter().map(|c| SortKey::plain(c)).collect(), Some(half));
         Join {

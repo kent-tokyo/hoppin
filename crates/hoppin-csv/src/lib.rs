@@ -250,7 +250,15 @@ impl CsvReader {
 
     /// Reads `input` on the calling thread.
     pub fn from_reader<R: Read + 'static>(input: R, options: CsvOptions) -> io::Result<CsvReader> {
-        let p = prepare(input, &options, RecordWindow::default(), Ok)?;
+        Self::from_reader_window(input, options, RecordWindow::default())
+    }
+
+    fn from_reader_window<R: Read + 'static>(
+        input: R,
+        options: CsvOptions,
+        window: RecordWindow,
+    ) -> io::Result<CsvReader> {
+        let p = prepare(input, &options, window, Ok)?;
         Ok(CsvReader::assemble(
             p.detection,
             p.delimiter,
@@ -278,6 +286,9 @@ impl CsvReader {
         options: CsvOptions,
         window: RecordWindow,
     ) -> io::Result<CsvReader> {
+        if hoppin_core::limits::threads() == 1 {
+            return Self::from_reader_window(input, options, window);
+        }
         // Three threads: decoding, parsing, and the caller's.
         let p = prepare(input, &options, window, DecodedChunks::spawn)?;
         let stream = RowStream::spawn(p.parser)?;
