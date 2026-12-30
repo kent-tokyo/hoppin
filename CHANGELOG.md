@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests: a database connection cut while loading leaves no row behind
   (PostgreSQL, MySQL), and `scripts/soak.py` checks weekly that the memory of
   `hoppin serve` does not keep growing.
+- After each release, the `Performance history` workflow times it against the
+  release before on a GitHub runner and adds the result to the
+  `bench-history` branch.
 
 ### Changed
 
@@ -25,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.27 s instead of 0.39 s, using about 20 MB more memory. Sorts, joins and
   windows take about as long as before.
 - Docs: the [data integrity guide](docs/data-integrity.md) shows which Rust code each formal check covers, with diagrams.
+- `fuzzy-lookup` with `levenshtein` is faster on large lookup tables: names
+  that cannot be within `max` edits are passed over by the characters they
+  hold, and from 5,000 lookup rows the rest are compared on several CPUs.
+  20,000 rows against 100,000 names took 2.6 s instead of 35 s on 4 CPUs,
+  with the same output.
+- `json-block-output` writes each block's file as the block grows instead of
+  holding it in memory: one block of 1,000,000 rows peaked at 22 MB instead
+  of 147 MB, with the same files.
 
 ### Fixed
 

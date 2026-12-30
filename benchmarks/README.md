@@ -164,6 +164,11 @@ From the [roadmap](../ROADMAP.md#benchmark-targets).
 | [`load/load_tests.py`](load/README.md) | loads into SQLite, PostgreSQL, MySQL, SQL Server and Oracle, with total, duplicate, abort and incremental checks |
 | [`snowflake/`](snowflake/README.md) | Hoppin and Hop loading into Snowflake (needs an account) |
 
+After each release the `Performance history` workflow times it against the one
+before and adds the result to the
+[`bench-history` branch](https://github.com/kent-tokyo/hoppin/tree/bench-history)
+(the branch appears with the first release after this was added).
+
 ```sh
 benchmarks/run.sh              # 1,000,000 rows; or: benchmarks/run.sh 10000000
 

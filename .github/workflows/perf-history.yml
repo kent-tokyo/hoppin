@@ -1,0 +1,132 @@
+name: Performance history
+
+# After a release: times it against the release before, built the same way and
+# taking turns on one runner, and adds the result to the `bench-history`
+# branch. It runs beside the publishing and nothing waits for it.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to time (default the latest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-history
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.tags.outputs.tag }}
+      previous: ${{ steps.tags.outputs.previous }}
+      commit: ${{ steps.tags.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Choose the two releases
+        id: tags
+        env:
+          TAG: ${{ inputs.tag }}
+          RELEASED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -n "$RELEASED" ]; then
+            # Release also runs on pushes that release nothing.
+            tag=$(git tag --points-at "$RELEASED" --list 'v*' | head -1)
+          else
+            tag=${TAG:-$(git tag --list 'v*' --sort=-v:refname | head -1)}
+          fi
+          if [ -z "$tag" ]; then
+            echo "No release at this commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          previous=$(git tag --list 'v*' --sort=-v:refname | grep -x -A1 -F "$tag" | sed -n 2p)
+          test -n "$previous"
+          {
+            echo "tag=$tag"
+            echo "previous=$previous"
+            echo "commit=$(git rev-parse "$tag^{commit}")"
+          } >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        if: steps.tags.outputs.tag != ''
+        with:
+          components: llvm-tools-preview
+      - name: Build both the same way
+        if: steps.tags.outputs.tag != ''
+        env:
+          TAG: ${{ steps.tags.outputs.tag }}
+          PREVIOUS: ${{ steps.tags.outputs.previous }}
+        run: |
+          git worktree add --detach ../new "$TAG"
+          git worktree add --detach ../old "$PREVIOUS"
+          # The same training run for both.
+          cp ../new/scripts/pgo_build.py ../old/scripts/pgo_build.py
+          (cd ../old && python3 scripts/pgo_build.py build)
+          (cd ../new && python3 scripts/pgo_build.py build && cargo build --release --locked -p hoppin-csv --example gen_sales)
+      - name: Time them
+        if: steps.tags.outputs.tag != ''
+        env:
+          TAG: ${{ steps.tags.outputs.tag }}
+          PREVIOUS: ${{ steps.tags.outputs.previous }}
+        run: |
+          python3 benchmarks/compare_builds.py \
+            --generator ../new/target/release/examples/gen_sales \
+            --build "${PREVIOUS#v}=../old/target/release/hoppin" \
+            --build "${TAG#v}=../new/target/release/hoppin" \
+            --output "$RUNNER_TEMP/bench.json" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.tags.outputs.tag != ''
+        with:
+          name: perf-history
+          path: ${{ runner.temp }}/bench.json
+
+  # Apart from the builds, so that only this can write to the repository.
+  record:
+    needs: measure
+    if: needs.measure.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: perf-history
+          path: ${{ runner.temp }}
+      - name: Add it to bench-history
+        env:
+          TAG: ${{ needs.measure.outputs.tag }}
+          PREVIOUS: ${{ needs.measure.outputs.previous }}
+          COMMIT: ${{ needs.measure.outputs.commit }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin bench-history; then
+            git worktree add -B bench-history ../history FETCH_HEAD
+          else
+            git worktree add --detach ../history
+            git -C ../history checkout --orphan bench-history
+            git -C ../history rm -rfq .
+          fi
+          python3 benchmarks/perf_history.py --report "$RUNNER_TEMP/bench.json" \
+            --version "${TAG#v}" --previous "${PREVIOUS#v}" --commit "$COMMIT" \
+            --date "$(git log -1 --format=%cs "$COMMIT")" --dir ../history
+          git -C ../history add README.md history.json
+          git -C ../history commit -m "Performance of ${TAG#v}"
+          git -C ../history push origin bench-history
