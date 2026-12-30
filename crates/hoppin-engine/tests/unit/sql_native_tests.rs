@@ -1,0 +1,167 @@
+//! Queries run without SQLite give what SQLite gives: the same rows in the
+//! same order, or the same error.
+
+use super::*;
+
+/// A small generator, so that a failure can be repeated.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (self.0 >> 33) % n
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len() as u64) as usize]
+    }
+}
+
+const DEC: DataType = DataType::Decimal {
+    precision: 38,
+    scale: 6,
+};
+
+const COLUMNS: [(&str, DataType); 8] = [
+    ("id", DataType::Integer),
+    ("name", DataType::String),
+    ("price", DEC),
+    ("qty", DataType::Integer),
+    ("t", DataType::String),
+    ("d", DataType::Date),
+    ("b", DataType::Boolean),
+    ("f", DataType::Float),
+];
+
+/// `-` is NULL. With `bad`, some text read as a number is not one.
+fn rows(seed: u64, n: u64, bad: bool) -> Vec<Vec<Value>> {
+    let mut r = Random(seed);
+    (0..n)
+        .map(|i| {
+            let id = i.to_string();
+            let text = [
+                id.as_str(),
+                r.pick(&["a", "b", "B", "東京", "", "-"]),
+                r.pick(&["0.10", "1.5", "-2", "3", "1234567890123456.25", "-0", "-"]),
+                r.pick(&["0", "1", "2", "5", "-"]),
+                if bad && r.below(9) == 0 {
+                    "x"
+                } else {
+                    r.pick(&["1", "10", "2.50", "001", "9001", "-"])
+                },
+                r.pick(&["2026-01-01", "2025-12-31", "-"]),
+                r.pick(&["true", "false", "-"]),
+                r.pick(&["0", "-0.0", "1.5", "1e30", "-"]),
+            ]
+            .map(str::to_string);
+            text.iter()
+                .zip(COLUMNS)
+                .map(|(v, (_, ty))| match v.as_str() {
+                    "-" => Value::Null,
+                    v => crate::transform::cast(&Value::Text(v.to_string()), ty).unwrap(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+const QUERIES: &[&str] = &[
+    "SELECT * FROM input",
+    "SELECT name, price, t, d, b, f FROM input",
+    "SELECT * FROM input WHERE qty > 1",
+    "SELECT * FROM input WHERE price >= 1.5 OR price IS NULL",
+    "SELECT id FROM input WHERE t > 2",
+    "SELECT id, t FROM input WHERE t > 2 AND t < 100 AND name = 'a'",
+    "SELECT id FROM input WHERE name = 'a' AND t > 2",
+    "SELECT id FROM input WHERE t > 2 OR t < 1",
+    "SELECT id FROM input WHERE NOT (qty = 1) AND NOT b",
+    "SELECT id FROM input WHERE (qty > 1 AND name <> 'b') OR b",
+    "SELECT id FROM input WHERE NOT (qty > 1 AND name = 'b')",
+    "SELECT id FROM input WHERE d >= DATE '2026-01-01' AND name IN ('a', 'B', '東京')",
+    "SELECT id FROM input WHERE qty BETWEEN 1 AND 2 AND f > 0.5",
+    "SELECT id, qty * 2 AS q, price * qty AS total, upper(name) AS u FROM input",
+    "SELECT id, price + id, round(price * 1.1, 2) FROM input WHERE price > 0",
+    "SELECT id, t + 1 FROM input WHERE qty > 0",
+    "SELECT id, t + 1 FROM input LIMIT 5",
+    "SELECT id, qty = 1, name IS NULL, qty > 1 AND b FROM input",
+    "SELECT * FROM input LIMIT 7",
+    "SELECT * FROM input LIMIT 7 OFFSET 3",
+    "SELECT * FROM input WHERE qty > 0 LIMIT 4 OFFSET 2",
+    "SELECT * FROM input WHERE t > 1 LIMIT 3",
+    "SELECT * FROM input LIMIT 0",
+    "SELECT * FROM input ORDER BY name",
+    "SELECT * FROM input ORDER BY name DESC, qty, price DESC",
+    "SELECT * FROM input ORDER BY price LIMIT 6",
+    "SELECT * FROM input ORDER BY d DESC, b LIMIT 9 OFFSET 4",
+    "SELECT name, f FROM input ORDER BY f, 1",
+    "SELECT id, price * 2 AS p FROM input ORDER BY p DESC",
+    "SELECT DISTINCT name FROM input",
+    "SELECT DISTINCT name, qty FROM input",
+    "SELECT DISTINCT price FROM input",
+    "SELECT DISTINCT f, b FROM input LIMIT 4",
+    "SELECT DISTINCT name, qty FROM input ORDER BY 1",
+    "SELECT DISTINCT qty, name FROM input ORDER BY 1 DESC LIMIT 3",
+    "SELECT count(*), count(qty), sum(qty), sum(price), avg(price), min(name), max(price) FROM input",
+    "SELECT count(*), sum(price), avg(qty), max(d) FROM input WHERE id < 0",
+    "SELECT name, count(*) AS n, sum(price) AS total FROM input GROUP BY name",
+    "SELECT name, qty, sum(qty), min(price), max(f) FROM input GROUP BY name, qty",
+    "SELECT sum(price), name FROM input WHERE qty > 0 GROUP BY name ORDER BY 1 DESC",
+    "SELECT name, count(*) FROM input GROUP BY name ORDER BY 2 LIMIT 2",
+    "SELECT price, count(*) FROM input GROUP BY price",
+    "SELECT f, sum(id) FROM input GROUP BY f",
+    "SELECT d, avg(id), count(b) FROM input GROUP BY d ORDER BY d DESC",
+    "SELECT t, sum(t) FROM input GROUP BY t",
+    "SELECT name, sum(f) FROM input GROUP BY name",
+    "SELECT name FROM input GROUP BY name",
+];
+
+/// The result, or the error; and whether SQLite was left out.
+fn run(
+    query: &str,
+    rows: &[Vec<Value>],
+    memory: Option<usize>,
+    sqlite: bool,
+) -> (Result<String, String>, bool) {
+    let mut s = SqlStep::new(query, &[], memory).unwrap();
+    if sqlite {
+        s = s.sqlite_only();
+    }
+    s.input_names(&["input"], None);
+    let schema = Schema::new(COLUMNS.iter().map(|(n, t)| Field::new(*n, *t)).collect());
+    let schema = match s.output_schema(&schema) {
+        Ok(schema) => schema,
+        Err(e) => return (Err(e.to_string()), false),
+    };
+    let simple = s.native.is_some();
+    let result = (|| {
+        for (i, values) in rows.iter().enumerate() {
+            s.apply(Row {
+                row: i as u64 + 1,
+                values: values.clone(),
+            })?;
+        }
+        let rows = s.finish()?.collect::<Result<Vec<_>, _>>()?;
+        Ok(format!("{schema:?}\n{rows:?}"))
+    })();
+    (result.map_err(|e: DataError| e.to_string()), simple)
+}
+
+#[test]
+fn the_same_with_and_without_sqlite() {
+    let mut simple = 0;
+    for query in QUERIES {
+        for seed in 0..12 {
+            let n = [0, 1, 7, 40, 2500, 60][seed as usize % 6];
+            let data = rows(seed + 1, n, seed % 2 == 1);
+            // Little memory sends rows to files, and large results to SQLite.
+            for memory in [None, Some(4096)] {
+                let (with, _) = run(query, &data, memory, true);
+                let (without, used) = run(query, &data, memory, false);
+                assert_eq!(without, with, "{query}, seed {seed}, memory {memory:?}");
+                simple += u32::from(used);
+            }
+        }
+    }
+    let all = QUERIES.len() as u32 * 24;
+    assert!(simple > all * 3 / 4, "{simple} of {all} without SQLite");
+}

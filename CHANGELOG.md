@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `sql` step runs simple queries over one table (plain columns, calculations, `WHERE`, `GROUP BY`, `ORDER BY`, `DISTINCT`, `LIMIT`) without SQLite, with the same results. On 1,000,000 rows, grouping and `DISTINCT` took less than half as long; other queries gained less, and sorting or calculating can use more memory.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added
