@@ -329,6 +329,13 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 }
             }
         }
+        StepKind::Neo4jCsv(c) => {
+            if let Ok(toml::Value::Table(table)) = toml::Value::try_from(&**c) {
+                for (key, value) in table {
+                    let _ = writeln!(o, "{key} = {value}");
+                }
+            }
+        }
         StepKind::LdapOutput(l) => {
             login(o, &l.url, &l.user, &l.password);
             let _ = writeln!(o, "operation = {}", q(l.operation.name()));

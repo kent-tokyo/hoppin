@@ -689,6 +689,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "GraphVectorSearch" => graph::vector_search(s, notes, db),
         "Neo4jCypherBuilder" => graph::builder(s, notes, db),
         "Neo4JOutput" => graph::output(s, notes, db),
+        "Neo4jLoad" => graph::generate_csv(s, db),
         "LDAPInput" => directory::input(s, notes),
         "LDAPOutput" => directory::output(s, notes, db),
         "MongoDbInput" => mongo::input(s, notes, db),

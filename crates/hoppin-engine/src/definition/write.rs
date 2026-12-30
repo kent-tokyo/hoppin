@@ -218,6 +218,7 @@ impl PipelineDef {
                 | StepKind::Cypher(_)
                 | StepKind::LdapInput(_)
                 | StepKind::LdapOutput(_)
+                | StepKind::Neo4jCsv(_)
                 | StepKind::MongoInput(_)
                 | StepKind::MongoOutput(_)
                 | StepKind::MongoDelete(_)

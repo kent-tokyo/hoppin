@@ -614,6 +614,7 @@ const en = {
   'st.mongodb-output': "Write to MongoDB",
   'st.mongodb-delete': "Delete from MongoDB",
   'st.neo4j-cypher': "Neo4j Cypher per row",
+  'st.neo4j-csv': 'Neo4j import CSV files',
   'st.download': "Download a file",
   'st.check-site': 'Check a website',
   'act.repeat': "Repeat",

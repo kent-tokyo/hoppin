@@ -52,6 +52,7 @@ pub mod memory;
 pub mod mongo;
 pub mod multi;
 pub mod neo4j;
+pub mod neo4j_csv;
 pub mod parquet;
 pub mod pivot;
 mod private;

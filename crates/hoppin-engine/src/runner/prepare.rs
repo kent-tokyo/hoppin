@@ -368,6 +368,11 @@ pub(super) fn prepare(
                     .to_string_lossy()
                     .into_owned();
             }
+            if let StepKind::Neo4jCsv(o) = &mut s.kind {
+                o.folder = resolve_path(&o.folder, &opts.base_dir)
+                    .to_string_lossy()
+                    .into_owned();
+            }
             if let StepKind::RunEach(r) = &mut s.kind {
                 r.inherit = inherit.clone();
                 r.base_dir = opts.base_dir.clone();

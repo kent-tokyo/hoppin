@@ -563,6 +563,14 @@ pub(super) fn output(
     db: &mut DbCtx,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
+    // The graphs go to Generate CSV, which is converted from these settings.
+    if yes(e, "returning_graph") && db.graph_feeds.values().any(|(name, _)| *name == s.name) {
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
+    }
     let falkor = match txt(e, "connection") {
         Some(c) => db.neo4j_url(c, notes)?.starts_with("${FALKORDB_"),
         None => false,
@@ -765,6 +773,128 @@ pub(super) fn output(
 }
 
 /// The label entries of a node of Neo4j Output: field, fixed label.
+/// The Generate CSV steps whose graphs come straight from one Neo4j Output
+/// that hands them to nothing else.
+pub(super) fn graph_feeds(
+    file: &crate::HopFile,
+) -> std::collections::HashMap<String, (String, crate::xml::Element)> {
+    let mut feeds = std::collections::HashMap::new();
+    for load in file.steps.iter().filter(|s| s.type_id == "Neo4jLoad") {
+        let sources: Vec<_> = file.enabled_hops().filter(|h| h.to == load.name).collect();
+        let [hop] = sources[..] else { continue };
+        let Some(source) = file.step(&hop.from) else {
+            continue;
+        };
+        if source.type_id == "Neo4JOutput"
+            && yes(&source.element, "returning_graph")
+            && file
+                .enabled_hops()
+                .filter(|h| h.from == source.name)
+                .count()
+                == 1
+            && txt(&source.element, "return_graph_field") == txt(&load.element, "graph_field_name")
+        {
+            feeds.insert(
+                load.name.clone(),
+                (source.name.clone(), source.element.clone()),
+            );
+        }
+    }
+    feeds
+}
+
+/// Hop's Neo4j Generate CSV, with the mapping of the Neo4j Output before it.
+pub(super) fn generate_csv(s: &Step, db: &mut DbCtx) -> Result<Vec<StepDef>, String> {
+    use hoppin_engine::neo4j_csv as csv;
+    let e = &s.element;
+    let (source, g) = db
+        .graph_feeds
+        .get(&s.name)
+        .ok_or("the graph does not come straight from one Neo4j Output; not supported yet")?;
+    let properties = |list: Vec<&Element>| -> Result<Vec<csv::Property>, String> {
+        list.into_iter()
+            .map(|p| {
+                let column = txt(p, "value").ok_or("a property without a field")?;
+                let ty = match txt(p, "type").unwrap_or("String") {
+                    "String" => csv::PropertyType::String,
+                    "Integer" => csv::PropertyType::Integer,
+                    "Float" => csv::PropertyType::Float,
+                    "Boolean" => csv::PropertyType::Boolean,
+                    other => return Err(format!("a {other} property is not supported yet")),
+                };
+                Ok(csv::Property {
+                    name: txt(p, "name").unwrap_or(column).to_string(),
+                    column: column.to_string(),
+                    ty,
+                    primary: yes(p, "primary"),
+                })
+            })
+            .collect()
+    };
+    let node = |tag: &str| -> Result<Option<csv::Node>, String> {
+        let Some(n) = g.child(tag) else {
+            return Ok(None);
+        };
+        let properties = properties(list(n, "properties", "property"))?;
+        if properties.is_empty() {
+            return Ok(None);
+        }
+        let mut labels = Vec::new();
+        for (column, value) in label_entries(n) {
+            // Hop's graph value reads the row's first field here, not this one.
+            if column.is_some() {
+                return Err("a label from a field in a graph value is not supported".into());
+            }
+            labels.push(csv::Label {
+                column: None,
+                value: value.map(str::to_string),
+            });
+        }
+        Ok(Some(csv::Node { labels, properties }))
+    };
+    let (column, value) = (txt(g, "relationship"), txt(g, "relationship_value"));
+    let (from, to) = (node("from")?, node("to")?);
+    let relationship = if (column.is_some() || value.is_some()) && from.is_some() && to.is_some() {
+        Some(csv::Relationship {
+            column: column.map(str::to_string),
+            value: value.map(str::to_string),
+            properties: properties(list(g, "relprops", "relprop"))?,
+        })
+    } else {
+        None
+    };
+    let header = match txt(e, "header_format").unwrap_or("") {
+        h if h.eq_ignore_ascii_case("PLAIN") || h == "Plain column names" => csv::Header::Plain,
+        _ => csv::Header::Neo4jAdmin,
+    };
+    let unique = match txt(e, "uniqueness_strategy").unwrap_or("") {
+        u if u.eq_ignore_ascii_case("First") => csv::Unique::First,
+        u if u.eq_ignore_ascii_case("Last") => csv::Unique::Last,
+        _ => csv::Unique::None,
+    };
+    let options = csv::Neo4jCsvOptions {
+        folder: txt(e, "base_folder")
+            .ok_or("no base folder is set")?
+            .to_string(),
+        prefix: txt(e, "files_prefix").unwrap_or("").to_string(),
+        source: format!("{}-{source}", db.pipeline_name),
+        header,
+        unique,
+        only_relationships: yes(g, "only_create_relationships"),
+        filename_column: txt(e, "filename_field").unwrap_or("filename").to_string(),
+        file_type_column: txt(e, "file_type_field").unwrap_or("file_type").to_string(),
+        from,
+        to,
+        relationship,
+    };
+    options.check()?;
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Neo4jCsv(Box::new(options)),
+        note: None,
+    }])
+}
+
 fn label_entries(node: &Element) -> Vec<(Option<&str>, Option<&str>)> {
     let mut entries: Vec<(Option<&Element>, Option<&Element>)> = Vec::new();
     for child in node.child("labels").into_iter().flat_map(|l| &l.children) {

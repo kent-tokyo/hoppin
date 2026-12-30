@@ -342,6 +342,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             &step.name,
             (**l).clone(),
         ))),
+        StepKind::Neo4jCsv(o) => Some(Box::new(crate::neo4j_csv::Neo4jCsv::new(
+            &step.name,
+            (**o).clone(),
+        ))),
         StepKind::MongoOutput(m) => Some(Box::new(crate::mongo::MongoOutput::new(
             &step.name,
             (**m).clone(),

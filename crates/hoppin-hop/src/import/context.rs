@@ -21,6 +21,10 @@ pub(crate) struct DbCtx<'a> {
     /// by averages them as integers).
     pub(crate) integer_fields: std::collections::BTreeSet<String>,
     /// The same for BigNumber, whose average Hop rounds.
+    /// Each Neo4j Generate CSV step with the Neo4j Output that hands it
+    /// its graphs and nothing else.
+    pub(crate) graph_feeds: std::collections::HashMap<String, (String, crate::xml::Element)>,
+    pub(crate) pipeline_name: String,
     pub(crate) bignumber_fields: std::collections::BTreeSet<String>,
     /// Fields some transform declares as JSON or UUID, by name.
     pub(crate) typed_fields: std::collections::HashMap<String, String>,

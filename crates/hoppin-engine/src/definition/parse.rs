@@ -660,6 +660,7 @@ fn parse_step(
         | "neo4j-cypher"
         | "ldap-input"
         | "ldap-output"
+        | "neo4j-csv"
         | "mongodb-input"
         | "mongodb-output"
         | "mongodb-delete"

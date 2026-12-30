@@ -616,6 +616,7 @@ const zhHans: Dict = {
   'st.mongodb-output': "写入 MongoDB",
   'st.mongodb-delete': "从 MongoDB 删除",
   'st.neo4j-cypher': "逐行执行 Neo4j Cypher",
+  'st.neo4j-csv': 'Neo4j 导入用 CSV 文件',
   'st.download': "下载文件",
   'st.check-site': '检查网站',
   'act.repeat': "重复",
