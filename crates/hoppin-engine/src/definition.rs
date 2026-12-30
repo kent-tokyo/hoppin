@@ -680,6 +680,9 @@ pub enum StepKind {
     LdapInput(Box<crate::ldap::LdapInputOptions>),
     /// Rows written to an LDAP directory (Hop's LDAP Output).
     LdapOutput(Box<crate::ldap::LdapOutputOptions>),
+    /// CSV files of nodes and relationships for `neo4j-admin import` (Hop's
+    /// Neo4j Generate CSV).
+    Neo4jCsv(Box<crate::neo4j_csv::Neo4jCsvOptions>),
     /// The documents of a MongoDB query (Hop's MongoDB Input).
     MongoInput(Box<crate::mongo::MongoInputOptions>),
     /// Rows written to a MongoDB collection (Hop's MongoDB Output).
@@ -994,6 +997,7 @@ impl StepKind {
             | StepKind::SftpUpload(_)
             | StepKind::Cypher(_)
             | StepKind::LdapOutput(_)
+            | StepKind::Neo4jCsv(_)
             | StepKind::MongoOutput(_)
             | StepKind::MongoDelete(_)
             | StepKind::ClickHouseOutput(_)
@@ -1117,6 +1121,7 @@ impl StepKind {
             StepKind::Cypher(_) => "neo4j-cypher",
             StepKind::LdapInput(_) => "ldap-input",
             StepKind::LdapOutput(_) => "ldap-output",
+            StepKind::Neo4jCsv(_) => "neo4j-csv",
             StepKind::MongoInput(_) => "mongodb-input",
             StepKind::MongoOutput(_) => "mongodb-output",
             StepKind::MongoDelete(_) => "mongodb-delete",
@@ -1285,6 +1290,7 @@ impl StepKind {
                 | StepKind::KafkaOutput(_)
                 | StepKind::Cypher(_)
                 | StepKind::LdapOutput(_)
+                | StepKind::Neo4jCsv(_)
                 | StepKind::MongoOutput(_)
                 | StepKind::MongoDelete(_)
         ) || matches!(self, StepKind::DbQuery(d) if d.execute)

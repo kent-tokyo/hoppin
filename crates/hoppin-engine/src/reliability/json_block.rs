@@ -61,7 +61,7 @@ fn quote(out: &mut String, text: &str) {
 }
 
 /// Java's `Double.toString`.
-fn java_double(x: f64) -> String {
+pub(crate) fn java_double(x: f64) -> String {
     let a = x.abs();
     if x == 0.0 || (1e-3..1e7).contains(&a) {
         let mut s = format!("{x}");

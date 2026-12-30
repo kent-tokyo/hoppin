@@ -616,6 +616,7 @@ const ko: Dict = {
   'st.mongodb-output': "MongoDB에 쓰기",
   'st.mongodb-delete': "MongoDB에서 삭제",
   'st.neo4j-cypher': "행마다 Neo4j Cypher",
+  'st.neo4j-csv': 'Neo4j 가져오기용 CSV 파일',
   'st.download': "파일 다운로드",
   'st.check-site': '웹사이트 확인',
   'act.repeat': "반복",

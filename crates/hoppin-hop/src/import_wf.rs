@@ -89,6 +89,8 @@ pub fn convert(
         fed: Default::default(),
         once_triggers: Default::default(),
         incoming: Default::default(),
+        graph_feeds: Default::default(),
+        pipeline_name: Default::default(),
         integer_fields: Default::default(),
         bignumber_fields: Default::default(),
         typed_fields: Default::default(),

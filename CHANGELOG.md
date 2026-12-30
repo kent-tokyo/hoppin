@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A `json-block-output` step, and the import of Hop's JSON Output into files.
+- A `neo4j-csv` step, and the import of Hop's Neo4j Generate CSV when its graph comes straight from a Neo4j Output.
 - CI now also fails when a command-line option or an HTTP route disappears, or
   a Python default value or return type changes
   ([compatibility](docs/compatibility.md)).

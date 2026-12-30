@@ -916,6 +916,11 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             password: f(&l.password),
             ..(**l).clone()
         })),
+        StepKind::Neo4jCsv(o) => StepKind::Neo4jCsv(Box::new(crate::neo4j_csv::Neo4jCsvOptions {
+            folder: f(&o.folder),
+            prefix: f(&o.prefix),
+            ..(**o).clone()
+        })),
         StepKind::MongoInput(m) => {
             StepKind::MongoInput(Box::new(crate::mongo::MongoInputOptions {
                 target: mongo_target(&m.target, f),

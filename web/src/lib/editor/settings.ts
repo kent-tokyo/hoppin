@@ -8,6 +8,7 @@ const MAIN: Record<string, string[]> = {
   'json-input': ['file', 'format', 'path'],
   'json-group-output': ['file', 'config'],
   'json-block-output': ['file', 'fields'],
+  'neo4j-csv': ['folder', 'source'],
   'xml-output': ['file', 'template'],
   'xml-input': ['file', 'loop', 'fields'],
   'fixed-width-input': ['file', 'encoding', 'fields', 'copybook'],

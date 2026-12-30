@@ -50,6 +50,8 @@ pub(super) fn db_context<'a>(
                 .then(|| step.name.clone())
             })
             .collect(),
+        graph_feeds: super::graph::graph_feeds(file),
+        pipeline_name: file.name.clone(),
         integer_fields: integer_fields(file),
         bignumber_fields: bignumber_fields(file),
         typed_fields: typed_fields(file),

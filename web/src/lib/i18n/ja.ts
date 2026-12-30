@@ -616,6 +616,7 @@ const ja: Dict = {
   'st.mongodb-output': "MongoDB へ書き込む",
   'st.mongodb-delete': "MongoDB から削除",
   'st.neo4j-cypher': "行ごとの Neo4j Cypher",
+  'st.neo4j-csv': 'Neo4j インポート用 CSV の出力',
   'st.download': "ファイルをダウンロード",
   'st.check-site': 'サイトの確認',
   'act.repeat': "繰り返し",
