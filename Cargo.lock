@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "csv",
@@ -2267,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-core"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "serde",
  "serde_json",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-csv"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "csv",
  "flate2",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-db"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "futures-util",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-encoding"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-engine"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "apache-avro",
  "arrow-array",
@@ -2397,7 +2397,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-excel"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "calamine",
  "cfb 0.17.0",
@@ -2420,7 +2420,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-hop"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "flate2",
  "hoppin-core",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-python"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-server"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "apple-native-keyring-store",
  "argon2",
@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-snowflake"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "flate2",
  "hoppin-core",
