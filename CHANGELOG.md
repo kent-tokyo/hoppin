@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `javascript` step: `time-limit` stops the run when the script has taken that many seconds over all rows.
+- Import: a warning names the columns a Hop JavaScript uses as true or false, where Hop counts `0` and empty text as true and Hoppin does not.
 - A `neo4j-csv` step, and the import of Hop's Neo4j Generate CSV when its graph comes straight from a Neo4j Output.
 - A `json-block-output` step, and the import of Hop's JSON Output into files.
 - Import: Metadata Injection whose rows the pipeline goes on to use is imported, as are injected Table Input settings, Filter rows targets and conditions.
