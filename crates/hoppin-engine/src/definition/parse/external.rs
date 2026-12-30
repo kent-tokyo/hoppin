@@ -17,6 +17,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         "kafka-output" => kafka_output_step(f)?,
         "db-query" => db_query_step(f)?,
         "ldap-input" | "ldap-output" => ldap_input_step(f)?,
+        "neo4j-csv" => neo4j_csv_step(f)?,
         "mongodb-input" | "mongodb-output" | "mongodb-delete" => mongo(f)?,
         "clickhouse-input" | "clickhouse-output" => clickhouse_input_step(f)?,
         "firebird-input" | "firebird-output" => firebird_step(f)?,
@@ -499,6 +500,24 @@ fn db_query_step(f: &Fields) -> Result<StepKind, String> {
     }
     let [inserted, updated, deleted, read]: [Option<String>; 4] =
         counts.try_into().unwrap_or_default();
+    let batch_size = match get("batch-size") {
+        None => 0,
+        Some(v) => v
+            .as_integer()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("{what}: `batch-size` must be 1 or more"))?,
+    };
+    if batch_size > 0
+        && (!flag("transaction")?
+            || [&inserted, &updated, &deleted, &read]
+                .iter()
+                .any(|c| c.is_some()))
+    {
+        return Err(format!(
+            "{what}: `batch-size` goes with `transaction = true` and no row counts"
+        ));
+    }
     Ok(StepKind::DbQuery(Box::new(
         crate::db_query::DbQueryOptions {
             url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
@@ -516,6 +535,7 @@ fn db_query_step(f: &Fields) -> Result<StepKind, String> {
             execute,
             single_statement: flag("single-statement")?,
             transaction: flag("transaction")?,
+            batch_size,
             literal_sql: flag("literal-sql")?,
             copy_expected_rows: opt("copy-expected-rows")?,
             drop_input: match get("keep-input") {
@@ -631,6 +651,21 @@ fn ldap_input_step(f: &Fields) -> Result<StepKind, String> {
             }))
         }
     })
+}
+
+fn neo4j_csv_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let mut table = toml::map::Map::new();
+    for &key in crate::definition::keys::step_keys("neo4j-csv").unwrap_or_default() {
+        if let Some(v) = f.get(key) {
+            table.insert(key.into(), v.clone());
+        }
+    }
+    let options: crate::neo4j_csv::Neo4jCsvOptions = toml::Value::Table(table)
+        .try_into()
+        .map_err(|e| format!("{what}: invalid neo4j-csv settings: {e}"))?;
+    options.check().map_err(|e| format!("{what}: {e}"))?;
+    Ok(StepKind::Neo4jCsv(Box::new(options)))
 }
 
 fn clickhouse_input_step(f: &Fields) -> Result<StepKind, String> {

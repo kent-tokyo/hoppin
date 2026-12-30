@@ -102,12 +102,13 @@ file = "out/売上_${YM}.csv"
 | `json-block` | `fields`（`[{ element = "id", column = "id" }]`）、`key`（既定 `data`）、`size`（0 は全行）、`column`（既定 `json`）。`size` 行ごとに、その最後の行へ JSON `{"data":[{…}]}` を足した 1 行を出す（Hop の JSON Output と同じ形）。日付は先に文字列にする |
 | `text-chunk` | `column` のテキストを最大 `size` 文字（1000）に分け、1 個を 1 行にする。`strategy` は `character`（空白で切る、`overlap` 200）、`paragraph`（空行か `separator` で切る）、`markdown`（見出しの並びを付けた節ごと）。`chunk-column`（`chunk_text`）のほか、必要なら `index-column`、`position-column`、`id-column`（`source-id-column` の値、なければ連番）、`count-column`。空のテキストは空の 1 行になる。Hop の Text Chunker と同じ |
 | `db-lookup` | `url` と `table`（または `query`）、ほかは `from` を除いて `lookup` と同じ。表は実行の最初に 1 回だけ読む。[結合とルックアップ](#結合とルックアップ) を参照 |
-| `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い。`transaction = true`（`execute` と併用。PostgreSQL、SQLite、MySQL、MariaDB）は全行を 1 つのトランザクションにし、実行が成功したときにコミットする。MySQL と MariaDB では、他の文は単独でコミットすることがあるため、`SELECT`、`INSERT`、`UPDATE`、`DELETE`、`REPLACE`、`WITH`、`VALUES`、`SET @name` だけが使える。表は InnoDB などトランザクション対応のエンジンが必要 |
+| `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い。`transaction = true`（`execute` と併用。PostgreSQL、SQLite、MySQL、MariaDB）は全行を 1 つのトランザクションにし、実行が成功したときにコミットする。MySQL と MariaDB では、他の文は単独でコミットすることがあるため、`SELECT`、`INSERT`、`UPDATE`、`DELETE`、`REPLACE`、`WITH`、`VALUES`、`SET @name` だけが使える。表は InnoDB などトランザクション対応のエンジンが必要。併せて `batch-size = 500`（PostgreSQL のみ。行数の列は指定不可）を書くと、最大その行数分の文を 1 回の往復で送る。エラーは失敗した行を示すが、報告の時点で後ろのステップにはその行数分まで先の行が渡っていることがある |
 | `ldap-input` | `url`（`ldap://host:389` か `ldaps://host:636`）、`user`、`password`（匿名検索では `user` を省く）、`base`、`filter`、`scope`（`subtree`、`one`、`object`）、`attributes`（`{ 列 = "属性" }`。`dn` はエントリー名）。1 エントリーを文字列の 1 行にする。複数の値は `separator`（`;`）でつなぐ。`hex` は 16 進の文字列にする列。`page-size`、`limit`、`time-limit`。`--features ldap` を付けたビルドが必要である。サーバーが 60 秒応答しなければ実行を終える |
 | `ldap-output` | `url`、`user`、`password` は同じ。`operation`（`insert`、`upsert`、`update`、`add`、`delete`、`remove-attribute`、`rename`）、`dn`（列）、`attributes`（`{ 列 = "属性" }`。値は `separator` で複数に分ける）、`update`（`upsert` が既存のエントリーに書く列）、名前の変更では `new-dn` と `delete-old-rdn`、`fail-if-missing`。行は 1 件ずつ書き込み、トランザクションはない |
 | `mongodb-input` | `url`（`mongodb://host:27017` か `mongodb+srv://…`）、`user`、`password`、`auth-database`、`database`、`collection`、`query`（絞り込み条件。`pipeline = true` なら集計ステージの並び）、`projection`、`columns`（`{ 列 = "items[0].name" }`）、`document`（ドキュメント全体を JSON で入れる列）。`--features mongodb` を付けたビルドが必要である |
 | `mongodb-output` | 接続のキーは同じ。`fields`（`{ column, path, match, operator, when, json, null }`）、`truncate`、`update`、`upsert`、`multi`、`batch-size`（100）。`update` がなければ行ごとに挿入する。あれば `match` のフィールドで探して置き換えるか、各フィールドの `operator`（`$set`、`$inc`、`$push` など）で変更する。`when` は挿入時か更新時にだけ適用する指定である |
 | `mongodb-delete` | 接続のキーは同じ。`conditions`（`{ path, operator, column, column2, json }`。`=`、`<>`、`<`、`<=`、`>`、`>=`、`between`、`is null`、`is not null`）か 1 つの `query`。条件の値が空の行は何も削除しない |
+| `neo4j-csv` | `folder`、`source`（ファイル名の中ほどに入る名前）、`prefix`、`header`（`neo4j-admin`（既定）か、列名だけの `plain`）、ノードの `from` と `to`（`{ labels = [{ value = "Person" }], properties = [{ name = "id", column = "person_id", type = "string", primary = true }] }`。`type` は `string`、`integer`、`float`、`boolean`）、`relationship`（`{ value = "KNOWS" }` か `{ column = "type" }`、必要なら `properties`）、`only-relationships`、`unique`（`none`、`first`、`last`。2 回現れるノードやリレーションを 1 回だけ書く）、`filename-column`、`file-type-column`。入力が終わると、Hop の Neo4j Generate CSV と同じ CSV を `<folder>/import/` に書き（同じ名前のファイルは置き換える）、ファイルごとに 1 行を出力する |
 | `neo4j-cypher` | `url`（Neo4j は `neo4j+http://user:password@host:7474/database` か `neo4j+https://`、Memgraph は `bolt://` か `bolt+s://`、FalkorDB は `falkordb://host:6379/graph` か `falkordbs://`、Apache AGE は `age://user:password@host:5432/database/graph`（`?create=true` でグラフを作る）。FalkorDB は文ごとに確定し、リストは `[a, b]` のような文字列で返す）、`query`（Cypher）か `query-column`、`params`（`{ name = "column" }`。`$name` として送る）、`param-types` と `returns`（`{ name = "string" }`。`string`、`integer`、`number`、`boolean`。`param-types` には `list`（カンマで区切った文字列）、`list:;`、`vector` も書ける）、`name-columns`（`{ n0 = "column" }`。文中の `` `{{n0}}` `` を、その列の値を引用符で囲んだラベルやリレーション型に置き換える）。行ごとに HTTP で文を実行する（Neo4j 5.19 以降は Query API、それより前は旧 HTTP API）。`returns` があると返ったレコードごとに列を足した行になり、なければ行はそのまま次へ渡る。`unwind = "events"` は `batch-size`（既定 1000）行を 1 つのリスト `$events` として送り、文が返した値だけを出力する（`keep-input = true` では行をそのまま次へ渡す）。`returns` があり `unwind` がないとき、`keep-unmatched = true` は文が何も返さない行を、足す列を空にして残す。このとき `vector` のパラメータが空の行は送らない。この形の `url` を持つワークフローの `sql` と `check-db` は Cypher を実行する（行頭の `;` で区切った文を 1 つのトランザクションで実行） |
 | `switch` | `column`、`cases = { "通常" = "売上処理", "返品" = "返品処理" }`（値 = 次のステップ。`""` は空の値に一致）。`default`（それ以外の値の行き先。なければその行は除く）、`contains = true`（値がケースの文字を含めば一致。最初に一致したケースを使う）。名前を挙げたステップには switch からのホップが要る |
 | `append` | `head`・`tail`（ステップ名）: `head` の全行、続けて `tail` の全行（列は同じ）。`memory`（tail の行はその範囲で、超えた分は一時ファイルで待つ） |
@@ -143,6 +144,7 @@ file = "out/売上_${YM}.csv"
 | `kafka-output` | `servers`、`topic`（または行ごとのトピックを表す列 `topic-column`）、`message`（レコードの値として送る列）、`key`（任意。同じキーのレコードは同じパーティションへ）。行ごとにレコードを送り（1,000 件ずつまとめて）、行はそのまま次へ渡す。レコードは実行の最後ではなく、行が流れるたびに送られる。ブランチの終点にできる |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`）。`header-when-empty = true`（`hop-compat` と併用）は行がなくても見出しを書く |
 | `excel-output` | `file`（`.xlsx`） |
+| `json-block-output` | `file`、`fields` と `key`（`json-block` と同じ）、`size`、`create-empty`（行がないときに空のファイルを作る）。Hop の JSON Output と同じようにブロックをファイルに書く。`size` があると `name_0.json`、`name_1.json` のように番号を付け、なければ `file` に書く |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
 | `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
@@ -405,12 +407,13 @@ with = "店舗"
 
 多くのデータベースと違う点：
 
-- 小数は誤差なく扱い、計算は `calc` と同じです。`0.1 + 0.2` は `0.3`、`7 / 2` は `3` ではなく `3.5` です。クエリが読む小数と計算結果は、有効数字 15 桁までです。超えると丸めずにエラーにします（同じ計算の中で `round()` してください）。整数は 18 桁まで使えます。
+- 小数は誤差なく扱い、計算は `calc` と同じです。`0.1 + 0.2` は `0.3`、`7 / 2` は `3` ではなく `3.5` です。小数は 38 桁まで、読み込み、比較、並べ替え、グループ化、結合を誤差なく行います。計算と `sum` は `calc` と同じ 28 桁までで、超える場合は丸めずにエラーにします。整数は 64 ビットです。小数の並びに対する、距離を指定した `RANGE` のウィンドウ枠は使えません。`ROWS` を使ってください。
 - `||` で NULL をつなぐと、結果は NULL です（`calc` とは異なります）。`coalesce()` を使ってください。
 - 数値と比較・計算する文字列は、`calc` と同じく数値として読みます。数値でなければ実行を止めます。`001` はコードとみなし、数値の 1 にはしません。
 - `GROUP BY` にも集計にも入っていない列は、エラーです。値として使う副問い合わせが複数行を返したときも、エラーです。
 - 変換や計算ができない値があると、実行を止めます。`error` の hop には流れません。
 - `ORDER BY` がないとき、行の順序は決まっていません。
+- 副問い合わせや `WITH` で作った `random()`、`uuid()` の値は、どこで読んでも同じです。その名前を 1 つの `SELECT` で 2 回使うことはできません。先に、かっこの中の問い合わせで計算してください。
 
 クエリは、最後の行が届いてから実行します。読む行は `memory`（既定 256 MB）まではメモリーに、超えた分は一時ファイルに置きます。列名や関数名の間違いは、`hoppin run --check` でクエリを実行せずに見つかります。グループごとの単純な合計だけなら、`group-by` のほうが速く処理できます。
 
@@ -429,7 +432,7 @@ type = "calc"
 columns = { "税込額" = "税込(単価 * 数量)" }
 ```
 
-パイプラインのすべての `calc`、`filter`、`repeat`（`when`）、`sql` ステップから呼び出せます。中身は[計算式](#計算式)です。使えるのは引数だけで、行の他の列は見えません。パイプラインの他の関数は、書いた順に関係なく呼び出せますが、自分自身は呼び出せません。`${NAME}` のパラメーターも使えます。組み込みの関数と同じ名前は付けられません。
+パイプラインのすべての `calc`、`filter`、`repeat`（`when`）、`sql` ステップから呼び出せます。中身は[計算式](#計算式)です。使えるのは引数だけで、行の他の列は見えません。パイプラインの他の関数は、書いた順に関係なく呼び出せますが、自分自身は呼び出せません。`${NAME}` のパラメーターも使えます。組み込みの関数と同じ名前は付けられません。呼ぶたびに変わる値（`random()`、`uuid()`、`now()` など）を関数に渡した場合は、関数の中で何回使っても計算は 1 回です。`"diff(x)" = "x - x"` に `random()` を渡すと 0 になります。
 
 関数を複数のパイプラインで共有するには、`[functions]` セクションだけを別のファイルに書き、そのファイルをどのセクションよりも前で指定します。パスは、パイプラインのフォルダーからの相対パスです。
 
@@ -452,7 +455,7 @@ memory = "512MB"
 
 集計関数: `sum(列)`、`avg(列)`、`min`、`max`、`count(列)`（列が空でない行数）、`count()`（全行数）、`count_distinct(列)`、`first(列)`、`last(列)`（最初・最後の空でない値）、`first_value(列)`、`last_value(列)`（空の値も含む）、`concat(列[, 区切り])`（省略時は `, `）、`median(列)`、`percentile(列, 90)`（Apache Hop と同じく隣り合う値の間を補間）、`percentile_nearest(列, 90)`（最近接順位法。グループ内の値のどれか）、`stddev(列)`（母標準偏差）、`stddev_sample(列)`（標本標準偏差。1 行だけのグループは空）。`sum` と `avg` は正確な 10 進数で計算し（`avg` は `/` と同じ丸め方。28 桁を超える合計はエラー）、数値でない値（`1,234` などの業務表記は数値扱い）がある行はリジェクトする。`min` と `max` は数値は値の順、日付は日付順、文字列は文字コード順で比べる。
 
-Hop の `STD_DEV_SAMPLE` は `stddev_sample_hop(列)` として取り込む。値が1つの場合は浮動小数点の `NaN`、値がない場合は NULL を返す。通常の `stddev_sample` は値が1つの場合に NULL を返す。`round` は NaN を保持し、`to_text(value, places)` は `NaN` と書く。JSON 出力では非有限数を引き続き `null` として書く。
+Hop の `BigNumber` の平均は `avg_hop(列)` として取り込む。Hop と同じく、合計の有効桁数に丸める（偶数丸め）。Hop の `STD_DEV_SAMPLE` は `stddev_sample_hop(列)` として取り込む。値が1つの場合は浮動小数点の `NaN`、値がない場合は NULL を返す。通常の `stddev_sample` は値が1つの場合に NULL を返す。`round` は NaN を保持し、`to_text(value, places)` は `NaN` と書く。JSON 出力では非有限数を引き続き `null` として書く。
 
 `sort` と `group-by` は `memory`（既定 `256MB`。`KB`・`MB`・`GB`）まで行をメモリに置く。超えた分は並べ替えた塊を一時ファイルに書いてから併合するので、メモリより大きい入力も扱える（その分ディスク I/O が増える）。一時ファイルはシステムの一時フォルダー（`TMPDIR` / `TEMP`）に作り、実行の終わりに（失敗したときも）削除する。
 

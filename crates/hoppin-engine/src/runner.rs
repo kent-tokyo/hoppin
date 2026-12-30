@@ -706,6 +706,9 @@ fn run_cached_inner(
                             StepKind::JsonGroupFile {
                                 create_empty: false,
                                 ..
+                            } | StepKind::JsonBlockFile {
+                                create_empty: false,
+                                ..
                             }
                         )
                 })

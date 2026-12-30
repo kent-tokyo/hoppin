@@ -19,6 +19,12 @@ same is the intent, but a minor release may break it and says so in the
   the Python package and of the `hoppin` Rust crate. One that is replaced keeps working until 2.0.0 and is
   listed as deprecated in the CHANGELOG.
 
+CI checks these against records in `fixtures/compat/`: definition files of
+earlier releases are still read; no command or option named by `--help` is
+removed; no Python name, parameter, default value or annotated return type
+changes. The routes of the HTTP API are recorded too, so that removing one is
+deliberate, although the API is not promised.
+
 ## What may change
 
 - **Results, when they were wrong.** A fix that changes output is listed in the

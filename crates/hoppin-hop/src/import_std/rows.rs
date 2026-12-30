@@ -103,6 +103,7 @@ pub(super) fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
 pub(crate) fn group_by(
     s: &Step,
     ints: &std::collections::BTreeSet<String>,
+    bignumbers: &std::collections::BTreeSet<String>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -167,7 +168,13 @@ pub(crate) fn group_by(
                         format!("to_integer(round_down({}, 0))", column(name)),
                     ));
                 }
-                format!("avg({})", subject()?)
+                // Hop rounds a BigNumber average to the sum's places.
+                let func = if txt(f, "subject").is_some_and(|c| bignumbers.contains(c)) {
+                    "avg_hop"
+                } else {
+                    "avg"
+                };
+                format!("{func}({})", subject()?)
             }
             "MEDIAN" => {
                 // Hop gives a Number for the median of Integers (`7.0`).
@@ -514,9 +521,11 @@ pub(super) fn fuzzy_match(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepD
 pub(super) fn json_output(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     use hoppin_engine::reliability::{Definition, JsonBlockField, JsonBlockOptions};
     let e = &s.element;
-    if txt(e, "operation_type") != Some("outputvalue") {
-        return Err("only JSON into a field is supported; writing the file is not yet".into());
-    }
+    let to_file = match txt(e, "operation_type") {
+        Some("outputvalue") => false,
+        Some("writetofile") => true,
+        _ => return Err("JSON into both a field and a file is not supported yet".into()),
+    };
     let written = |tag: &str| {
         let v = e.raw_text_of(tag).unwrap_or_default();
         if v.contains("${") {
@@ -539,7 +548,11 @@ pub(super) fn json_output(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepD
     if list.is_empty() {
         return Err("no fields listed".into());
     }
-    let column = txt(e, "outputValue").ok_or("no output field")?.to_string();
+    let column = if to_file {
+        String::new()
+    } else {
+        txt(e, "outputValue").ok_or("no output field")?.to_string()
+    };
     notes.push(format!(
         "{}: a date field stops the run; Hop writes it with the field's format",
         s.name
@@ -551,11 +564,62 @@ pub(super) fn json_output(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepD
         size: written("nrRowsInBloc")?.trim().parse().unwrap_or(0),
         column,
     };
+    let kind = if to_file {
+        json_file(s, options)?
+    } else {
+        StepKind::Reliability(Box::new(Definition::JsonBlock(options)))
+    };
     Ok(vec![StepDef {
         name: s.name.clone(),
-        kind: StepKind::Reliability(Box::new(Definition::JsonBlock(options))),
+        kind,
         note: None,
     }])
+}
+
+/// Hop's JSON Output writing a file.
+fn json_file(
+    s: &Step,
+    options: hoppin_engine::reliability::JsonBlockOptions,
+) -> Result<StepKind, String> {
+    let e = &s.element;
+    for (tag, what) in [
+        ("addToResult", "adding the JSON file to the result"),
+        ("fileAppended", "appending to the JSON file"),
+        ("fileAsCommand", "a command as the file name"),
+        ("dateInFilename", "a date in the file name"),
+        ("timeInFilename", "a time in the file name"),
+        ("partNrInFilename", "a partition number in the file name"),
+        (
+            "transformNrInFilename",
+            "a transform number in the file name",
+        ),
+        ("specifyingFormat", "a date format in the file name"),
+    ] {
+        if flag(e, tag) {
+            return Err(format!("{what} is not supported yet"));
+        }
+    }
+    if txt(e, "encoding")
+        .is_some_and(|c| !c.eq_ignore_ascii_case("UTF-8") && !c.eq_ignore_ascii_case("UTF8"))
+    {
+        return Err("JSON file output supports UTF-8 only".into());
+    }
+    let name = txt(e, "fileName").ok_or("no JSON file name")?;
+    if options.size == 0 && txt(e, "nrRowsInBloc").is_some_and(|n| n.parse::<usize>().is_err()) {
+        return Err("a block size that is not a number is not supported for a file".into());
+    }
+    if options.size > 0 && txt(e, "extension").is_none() && name.contains('.') {
+        return Err("numbered files need the extension given apart from the name".into());
+    }
+    let file = match txt(e, "extension") {
+        Some(extension) => format!("{name}.{extension}"),
+        None => name.to_string(),
+    };
+    Ok(StepKind::JsonBlockFile {
+        file,
+        options: Box::new(options),
+        create_empty: !flag(e, "doNotOpenNewFileInit"),
+    })
 }
 
 pub(super) fn text_chunker(s: &Step) -> Result<Vec<StepDef>, String> {

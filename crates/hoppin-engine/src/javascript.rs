@@ -58,7 +58,8 @@ mod engine {
     use crate::transform::{Outcome, Transform};
     use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
     use rquickjs::context::EvalOptions;
-    use rquickjs::{Array, Context, Ctx, Function, Runtime};
+    use rquickjs::function::Opt;
+    use rquickjs::{Array, Coerced, Context, Ctx, Function, Object, Runtime};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
@@ -197,6 +198,7 @@ function truncDate(date, level) {
             self.arm();
             context
                 .with(|ctx| {
+                    same_trigonometry(&ctx)?;
                     run(&ctx, PRELUDE)?;
                     run(&ctx, &self.config.start)
                 })
@@ -215,6 +217,24 @@ function truncDate(date, level) {
             let until = (self.born.elapsed() + left).as_millis() as u64;
             self.deadline.store(until, Ordering::Relaxed);
         }
+    }
+
+    /// QuickJS takes `Math.sin`, `cos` and `tan` from the system's maths
+    /// library, whose last digit differs between systems (macOS:
+    /// `Math.sin(4)`). libm's are the same everywhere and, as tested, what
+    /// Hop's Java gives. Not so for its `exp` and `log`.
+    fn same_trigonometry(ctx: &Ctx<'_>) -> Result<(), String> {
+        let install = || -> rquickjs::Result<()> {
+            let math: Object = ctx.globals().get("Math")?;
+            let give = |name: &str, f: fn(f64) -> f64| -> rquickjs::Result<()> {
+                let call = move |x: Opt<Coerced<f64>>| f(x.0.map_or(f64::NAN, |x| x.0));
+                math.set(name, Function::new(ctx.clone(), call)?.with_name(name)?)
+            };
+            give("sin", libm::sin)?;
+            give("cos", libm::cos)?;
+            give("tan", libm::tan)
+        };
+        install().map_err(|e| explain(ctx, e))
     }
 
     fn set<'js>(ctx: &Ctx<'js>, name: &str, value: &Value) -> Result<(), String> {

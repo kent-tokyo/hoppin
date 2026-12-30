@@ -240,6 +240,13 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// Hop JSON Output to a file (see [`crate::reliability::BlockFile`]).
+    JsonBlockFile {
+        file: String,
+        options: Box<crate::reliability::JsonBlockOptions>,
+        /// An empty file when there are no rows.
+        create_empty: bool,
+    },
     /// Hop Enhanced JSON file output.
     JsonGroupFile {
         file: String,
@@ -673,6 +680,9 @@ pub enum StepKind {
     LdapInput(Box<crate::ldap::LdapInputOptions>),
     /// Rows written to an LDAP directory (Hop's LDAP Output).
     LdapOutput(Box<crate::ldap::LdapOutputOptions>),
+    /// CSV files of nodes and relationships for `neo4j-admin import` (Hop's
+    /// Neo4j Generate CSV).
+    Neo4jCsv(Box<crate::neo4j_csv::Neo4jCsvOptions>),
     /// The documents of a MongoDB query (Hop's MongoDB Input).
     MongoInput(Box<crate::mongo::MongoInputOptions>),
     /// Rows written to a MongoDB collection (Hop's MongoDB Output).
@@ -851,6 +861,7 @@ pub const STEP_TYPES: &[&str] = &[
     "json-input",
     "json-output",
     "json-group-output",
+    "json-block-output",
     "xml-output",
     "xml-input",
     "parquet-input",
@@ -986,6 +997,7 @@ impl StepKind {
             | StepKind::SftpUpload(_)
             | StepKind::Cypher(_)
             | StepKind::LdapOutput(_)
+            | StepKind::Neo4jCsv(_)
             | StepKind::MongoOutput(_)
             | StepKind::MongoDelete(_)
             | StepKind::ClickHouseOutput(_)
@@ -1049,6 +1061,7 @@ impl StepKind {
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
             StepKind::JsonGroupFile { .. } => "json-group-output",
+            StepKind::JsonBlockFile { .. } => "json-block-output",
             StepKind::XmlOutput { .. } => "xml-output",
             StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
@@ -1108,6 +1121,7 @@ impl StepKind {
             StepKind::Cypher(_) => "neo4j-cypher",
             StepKind::LdapInput(_) => "ldap-input",
             StepKind::LdapOutput(_) => "ldap-output",
+            StepKind::Neo4jCsv(_) => "neo4j-csv",
             StepKind::MongoInput(_) => "mongodb-input",
             StepKind::MongoOutput(_) => "mongodb-output",
             StepKind::MongoDelete(_) => "mongodb-delete",
@@ -1167,6 +1181,7 @@ impl StepKind {
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
             | StepKind::JsonGroupFile { file, .. }
+            | StepKind::JsonBlockFile { file, .. }
             | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
@@ -1275,6 +1290,7 @@ impl StepKind {
                 | StepKind::KafkaOutput(_)
                 | StepKind::Cypher(_)
                 | StepKind::LdapOutput(_)
+                | StepKind::Neo4jCsv(_)
                 | StepKind::MongoOutput(_)
                 | StepKind::MongoDelete(_)
         ) || matches!(self, StepKind::DbQuery(d) if d.execute)
@@ -1288,6 +1304,7 @@ impl StepKind {
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
                 | StepKind::JsonGroupFile { .. }
+                | StepKind::JsonBlockFile { .. }
                 | StepKind::XmlOutput { .. }
                 | StepKind::ParquetOutput { .. }
                 | StepKind::FormatOutput(_)

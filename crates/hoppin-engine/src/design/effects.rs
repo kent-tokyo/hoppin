@@ -617,9 +617,13 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
             | StepKind::ExcelOutput { file }
             | StepKind::JsonOutput { file, .. }
             | StepKind::JsonGroupFile { file, .. }
+            | StepKind::JsonBlockFile { file, .. }
             | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetOutput { file, .. } => {
                 e.push(Act::Write, env.files(file), file, step);
+            }
+            StepKind::Neo4jCsv(o) => {
+                e.push(Act::Write, env.files(&o.folder), &o.folder, step);
             }
             StepKind::ReferenceOutput(o) => {
                 e.push(Act::Write, env.files(&o.file), &o.file, step);

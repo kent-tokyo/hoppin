@@ -155,6 +155,7 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" | "XMLOutput" => eq("xml-output"),
+        "Neo4jLoad" => eq("neo4j-csv"),
         "Neo4jCypherOutput" | "Neo4jCypherBuilder" | "Neo4JOutput" | "Neo4jGraphOutput" => {
             eq("neo4j-cypher")
         }

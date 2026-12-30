@@ -96,6 +96,7 @@ const FIXED_STEPS: &[&str] = &[
     "json-input",
     "json-output",
     "json-group-output",
+    "json-block-output",
     "xml-output",
     "xml-input",
     "parquet-input",

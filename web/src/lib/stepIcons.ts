@@ -58,8 +58,8 @@ const SOURCES: Partial<Record<Family, string>> = {
 
 const STEPS: Partial<Record<Family, string>> = {
   table: 'data-grid from-result to-result',
-  data: 'json-explode yaml-fields json-block',
-  database: 'db-sync db-lookup db-query dimension neo4j-cypher mongodb-delete',
+  data: 'json-explode yaml-fields json-block json-block-output',
+  database: 'db-sync db-lookup db-query dimension neo4j-cypher neo4j-csv mongodb-delete',
   web: 'http sftp-upload',
   columns: 'select remove copy-field set-constant rename constant cast map if-null if-null-type split csv-fields hop-field-split set-variables pass',
   calc: 'calc sql sequence unit-convert window repeat javascript',

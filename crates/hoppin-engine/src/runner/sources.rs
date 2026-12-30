@@ -694,6 +694,7 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         | StepKind::ExcelOutput { file }
         | StepKind::JsonOutput { file, .. }
         | StepKind::JsonGroupFile { file, .. }
+        | StepKind::JsonBlockFile { file, .. }
         | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();

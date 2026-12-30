@@ -4,275 +4,328 @@
  "HopImport.kind": null,
  "HopImport.notes": null,
  "HopImport.run": [
-  "params=",
-  "check=",
-  "on_rejected="
+  "params=None",
+  "check=True",
+  "on_rejected='warn'",
+  "-> dict"
  ],
  "HopImport.save": [
-  "force="
+  "force=False",
+  "-> str"
  ],
  "HopImport.toml": null,
  "HopImport.validate": [
-  "params="
+  "params=None",
+  "-> dict"
  ],
  "HoppinError": null,
  "Pipeline": null,
  "Pipeline.append": [
   "other",
-  "name="
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.arrow_stream": [
-  "params=",
-  "batch_size="
+  "params=None",
+  "batch_size=65536",
+  "-> _hoppin.ArrowStream"
  ],
  "Pipeline.calc": [
-  "columns=",
-  "name=",
-  "**more"
+  "columns=None",
+  "name=None",
+  "**more",
+  "-> Pipeline"
  ],
  "Pipeline.cast": [
-  "columns=",
-  "name=",
-  "**more"
+  "columns=None",
+  "name=None",
+  "**more",
+  "-> Pipeline"
  ],
  "Pipeline.check": [
-  "params="
+  "params=None",
+  "-> dict"
  ],
  "Pipeline.collect": [
-  "params="
+  "params=None",
+  "-> Table"
  ],
  "Pipeline.collect_arrow": [
-  "params="
+  "params=None"
  ],
  "Pipeline.collect_polars": [
-  "params="
+  "params=None"
  ],
  "Pipeline.columns": null,
  "Pipeline.constant": [
-  "columns=",
-  "name=",
-  "**more"
+  "columns=None",
+  "name=None",
+  "**more",
+  "-> Pipeline"
  ],
  "Pipeline.filter": [
   "condition",
-  "name="
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.group_by": [
-  "group=",
-  "aggregates=",
-  "name=",
-  "memory=",
-  "**more"
+  "group=None",
+  "aggregates=None",
+  "name=None",
+  "memory=None",
+  "**more",
+  "-> Pipeline"
  ],
  "Pipeline.if_null": [
-  "columns=",
-  "all=",
-  "name="
+  "columns=None",
+  "all=None",
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.iter_batches": [
-  "params=",
-  "batch_size="
+  "params=None",
+  "batch_size=65536",
+  "-> Iterator[Any]"
  ],
  "Pipeline.join": [
   "other",
-  "keys=",
-  "how=",
-  "right_keys=",
-  "name="
+  "keys=None",
+  "how='inner'",
+  "right_keys=None",
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.lookup": [
   "other",
   "keys",
   "values",
-  "defaults=",
-  "name="
+  "defaults=None",
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.params": [
-  "**values"
+  "**values",
+  "-> Pipeline"
  ],
  "Pipeline.remove": [
   "*columns",
-  "name="
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.rename": [
-  "columns=",
-  "name=",
-  "**more"
+  "columns=None",
+  "name=None",
+  "**more",
+  "-> Pipeline"
  ],
  "Pipeline.run": [
-  "params=",
-  "on_rejected="
+  "params=None",
+  "on_rejected='warn'",
+  "-> dict"
  ],
  "Pipeline.save": [
   "path",
-  "name="
+  "name=None",
+  "-> None"
  ],
  "Pipeline.select": [
   "*columns",
-  "name="
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.sort": [
   "*columns",
-  "memory=",
-  "name="
+  "memory=None",
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.step": [
   "type",
-  "name=",
-  "**settings"
+  "name=None",
+  "**settings",
+  "-> Pipeline"
  ],
  "Pipeline.to_toml": [
-  "name="
+  "name=None",
+  "-> str"
  ],
  "Pipeline.unique": [
   "*columns",
-  "name="
+  "name=None",
+  "-> Pipeline"
  ],
  "Pipeline.write_csv": [
   "file",
-  "encoding=",
-  "delimiter=",
-  "params=",
-  "name=",
-  "**settings"
+  "encoding=None",
+  "delimiter=None",
+  "params=None",
+  "name=None",
+  "**settings",
+  "-> dict"
  ],
  "Pipeline.write_db": [
   "url",
   "table",
-  "mode=",
-  "keys=",
-  "truncate=",
-  "params=",
-  "name=",
-  "**settings"
+  "mode=None",
+  "keys=None",
+  "truncate=None",
+  "params=None",
+  "name=None",
+  "**settings",
+  "-> dict"
  ],
  "Pipeline.write_excel": [
   "file",
-  "sheet=",
-  "params=",
-  "name=",
-  "**settings"
+  "sheet=None",
+  "params=None",
+  "name=None",
+  "**settings",
+  "-> dict"
  ],
  "Pipeline.write_json": [
   "file",
-  "format=",
-  "params=",
-  "name=",
-  "**settings"
+  "format=None",
+  "params=None",
+  "name=None",
+  "**settings",
+  "-> dict"
  ],
  "Pipeline.write_parquet": [
   "file",
-  "compression=",
-  "params=",
-  "name="
+  "compression=None",
+  "params=None",
+  "name=None",
+  "-> dict"
  ],
  "RejectedRowsWarning": null,
  "Table": null,
  "Table.column": [
-  "name"
+  "name",
+  "-> list"
  ],
  "Table.head": [
-  "n="
+  "n=5",
+  "-> Table"
  ],
  "Table.rows": null,
  "Table.schema": null,
  "Table.shape": null,
  "Table.to_arrow": [],
- "Table.to_dict": [],
- "Table.to_dicts": [],
+ "Table.to_dict": [
+  "-> dict"
+ ],
+ "Table.to_dicts": [
+  "-> list"
+ ],
  "Table.to_pandas": [
-  "dtype_backend="
+  "dtype_backend='numpy_nullable'"
  ],
  "Table.to_polars": [],
  "__version__": null,
  "analyze_hop": [
   "path",
-  "env_file="
+  "env_file=None",
+  "-> HopAnalysis"
  ],
  "import_hop": [
   "path",
-  "env_file="
+  "env_file=None",
+  "-> HopImport"
  ],
  "read_csv": [
   "file",
-  "**kw"
+  "**kw",
+  "-> Table"
  ],
  "read_db": [
   "url",
-  "query=",
-  "table=",
-  "**kw"
+  "query=None",
+  "table=None",
+  "**kw",
+  "-> Table"
  ],
  "read_excel": [
   "file",
-  "**kw"
+  "**kw",
+  "-> Table"
  ],
  "read_json": [
   "file",
-  "**kw"
+  "**kw",
+  "-> Table"
  ],
  "read_parquet": [
   "file",
-  "**kw"
+  "**kw",
+  "-> Table"
  ],
  "read_xml": [
   "file",
   "loop",
   "fields",
-  "**kw"
+  "**kw",
+  "-> Table"
  ],
  "run": [
   "path",
-  "params=",
-  "env_file=",
-  "full=",
-  "check=",
-  "on_rejected="
+  "params=None",
+  "env_file=None",
+  "full=False",
+  "check=True",
+  "on_rejected='warn'",
+  "-> dict"
  ],
  "scan_csv": [
   "file",
-  "encoding=",
-  "delimiter=",
-  "header=",
-  "name=",
-  "**settings"
+  "encoding=None",
+  "delimiter=None",
+  "header=None",
+  "name=None",
+  "**settings",
+  "-> Pipeline"
  ],
  "scan_db": [
   "url",
-  "query=",
-  "table=",
-  "name=",
-  "**settings"
+  "query=None",
+  "table=None",
+  "name=None",
+  "**settings",
+  "-> Pipeline"
  ],
  "scan_excel": [
   "file",
-  "sheet=",
-  "header_row=",
-  "range=",
-  "name=",
-  "**settings"
+  "sheet=None",
+  "header_row=None",
+  "range=None",
+  "name=None",
+  "**settings",
+  "-> Pipeline"
  ],
  "scan_json": [
   "file",
-  "format=",
-  "path=",
-  "name=",
-  "**settings"
+  "format=None",
+  "path=None",
+  "name=None",
+  "**settings",
+  "-> Pipeline"
  ],
  "scan_parquet": [
   "file",
-  "columns=",
-  "name="
+  "columns=None",
+  "name=None",
+  "-> Pipeline"
  ],
  "scan_xml": [
   "file",
   "loop",
   "fields",
-  "name="
+  "name=None",
+  "-> Pipeline"
  ],
  "source": [
   "type",
-  "name=",
-  "**settings"
+  "name=None",
+  "**settings",
+  "-> Pipeline"
  ]
 }

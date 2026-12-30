@@ -207,7 +207,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         // Rows from every input are merged by the hops; sorting them by the
         // same fields gives the merged order.
         "SortedMerge" => sort_rows(s, notes),
-        "GroupBy" | "MemoryGroupBy" => group_by(s, &Default::default(), notes),
+        "GroupBy" | "MemoryGroupBy" => group_by(s, &Default::default(), &Default::default(), notes),
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
         "StreamLookup" => stream_lookup(s, notes),

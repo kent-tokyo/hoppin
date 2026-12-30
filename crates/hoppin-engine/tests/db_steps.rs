@@ -1154,3 +1154,53 @@ query = "{sql}"
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn postgres_batched_db_query_writes_the_rows_and_names_the_failing_one() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let table = format!("hoppin_batch_test_{}", std::process::id());
+    let pipeline = |rows: &str| {
+        parse(&format!(
+            r#"
+name = "batch"
+[[steps]]
+name = "g"
+type = "data-grid"
+columns = ["a"]
+rows = [{rows}]
+[[steps]]
+name = "w"
+type = "db-query"
+url = "{url}"
+execute = true
+transaction = true
+batch-size = 2
+params = ["a"]
+query = "CREATE TABLE IF NOT EXISTS {table} (a int PRIMARY KEY); INSERT INTO {table} SELECT CAST(? AS int) -- a"
+"#
+        ))
+        .unwrap()
+    };
+    let opts = RunOptions::default();
+    let count = format!("SELECT count(*) FROM {table}");
+    run(&pipeline("['1'], ['2'], ['3'], ['4'], ['5']"), &opts).unwrap();
+    assert_eq!(query(&url, &count), vec![vec![Some("5".into())]]);
+    // The fourth row repeats a key: the error names it and nothing of this
+    // run stays.
+    let error = run(&pipeline("['6'], ['7'], ['8'], ['1'], ['9']"), &opts).unwrap_err();
+    assert!(
+        error.contains("row 4: step `w` (db-query)") && error.contains("duplicate key"),
+        "{error}"
+    );
+    assert_eq!(query(&url, &count), vec![vec![Some("5".into())]]);
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute(&format!("DROP TABLE {table}"))
+            .await
+            .unwrap();
+    });
+}

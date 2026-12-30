@@ -35,7 +35,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 
-use hoppin_core::data::{DataType, Schema, Value};
+use hoppin_core::data::{DataType, Field, Schema, Value};
 use hoppin_core::date::{Timestamp, parse_date, parse_timestamp};
 use hoppin_core::number::{parse_leading_point, parse_number, parse_number_cow};
 use rust_decimal::Decimal;
@@ -61,6 +61,10 @@ pub enum Expr {
     Not(Box<Expr>),
     Call(Box<Func>, Vec<Expr>),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
+    /// Values computed once and then read by name in the body: the arguments
+    /// of a function that use one twice (`random()` must not give two
+    /// numbers). The `usize` is the width of the row they are added to.
+    Bind(usize, Vec<(String, Expr)>, Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +201,35 @@ pub(crate) fn tokenize_at(s: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>,
         ));
     }
     Ok(out)
+}
+
+/// Function names of the values that change from call to call.
+pub(crate) const VOLATILE: &[&str] = &[
+    "random",
+    "rand",
+    "random_int",
+    "random_text",
+    "uuid",
+    "uuid4",
+    "fake",
+    "now",
+    "current_timestamp",
+    "today",
+    "current_date",
+    "zoned_time",
+];
+
+/// See [`Expr::Bind`].
+pub(crate) const BIND: &str = "hop__bind";
+
+/// Whether an expression text calls one of [`VOLATILE`].
+pub(crate) fn is_volatile(text: &str) -> bool {
+    tokenize(text).is_ok_and(|t| {
+        t.windows(2).any(|w| {
+            matches!(w, [Tok::Word(n), Tok::Sym("(")]
+                if VOLATILE.iter().any(|v| v.eq_ignore_ascii_case(n)))
+        })
+    })
 }
 
 const KEYWORDS: &[&str] = &[
@@ -471,6 +504,7 @@ impl Parser {
                     "false" => Expr::Lit(Value::Bool(false)),
                     "null" => Expr::Lit(Value::Null),
                     "case" => self.case()?,
+                    BIND if self.peek_sym("(") => self.bind()?,
                     _ if self.peek_sym("(") => {
                         self.pos += 1;
                         let mut args = Vec::new();
@@ -511,6 +545,26 @@ impl Parser {
                 return Err(format!("expected a column or value but found `{s}`"));
             }
         })
+    }
+
+    /// `hop__bind(name, value, ..., body)`, written by functions of the
+    /// pipeline's own.
+    fn bind(&mut self) -> Result<Expr, String> {
+        self.pos += 1;
+        let mut parts = vec![self.or()?];
+        while self.eat_sym(",") {
+            parts.push(self.or()?);
+        }
+        if !self.eat_sym(")") || parts.len() < 3 || parts.len() % 2 == 0 {
+            return Err(format!("{BIND}() is used by the engine only"));
+        }
+        let body = parts.pop().expect("at least three");
+        let mut args = Vec::new();
+        let mut parts = parts.into_iter();
+        while let (Some(Expr::Col(name)), Some(value)) = (parts.next(), parts.next()) {
+            args.push((name, value));
+        }
+        Ok(Expr::Bind(0, args, Box::new(body)))
     }
 
     fn case(&mut self) -> Result<Expr, String> {
@@ -613,6 +667,19 @@ impl Expr {
                 f.set_type(args);
                 Ok(())
             }
+            Expr::Bind(base, args, body) => {
+                let mut fields = schema.fields.clone();
+                *base = fields.len();
+                for (name, value) in args {
+                    value.resolve(schema)?;
+                    fields.push(Field {
+                        name: name.clone(),
+                        ty: value.data_type(),
+                        nullable: true,
+                    });
+                }
+                body.resolve(&Schema::new(fields))
+            }
             Expr::Case(arms, other) => {
                 for (c, v) in arms {
                     c.resolve(schema)?;
@@ -648,6 +715,18 @@ impl Expr {
                     walk(a, out);
                     v.iter().for_each(|e| walk(e, out));
                 }
+                Expr::Bind(_, args, body) => {
+                    let mut inside = Vec::new();
+                    walk(body, &mut inside);
+                    for (_, v) in args {
+                        walk(v, out);
+                    }
+                    for n in inside {
+                        if !args.iter().any(|a| a.0 == n) && !out.contains(&n) {
+                            out.push(n);
+                        }
+                    }
+                }
                 Expr::Case(arms, other) => {
                     for (c, v) in arms {
                         walk(c, out);
@@ -681,6 +760,7 @@ impl Expr {
             | Expr::Or(_)
             | Expr::Not(_) => DataType::Boolean,
             Expr::Call(f, args) => f.result_type(args),
+            Expr::Bind(_, _, body) => body.data_type(),
             Expr::Case(arms, other) => {
                 let mut v: Vec<&Expr> = arms.iter().map(|(_, e)| e).collect();
                 if let Some(e) = other {
@@ -804,6 +884,15 @@ impl Expr {
                 Cow::Owned(Value::Text(s))
             }
             Expr::Call(f, args) => Cow::Owned(f.call(args, row)?),
+            Expr::Bind(base, args, body) => {
+                let mut wider: Vec<Value> = row.iter().take(*base).cloned().collect();
+                wider.resize(*base, Value::Null);
+                for (_, value) in args {
+                    let v = value.value(&wider)?.into_owned();
+                    wider.push(v);
+                }
+                Cow::Owned(body.value(&wider)?.into_owned())
+            }
             Expr::Case(arms, other) => {
                 for (c, v) in arms {
                     if c.eval(row)? {

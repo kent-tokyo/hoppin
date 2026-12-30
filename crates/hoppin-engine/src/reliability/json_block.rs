@@ -61,7 +61,7 @@ fn quote(out: &mut String, text: &str) {
 }
 
 /// Java's `Double.toString`.
-fn java_double(x: f64) -> String {
+pub(crate) fn java_double(x: f64) -> String {
     let a = x.abs();
     if x == 0.0 || (1e-3..1e7).contains(&a) {
         let mut s = format!("{x}");
@@ -164,5 +164,99 @@ impl Transform for JsonBlock {
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         Ok(Box::new(self.take().into_iter().map(Ok)))
+    }
+}
+
+/// The blocks written to files, as Hop's JSON Output writes them: with a
+/// block size, `name_0.json`, `name_1.json` and so on; without one, `file`.
+pub struct BlockFile {
+    block: JsonBlock,
+    target: std::path::PathBuf,
+    files: Vec<hoppin_core::output::OutputFile>,
+    written: usize,
+    /// A file is made, empty, when there are no rows.
+    create_empty: bool,
+}
+
+impl BlockFile {
+    pub fn new(target: std::path::PathBuf, options: JsonBlockOptions, create_empty: bool) -> Self {
+        Self {
+            block: JsonBlock::new(options),
+            target,
+            files: Vec::new(),
+            written: 0,
+            create_empty,
+        }
+    }
+
+    pub fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.block.output_schema(schema).map(|_| ())
+    }
+
+    pub fn write(&mut self, row: &Row) -> Result<(), DataError> {
+        if let Outcome::Keep(mut row) = self.block.apply(row.clone())? {
+            self.put(row.values.pop())?;
+        }
+        Ok(())
+    }
+
+    fn put(&mut self, value: Option<Value>) -> Result<(), DataError> {
+        use std::io::Write;
+        let text = match value {
+            Some(Value::Text(text)) => text,
+            _ => String::new(),
+        };
+        let failed = |e: String| err(&e);
+        let target = if self.block.c.size > 0 {
+            numbered(&self.target, self.written)
+        } else {
+            self.target.clone()
+        };
+        let mut file =
+            hoppin_core::output::OutputFile::create(&target).map_err(|e| failed(e.to_string()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|e| failed(e.to_string()))?;
+        self.files.push(file);
+        self.written += 1;
+        Ok(())
+    }
+
+    pub fn finish(&mut self) -> Result<(), DataError> {
+        if let Some(mut row) = self.block.take() {
+            self.put(row.values.pop())?;
+        }
+        if self.written == 0 && self.create_empty {
+            self.put(None)?;
+        }
+        Ok(())
+    }
+
+    pub fn take_files(&mut self) -> Vec<hoppin_core::output::OutputFile> {
+        std::mem::take(&mut self.files)
+    }
+}
+
+/// `out.json` -> `out_3.json`.
+fn numbered(path: &std::path::Path, n: usize) -> std::path::PathBuf {
+    let mut name = path.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!("_{n}"));
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    path.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn numbered_files_keep_the_extension() {
+        let numbered = |p: &str| super::numbered(std::path::Path::new(p), 2);
+        assert_eq!(numbered("a/out.json"), std::path::Path::new("a/out_2.json"));
+        assert_eq!(
+            numbered("out.js.json"),
+            std::path::Path::new("out.js_2.json")
+        );
+        assert_eq!(numbered("out"), std::path::Path::new("out_2"));
     }
 }

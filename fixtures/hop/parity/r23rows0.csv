@@ -1,0 +1,14 @@
+id,s,part,nr
+1,Alpha,Alph,1
+1,Alpha,,2
+2,beta,bet,1
+2,beta,,2
+3,Gamma Ray,G,1
+3,Gamma Ray,mm,2
+3,Gamma Ray, R,3
+3,Gamma Ray,y,4
+4,delta,delt,1
+4,delta,,2
+5,Epsilon,Epsilon,1
+6,zeta,zet,1
+6,zeta,,2

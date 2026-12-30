@@ -36,8 +36,8 @@ mod threaded;
 pub(crate) use build::{Built, build_cached};
 use build::{InputThread, step_report};
 use outputs::{
-    BoundedOut, CsvOut, CsvTarget, DurableOut, FileOut, JsonGroupFileOut, JsonOut, MemOut,
-    ParquetOut, XlsxOut, XmlOut, delimiter, encoding, temp_name,
+    BoundedOut, CsvOut, CsvTarget, DurableOut, FileOut, JsonBlockFileOut, JsonGroupFileOut,
+    JsonOut, MemOut, ParquetOut, XlsxOut, XmlOut, delimiter, encoding, temp_name,
 };
 use reject_log::RejectLog;
 use segment::{OutputSpec, Segment, Tail, Unit, run_segment, spawn_input};
@@ -293,6 +293,8 @@ impl Inbox {
 /// An output written but not yet committed.
 enum Pending {
     File(OutputFile),
+    /// One step's numbered files.
+    Files(Vec<OutputFile>),
     Rename {
         temp: PathBuf,
         target: PathBuf,
@@ -309,6 +311,10 @@ impl Pending {
                 let target = f.target().to_path_buf();
                 f.commit().map_err(|e| format!("{}: {e}", target.display()))
             }
+            Pending::Files(files) => files.into_iter().try_for_each(|f| {
+                let target = f.target().to_path_buf();
+                f.commit().map_err(|e| format!("{}: {e}", target.display()))
+            }),
             Pending::Rename { temp, target } => {
                 std::fs::rename(&temp, &target).map_err(|e| format!("{}: {e}", target.display()))
             }
@@ -320,6 +326,7 @@ impl Pending {
     fn abort(self) {
         match self {
             Pending::File(f) => drop(f),
+            Pending::Files(f) => drop(f),
             Pending::Rename { temp, .. } => {
                 let _ = std::fs::remove_file(temp);
             }

@@ -286,6 +286,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             if d.transaction {
                 let _ = writeln!(o, "transaction = true");
             }
+            if d.batch_size > 0 {
+                let _ = writeln!(o, "batch-size = {}", d.batch_size);
+            }
             if d.single_statement {
                 let _ = writeln!(o, "single-statement = true");
             }
@@ -326,6 +329,13 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             ] {
                 if n > 0 {
                     let _ = writeln!(o, "{key} = {n}");
+                }
+            }
+        }
+        StepKind::Neo4jCsv(c) => {
+            if let Ok(toml::Value::Table(table)) = toml::Value::try_from(&**c) {
+                for (key, value) in table {
+                    let _ = writeln!(o, "{key} = {value}");
                 }
             }
         }

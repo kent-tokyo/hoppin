@@ -136,6 +136,7 @@ impl Transform for GroupBy {
                         a.func,
                         AggFn::Sum
                             | AggFn::Avg
+                            | AggFn::AvgHop
                             | AggFn::Min
                             | AggFn::Max
                             | AggFn::Count
@@ -180,7 +181,9 @@ impl Transform for GroupBy {
             let ty = col.map(|i| input.fields[i].ty).unwrap_or(DataType::Integer);
             let out = match a.func {
                 AggFn::Sum => numeric(ty),
-                AggFn::Avg | AggFn::Median if ty == DataType::Float => DataType::Float,
+                AggFn::Avg | AggFn::AvgHop | AggFn::Median if ty == DataType::Float => {
+                    DataType::Float
+                }
                 AggFn::Median if ty == DataType::Integer => DataType::Decimal {
                     precision: 38,
                     scale: 1,
@@ -192,7 +195,7 @@ impl Transform for GroupBy {
                     },
                     other => other,
                 },
-                AggFn::Avg => DataType::Decimal {
+                AggFn::Avg | AggFn::AvgHop => DataType::Decimal {
                     precision: 38,
                     scale: DIV_SCALE as u8,
                 },
@@ -261,6 +264,7 @@ impl Transform for GroupBy {
                 (
                     AggFn::Sum
                     | AggFn::Avg
+                    | AggFn::AvgHop
                     | AggFn::Median
                     | AggFn::Percentile(_)
                     | AggFn::NearestRank(_)

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.36] - 2026-12-30
+
+### Added
+
+- Import: a warning names the columns a Hop JavaScript uses as true or false, where Hop counts `0` and empty text as true and Hoppin does not.
+- A `json-block-output` step, and the import of Hop's JSON Output into files.
+- A `neo4j-csv` step, and the import of Hop's Neo4j Generate CSV when its graph comes straight from a Neo4j Output.
+- CI now also fails when a command-line option or an HTTP route disappears, or
+  a Python default value or return type changes
+  ([compatibility](docs/compatibility.md)).
+- The test that kills loads and starts them again also runs against PostgreSQL
+  and MySQL, weekly with more scenarios.
+
+### Changed
+
+- The `sql` step keeps decimals of up to 38 digits exactly (it stopped with an error above 15). Quotients and averages have as many places as in `calc`.
+- The `sql` step loads rows while the next ones are read, and a plain `SELECT ... LIMIT` loads only the rows it can use.
+- pgvector upserts imported from Hop send the statements of 500 rows in one
+  round trip (the new `db-query` setting `batch-size`, for
+  `transaction = true` on PostgreSQL). The written table and the error for a
+  failing row are the same. 3,000 rows took 2.5 s instead of 3.1 s on a local
+  server with an HNSW index, and 2.8 s instead of 36 s with about 1 ms of
+  delay on the connection.
+
+### Fixed
+
+- `javascript` steps give the same last digit of `Math.sin`, `Math.cos` and `Math.tan`
+  on every system (macOS differed, also from Hop).
+- A function given a value such as `random()` or `uuid()` and reading it twice (`"diff(x)" = "x - x"`) now calculates the value once; it used to draw a new one for each use.
+- In a `sql` step, a `random()` value from a subquery or `WITH` is the same wherever it is read. Using the name of such a value twice in one `SELECT` is now an error that says how to write it, instead of two different values.
+- Import: the average of a `BigNumber` in Group by is rounded as Hop rounds it (to as many significant digits as the sum), and Calculator's square root of an Integer is rounded to a whole number. The new `avg_hop` aggregate does the former.
+
 ## [0.8.35] - 2026-12-30
 
 ### Added
@@ -1693,7 +1725,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.35...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.36...HEAD
+[0.8.36]: https://github.com/kent-tokyo/hoppin/compare/v0.8.35...v0.8.36
 [0.8.35]: https://github.com/kent-tokyo/hoppin/compare/v0.8.34...v0.8.35
 [0.8.34]: https://github.com/kent-tokyo/hoppin/compare/v0.8.33...v0.8.34
 [0.8.33]: https://github.com/kent-tokyo/hoppin/compare/v0.8.32...v0.8.33

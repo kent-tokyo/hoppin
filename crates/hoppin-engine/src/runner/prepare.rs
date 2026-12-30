@@ -380,6 +380,11 @@ pub(super) fn prepare(
                     .to_string_lossy()
                     .into_owned();
             }
+            if let StepKind::Neo4jCsv(o) = &mut s.kind {
+                o.folder = resolve_path(&o.folder, &opts.base_dir)
+                    .to_string_lossy()
+                    .into_owned();
+            }
             if let StepKind::RunEach(r) = &mut s.kind {
                 r.inherit = inherit.clone();
                 r.base_dir = opts.base_dir.clone();
@@ -523,6 +528,12 @@ pub(super) fn prepare(
                             Some(s) => s.clone(),
                             None => staging.insert(crate::remote::Staging::new()?).clone(),
                         };
+                        if matches!(k, StepKind::JsonBlockFile { options, .. } if options.size > 0)
+                        {
+                            return Err(format!(
+                                "numbered JSON files cannot be written to {remote}"
+                            ));
+                        }
                         staged += 1;
                         Endpoint::Remote {
                             local: s.path(staged, &remote),

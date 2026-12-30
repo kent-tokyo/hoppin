@@ -182,6 +182,7 @@ impl PipelineDef {
                 StepKind::FormatInput(i) => formats::input(&mut o, i),
                 StepKind::FormatOutput(out) => formats::output(&mut o, out),
                 k @ (StepKind::JsonGroupFile { .. }
+                | StepKind::JsonBlockFile { .. }
                 | StepKind::Select { .. }
                 | StepKind::Remove { .. }
                 | StepKind::FromResult { .. }
@@ -217,6 +218,7 @@ impl PipelineDef {
                 | StepKind::Cypher(_)
                 | StepKind::LdapInput(_)
                 | StepKind::LdapOutput(_)
+                | StepKind::Neo4jCsv(_)
                 | StepKind::MongoInput(_)
                 | StepKind::MongoOutput(_)
                 | StepKind::MongoDelete(_)

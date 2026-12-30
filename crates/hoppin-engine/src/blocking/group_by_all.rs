@@ -88,6 +88,7 @@ impl Transform for GroupByAll {
                         a.func,
                         super::AggFn::Sum
                             | super::AggFn::Avg
+                            | super::AggFn::AvgHop
                             | super::AggFn::Min
                             | super::AggFn::Max
                             | super::AggFn::Count

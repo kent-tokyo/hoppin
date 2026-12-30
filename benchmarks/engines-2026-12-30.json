@@ -1,0 +1,935 @@
+{
+  "platform": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "python": "3.13.18",
+  "hoppin": "hoppin 0.8.34",
+  "hoppin_binary_sha256": "be16b5bec9266e99394292ad3b2564a743712e4047526707307c8415e350665d",
+  "polars": "2.2.0",
+  "duckdb": "2.0.1",
+  "runs": 5,
+  "warmup": 1,
+  "results": [
+    {
+      "task": "filter",
+      "label": "Filter rows",
+      "rows": 1000000,
+      "output_rows": 699542,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 0.5326,
+          "median_peak_rss_bytes": 26255360,
+          "samples": [
+            {
+              "seconds": 0.5437,
+              "peak_rss_bytes": 26574848
+            },
+            {
+              "seconds": 0.5447,
+              "peak_rss_bytes": 26165248
+            },
+            {
+              "seconds": 0.5326,
+              "peak_rss_bytes": 26165248
+            },
+            {
+              "seconds": 0.5147,
+              "peak_rss_bytes": 26533888
+            },
+            {
+              "seconds": 0.522,
+              "peak_rss_bytes": 26255360
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 1.2477,
+          "median_peak_rss_bytes": 121913344,
+          "samples": [
+            {
+              "seconds": 1.2427,
+              "peak_rss_bytes": 118509568
+            },
+            {
+              "seconds": 1.2477,
+              "peak_rss_bytes": 122028032
+            },
+            {
+              "seconds": 1.3646,
+              "peak_rss_bytes": 121798656
+            },
+            {
+              "seconds": 1.2481,
+              "peak_rss_bytes": 122068992
+            },
+            {
+              "seconds": 1.2128,
+              "peak_rss_bytes": 121913344
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.305,
+          "median_peak_rss_bytes": 321916928,
+          "samples": [
+            {
+              "seconds": 0.305,
+              "peak_rss_bytes": 320462848
+            },
+            {
+              "seconds": 0.2941,
+              "peak_rss_bytes": 319913984
+            },
+            {
+              "seconds": 0.3487,
+              "peak_rss_bytes": 321916928
+            },
+            {
+              "seconds": 0.2967,
+              "peak_rss_bytes": 322490368
+            },
+            {
+              "seconds": 0.3082,
+              "peak_rss_bytes": 330436608
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.4132,
+          "median_peak_rss_bytes": 296517632,
+          "samples": [
+            {
+              "seconds": 0.445,
+              "peak_rss_bytes": 301420544
+            },
+            {
+              "seconds": 0.4116,
+              "peak_rss_bytes": 284446720
+            },
+            {
+              "seconds": 0.4269,
+              "peak_rss_bytes": 301387776
+            },
+            {
+              "seconds": 0.4132,
+              "peak_rss_bytes": 296517632
+            },
+            {
+              "seconds": 0.3979,
+              "peak_rss_bytes": 292814848
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "calculate",
+      "label": "Calculate two columns",
+      "rows": 1000000,
+      "output_rows": 1000000,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 0.7258,
+          "median_peak_rss_bytes": 27234304,
+          "samples": [
+            {
+              "seconds": 0.7258,
+              "peak_rss_bytes": 27426816
+            },
+            {
+              "seconds": 0.7337,
+              "peak_rss_bytes": 27234304
+            },
+            {
+              "seconds": 0.7037,
+              "peak_rss_bytes": 27467776
+            },
+            {
+              "seconds": 0.7155,
+              "peak_rss_bytes": 27119616
+            },
+            {
+              "seconds": 0.7467,
+              "peak_rss_bytes": 27017216
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 1.6504,
+          "median_peak_rss_bytes": 123142144,
+          "samples": [
+            {
+              "seconds": 1.6504,
+              "peak_rss_bytes": 118759424
+            },
+            {
+              "seconds": 1.6579,
+              "peak_rss_bytes": 123731968
+            },
+            {
+              "seconds": 1.8582,
+              "peak_rss_bytes": 123142144
+            },
+            {
+              "seconds": 1.5582,
+              "peak_rss_bytes": 122560512
+            },
+            {
+              "seconds": 1.5324,
+              "peak_rss_bytes": 124215296
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.2775,
+          "median_peak_rss_bytes": 305053696,
+          "samples": [
+            {
+              "seconds": 0.3496,
+              "peak_rss_bytes": 297488384
+            },
+            {
+              "seconds": 0.3531,
+              "peak_rss_bytes": 305700864
+            },
+            {
+              "seconds": 0.2775,
+              "peak_rss_bytes": 300810240
+            },
+            {
+              "seconds": 0.2553,
+              "peak_rss_bytes": 314171392
+            },
+            {
+              "seconds": 0.2744,
+              "peak_rss_bytes": 305053696
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.4334,
+          "median_peak_rss_bytes": 374296576,
+          "samples": [
+            {
+              "seconds": 0.4356,
+              "peak_rss_bytes": 348397568
+            },
+            {
+              "seconds": 0.4751,
+              "peak_rss_bytes": 374296576
+            },
+            {
+              "seconds": 0.4092,
+              "peak_rss_bytes": 390356992
+            },
+            {
+              "seconds": 0.4277,
+              "peak_rss_bytes": 383135744
+            },
+            {
+              "seconds": 0.4334,
+              "peak_rss_bytes": 341450752
+            }
+          ]
+        },
+        "hoppin javascript": {
+          "median_seconds": 6.7566,
+          "median_peak_rss_bytes": 29810688,
+          "samples": [
+            {
+              "seconds": 8.4133,
+              "peak_rss_bytes": 29609984
+            },
+            {
+              "seconds": 7.4451,
+              "peak_rss_bytes": 29810688
+            },
+            {
+              "seconds": 6.63,
+              "peak_rss_bytes": 31465472
+            },
+            {
+              "seconds": 6.4809,
+              "peak_rss_bytes": 29704192
+            },
+            {
+              "seconds": 6.7566,
+              "peak_rss_bytes": 29859840
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "group",
+      "label": "Group by two columns",
+      "rows": 1000000,
+      "output_rows": 64,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 0.3159,
+          "median_peak_rss_bytes": 24739840,
+          "samples": [
+            {
+              "seconds": 0.3076,
+              "peak_rss_bytes": 25751552
+            },
+            {
+              "seconds": 0.3159,
+              "peak_rss_bytes": 24731648
+            },
+            {
+              "seconds": 0.3288,
+              "peak_rss_bytes": 25817088
+            },
+            {
+              "seconds": 0.36,
+              "peak_rss_bytes": 24694784
+            },
+            {
+              "seconds": 0.309,
+              "peak_rss_bytes": 24739840
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 1.5648,
+          "median_peak_rss_bytes": 139927552,
+          "samples": [
+            {
+              "seconds": 1.3846,
+              "peak_rss_bytes": 136962048
+            },
+            {
+              "seconds": 1.8049,
+              "peak_rss_bytes": 137113600
+            },
+            {
+              "seconds": 1.6064,
+              "peak_rss_bytes": 140509184
+            },
+            {
+              "seconds": 1.5648,
+              "peak_rss_bytes": 140681216
+            },
+            {
+              "seconds": 1.4707,
+              "peak_rss_bytes": 139927552
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.2092,
+          "median_peak_rss_bytes": 224813056,
+          "samples": [
+            {
+              "seconds": 0.2033,
+              "peak_rss_bytes": 220626944
+            },
+            {
+              "seconds": 0.2092,
+              "peak_rss_bytes": 224681984
+            },
+            {
+              "seconds": 0.2209,
+              "peak_rss_bytes": 224813056
+            },
+            {
+              "seconds": 0.2207,
+              "peak_rss_bytes": 230260736
+            },
+            {
+              "seconds": 0.2004,
+              "peak_rss_bytes": 228466688
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.2571,
+          "median_peak_rss_bytes": 174653440,
+          "samples": [
+            {
+              "seconds": 0.2615,
+              "peak_rss_bytes": 174653440
+            },
+            {
+              "seconds": 0.2403,
+              "peak_rss_bytes": 174718976
+            },
+            {
+              "seconds": 0.3107,
+              "peak_rss_bytes": 174366720
+            },
+            {
+              "seconds": 0.2571,
+              "peak_rss_bytes": 174526464
+            },
+            {
+              "seconds": 0.2452,
+              "peak_rss_bytes": 206696448
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "sort",
+      "label": "Sort by three text columns",
+      "rows": 1000000,
+      "output_rows": 1000000,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 1.3102,
+          "median_peak_rss_bytes": 345759744,
+          "samples": [
+            {
+              "seconds": 1.446,
+              "peak_rss_bytes": 345759744
+            },
+            {
+              "seconds": 1.3401,
+              "peak_rss_bytes": 345362432
+            },
+            {
+              "seconds": 1.2603,
+              "peak_rss_bytes": 345939968
+            },
+            {
+              "seconds": 1.2781,
+              "peak_rss_bytes": 346349568
+            },
+            {
+              "seconds": 1.3102,
+              "peak_rss_bytes": 345571328
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 2.2976,
+          "median_peak_rss_bytes": 215252992,
+          "samples": [
+            {
+              "seconds": 2.4471,
+              "peak_rss_bytes": 215252992
+            },
+            {
+              "seconds": 2.3383,
+              "peak_rss_bytes": 215564288
+            },
+            {
+              "seconds": 2.2811,
+              "peak_rss_bytes": 215080960
+            },
+            {
+              "seconds": 2.2976,
+              "peak_rss_bytes": 215412736
+            },
+            {
+              "seconds": 2.2484,
+              "peak_rss_bytes": 215183360
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.3626,
+          "median_peak_rss_bytes": 544645120,
+          "samples": [
+            {
+              "seconds": 0.3705,
+              "peak_rss_bytes": 544645120
+            },
+            {
+              "seconds": 0.3755,
+              "peak_rss_bytes": 541937664
+            },
+            {
+              "seconds": 0.3626,
+              "peak_rss_bytes": 540160000
+            },
+            {
+              "seconds": 0.3544,
+              "peak_rss_bytes": 546406400
+            },
+            {
+              "seconds": 0.36,
+              "peak_rss_bytes": 557621248
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.5002,
+          "median_peak_rss_bytes": 488259584,
+          "samples": [
+            {
+              "seconds": 0.5297,
+              "peak_rss_bytes": 507654144
+            },
+            {
+              "seconds": 0.5096,
+              "peak_rss_bytes": 486879232
+            },
+            {
+              "seconds": 0.4971,
+              "peak_rss_bytes": 488259584
+            },
+            {
+              "seconds": 0.4961,
+              "peak_rss_bytes": 477782016
+            },
+            {
+              "seconds": 0.5002,
+              "peak_rss_bytes": 496332800
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "join",
+      "label": "Left join a 100,000-row table",
+      "rows": 1000000,
+      "output_rows": 1000000,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 1.1477,
+          "median_peak_rss_bytes": 209727488,
+          "samples": [
+            {
+              "seconds": 1.2761,
+              "peak_rss_bytes": 209952768
+            },
+            {
+              "seconds": 1.214,
+              "peak_rss_bytes": 209727488
+            },
+            {
+              "seconds": 1.1303,
+              "peak_rss_bytes": 208994304
+            },
+            {
+              "seconds": 1.1477,
+              "peak_rss_bytes": 210440192
+            },
+            {
+              "seconds": 1.1365,
+              "peak_rss_bytes": 208822272
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 1.6021,
+          "median_peak_rss_bytes": 131551232,
+          "samples": [
+            {
+              "seconds": 1.7631,
+              "peak_rss_bytes": 131915776
+            },
+            {
+              "seconds": 1.6676,
+              "peak_rss_bytes": 131551232
+            },
+            {
+              "seconds": 1.5842,
+              "peak_rss_bytes": 131117056
+            },
+            {
+              "seconds": 1.6021,
+              "peak_rss_bytes": 132218880
+            },
+            {
+              "seconds": 1.5905,
+              "peak_rss_bytes": 131207168
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.3104,
+          "median_peak_rss_bytes": 360779776,
+          "samples": [
+            {
+              "seconds": 0.3333,
+              "peak_rss_bytes": 361783296
+            },
+            {
+              "seconds": 0.3104,
+              "peak_rss_bytes": 360108032
+            },
+            {
+              "seconds": 0.305,
+              "peak_rss_bytes": 358723584
+            },
+            {
+              "seconds": 0.3051,
+              "peak_rss_bytes": 362668032
+            },
+            {
+              "seconds": 0.3143,
+              "peak_rss_bytes": 360779776
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.4347,
+          "median_peak_rss_bytes": 192040960,
+          "samples": [
+            {
+              "seconds": 0.4379,
+              "peak_rss_bytes": 192040960
+            },
+            {
+              "seconds": 0.3979,
+              "peak_rss_bytes": 192012288
+            },
+            {
+              "seconds": 0.385,
+              "peak_rss_bytes": 194572288
+            },
+            {
+              "seconds": 0.4366,
+              "peak_rss_bytes": 189714432
+            },
+            {
+              "seconds": 0.4347,
+              "peak_rss_bytes": 192892928
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "distinct",
+      "label": "Distinct values of three columns",
+      "rows": 1000000,
+      "output_rows": 1280,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 0.4751,
+          "median_peak_rss_bytes": 25583616,
+          "samples": [
+            {
+              "seconds": 0.4751,
+              "peak_rss_bytes": 25292800
+            },
+            {
+              "seconds": 0.4994,
+              "peak_rss_bytes": 25096192
+            },
+            {
+              "seconds": 0.5211,
+              "peak_rss_bytes": 25710592
+            },
+            {
+              "seconds": 0.4051,
+              "peak_rss_bytes": 25583616
+            },
+            {
+              "seconds": 0.4624,
+              "peak_rss_bytes": 27541504
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 0.9491,
+          "median_peak_rss_bytes": 78716928,
+          "samples": [
+            {
+              "seconds": 0.9491,
+              "peak_rss_bytes": 78884864
+            },
+            {
+              "seconds": 0.8768,
+              "peak_rss_bytes": 79065088
+            },
+            {
+              "seconds": 0.8709,
+              "peak_rss_bytes": 78651392
+            },
+            {
+              "seconds": 0.9843,
+              "peak_rss_bytes": 78716928
+            },
+            {
+              "seconds": 0.9604,
+              "peak_rss_bytes": 78708736
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.216,
+          "median_peak_rss_bytes": 228564992,
+          "samples": [
+            {
+              "seconds": 0.2158,
+              "peak_rss_bytes": 227684352
+            },
+            {
+              "seconds": 0.216,
+              "peak_rss_bytes": 233619456
+            },
+            {
+              "seconds": 0.2121,
+              "peak_rss_bytes": 227516416
+            },
+            {
+              "seconds": 0.2369,
+              "peak_rss_bytes": 228564992
+            },
+            {
+              "seconds": 0.284,
+              "peak_rss_bytes": 229392384
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.2568,
+          "median_peak_rss_bytes": 174518272,
+          "samples": [
+            {
+              "seconds": 0.2568,
+              "peak_rss_bytes": 174518272
+            },
+            {
+              "seconds": 0.2538,
+              "peak_rss_bytes": 174604288
+            },
+            {
+              "seconds": 0.2554,
+              "peak_rss_bytes": 174514176
+            },
+            {
+              "seconds": 0.2969,
+              "peak_rss_bytes": 174411776
+            },
+            {
+              "seconds": 0.3175,
+              "peak_rss_bytes": 174628864
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "window",
+      "label": "Previous value per group",
+      "rows": 1000000,
+      "output_rows": 1000000,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 1.5172,
+          "median_peak_rss_bytes": 346468352,
+          "samples": [
+            {
+              "seconds": 1.4839,
+              "peak_rss_bytes": 346284032
+            },
+            {
+              "seconds": 1.4244,
+              "peak_rss_bytes": 346468352
+            },
+            {
+              "seconds": 1.5172,
+              "peak_rss_bytes": 346058752
+            },
+            {
+              "seconds": 1.5582,
+              "peak_rss_bytes": 346640384
+            },
+            {
+              "seconds": 1.5601,
+              "peak_rss_bytes": 346923008
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 3.5067,
+          "median_peak_rss_bytes": 247214080,
+          "samples": [
+            {
+              "seconds": 3.4089,
+              "peak_rss_bytes": 244097024
+            },
+            {
+              "seconds": 4.3203,
+              "peak_rss_bytes": 247394304
+            },
+            {
+              "seconds": 3.5067,
+              "peak_rss_bytes": 247742464
+            },
+            {
+              "seconds": 3.4416,
+              "peak_rss_bytes": 247214080
+            },
+            {
+              "seconds": 3.5099,
+              "peak_rss_bytes": 245334016
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.4586,
+          "median_peak_rss_bytes": 531681280,
+          "samples": [
+            {
+              "seconds": 0.4586,
+              "peak_rss_bytes": 531681280
+            },
+            {
+              "seconds": 0.4826,
+              "peak_rss_bytes": 528736256
+            },
+            {
+              "seconds": 0.4835,
+              "peak_rss_bytes": 531849216
+            },
+            {
+              "seconds": 0.4545,
+              "peak_rss_bytes": 524840960
+            },
+            {
+              "seconds": 0.4491,
+              "peak_rss_bytes": 534515712
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.6676,
+          "median_peak_rss_bytes": 603041792,
+          "samples": [
+            {
+              "seconds": 0.6676,
+              "peak_rss_bytes": 603041792
+            },
+            {
+              "seconds": 0.7151,
+              "peak_rss_bytes": 560357376
+            },
+            {
+              "seconds": 0.6363,
+              "peak_rss_bytes": 609787904
+            },
+            {
+              "seconds": 0.6332,
+              "peak_rss_bytes": 524533760
+            },
+            {
+              "seconds": 0.6957,
+              "peak_rss_bytes": 614363136
+            }
+          ]
+        }
+      }
+    },
+    {
+      "task": "startup",
+      "label": "Start-up (one row)",
+      "rows": 1,
+      "output_rows": 1,
+      "engines": {
+        "hoppin": {
+          "median_seconds": 0.005,
+          "median_peak_rss_bytes": 0,
+          "samples": [
+            {
+              "seconds": 0.0056,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.005,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.0048,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.0048,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.005,
+              "peak_rss_bytes": 0
+            }
+          ]
+        },
+        "hoppin sql": {
+          "median_seconds": 0.0072,
+          "median_peak_rss_bytes": 0,
+          "samples": [
+            {
+              "seconds": 0.0082,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.0083,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.0068,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.0068,
+              "peak_rss_bytes": 0
+            },
+            {
+              "seconds": 0.0072,
+              "peak_rss_bytes": 0
+            }
+          ]
+        },
+        "polars": {
+          "median_seconds": 0.1521,
+          "median_peak_rss_bytes": 100978688,
+          "samples": [
+            {
+              "seconds": 0.1576,
+              "peak_rss_bytes": 101015552
+            },
+            {
+              "seconds": 0.1545,
+              "peak_rss_bytes": 100913152
+            },
+            {
+              "seconds": 0.1521,
+              "peak_rss_bytes": 100929536
+            },
+            {
+              "seconds": 0.1479,
+              "peak_rss_bytes": 101117952
+            },
+            {
+              "seconds": 0.1451,
+              "peak_rss_bytes": 100978688
+            }
+          ]
+        },
+        "duckdb": {
+          "median_seconds": 0.1234,
+          "median_peak_rss_bytes": 90050560,
+          "samples": [
+            {
+              "seconds": 0.1575,
+              "peak_rss_bytes": 90234880
+            },
+            {
+              "seconds": 0.1189,
+              "peak_rss_bytes": 89989120
+            },
+            {
+              "seconds": 0.118,
+              "peak_rss_bytes": 90009600
+            },
+            {
+              "seconds": 0.1234,
+              "peak_rss_bytes": 90050560
+            },
+            {
+              "seconds": 0.1407,
+              "peak_rss_bytes": 90095616
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

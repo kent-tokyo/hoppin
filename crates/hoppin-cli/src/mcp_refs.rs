@@ -195,6 +195,7 @@ impl Refs {
             | StepKind::JsonInput { file: f, .. }
             | StepKind::JsonOutput { file: f, .. }
             | StepKind::JsonGroupFile { file: f, .. }
+            | StepKind::JsonBlockFile { file: f, .. }
             | StepKind::XmlOutput { file: f, .. }
             | StepKind::ParquetInput { file: f, .. }
             | StepKind::XmlInput { file: f, .. }
@@ -307,6 +308,7 @@ impl Refs {
             | StepKind::Cypher(_)
             | StepKind::LdapInput(_)
             | StepKind::LdapOutput(_)
+            | StepKind::Neo4jCsv(_)
             | StepKind::MongoInput(_)
             | StepKind::MongoOutput(_)
             | StepKind::MongoDelete(_)
