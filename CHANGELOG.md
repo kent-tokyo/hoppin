@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- With three or more CPUs, CSV outputs that cannot reject a row (UTF-8, no
+  NULL tokens, trimming or validation) turn rows into text on several
+  threads, and `sort` prepares its keys on several threads. Files are
+  unchanged. With 1,000,000 rows on 4 CPUs, a sort took 1.55 s instead of
+  1.79 s, a join 1.28 s instead of 1.42 s and a plain CSV copy 0.46 s instead
+  of 0.50 s; pipelines that write many rows use about 15 MB more memory.
+
 ## [0.8.37] - 2026-12-30
 
 ### Added

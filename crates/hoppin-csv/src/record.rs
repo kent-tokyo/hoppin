@@ -166,6 +166,89 @@ pub struct CsvSink<W: Write> {
     line: Vec<u8>,
 }
 
+impl<W: Write> CsvSink<W> {
+    /// How to turn rows into the same lines as this sink, after `begin`, on
+    /// another thread: the bytes go back in with [`CsvSink::append`].
+    pub fn lines(&self) -> CsvLines {
+        CsvLines {
+            options: self.encoder.options().clone(),
+            trim_modes: self.trim_modes.clone(),
+            hop_format: self.hop_format,
+            hop_fix_disabled: self.hop_fix_disabled,
+            safe_csv: self.safe_csv,
+            string_types: self.string_types.clone(),
+            resolved_nulls: self.resolved_nulls.clone(),
+            name: self.name.clone(),
+        }
+    }
+
+    /// Writes the lines of at least one row, made by [`CsvSink::lines`].
+    pub fn append(&mut self, lines: &[u8]) -> Result<(), DataError> {
+        self.header_before_rows()?;
+        self.out.write_all(lines).map_err(|e| self.io(e))?;
+        self.wrote_row = true;
+        Ok(())
+    }
+
+    /// In Hop format the header is written with the first row.
+    fn header_before_rows(&mut self) -> Result<(), DataError> {
+        if !self.hop_format || !self.header || self.header_written || self.header_fields.is_empty()
+        {
+            return Ok(());
+        }
+        match self
+            .encoder
+            .write_hop_line(
+                &self.header_fields,
+                &self.string_types,
+                true,
+                self.hop_fix_disabled,
+                self.safe_csv,
+                &mut self.out,
+            )
+            .map_err(|e| self.io(e))?
+        {
+            Ok(()) => {
+                self.header_written = true;
+                Ok(())
+            }
+            Err(reason) => Err(DataError::new(Location::file(&self.name), reason)),
+        }
+    }
+}
+
+/// See [`CsvSink::lines`].
+pub struct CsvLines {
+    options: ConvertOptions,
+    trim_modes: Vec<Option<String>>,
+    hop_format: bool,
+    hop_fix_disabled: bool,
+    safe_csv: bool,
+    string_types: Vec<bool>,
+    resolved_nulls: Vec<Option<String>>,
+    name: String,
+}
+
+impl CsvLines {
+    /// A sink without a header that keeps its lines in memory.
+    pub fn sink(self) -> CsvSink<Vec<u8>> {
+        let mut sink = CsvSink::new(Vec::new(), &self.options, self.name)
+            .without_header()
+            .with_hop_format(self.hop_format, self.hop_fix_disabled, self.safe_csv);
+        sink.trim_modes = self.trim_modes;
+        sink.string_types = self.string_types;
+        sink.resolved_nulls = self.resolved_nulls;
+        sink
+    }
+}
+
+impl CsvSink<Vec<u8>> {
+    /// The lines written since the last call.
+    pub fn take_lines(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.out)
+    }
+}
+
 /// Appends `v` in decimal, as `{v}` formats it, without the formatter.
 fn push_int(out: &mut String, v: i64) {
     let mut digits = [0u8; 20];
@@ -443,23 +526,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
             ) {
                 return Ok(Some(reason));
             }
-            if self.header && !self.header_written && !self.header_fields.is_empty() {
-                match self
-                    .encoder
-                    .write_hop_line(
-                        &self.header_fields,
-                        &self.string_types,
-                        true,
-                        self.hop_fix_disabled,
-                        self.safe_csv,
-                        &mut self.out,
-                    )
-                    .map_err(|e| self.io(e))?
-                {
-                    Ok(()) => self.header_written = true,
-                    Err(reason) => return Err(DataError::new(Location::file(&self.name), reason)),
-                }
-            }
+            self.header_before_rows()?;
             self.out.write_all(&self.line).map_err(|e| self.io(e))?;
             self.wrote_row = true;
             return Ok(None);

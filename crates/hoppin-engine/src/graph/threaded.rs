@@ -4,7 +4,7 @@
 //! Only for outputs whose rows cannot be rejected: a reject has to be
 //! reported while its row is at hand.
 
-use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::thread::JoinHandle;
 
 use super::*;
@@ -22,6 +22,102 @@ type Written = Result<Option<Pending>, DataError>;
 
 /// Makes the output on the thread that writes it (a CSV sink can't move).
 pub(super) type MakeOut = Box<dyn FnOnce() -> Box<dyn FileOut> + Send>;
+
+/// Turns rows into the bytes of the output, away from the writer.
+type Encode = Box<dyn FnMut(&[Row]) -> Result<Vec<u8>, DataError>>;
+/// Makes an [`Encode`] on the thread that uses it.
+pub(super) type MakeEncode = Box<dyn FnOnce() -> Encode + Send>;
+
+/// More than this many wait for the writer or for rows.
+const MOST_ENCODERS: usize = 3;
+
+type Encoded = (Result<Vec<u8>, DataError>, Vec<Row>);
+
+/// Threads that encode batches in turn; the writer takes the bytes back in
+/// the order it gave the batches out.
+struct Encoders {
+    to: Vec<SyncSender<Vec<Row>>>,
+    from: Vec<Receiver<Encoded>>,
+    /// Batches given out and taken back.
+    given: usize,
+    taken: usize,
+}
+
+impl Encoders {
+    /// `None` when the output cannot encode apart from writing, or there is
+    /// no CPU for it beside the rows' and the writer's.
+    fn start(out: &dyn FileOut) -> Option<Encoders> {
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let n = cpus.saturating_sub(1).min(MOST_ENCODERS);
+        if n < 2 {
+            return None;
+        }
+        let mut to = Vec::new();
+        let mut from = Vec::new();
+        for _ in 0..n {
+            let make = out.encoder()?;
+            let (batch_in, batches) = sync_channel::<Vec<Row>>(1);
+            let (encoded, result) = sync_channel::<Encoded>(1);
+            std::thread::spawn(move || {
+                let mut encode = make();
+                for batch in batches {
+                    let bytes = encode(&batch);
+                    if encoded.send((bytes, batch)).is_err() {
+                        return;
+                    }
+                }
+            });
+            to.push(batch_in);
+            from.push(result);
+        }
+        Some(Encoders {
+            to,
+            from,
+            given: 0,
+            taken: 0,
+        })
+    }
+
+    fn take(
+        &mut self,
+        batch: Vec<Row>,
+        out: &mut dyn FileOut,
+        used: &Sender<Vec<Row>>,
+    ) -> Result<(), DataError> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        if self.given - self.taken == self.to.len() {
+            self.write_next(out, used)?;
+        }
+        self.to[self.given % self.to.len()]
+            .send(batch)
+            .map_err(|_| stopped())?;
+        self.given += 1;
+        Ok(())
+    }
+
+    fn drain(&mut self, out: &mut dyn FileOut, used: &Sender<Vec<Row>>) -> Result<(), DataError> {
+        while self.taken < self.given {
+            self.write_next(out, used)?;
+        }
+        Ok(())
+    }
+
+    fn write_next(
+        &mut self,
+        out: &mut dyn FileOut,
+        used: &Sender<Vec<Row>>,
+    ) -> Result<(), DataError> {
+        let (bytes, batch) = self.from[self.taken % self.from.len()]
+            .recv()
+            .map_err(|_| stopped())?;
+        self.taken += 1;
+        out.append(&bytes?)?;
+        let _ = used.send(batch);
+        Ok(())
+    }
+}
 
 pub(super) struct ThreadedOut {
     batch: Vec<Row>,
@@ -47,17 +143,24 @@ impl ThreadedOut {
             if !ok {
                 return Ok(None);
             }
+            let mut encoders = Encoders::start(&*out);
             for message in rows {
                 match message {
-                    Message::Rows(batch) => {
-                        for row in &batch {
-                            if let Some(reason) = out.write(row)? {
-                                return Err(DataError::new(Location::default(), reason));
+                    Message::Rows(batch) => match &mut encoders {
+                        Some(encoders) => encoders.take(batch, &mut *out, &used_tx)?,
+                        None => {
+                            for row in &batch {
+                                if let Some(reason) = out.write(row)? {
+                                    return Err(DataError::new(Location::default(), reason));
+                                }
                             }
+                            let _ = used_tx.send(batch);
                         }
-                        let _ = used_tx.send(batch);
-                    }
+                    },
                     Message::Finish => {
+                        if let Some(encoders) = &mut encoders {
+                            encoders.drain(&mut *out, &used_tx)?;
+                        }
                         out.finish()?;
                         return Ok(out.pending());
                     }
