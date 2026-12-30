@@ -126,7 +126,11 @@ fn row_errors() {
     fails("s > i", "not a number");
     fails("s and b", "not true or false");
     fails("i / 0", "");
-    fails("i + '9999999999999999999999999999999'", "too many digits");
+    fails(
+        "i + '999999999999999999999999999999999999999'",
+        "too many digits",
+    );
+    fails("i * '99999999999999999999999999999999999999'", "38 at most");
 }
 
 #[test]

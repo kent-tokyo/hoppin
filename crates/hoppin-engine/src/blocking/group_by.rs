@@ -275,10 +275,16 @@ impl Transform for GroupBy {
                 ) => {
                     // The column name is only needed for the reason: not
                     // copied for every row.
-                    let number = num(&Expr::Lit(Value::Null), &row.values[*i]).or_else(|_| {
+                    // `sum` and `avg` also take numbers of up to 38 digits.
+                    let read = if matches!(a.func, AggFn::Sum | AggFn::Avg | AggFn::AvgHop) {
+                        operand
+                    } else {
+                        num
+                    };
+                    let number = read(&Expr::Lit(Value::Null), &row.values[*i]).or_else(|_| {
                         let e =
                             Expr::Idx(*i, a.column.clone().unwrap_or_default(), DataType::String);
-                        num(&e, &row.values[*i])
+                        read(&e, &row.values[*i])
                     });
                     match number {
                         Ok(n) => n,

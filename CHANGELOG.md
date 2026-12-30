@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `+`, `-`, `*`, `/` and `%` in expressions and in `sql`, and `sum` and `avg` of `group-by` and `sql`, keep up to 38 digits (they stopped with an error above 28). Functions such as `round` still read up to 28.
+
+### Fixed
+
+- A `sql` `SUM` or `AVG` of very many very large decimals could overflow its running total.
+
 ## [0.8.37] - 2026-12-30
 
 ### Added

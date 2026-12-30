@@ -30,11 +30,14 @@ use std::path::PathBuf;
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use rust_decimal::Decimal;
 
-use crate::expr::{DIV_SCALE, Expr, Num, dec_value, divide, exact_add, num, numeric};
+use crate::expr::{
+    Arith, DIV_SCALE, Expr, Num, dec_value, divide, exact, exact_add, num, numeric, operand,
+};
 use crate::spill::{
     DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, compact, row_size, sort_rows, value_size,
 };
 use crate::transform::{Outcome, Rows, Transform};
+use crate::wide::Wide;
 
 #[cfg(test)]
 #[path = "../tests/unit/blocking_tests.rs"]

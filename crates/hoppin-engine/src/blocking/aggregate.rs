@@ -295,11 +295,7 @@ impl Variance {
 }
 
 pub(super) fn num_as_float(n: Num) -> f64 {
-    match n {
-        Num::Float(f) => f,
-        Num::Int(i) => i as f64,
-        Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
-    }
+    n.float()
 }
 
 pub(super) fn add(a: Option<Num>, b: Num) -> Result<Option<Num>, String> {
@@ -309,19 +305,19 @@ pub(super) fn add(a: Option<Num>, b: Num) -> Result<Option<Num>, String> {
             Some(s) => Num::Int(s),
             None => Num::Dec(Decimal::from(x) + Decimal::from(y)),
         },
-        (Num::Float(x), y) | (y, Num::Float(x)) => Num::Float(
-            x + match y {
-                Num::Float(f) => f,
-                Num::Int(i) => i as f64,
-                Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
-            },
-        ),
-        (x, y) => Num::Dec(
-            x.dec()
-                .zip(y.dec())
-                .and_then(|(p, q)| exact_add(p, q))
-                .ok_or("the sum has more digits than can be kept (28 at most)")?,
-        ),
+        (Num::Float(x), y) | (y, Num::Float(x)) => Num::Float(x + y.float()),
+        (x, y) => {
+            if let Some(sum) = x.dec().zip(y.dec()).and_then(|(p, q)| exact_add(p, q)) {
+                Num::Dec(sum)
+            } else {
+                let sum = x.wide().zip(y.wide()).ok_or("number out of range")?;
+                Num::Wide(
+                    sum.0
+                        .add(sum.1)
+                        .map_err(|_| "the sum has more digits than can be kept (38 at most)")?,
+                )
+            }
+        }
     }))
 }
 
@@ -333,7 +329,11 @@ pub(super) fn value_num(v: &Value) -> Option<Num> {
     match v {
         Value::Int(i) => Some(Num::Int(*i)),
         Value::Float(f) => Some(Num::Float(*f)),
-        Value::Decimal(s) => s.parse().ok().map(Num::Dec),
+        // Never rounded: a sum can have more digits than a `Decimal` keeps.
+        Value::Decimal(s) => Decimal::from_str_exact(s)
+            .ok()
+            .map(Num::Dec)
+            .or_else(|| Wide::parse(s).map(Num::Wide)),
         _ => None,
     }
 }
@@ -542,7 +542,7 @@ impl State {
                 None => Value::Null,
                 Some(Num::Float(f)) => Value::Float(f / c as f64),
                 Some(n) => match n.dec() {
-                    Some(d) => {
+                    Some(d) if divide(d, Decimal::from(c)).is_ok() => {
                         let mut mean =
                             divide(d, Decimal::from(c)).map_err(|e| format!("avg(): {e}"))?;
                         if f == AggFn::AvgHop {
@@ -550,7 +550,7 @@ impl State {
                         }
                         dec_value(mean)
                     }
-                    None => Value::Null,
+                    _ => exact(n, Arith::Div, Num::Int(c)).map_err(|e| format!("avg(): {e}"))?,
                 },
             },
             State::Min(v) | State::Max(v) => v,

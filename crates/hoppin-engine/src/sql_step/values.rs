@@ -11,13 +11,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use hoppin_core::data::{DataType, Value};
 use hoppin_core::date::{parse_date, parse_timestamp};
+use num_bigint::BigInt;
 use rusqlite::Connection;
 use rusqlite::functions::{Aggregate, Context, FunctionFlags, WindowAggregate};
 use rusqlite::types::{Value as Sql, ValueRef};
 use rust_decimal::Decimal;
 
-use crate::expr::{self, Expr};
+use crate::expr::{self, Arith, Expr, Num};
 use crate::transform::cast;
+use crate::wide::{self, Wide};
 
 /// First byte of a negative number, of zero and of a positive one.
 const NEGATIVE: u8 = 0x40;
@@ -250,8 +252,8 @@ pub(super) struct Conversion {
 pub(super) struct Sum {
     /// In units of 10^-10.
     small: i128,
-    /// What has more places.
-    rest: Decimal,
+    /// What has more places or digits than `small` takes, in units of 10^-38.
+    rest: BigInt,
     /// Values that were decimals.
     decimals: i64,
     count: i64,
@@ -259,21 +261,42 @@ pub(super) struct Sum {
 
 const SMALL_PLACES: u32 = 10;
 
+fn too_long() -> String {
+    "the sum has more digits than can be kept (38 at most)".into()
+}
+
+/// `w` in units of 10^-38.
+fn units(w: Wide) -> BigInt {
+    let (mantissa, scale) = w.parts();
+    BigInt::from(mantissa) * BigInt::from(10u32).pow(wide::DIGITS - scale)
+}
+
 impl Sum {
+    /// Adds `units` of 10^-10, moving what does not fit to `rest`.
+    fn add_small(&mut self, units: i128) {
+        match self.small.checked_add(units) {
+            Some(n) => self.small = n,
+            None => {
+                let ten = BigInt::from(10u32).pow(wide::DIGITS - SMALL_PLACES);
+                self.rest += BigInt::from(self.small) * ten;
+                self.small = units;
+            }
+        }
+    }
+
     pub(super) fn add(&mut self, v: ValueRef<'_>, sign: i64) -> Result<(), String> {
-        let units = 10i128.pow(SMALL_PLACES);
         match v {
             ValueRef::Null => return Ok(()),
-            ValueRef::Integer(i) => self.small += i128::from(i) * units * i128::from(sign),
+            ValueRef::Integer(i) => {
+                self.add_small(i128::from(i) * 10i128.pow(SMALL_PLACES) * i128::from(sign));
+            }
             ValueRef::Blob(b) => {
                 self.decimals += sign;
                 match scaled(b)? {
-                    Some(n) => self.small += n * i128::from(sign),
+                    Some(n) => self.add_small(n * i128::from(sign)),
                     None => {
-                        let d = Decimal::from_str_exact(&decode(b)?)
-                            .map_err(|_| "a value has more digits than can be added (28)")?;
-                        self.rest = expr::exact_add(self.rest, d * Decimal::from(sign))
-                            .ok_or("the sum has more digits than can be kept")?;
+                        let d = Wide::parse(&decode(b)?).ok_or_else(too_long)?;
+                        self.rest += units(d) * sign;
                     }
                 }
             }
@@ -283,23 +306,24 @@ impl Sum {
         Ok(())
     }
 
-    fn total(&self) -> Result<Decimal, String> {
-        let long = || "the sum has more digits than can be kept".to_string();
-        let mut n = self.small;
-        let mut places = SMALL_PLACES;
-        while places > 0 && n % 10 == 0 {
-            n /= 10;
+    /// Without zeros at the end.
+    fn total(&self) -> Result<Wide, String> {
+        let ten = BigInt::from(10u32);
+        let mut n = BigInt::from(self.small) * ten.pow(wide::DIGITS - SMALL_PLACES) + &self.rest;
+        let mut places = wide::DIGITS;
+        while places > 0 && &n % 10u32 == BigInt::ZERO {
+            n /= 10u32;
             places -= 1;
         }
-        let small = Decimal::try_from_i128_with_scale(n, places).map_err(|_| long())?;
-        expr::exact_add(small, self.rest).ok_or_else(long)
+        let n = i128::try_from(n).map_err(|_| too_long())?;
+        Wide::new(n, places).ok_or_else(too_long)
     }
 
     pub(super) fn sum(&self) -> Result<Sql, String> {
         if self.count == 0 {
             return Ok(Sql::Null);
         }
-        let d = self.total()?.normalize().to_string();
+        let d = self.total()?.to_string();
         if self.decimals == 0 {
             return d
                 .parse()
@@ -313,9 +337,16 @@ impl Sum {
         if self.count == 0 {
             return Ok(Sql::Null);
         }
-        let q = expr::divide(self.total()?, Decimal::from(self.count))
+        let total = self.total()?;
+        let total = Decimal::from_str_exact(&total.to_string())
+            .map(Num::Dec)
+            .unwrap_or(Num::Wide(total));
+        let q = expr::exact(total, Arith::Div, Num::Int(self.count))
             .map_err(|e| format!("avg(): {e}"))?;
-        blob(&q.to_string()).map_err(|e| format!("avg(): {e}"))
+        let Value::Decimal(q) = q else {
+            return Err("avg(): not a number".into());
+        };
+        blob(&q).map_err(|e| format!("avg(): {e}"))
     }
 }
 

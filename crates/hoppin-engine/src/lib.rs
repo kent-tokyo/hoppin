@@ -36,6 +36,7 @@ pub mod hop_field_split;
 mod hop_number_format;
 mod http_service;
 pub mod trino;
+mod wide;
 pub use hop_number_format::supports as supports_hop_number_mask;
 pub mod hop_row_status;
 pub mod hop_year_guard;
