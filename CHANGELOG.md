@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 4,080 pipelines are compared with Apache Hop (759 of them run a script); the compatibility report measures public Hop projects on GitHub.
 - A `sql` query with `ORDER BY` and a small `LIMIT` that Hoppin runs itself keeps only the first rows of the order instead of sorting every row.
 - `+`, `-`, `*`, `/` and `%` in expressions and in `sql`, and `sum` and `avg` of `group-by` and `sql`, keep up to 38 digits (they stopped with an error above 28). Functions such as `round` still read up to 28.
 
