@@ -247,6 +247,14 @@ Check how a CSV, TSV or Excel file is read, build and run pipelines and workflow
 claude mcp add hoppin -- hoppin mcp --root ~/data
 ```
 
+The server is in the [MCP Registry](https://registry.modelcontextprotocol.io/) as `io.github.kent-tokyo/hoppin`. For Claude Desktop and other clients that install MCPB bundles, download `hoppin-<version>.mcpb` from the [latest release](https://github.com/kent-tokyo/hoppin/releases/latest) and open it; Rust is not needed.
+
+![MCP tool calls checking an Excel to MySQL load](docs/images/mcp-excel-to-mysql.gif)
+
+## Examples
+
+[Sample projects](examples/README.md) with input files and expected results: [Excel to MySQL](examples/excel-to-mysql/README.md), [Apache Hop migration](examples/hop-migration/README.md) and [data quality checks](examples/data-quality/README.md).
+
 ## Documentation
 
 All guides are listed in the [documentation index](docs/README.md).

@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sample projects in `examples/`: Excel to MySQL (also built through an AI
+  client), Apache Hop migration and data quality checks, with expected results
+  that the tests compare.
+- The READMEs name the MCP Registry entry and the `.mcpb` download, and show
+  recorded `hoppin mcp` tool calls.
 - Tests: a load into SQL Server or Oracle whose connection is cut leaves no row
   behind, and a run on several CPUs gives the same files, counts and rejected
   rows as on one.

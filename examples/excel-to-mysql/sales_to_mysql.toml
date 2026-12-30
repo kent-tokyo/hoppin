@@ -1,0 +1,46 @@
+# Read the monthly Excel file, set aside rows that break a rule, and upsert the
+# rest into MySQL. Running it again with the same file changes nothing.
+# The connection comes from HOPPIN_DB_URL, so no password is written here.
+
+[[steps]]
+name = "read"
+type = "excel-input"
+file = "sales_202612.xlsx"
+sheet = "sales"
+
+[[steps]]
+name = "check"
+type = "validate"
+all = true
+rules = [
+  { column = "order_id", required = true, pattern = "S-\\d{4}" },
+  { column = "sale_date", required = true, type = "date" },
+  { column = "category", allowed = ["sale", "return"] },
+  { column = "amount", required = true, type = "integer" },
+]
+
+[[steps]]
+name = "load"
+type = "db-output"
+url = "${HOPPIN_DB_URL}"
+table = "sales"
+mode = "upsert"
+keys = ["order_id"]
+
+[[steps]]
+name = "rejected"
+type = "csv-output"
+file = "out/rejected.csv"
+
+[[hops]]
+from = "read"
+to = "check"
+
+[[hops]]
+from = "check"
+to = "load"
+
+[[hops]]
+from = "check"
+to = "rejected"
+when = "error"

@@ -239,6 +239,14 @@ hoppin serve --open        # http://localhost:4580/
 claude mcp add hoppin -- hoppin mcp --root ~/data
 ```
 
+该服务器已登记在 [MCP Registry](https://registry.modelcontextprotocol.io/)，名称为 `io.github.kent-tokyo/hoppin`。在 Claude Desktop 等支持 MCPB 的客户端中，从[最新版本](https://github.com/kent-tokyo/hoppin/releases/latest)下载 `hoppin-<版本>.mcpb` 并打开即可，无需安装 Rust。
+
+![检查从 Excel 导入 MySQL 的 MCP 工具调用](docs/images/mcp-excel-to-mysql.gif)
+
+## 示例
+
+附带输入文件和预期结果的[示例项目](examples/README.md)（英文）：[Excel 到 MySQL](examples/excel-to-mysql/README.md)、[从 Apache Hop 迁移](examples/hop-migration/README.md)、[数据质量检查](examples/data-quality/README.md)。
+
 ## 文档
 
 全部文档见[文档目录](docs/README.md)（英文）。从 Pentaho（Kettle）导入见 [Pentaho 导入](docs/pentaho.md)（英文）。

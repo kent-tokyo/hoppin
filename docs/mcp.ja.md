@@ -16,9 +16,9 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 
 ### Rust なしで入れる
 
-0.8.36 の次のリリースから、[リリース](https://github.com/kent-tokyo/hoppin/releases/latest)に `hoppin-<バージョン>.mcpb` が付きます。Claude Desktop など MCPB に対応したクライアントでこのファイルを開き、データフォルダーを選びます。データベースの URL は任意です。1 つのファイルで macOS（Apple シリコンと Intel）、Windows x64、Linux x64 に対応します。ロード、パイプライン、ワークフローを実行するツールは含みません。使うには `hoppin` を入れて `--allow-execute` を付けて起動します。中のプログラムに Apple と Microsoft の署名はないため、初回の起動時に OS が確認を求めることがあります。
+0.8.37 から、[リリース](https://github.com/kent-tokyo/hoppin/releases/latest)に `hoppin-<バージョン>.mcpb` が付きます。Claude Desktop など MCPB に対応したクライアントでこのファイルを開き、データフォルダーを選びます。データベースの URL は任意です。1 つのファイルで macOS（Apple シリコンと Intel）、Windows x64、Linux x64 に対応します。ロード、パイプライン、ワークフローを実行するツールは含みません。使うには `hoppin` を入れて `--allow-execute` を付けて起動します。中のプログラムに Apple と Microsoft の署名はないため、初回の起動時に OS が確認を求めることがあります。
 
-上の設定例を使うには、先に `cargo install hoppin --locked` か Windows 用 ZIP で `hoppin` を入れておきます。[MCP Registry](https://registry.modelcontextprotocol.io/) での名前は `io.github.kent-tokyo/hoppin` です（0.8.36 の次のリリースから登録）。
+上の設定例を使うには、先に `cargo install hoppin --locked` か Windows 用 ZIP で `hoppin` を入れておきます。[MCP Registry](https://registry.modelcontextprotocol.io/) での名前は `io.github.kent-tokyo/hoppin` です（0.8.37 から登録）。通しの例は [Excel から MySQL](../examples/excel-to-mysql/README.ja.md) を参照してください。
 
 | ツール | 内容 |
 | --- | --- |
