@@ -2351,6 +2351,7 @@ dependencies = [
  "jiff",
  "jiff-tzdb",
  "ldap3",
+ "libm",
  "lzma-rust2 0.25.0",
  "md-5 0.10.6",
  "mongodb",
