@@ -98,6 +98,18 @@ fn expr_columns(expr: &Expr, out: &mut Vec<String>) {
                 expr_columns(v, out);
             }
         }
+        Expr::Bind(_, args, body) => {
+            let mut inside = Vec::new();
+            expr_columns(body, &mut inside);
+            for (_, v) in args {
+                expr_columns(v, out);
+            }
+            for name in inside {
+                if !args.iter().any(|a| a.0 == name) && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
         Expr::Case(branches, other) => {
             for (a, b) in branches {
                 expr_columns(a, out);

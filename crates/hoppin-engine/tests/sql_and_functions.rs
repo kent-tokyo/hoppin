@@ -200,3 +200,56 @@ sql = \"SELECT COUNT(*) AS n, SUM(v) AS s, MIN(k) AS k FROM (SELECT * FROM 売�
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `random()` given to a function that reads its parameter twice, or named
+/// and used twice in a query, is one value.
+#[test]
+fn a_changing_value_is_calculated_once() {
+    let d = dir("once");
+    let toml = format!(
+        r#"
+[functions]
+"diff(x)" = "x - x"
+"same(x)" = "if(x = x, 1, 0)"
+"twice(x)" = "diff(x) + x - x"
+[[steps]]
+name = "売上"
+type = "csv-input"
+file = "sales.csv"
+
+[[steps]]
+name = "計算"
+type = "calc"
+columns = {{ "d" = "diff(random())", "u" = "same(uuid())", "n" = "twice(random())" }}
+[[steps]]
+name = "集計"
+type = "sql"
+sql = """
+WITH w AS (SELECT random() AS r FROM input)
+SELECT SUM(d) + SUM(u) - COUNT(*) + SUM(n) AS calc,
+       SUM(diff(random())) AS in_sql,
+       (SELECT COUNT(*) FROM (SELECT r, r AS q FROM (SELECT random() AS r FROM input)) WHERE r <> q) AS derived,
+       (SELECT COUNT(*) FROM w WHERE r - r <> 0) AS from_with
+FROM input"""
+{OUTPUT}
+[[hops]]
+from = "売上"
+to = "計算"
+[[hops]]
+from = "計算"
+to = "集計"
+[[hops]]
+from = "集計"
+to = "書出"
+"#
+    );
+    let out = try_run(&d, &toml).unwrap();
+    assert_eq!(out, "calc,in_sql,derived,from_with\n0,0,0,0\n", "{out}");
+
+    let named = toml.replace(
+        "SUM(d) + SUM(u)",
+        "random() AS r, r + 1 AS s, SUM(d) + SUM(u)",
+    );
+    let e = try_run(&d, &named).unwrap_err();
+    assert!(e.contains("calculate it in a query in brackets"), "{e}");
+}

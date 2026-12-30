@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `sql` step keeps decimals of up to 38 digits exactly (it stopped with an error above 15). Quotients and averages have as many places as in `calc`.
+- The `sql` step loads rows while the next ones are read, and a plain `SELECT ... LIMIT` loads only the rows it can use.
 - pgvector upserts imported from Hop send the statements of 500 rows in one
   round trip (the new `db-query` setting `batch-size`, for
   `transaction = true` on PostgreSQL). The written table and the error for a
@@ -29,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A function given a value such as `random()` or `uuid()` and reading it twice (`"diff(x)" = "x - x"`) now calculates the value once; it used to draw a new one for each use.
+- In a `sql` step, a `random()` value from a subquery or `WITH` is the same wherever it is read. Using the name of such a value twice in one `SELECT` is now an error that says how to write it, instead of two different values.
 - Import: the average of a `BigNumber` in Group by is rounded as Hop rounds it (to as many significant digits as the sum), and Calculator's square root of an Integer is rounded to a whole number. The new `avg_hop` aggregate does the former.
 
 ## [0.8.35] - 2026-12-30

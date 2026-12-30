@@ -407,12 +407,13 @@ Supported: `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `DISTINCT`, joins
 
 What differs from many databases:
 
-- Decimals are exact, and calculations are those of `calc`: `0.1 + 0.2` is `0.3`, and `7 / 2` is `3.5`, not `3`. A decimal the query reads or calculates may have up to 15 significant digits; one with more is an error, not rounded (`round()` it inside the same calculation). Whole numbers may have up to 18.
+- Decimals are exact, and calculations are those of `calc`: `0.1 + 0.2` is `0.3`, and `7 / 2` is `3.5`, not `3`. Decimals of up to 38 digits are read, compared, sorted, grouped and joined exactly; calculations and `sum` keep up to 28 digits, as in `calc`, and one that needs more is an error, not rounded. Whole numbers have 64 bits. `RANGE` window frames with a distance are not available over decimals; use `ROWS`.
 - In `||`, NULL makes the result NULL, unlike in `calc`; use `coalesce()`.
 - Text compared or calculated with a number is read as a number, as in `calc`; text that is not one stops the run. `001` is a code, not the number 1.
 - A column that is neither in `GROUP BY` nor in an aggregate is an error, as is a subquery used as a value that gives several rows.
 - A value that cannot be converted or calculated stops the run; it does not go to an `error` hop.
 - Without `ORDER BY`, the order of the rows is not defined.
+- A `random()` or `uuid()` value of a subquery or `WITH` is the same wherever it is read. Its name cannot be used twice in one `SELECT`: calculate it in a query in brackets first.
 
 The query runs after the last row has arrived. The rows it reads are held within `memory` (256 MB by default), then in a temporary file. `hoppin run --check` finds a wrong column or function name without running the query. For one simple total per group, `group-by` is faster.
 
@@ -431,7 +432,7 @@ type = "calc"
 columns = { "税込額" = "税込(単価 * 数量)" }
 ```
 
-Every `calc`, `filter`, `repeat` (`when`) and `sql` step of the pipeline can call them. The body is an [expression](#expressions); it sees only its parameters, not other columns of the row, and may call other functions of the pipeline in any order, but not itself. `${NAME}` parameters are filled in. A function cannot have the name of a built-in one.
+Every `calc`, `filter`, `repeat` (`when`) and `sql` step of the pipeline can call them. The body is an [expression](#expressions); it sees only its parameters, not other columns of the row, and may call other functions of the pipeline in any order, but not itself. `${NAME}` parameters are filled in. A function cannot have the name of a built-in one. A value that changes from call to call (`random()`, `uuid()`, `now()`, ...) given to a function is calculated once, however often the function reads it: `"diff(x)" = "x - x"` of `random()` is 0.
 
 To share functions between pipelines, put the `[functions]` section in a file of its own and name the file, relative to the pipeline's folder, before any section:
 

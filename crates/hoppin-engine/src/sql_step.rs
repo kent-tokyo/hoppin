@@ -163,7 +163,12 @@ pub struct SqlStep {
     select: String,
     types: Vec<DataType>,
     places: Places,
-    conn: Option<Connection>,
+    /// Fills the tables while the next rows are read.
+    loader: Option<Loader>,
+    /// For a query that takes the first rows of the input as they are: how
+    /// many it can read, and how many were loaded.
+    wanted: Option<u64>,
+    loaded: u64,
     stop: Arc<AtomicBool>,
     cancel: Option<Arc<AtomicBool>>,
 }
@@ -205,7 +210,9 @@ impl SqlStep {
             select: String::new(),
             types: Vec::new(),
             places: Places::default(),
-            conn: None,
+            loader: None,
+            wanted: None,
+            loaded: 0,
             stop: Arc::default(),
             cancel: None,
         })
@@ -259,9 +266,11 @@ impl SqlStep {
             );
         }
         conn.prepare(&c.sql).map_err(message)?;
+        self.wanted = self.second.is_none().then(|| first_rows(&c.sql)).flatten();
         self.select = c.sql;
         self.types = c.columns.iter().map(|c| c.1).collect();
-        self.conn = Some(conn);
+        let inserts = [0, 1].map(|i| self.sides[i].insert.clone());
+        self.loader = Some(Loader::start(conn, inserts));
         Ok(Schema::new(
             c.columns
                 .into_iter()
@@ -278,14 +287,15 @@ impl SqlStep {
         Ok(())
     }
 
+    /// Converts the waiting rows and hands them to the loading thread.
     fn load(&mut self, side: usize) -> Result<(), DataError> {
         let s = &mut self.sides[side];
         if s.waiting.is_empty() {
             return Ok(());
         }
-        let conn = self.conn.as_ref().ok_or_else(|| err("not prepared"))?;
-        let mut insert = conn.prepare(&s.insert).map_err(|e| err(message(e)))?;
-        for mut row in s.waiting.drain(..) {
+        let mut batch = Vec::with_capacity(s.waiting.len());
+        let mut waiting = std::mem::take(&mut s.waiting);
+        for mut row in waiting.drain(..) {
             let mut values = Vec::with_capacity(s.used.len().max(1));
             for &i in &s.used {
                 let v = std::mem::replace(&mut row.values[i], Value::Null);
@@ -298,7 +308,7 @@ impl SqlStep {
                     v => self.places.see(v),
                 }
                 let f = &s.schema.fields[i];
-                values.push(values::to_sql(v, f.ty, false).map_err(|e| {
+                values.push(values::to_sql(v, f.ty).map_err(|e| {
                     DataError::new(
                         Location::default()
                             .with_row(row.row)
@@ -310,12 +320,85 @@ impl SqlStep {
             if values.is_empty() {
                 values.push(rusqlite::types::Value::Null);
             }
-            insert
-                .execute(params_from_iter(values))
-                .map_err(|e| err(message(e)))?;
+            // Rows past the last one the query can reach are only checked.
+            if self.wanted.is_none_or(|w| self.loaded < w) {
+                self.loaded += 1;
+                batch.push(values);
+            }
+        }
+        s.waiting = waiting;
+        let loader = self.loader.as_ref().ok_or_else(|| err("not prepared"))?;
+        if !batch.is_empty() && loader.send.send((side, batch)).is_err() {
+            // The thread stopped: say why.
+            self.loaded_database()?;
         }
         Ok(())
     }
+
+    /// Waits for the loading thread and takes the database back.
+    fn loaded_database(&mut self) -> Result<Connection, DataError> {
+        let Loader { send, thread } = self.loader.take().ok_or_else(|| err("not prepared"))?;
+        drop(send);
+        thread
+            .join()
+            .map_err(|_| err("the rows could not be loaded"))?
+            .map_err(err)
+    }
+}
+
+/// Rows of one table, as SQLite keeps them.
+type Loaded = (usize, Vec<Vec<rusqlite::types::Value>>);
+
+struct Loader {
+    send: SyncSender<Loaded>,
+    thread: std::thread::JoinHandle<Result<Connection, String>>,
+}
+
+impl Loader {
+    fn start(conn: Connection, inserts: [String; 2]) -> Loader {
+        let (send, batches) = sync_channel::<Loaded>(4);
+        let thread = std::thread::spawn(move || {
+            for (side, rows) in batches {
+                let mut insert = conn.prepare(&inserts[side]).map_err(message)?;
+                for values in rows {
+                    insert.execute(params_from_iter(values)).map_err(message)?;
+                }
+            }
+            Ok(conn)
+        });
+        Loader { send, thread }
+    }
+}
+
+/// How many rows of the input the compiled query can use: only for a plain
+/// `SELECT ... FROM` one table with `LIMIT`, which SQLite reads in order.
+fn first_rows(sql: &str) -> Option<u64> {
+    let (query, limit) = sql.rsplit_once(" LIMIT ")?;
+    let (head, table) = query.rsplit_once(" FROM t0 AS r")?;
+    let other = [
+        "SELECT ",
+        "count(",
+        "sum(",
+        "avg(",
+        "min(",
+        "max(",
+        "group_concat(",
+        " OVER (",
+    ];
+    let head = head.strip_prefix("SELECT ")?;
+    if !table.bytes().all(|b| b.is_ascii_digit())
+        || head.starts_with("DISTINCT ")
+        || other.iter().any(|w| head.contains(w))
+    {
+        return None;
+    }
+    let (limit, offset) = limit.split_once(" OFFSET ").unwrap_or((limit, "0"));
+    Some(
+        limit
+            .parse::<u64>()
+            .ok()?
+            .saturating_add(offset.parse().ok()?),
+    )
 }
 
 impl Transform for SqlStep {
@@ -351,7 +434,7 @@ impl Transform for SqlStep {
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         self.load(0)?;
         self.load(1)?;
-        let mut conn = self.conn.take().ok_or_else(|| err("not prepared"))?;
+        let mut conn = self.loaded_database()?;
         let dropped = Arc::new(AtomicBool::new(false));
         let watched: Vec<Arc<AtomicBool>> = [&self.stop, &dropped]
             .into_iter()
