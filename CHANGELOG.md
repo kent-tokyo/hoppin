@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `concat_distinct()` in `group-by` (each value once, ascending), and `hop import` reads Hop's `CONCAT_DISTINCT`.
+
 ### Fixed
 
 - An imported JavaScript step sees the columns as Hop's does (`hop-columns = true`): `0` and empty text are true, `===` with a plain value is false, and date comparisons are false. A translated script finds a column equal to itself.
@@ -16,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 2,123 pipelines are compared.
+- The Hop parity test reads the CSV files as CSV (a comma, quote or line break inside quotes is part of the value) and runs the pipelines side by side; 2,136 pipelines are compared.
 
 ## [0.8.36] - 2026-12-30
 

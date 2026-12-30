@@ -17,6 +17,8 @@ pub enum AggFn {
     First,
     Last,
     Concat,
+    /// Each value once, in ascending order, as Hop's CONCAT_DISTINCT.
+    ConcatDistinct,
     /// The middle value (the mean of the two middle ones for an even
     /// count), as Hop's median.
     Median,
@@ -50,6 +52,7 @@ pub(super) const AGGS: &[(&str, AggFn)] = &[
     ("first", AggFn::First),
     ("last", AggFn::Last),
     ("concat", AggFn::Concat),
+    ("concat_distinct", AggFn::ConcatDistinct),
     ("median", AggFn::Median),
     ("percentile", AggFn::Percentile(0)),
     ("percentile_nearest", AggFn::NearestRank(0)),
@@ -184,16 +187,17 @@ impl Aggregate {
                 separator: None,
             });
         }
-        let (col, sep) = if func == AggFn::Concat && inner.contains(',') {
-            let (c, sep) = quoted_sep().ok_or_else(|| {
+        let (col, sep) =
+            if matches!(func, AggFn::Concat | AggFn::ConcatDistinct) && inner.contains(',') {
+                let (c, sep) = quoted_sep().ok_or_else(|| {
                 format!(
                     "`{t}`: the separator must be text in quotes, for example concat(商品, ' / ')"
                 )
             })?;
-            (c, Some(sep))
-        } else {
-            (inner, None)
-        };
+                (c, Some(sep))
+            } else {
+                (inner, None)
+            };
         let (col, quoted) = aggregate_column(col)?;
         let column = match col.as_str() {
             "" if func == AggFn::Count && !quoted => {
@@ -232,6 +236,8 @@ pub(super) enum State {
     First(Option<(i64, Value)>),
     Last(Option<(i64, Value)>),
     Concat(Vec<(i64, String)>),
+    /// Sorted, each value once.
+    Sorted(Vec<Value>),
     Values(Vec<Num>),
     StdDev(Variance),
 }
@@ -332,6 +338,18 @@ pub(super) fn value_num(v: &Value) -> Option<Num> {
     }
 }
 
+/// Puts `v` in its place unless it is there; returns the bytes added.
+fn insert_sorted(list: &mut Vec<Value>, v: Value) -> usize {
+    match list.binary_search_by(|x| cmp_values(x, &v)) {
+        Ok(_) => 0,
+        Err(at) => {
+            let grown = value_size(&v);
+            list.insert(at, v);
+            grown
+        }
+    }
+}
+
 impl State {
     pub(super) fn new(f: AggFn) -> State {
         match f {
@@ -344,6 +362,7 @@ impl State {
             AggFn::First | AggFn::FirstValue => State::First(None),
             AggFn::Last | AggFn::LastValue => State::Last(None),
             AggFn::Concat => State::Concat(Vec::new()),
+            AggFn::ConcatDistinct => State::Sorted(Vec::new()),
             AggFn::Median | AggFn::Percentile(_) | AggFn::NearestRank(_) => {
                 State::Values(Vec::new())
             }
@@ -358,6 +377,7 @@ impl State {
             State::Distinct(s) => s.iter().map(|t| t.len() + 40).sum(),
             State::Concat(v) => v.iter().map(|t| t.1.len() + 40).sum(),
             State::Values(v) => v.len() * 32,
+            State::Sorted(v) => v.iter().map(value_size).sum(),
             State::Min(v) | State::Max(v) => value_size(v),
             State::First(Some((_, v))) | State::Last(Some((_, v))) => value_size(v),
             _ => 0,
@@ -369,7 +389,7 @@ impl State {
     pub(super) fn is_list(&self) -> bool {
         matches!(
             self,
-            State::Distinct(_) | State::Concat(_) | State::Values(_)
+            State::Distinct(_) | State::Concat(_) | State::Sorted(_) | State::Values(_)
         )
     }
 
@@ -440,6 +460,11 @@ impl State {
                     return Ok(grown);
                 }
             }
+            State::Sorted(list) => {
+                if !v.is_null() {
+                    return Ok(insert_sorted(list, v.clone()));
+                }
+            }
             State::Values(list) => {
                 if let Some(n) = n {
                     list.push(n);
@@ -496,6 +521,11 @@ impl State {
                 }
             }
             (State::Concat(a), State::Concat(b)) => a.extend(b),
+            (State::Sorted(a), State::Sorted(b)) => {
+                for v in b {
+                    insert_sorted(a, v);
+                }
+            }
             (State::Values(a), State::Values(b)) => a.extend(b),
             (State::StdDev(a), State::StdDev(b)) => a.merge(b),
             _ => unreachable!("same aggregate"),
@@ -573,6 +603,13 @@ impl State {
                 }
             }
             State::First(x) | State::Last(x) => x.map(|(_, v)| v).unwrap_or(Value::Null),
+            State::Sorted(list) => {
+                if list.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let texts: Vec<String> = list.iter().map(ToString::to_string).collect();
+                Value::Text(texts.join(separator))
+            }
             State::Concat(mut list) => {
                 if list.is_empty() {
                     return Ok(Value::Null);
@@ -620,6 +657,10 @@ impl State {
                     out.push(Value::Text(t.clone()));
                 }
             }
+            State::Sorted(list) => {
+                out.push(Value::Int(list.len() as i64));
+                out.extend(list.iter().cloned());
+            }
             State::Values(list) => {
                 out.push(Value::Int(list.len() as i64));
                 out.extend(list.iter().map(|n| n.value()));
@@ -660,6 +701,10 @@ impl State {
             AggFn::Concat => {
                 let n = int(next());
                 State::Concat((0..n).map(|_| (int(next()), next().to_string())).collect())
+            }
+            AggFn::ConcatDistinct => {
+                let n = int(next());
+                State::Sorted((0..n).map(|_| next()).collect())
             }
             AggFn::Median | AggFn::Percentile(_) | AggFn::NearestRank(_) => {
                 let n = int(next());

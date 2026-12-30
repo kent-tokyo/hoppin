@@ -232,6 +232,11 @@ pub(crate) fn group_by(
                 subject()?,
                 text(f.raw_text_of("valuefield").unwrap_or(""))
             ),
+            "CONCAT_DISTINCT" => format!(
+                "concat_distinct({}, {})",
+                subject()?,
+                text(f.raw_text_of("valuefield").unwrap_or(""))
+            ),
             other => {
                 return Err(format!("aggregate `{name}`: {other} is not supported yet"));
             }
