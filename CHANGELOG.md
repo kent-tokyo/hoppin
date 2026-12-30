@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sort from 1.52 s to 1.18 s and a join from 1.48 s to 1.05 s, with about 100
   and 220 MB more memory.
 - `xml-explode`: one row per XML element found in a column, or in the file it names; `hop import` reads "Get data from XML" with a field as its source.
+- `run_started()` in expressions; `hop import` reads "system date (fixed)" of Get system data.
 
 ### Changed
 
