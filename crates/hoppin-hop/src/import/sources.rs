@@ -270,7 +270,7 @@ pub(super) fn system_info(
             "last month start" | "last month end" => Some("add_months(today(), -1)"),
             "this month start" | "this month end" => Some("today()"),
             "next month start" | "next month end" => Some("add_months(today(), 1)"),
-            "system date (variable)" => None,
+            "system date (variable)" | "system date (fixed)" => None,
             other => {
                 return Err(format!(
                     "system information type `{other}` is not supported yet"
@@ -294,7 +294,13 @@ pub(super) fn system_info(
                 format!("to_timestamp({day})")
             }
         } else {
-            format!("to_timestamp(format_date(now(), '{pattern}'), '{pattern}')")
+            // Fixed: the start of the run, the same on every row.
+            let now = if kind == "system date (fixed)" {
+                "run_started()"
+            } else {
+                "now()"
+            };
+            format!("to_timestamp(format_date({now}, '{pattern}'), '{pattern}')")
         };
         columns.push((name, expression));
     }

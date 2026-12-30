@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run_started()` in expressions; `hop import` reads "system date (fixed)" of Get system data.
 - `xml-explode`: one row per XML element found in a column, or in the file it names; `hop import` reads "Get data from XML" with a field as its source.
 
 ### Fixed

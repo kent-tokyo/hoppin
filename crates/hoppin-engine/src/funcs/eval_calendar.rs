@@ -6,7 +6,7 @@ impl Func {
     pub(super) fn eval_calendar(&self, c: &Call) -> Result<Value, String> {
         let args = c.args;
         Ok(match self.f {
-            F::Today | F::Now | F::ZonedTime => {
+            F::Today | F::Now | F::ZonedTime | F::RunStarted => {
                 use chrono::{Datelike, Timelike};
                 let n = if self.f == F::ZonedTime {
                     let zone = match self.timezone {
@@ -31,7 +31,8 @@ impl Func {
                     };
                     instant.with_timezone(&zone).naive_local()
                 } else {
-                    chrono::Local::now().naive_local()
+                    self.started
+                        .unwrap_or_else(|| chrono::Local::now().naive_local())
                 };
                 let date = Date::new(n.year() as u16, n.month() as u8, n.day() as u8)
                     .ok_or("today(): the date is out of range")?;
