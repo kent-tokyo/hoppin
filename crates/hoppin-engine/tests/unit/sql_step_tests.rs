@@ -529,7 +529,7 @@ fn more_than_15_digits_are_kept() {
         ),
         "1"
     );
-    // 38 digits are kept and compared, but not calculated with.
+    // 38 digits are kept, compared and calculated with; 39 are an error.
     let wide = [
         "1234567890123456789012345678.0000000002",
         "1234567890123456789012345678.0000000001",
@@ -538,8 +538,18 @@ fn more_than_15_digits_are_kept() {
         r("SELECT a FROM 売上 ORDER BY a", &wide),
         "1234567890123456789012345678.0000000001|1234567890123456789012345678.0000000002"
     );
-    let e = run_with("SELECT a * 2 FROM 売上", long(&wide), None, &[]);
-    assert!(e.is_err(), "{:?}", e.map(|t| text(&t)));
+    assert_eq!(
+        r("SELECT a * 2, a - 1, a / 2 FROM 売上 LIMIT 1", &wide),
+        "2469135780246913578024691356.0000000004,1234567890123456789012345677.0000000002,\
+         617283945061728394506172839.0000000001"
+    );
+    assert_eq!(
+        r("SELECT SUM(a), AVG(a) FROM 売上", &wide),
+        "2469135780246913578024691356.0000000003,1234567890123456789012345678.0000000002"
+    );
+    let e = run_with("SELECT a * a FROM 売上", long(&wide), None, &[]);
+    let e = e.err().expect("56 digits");
+    assert!(e.contains("38 at most"), "{e}");
     // Beside whole numbers, decimals are numbers too.
     let mixed = ["2.5", "1"];
     assert_eq!(
@@ -734,4 +744,47 @@ fn limit_reads_the_first_rows() {
     }
     assert_eq!(q("SELECT 数量 FROM 売上 LIMIT 1 OFFSET 2"), "3");
     assert_eq!(q("SELECT COUNT(*) FROM 売上 LIMIT 2"), "4");
+}
+
+#[test]
+fn sums_never_overflow_silently() {
+    let column = |values: Vec<String>| {
+        let ty = DataType::Decimal {
+            precision: 38,
+            scale: 0,
+        };
+        Input {
+            schema: Schema::new(vec![Field::new("a", ty)]),
+            rows: values.iter().map(|v| vec![cell(v, ty)]).collect(),
+        }
+    };
+    let run =
+        |values: Vec<String>, sql: &str| run_with(sql, column(values), None, &[]).map(|t| text(&t));
+    // 200 of these pass what 128 bits hold in units of 10^-10.
+    let large = vec!["99999999999999999900000000".to_string(); 200];
+    assert_eq!(
+        run(large.clone(), "SELECT SUM(a), AVG(a) FROM 売上").unwrap(),
+        "19999999999999999980000000000,99999999999999999900000000"
+    );
+    // And back down again, over a window.
+    assert_eq!(
+        run(
+            large,
+            "SELECT SUM(a) OVER (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM 売上 LIMIT 3"
+        )
+        .unwrap(),
+        "99999999999999999900000000|199999999999999999800000000|199999999999999999800000000"
+    );
+    let most = "99999999999999999999999999999999999999".to_string();
+    let e = run(vec![most.clone(), most.clone()], "SELECT SUM(a) FROM 売上").unwrap_err();
+    assert!(e.contains("38 at most"), "{e}");
+    // What passes 38 digits on the way and comes back is still exact.
+    assert_eq!(
+        run(
+            vec![most.clone(), most.clone(), format!("-{most}")],
+            "SELECT SUM(a) FROM 売上"
+        )
+        .unwrap(),
+        most
+    );
 }

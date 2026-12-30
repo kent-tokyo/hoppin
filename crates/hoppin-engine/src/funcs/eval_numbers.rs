@@ -30,6 +30,7 @@ impl Func {
                             Num::Int(i) => i < 0,
                             Num::Float(f) => f < 0.0,
                             Num::Dec(d) => d.is_sign_negative(),
+                            Num::Wide(_) => false,
                         };
                         if negative {
                             RoundingStrategy::MidpointTowardZero
@@ -51,6 +52,7 @@ impl Func {
                     } else {
                         f.ceil()
                     }),
+                    Some(Num::Wide(_)) => return Err("number out of range".into()),
                     Some(Num::Dec(d)) => dec_value(unsigned_zero(if self.f == F::Floor {
                         d.floor()
                     } else {
@@ -68,6 +70,7 @@ impl Func {
                     },
                     Some(Num::Float(f)) => Value::Float(f.abs()),
                     Some(Num::Dec(d)) => dec_value(d.abs()),
+                    Some(Num::Wide(_)) => return Err("number out of range".into()),
                 }
             }
             F::Power
@@ -102,6 +105,7 @@ impl Func {
                         Some(Num::Int(n)) => Some(n as f64),
                         Some(Num::Float(f)) => Some(f),
                         Some(Num::Dec(d)) => d.to_string().parse().ok(),
+                        Some(Num::Wide(w)) => Some(w.to_f64()),
                     })
                 };
                 match (f(0)?, f(1)?) {

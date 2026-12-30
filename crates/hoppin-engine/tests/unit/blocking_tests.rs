@@ -455,3 +455,55 @@ fn aggregate_errors() {
     );
     assert!(Aggregate::parse("sum(`unclosed)").is_err());
 }
+
+#[test]
+fn sum_and_avg_keep_38_digits_and_never_overflow() {
+    let ty = DataType::Decimal {
+        precision: 38,
+        scale: 0,
+    };
+    let most = "99999999999999999999999999999999999999";
+    let total = |values: &[&str], memory| {
+        let aggs = ["sum(a)", "avg(a)"]
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (format!("a{i}"), Aggregate::parse(a).unwrap()))
+            .collect();
+        let mut g = GroupBy::new(vec![], aggs, memory);
+        g.output_schema(&Schema::new(vec![Field::new("a", ty)]))
+            .unwrap();
+        for (i, v) in values.iter().enumerate() {
+            let row = Row {
+                row: i as u64 + 1,
+                values: vec![Value::Decimal((*v).into())],
+            };
+            g.apply(row)?;
+        }
+        let rows: Result<Vec<Row>, DataError> = g.finish()?.collect();
+        rows.map(|r| {
+            r[0].values
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+    };
+    let half = "50000000000000000000000000000000000000";
+    for memory in [None, Some(1)] {
+        assert_eq!(
+            total(&["1234567890123456789012345678901", "1"], memory).unwrap(),
+            [
+                "1234567890123456789012345678902",
+                "617283945061728394506172839451"
+            ]
+        );
+        // Whole numbers past 64 bits widen.
+        assert_eq!(
+            total(&["9223372036854775807", "9223372036854775807"], memory).unwrap()[0],
+            "18446744073709551614"
+        );
+        let e = total(&[most, "1"], memory).unwrap_err().to_string();
+        assert!(e.contains("38 at most"), "{e}");
+        let e = total(&[half, half], memory).unwrap_err().to_string();
+        assert!(e.contains("38 at most"), "{e}");
+    }
+}

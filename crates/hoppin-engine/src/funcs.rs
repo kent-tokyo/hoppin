@@ -939,6 +939,7 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
             let r = shift(d, places).ok_or("round(): too many places")?;
             Value::Float(r.to_string().parse().unwrap_or(f))
         }
+        Num::Wide(_) => return Err("number out of range".into()),
         Num::Dec(d) => dec_value(eval_numbers::unsigned_zero(
             shift(d, places).ok_or("round(): too many places")?,
         )),
