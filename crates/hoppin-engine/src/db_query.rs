@@ -18,7 +18,8 @@ use copy::checked_snowflake_copy;
 use copy::{CheckedCopySession, validate_copy_report};
 pub use copy::{checked_copy_source, protect_copy_no_purge};
 use sql::{
-    code_chars, joins, mysql_commits, mysql_written, scan_sql, snowflake_statements, statement_kind, statements,
+    code_chars, joins, mysql_commits, mysql_written, scan_sql, snowflake_statements,
+    statement_kind, statements,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -761,7 +762,11 @@ async fn rolls_back(db: &mut Db, table: &(Option<String>, String)) -> Result<(),
         dialect.quote_str(name)
     );
     let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
-    match rows.first().and_then(|r| r.first()).and_then(Option::as_deref) {
+    match rows
+        .first()
+        .and_then(|r| r.first())
+        .and_then(Option::as_deref)
+    {
         Some(engine) => Err(format!(
             "with `transaction = true`: table `{name}` uses {engine}, which cannot roll back; \
              change it with ALTER TABLE ... ENGINE=InnoDB"

@@ -53,6 +53,7 @@ on:
       - "crates/hoppin-engine/src/tls.rs"
       - "crates/hoppin-cli/tests/nosql.rs"
       - "crates/hoppin-cli/tests/kill_anywhere.rs"
+      - "crates/hoppin-cli/tests/net_cut.rs"
   pull_request:
     paths:
       - "crates/hoppin-db/**"
@@ -99,6 +100,7 @@ on:
       - "crates/hoppin-engine/src/tls.rs"
       - "crates/hoppin-cli/tests/nosql.rs"
       - "crates/hoppin-cli/tests/kill_anywhere.rs"
+      - "crates/hoppin-cli/tests/net_cut.rs"
   workflow_dispatch:
   # Weekly, so that recovery after kills is tried against the servers even when
   # no database code changes (Monday 04:30 JST).
@@ -251,6 +253,8 @@ jobs:
         env:
           HOPPIN_KILL_SCENARIOS: ${{ github.event_name == 'schedule' && '20' || '3' }}
         run: cargo llvm-cov --no-report -p hoppin --test kill_anywhere --locked
+      - name: Cut the connection while loading
+        run: cargo llvm-cov --no-report -p hoppin --test net_cut --locked
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
