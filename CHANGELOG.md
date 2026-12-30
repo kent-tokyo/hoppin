@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `profile-trend --require-dataset` refuses a report that names no dataset, and
   `--json` gives each run's `dataset`.
+- Tests: a database connection cut while loading leaves no row behind
+  (PostgreSQL, MySQL), and `scripts/soak.py` checks weekly that the memory of
+  `hoppin serve` does not keep growing.
 
 ### Fixed
 
