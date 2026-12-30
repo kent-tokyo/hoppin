@@ -415,7 +415,7 @@ What differs from many databases:
 - Without `ORDER BY`, the order of the rows is not defined.
 - A `random()` or `uuid()` value of a subquery or `WITH` is the same wherever it is read. Its name cannot be used twice in one `SELECT`: calculate it in a query in brackets first.
 
-The query runs after the last row has arrived. A simple query over one table (columns and calculations, `WHERE`, `GROUP BY`, `ORDER BY`, `DISTINCT`, `LIMIT`) is run by Hoppin itself, which is faster and gives the same result. The rows it reads are held within `memory` (256 MB by default), then in a temporary file. `hoppin run --check` finds a wrong column or function name without running the query. For one simple total per group, `group-by` is faster.
+The query runs after the last row has arrived. A simple query over one table (columns and calculations, `WHERE`, `GROUP BY`, `ORDER BY`, `DISTINCT`, `LIMIT`) is run by Hoppin itself, which is faster and gives the same result. The rows it reads are held within `memory` (256 MB by default), then in a temporary file. `hoppin run --check` finds a wrong column or function name without running the query, and says whether Hoppin runs the query itself or SQLite does, and why. For one simple total per group, `group-by` is faster.
 
 ## Functions
 

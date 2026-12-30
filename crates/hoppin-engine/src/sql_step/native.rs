@@ -27,6 +27,9 @@ use crate::blocking::{Sort, SortKey};
 use crate::spill::{Key, Run, RunReader, row_size};
 use crate::transform::{Rows, Transform};
 
+/// The longest `ORDER BY ... LIMIT` result kept while the rows are read.
+const MOST_FIRST: usize = 100_000;
+
 /// The storage class of what a node gives, apart from NULL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -510,6 +513,38 @@ fn in_order(n: &Node) -> bool {
     }
 }
 
+/// Why a compiled query has no [`Plan`], in words of the query.
+pub(super) fn why_not(sql: &str) -> &'static str {
+    // Text in quotes is a value, not part of the query.
+    let text: String = sql.split('\'').step_by(2).collect::<Vec<_>>().join("''");
+    let has = |w: &str| text.contains(w);
+    if text.starts_with("WITH ") {
+        "WITH"
+    } else if has(" JOIN ") {
+        "a join"
+    } else if has(" UNION ") || has(" INTERSECT ") || has(" EXCEPT ") {
+        "UNION, INTERSECT or EXCEPT"
+    } else if has(" OVER (") {
+        "a window function"
+    } else if has("(SELECT ") {
+        "a subquery"
+    } else if has(" HAVING ") {
+        "HAVING"
+    } else if has("CASE ") {
+        "CASE"
+    } else if has(" LIKE ") || has(" GLOB ") {
+        "LIKE"
+    } else if has(" || ") {
+        "||"
+    } else if has("hop_cast(") {
+        "CAST"
+    } else if has(" LIMIT ") && has("hop_calc(") {
+        "calculated columns with LIMIT and ORDER BY or OFFSET"
+    } else {
+        "an operator, function or combination only SQLite runs"
+    }
+}
+
 /// Whether what `n` gives depends on the places of the decimals of all rows.
 fn on_places(n: &Node, calcs: &[Calc]) -> bool {
     match n {
@@ -860,6 +895,8 @@ impl Native {
                 Err(Failure::Error(_)) if !cancelled() => return Err(Failure::Left),
                 Err(e) => return Err(e),
             }
+        } else if let Some(first) = self.first_of_the_order() {
+            self.ready = Some(self.top(first, stop.to_vec())?);
         } else if !self.plan.order.is_empty() {
             let names = &self.plan.names;
             let keys = self
@@ -889,6 +926,46 @@ impl Native {
             self.sort = Some(sort);
         }
         Ok(())
+    }
+
+    /// For `ORDER BY` with a small `LIMIT`: how many rows from the start of
+    /// the order the result can use.
+    fn first_of_the_order(&self) -> Option<usize> {
+        let p = &self.plan;
+        if p.order.is_empty() || p.group.is_some() || p.distinct {
+            return None;
+        }
+        usize::try_from(p.limit?.checked_add(p.offset)?)
+            .ok()
+            .filter(|n| *n <= MOST_FIRST)
+    }
+
+    /// The first `n` rows of the order, without sorting all of them.
+    fn top(&self, n: usize, stop: Vec<Arc<AtomicBool>>) -> Result<Vec<Row>, Failure> {
+        let mut first: Vec<Row> = Vec::new();
+        let mut size = 0;
+        // Twice as many as are kept, so that each sort drops half.
+        let full = n.saturating_mul(2).max(1024);
+        for values in self.projected(stop) {
+            let row = Row {
+                row: 0,
+                values: values?,
+            };
+            size += row_size(&row);
+            first.push(row);
+            // Rows of the same place keep the order they were read in.
+            if first.len() >= full {
+                crate::spill::sort_rows(&self.plan.order, &mut first);
+                first.truncate(n);
+                size = first.iter().map(row_size).sum();
+            }
+            if size > self.memory / 2 {
+                return Err(Failure::Left);
+            }
+        }
+        crate::spill::sort_rows(&self.plan.order, &mut first);
+        first.truncate(n);
+        Ok(first)
     }
 
     pub(super) fn rows(&mut self, stop: Vec<Arc<AtomicBool>>) -> Result<Rows<'_>, DataError> {

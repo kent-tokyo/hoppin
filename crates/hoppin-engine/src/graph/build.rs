@@ -79,6 +79,7 @@ pub(crate) fn build_cached(
     let mut built = Built {
         plan: Plan {
             schemas: Vec::new(),
+            how: Vec::new(),
             ..plan.clone()
         },
         inputs: vec![Schema::new(Vec::new()); n],
@@ -112,6 +113,7 @@ pub(crate) fn build_cached(
         built.inputs[i] = schema?;
     }
     plan.schemas = vec![Schema::new(Vec::new()); n];
+    plan.how = vec![None; n];
     for i in 0..n {
         let step = plan.steps[i].clone();
         if step.kind.is_input() {
@@ -205,6 +207,7 @@ pub(crate) fn build_cached(
             })?,
             None => input,
         };
+        plan.how[i] = t.as_ref().and_then(|t| t.explain());
         built.transforms[i] = t;
     }
     built.plan = plan;
