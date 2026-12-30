@@ -1,0 +1,82 @@
+name: Publish to MCP Registry
+
+# Lists the released version in the MCP Registry (server.json), once the crate
+# is on crates.io. GitHub's OIDC token is the login, so there is no secret.
+# The versions in server.json are filled in here from Cargo.toml.
+#
+# Runs after every Release run, also a failed one: a missing macOS runner
+# does not hold back crates.io. A version already listed is left alone.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-mcp
+  cancel-in-progress: false
+
+env:
+  PUBLISHER_VERSION: v1.8.28
+  PUBLISHER_SHA256: 8ba42ca239ce11eea875c006dd258e7992ee0bbac2ebc8adcb3a5aeeb9493943
+
+jobs:
+  publish:
+    name: publish to the MCP Registry
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # login to the registry
+    steps:
+      # Always main, never the commit of the run that started this.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Is there a version to list?
+        id: v
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          name=$(jq -r .name server.json)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -A 'hoppin-release (github.com/kent-tokyo/hoppin)' \
+            "https://crates.io/api/v1/crates/hoppin/$version")
+          if [ "$code" = "404" ]; then
+            echo "hoppin $version is not on crates.io yet; nothing to do"
+            exit 0
+          elif [ "$code" != "200" ]; then
+            echo "::error::crates.io answered HTTP $code"
+            exit 1
+          fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            "https://registry.modelcontextprotocol.io/v0.1/servers/$(jq -rn --arg n "$name" '$n|@uri')/versions/$version")
+          if [ "$code" = "200" ]; then
+            echo "$name $version is already listed"
+            exit 0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        if: steps.v.outputs.version != ''
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          curl -fsSL --retry 3 -o publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$PUBLISHER_SHA256  publisher.tar.gz" | sha256sum --check
+          tar xzf publisher.tar.gz mcp-publisher
+          jq --arg v "$VERSION" '.version = $v | .packages[].version = $v' server.json > stamped.json
+          mv stamped.json server.json
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          # crates.io can take a moment to serve the README of a new version.
+          for wait in 30 60 120 0; do
+            if ./mcp-publisher publish; then exit 0; fi
+            sleep "$wait"
+          done
+          exit 1

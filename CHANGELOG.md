@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Releases also publish `hoppin mcp` to the MCP Registry as `io.github.kent-tokyo/hoppin`, so AI clients can find it. `hoppin mcp` accepts `--root=DIR` and `--review-dir=DIR` too.
+
 ## [0.8.36] - 2026-12-30
 
 ### Added

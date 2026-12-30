@@ -14,6 +14,8 @@
 
 Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 
+先に `cargo install hoppin --locked` か Windows 用 ZIP で `hoppin` を入れておきます。[MCP Registry](https://registry.modelcontextprotocol.io/) での名前は `io.github.kent-tokyo/hoppin` です（0.8.36 の次のリリースから登録）。
+
 | ツール | 内容 |
 | --- | --- |
 | `doctor` | バージョン、文字コード、接続先 |

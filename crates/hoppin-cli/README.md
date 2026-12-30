@@ -102,6 +102,21 @@ temporary table, checks the rows, and swaps the month in one transaction. The
 covers connection settings and bulk loads through a stage. `hoppin db load` does
 the same for [PostgreSQL, MySQL, and other databases](https://github.com/kent-tokyo/hoppin/blob/main/docs/databases.md).
 
+## Use Hoppin from AI clients (MCP)
+
+`hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/)
+server. After `cargo install hoppin --locked`, for Claude Code:
+
+```sh
+claude mcp add hoppin -- hoppin mcp --root ~/data
+```
+
+The client can inspect and convert files, preview pipelines, plan loads and
+import Apache Hop files. Tools that run loads or pipelines are off unless you add
+`--allow-execute`. See the [MCP guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/mcp.md).
+
+MCP Registry name: `mcp-name: io.github.kent-tokyo/hoppin`
+
 ## ETL guides
 
 | Task | Guide |

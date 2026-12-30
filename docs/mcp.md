@@ -14,6 +14,8 @@ English | [Japanese](mcp.ja.md)
 
 Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 
+Install the command first with `cargo install hoppin --locked`, or use the Windows ZIP. In the [MCP Registry](https://registry.modelcontextprotocol.io/) the server is `io.github.kent-tokyo/hoppin`, starting with the first release after 0.8.36.
+
 | Tool | What it does |
 | --- | --- |
 | `doctor` | version, encodings, connectors |

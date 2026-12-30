@@ -433,3 +433,16 @@ fn clip_long_output() {
     assert!(c.len() < s.len());
     assert!(c.ends_with("bytes)"));
 }
+
+#[test]
+fn folder_options_joined_with_an_equals_sign() {
+    let root = tmpdir("joined-root");
+    let config = |args: &[String]| super::parse(args);
+    let dir = root.to_string_lossy();
+    let joined = config(&[format!("--root={dir}")]).unwrap();
+    assert_eq!(joined, config(&["--root".into(), dir.to_string()]).unwrap());
+    assert_eq!(joined.unwrap().roots.len(), 1);
+    for bad in ["--root=", "--root", "--allow-execute=1", "--other=x"] {
+        assert!(config(&[bad.into()]).is_err(), "{bad}");
+    }
+}
