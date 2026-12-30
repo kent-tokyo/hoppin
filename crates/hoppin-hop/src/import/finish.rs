@@ -449,6 +449,15 @@ pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -
 /// Fields that a step without an incoming hop (an input) declares with
 /// Hop type Integer.
 pub(super) fn integer_fields(file: &HopFile) -> std::collections::BTreeSet<String> {
+    input_fields(file, "Integer")
+}
+
+/// As `integer_fields`, for BigNumber.
+pub(super) fn bignumber_fields(file: &HopFile) -> std::collections::BTreeSet<String> {
+    input_fields(file, "BigNumber")
+}
+
+fn input_fields(file: &HopFile, hop_type: &str) -> std::collections::BTreeSet<String> {
     let fed: HashSet<&str> = file.enabled_hops().map(|h| h.to.as_str()).collect();
     let mut out = std::collections::BTreeSet::new();
     for s in file.steps.iter().filter(|s| !fed.contains(s.name.as_str())) {
@@ -459,7 +468,7 @@ pub(super) fn integer_fields(file: &HopFile) -> std::collections::BTreeSet<Strin
             .into_iter()
             .flatten()
         {
-            if f.text_of("type").map(str::trim) == Some("Integer")
+            if f.text_of("type").map(str::trim) == Some(hop_type)
                 && let Some(n) = f.text_of("name")
             {
                 out.insert(n.trim().to_string());

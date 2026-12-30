@@ -103,6 +103,7 @@ pub(super) fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
 pub(crate) fn group_by(
     s: &Step,
     ints: &std::collections::BTreeSet<String>,
+    bignumbers: &std::collections::BTreeSet<String>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -167,7 +168,13 @@ pub(crate) fn group_by(
                         format!("to_integer(round_down({}, 0))", column(name)),
                     ));
                 }
-                format!("avg({})", subject()?)
+                // Hop rounds a BigNumber average to the sum's places.
+                let func = if txt(f, "subject").is_some_and(|c| bignumbers.contains(c)) {
+                    "avg_hop"
+                } else {
+                    "avg"
+                };
+                format!("{func}({})", subject()?)
             }
             "MEDIAN" => {
                 // Hop gives a Number for the median of Integers (`7.0`).

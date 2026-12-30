@@ -621,6 +621,7 @@ pub(super) fn simple_mapping(
         incoming: Default::default(),
         formats: Default::default(),
         integer_fields: db.integer_fields.clone(),
+        bignumber_fields: db.bignumber_fields.clone(),
         typed_fields: db.typed_fields.clone(),
         declared: db.declared.clone(),
         mapping_paths: {

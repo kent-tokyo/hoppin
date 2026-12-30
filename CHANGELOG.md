@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Import: Metadata Injection keeps the settings of the template's fields that are not injected, and reads injected `0` and `1` switches of Replace in string.
 - Import: vectors written to FalkorDB are stored with `vecf32()`, as Hop does; before, its vector index did not see them.
 - The workflow's variables now reach the pipelines of a `run-tests` action.
+- Import: the average of a `BigNumber` in Group by is rounded as Hop rounds it (to as many significant digits as the sum), and Calculator's square root of an Integer is rounded to a whole number. The new `avg_hop` aggregate does the former.
 - Import: Group by leaves the distinct count of a group with no values empty, and Calculator percentages with a Number result stay Numbers (`500.0`), as in Hop.
 - Import: Group by after a descending or case-insensitive Sort rows gives its groups in that order, as Hop does (they came out ascending).
 - Import: a column listed twice in Hop's Sort rows is compared the way its last entry says, as Hop does. Before, rows could come out in another order.

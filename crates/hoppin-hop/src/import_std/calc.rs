@@ -102,6 +102,15 @@ pub(super) fn calculation(
         }
         "DIVIDE" => format!("hop_divide({}, {})", a()?, b()?),
         "SQUARE" => format!("{} * {}", a()?, a()?),
+        // The root of an Integer is rounded to an Integer.
+        "SQUARE_ROOT" if declared(txt(c, "field_a")) == Some("Integer") => {
+            let root = format!("round(power({}, 0.5), 0)", a()?);
+            if txt(c, "value_type") == Some("Integer") {
+                format!("to_integer({root})")
+            } else {
+                root
+            }
+        }
         "SQUARE_ROOT" => format!("power({}, 0.5)", a()?),
         "PERCENT_1" => format!("hop_divide(100 * {}, {})", a()?, b()?),
         "PERCENT_2" => format!("{a} - hop_divide({a} * {}, 100)", b()?, a = a()?),
