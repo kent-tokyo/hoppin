@@ -259,6 +259,21 @@ fn convert_with_year_guards(
         ));
     }
 
+    // Hop runs a pipeline with no transforms and does nothing; a definition
+    // needs a step, so it gets one that makes no rows.
+    if file.steps.is_empty() {
+        notes.push("the pipeline has no transforms; it does nothing".into());
+        steps.push(StepDef {
+            name: "nothing".into(),
+            kind: StepKind::DataGrid {
+                columns: vec!["nothing".into()],
+                rows: Vec::new(),
+                repeat: 1,
+            },
+            note: None,
+        });
+    }
+
     feed_from_last_steps(&mut steps, &spans);
 
     connect_hops(file, &spans, &mut steps, &mut hops, &mut notes);

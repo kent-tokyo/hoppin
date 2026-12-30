@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An imported JavaScript step sees the columns as Hop's does (`hop-columns = true`): `0` and empty text are true, `===` with a plain value is false, and date comparisons are false. A translated script finds a column equal to itself.
 - The `time-limit` of a `javascript` step was ignored when read from a pipeline file and dropped when one was written.
+- `hop import` takes a pipeline with no transforms: it makes one that does nothing, as Hop runs it.
 - `concat()` takes a separator that holds a quote, written doubled (`concat(name, """")`), so Hop group-by steps that join with `"` run.
 - `hop import` keeps the line breaks and spaces of a filter condition's constant; a condition on a line break matched every row before.
 
