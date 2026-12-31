@@ -774,6 +774,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     if s.type_id == "ConcatFields" {
         return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));
     }
+    if s.type_id == "Sequence" && yes(e, "use_database") == Some(true) {
+        return database::step(s, notes, db);
+    }
     if s.type_id == "Janino" {
         return crate::import_std::java_expression(s, &db.declared);
     }

@@ -1092,6 +1092,39 @@ fn a_rest_client_without_input_is_imported_as_one_request() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A Database lookup with `<=` is asked per row, and its first row is used.
+#[test]
+fn a_range_lookup_is_imported_as_a_query_per_row() {
+    let dir = std::env::temp_dir().join(format!("hoppin-range-lookup-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("metadata/rdbms")).unwrap();
+    std::fs::write(
+        dir.join("metadata/rdbms/lk.json"),
+        r#"{"name":"lk","rdbms":{"SQLITE":{"databaseName":"/tmp/x.db"}}}"#,
+    )
+    .unwrap();
+    let hpl = dir.join("range.hpl");
+    std::fs::write(
+        &hpl,
+        "<pipeline><info><name>range</name></info>\
+         <order><hop><from>g</from><to>look</to><enabled>Y</enabled></hop></order>\
+         <transform><name>g</name><type>DataGrid</type><fields><field><name>day</name>\
+         <type>Integer</type></field></fields><data><line><item>7</item></line></data></transform>\
+         <transform><name>look</name><type>DBLookup</type><connection>lk</connection><lookup>\
+         <table>rates</table><orderby>since DESC</orderby>\
+         <key><name>day</name><field>since</field><condition>&lt;=</condition></key>\
+         <value><name>rate</name><rename>found</rename></value></lookup></transform></pipeline>",
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = std::fs::read_to_string(dir.join("range.hoppin.toml")).unwrap();
+    assert!(
+        toml.contains("WHERE since <= ? ORDER BY since DESC") && toml.contains("first-row = true"),
+        "{toml}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A Hop project with a pipeline unit test (golden data set) run by a
 /// workflow: the import brings the workflow, the test and the pipeline.
 #[test]

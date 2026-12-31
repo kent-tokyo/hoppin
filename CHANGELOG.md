@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `parquet-read`: reads the Parquet file each row names; `hop import` uses it
+  for Parquet File Input fed by file names.
+- `db-query`: `first-row` uses only the first row of a query.
+- Importing: Database lookup with `<`, `<=`, `>`, `>=` or `<>`; PostgreSQL
+  database sequences; a Table input whose hop only made it wait; Mail actions
+  that choose only result files Hop never makes.
+
 - `hop analyze`: notes that do not change the result (sorted merge join inputs,
   canvas note styles, an unused transform without effect, the unquoted-output
   advice) no longer keep a file from being *Ready*.

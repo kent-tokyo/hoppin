@@ -39,6 +39,21 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
         "http" => http_step(f)?,
         "sftp-upload" => sftp_upload_step(f)?,
         "run-each" => run_each_step(f)?,
+        "parquet-read" => StepKind::ParquetRead {
+            file_column: f
+                .opt("file-column")?
+                .ok_or_else(|| format!("{}: `file-column` is required", f.what))?,
+            columns: f
+                .columns_pairs()?
+                .into_iter()
+                .map(|(c, ty)| {
+                    crate::definition::parse_type(&ty)
+                        .map(|t| (c.clone(), t))
+                        .map_err(|e| format!("{}: column `{c}`: {e}", f.what))
+                })
+                .collect::<Result<_, _>>()?,
+            base_dir: Default::default(),
+        },
         other => unreachable!("`{other}` is read elsewhere"),
     })
 }
@@ -532,6 +547,7 @@ fn db_query_step(f: &Fields) -> Result<StepKind, String> {
                 None => Vec::new(),
             },
             outer: flag("outer")?,
+            first_row: flag("first-row")?,
             execute,
             single_statement: flag("single-statement")?,
             transaction: flag("transaction")?,
