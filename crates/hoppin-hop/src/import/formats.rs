@@ -18,6 +18,8 @@ pub(crate) struct Carried {
     pub(crate) mask: String,
     /// The value is still the text of the file and is written as it is.
     pub(crate) as_read: bool,
+    /// A BigNumber text that Hop rewrites without trailing zeros.
+    pub(crate) trim_zeros: bool,
     /// A Number, which Hop turns into text as `100.0`.
     pub(crate) number: bool,
 }
@@ -50,6 +52,7 @@ fn declared(f: &Element, ty: &str, mask_key: &str) -> Option<Carried> {
     known.then_some(Carried {
         mask,
         as_read: false,
+        trim_zeros: false,
         number: ty == "Number",
     })
 }
@@ -74,10 +77,19 @@ fn declared_fields(s: &Step, out: &mut Formats) {
 }
 
 /// The fields of a lazy CSV input that stay as the file wrote them. Hop writes
-/// every one of them that way into a joined field, but converts an integer for
-/// a Text File Output.
+/// every one of them that way into a joined field. For a Text File Output it
+/// converts numbers and integers, converts dates when the output lists its
+/// fields, and drops the trailing zeros of a BigNumber.
 fn text_as_read(file: &HopFile, s: &Step) -> Formats {
     let joined = reaches_concat(file, &s.name);
+    // Hop writes the text of a field with a format as read, unless a length
+    // makes it convert the value.
+    let formatted =
+        |f: &&Element| txt(f, "format").is_some() && txt(f, "length").is_none_or(|l| l == "-1");
+    let listed = file
+        .steps
+        .iter()
+        .any(|s| s.type_id == "TextFileOutput" && !list(&s.element, "fields", "field").is_empty());
     list(&s.element, "fields", "field")
         .into_iter()
         .filter(|f| !matches!(txt(f, "type"), None | Some("String")))
@@ -88,12 +100,15 @@ fn text_as_read(file: &HopFile, s: &Step) -> Formats {
                         .iter()
                         .any(|k| txt(f, k).is_some())
             }
+            Some("Number") => joined || formatted(f),
+            Some("Date" | "Timestamp") => joined || !listed,
             _ => true,
         })
         .filter_map(|f| {
             let text = Carried {
                 mask: String::new(),
                 as_read: true,
+                trim_zeros: !joined && txt(f, "type") == Some("BigNumber") && !formatted(&f),
                 number: false,
             };
             Some((txt(f, "name")?.to_string(), text))
@@ -347,14 +362,17 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
                 }
             }
             // A change of type or mask is applied by the step itself. A new
-            // Number or BigNumber without a mask is written as its type.
+            // date is written with its mask, and a new Number or BigNumber
+            // without one as its type.
             for m in list(e, "fields", "meta") {
                 if let Some(name) = txt(m, "name") {
                     let target = txt(m, "rename").unwrap_or(name);
                     out.remove(name);
                     out.remove(target);
-                    if let Some(ty @ ("Number" | "BigNumber")) = txt(m, "type")
-                        && txt(m, "conversion_mask").is_none()
+                    if let Some(ty) = txt(m, "type")
+                        && (matches!(ty, "Date" | "Timestamp")
+                            || matches!(ty, "Number" | "BigNumber")
+                                && txt(m, "conversion_mask").is_none())
                         && let Some(c) = declared(m, ty, "conversion_mask")
                     {
                         out.insert(target.to_string(), c);
@@ -399,9 +417,11 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
                     continue;
                 };
                 let ty = txt(f, "value_type").unwrap_or("");
+                // A removed field does not reach the next step.
+                let removed = txt(f, "remove") == Some("Y");
                 match declared(f, ty, "conversion_mask") {
-                    Some(c) => out.insert(name.to_string(), c),
-                    None => out.remove(name),
+                    Some(c) if !removed => out.insert(name.to_string(), c),
+                    _ => out.remove(name),
                 };
             }
         }

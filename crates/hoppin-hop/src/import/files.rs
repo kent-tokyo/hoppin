@@ -345,9 +345,20 @@ fn excel_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, S
         .filter_map(|f| f.text_of("name"))
         .map(|n| (n.to_string(), hoppin_core::data::DataType::Float))
         .collect();
+    let text_columns: Vec<String> = e
+        .child("fields")
+        .into_iter()
+        .flat_map(|f| f.children_named("field"))
+        .filter(|f| f.text_of("type").map(str::trim) == Some("String"))
+        .filter(|f| f.text_of("format").is_none_or(|m| m.trim().is_empty()))
+        .filter_map(|f| f.text_of("name"))
+        .map(str::to_string)
+        .filter(|n| columns.contains(n))
+        .collect();
     let mut out = one(StepKind::ExcelInput {
         headers: Vec::new(),
         columns,
+        text_columns,
         file,
         xlsx_calamine,
         sheet,

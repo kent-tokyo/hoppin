@@ -52,3 +52,16 @@ fn values_fit_or_not() {
         Some(Value::Text("2".into()))
     );
 }
+
+#[test]
+fn a_number_read_as_text_keeps_a_decimal_point() {
+    for (cell, text) in [
+        (Cell::Int(202501), Some("202501.0")),
+        (Cell::Float(106865.0), Some("106865.0")),
+        (Cell::Float(1.5), Some("1.5")),
+        (Cell::Float(1.234_567_890_123_45), Some("1.2345678901")),
+        (Cell::Text("00123".into()), None),
+    ] {
+        assert_eq!(number_text(&cell).as_deref(), text);
+    }
+}

@@ -32,13 +32,19 @@ Import analysis does not show that the output is right, so pipelines from these 
 
 | Result | Pipelines |
 | --- | ---: |
-| Identical output | 10 |
-| Identical except Hop's right-padding of text columns | 4 |
-| Different text | 7 |
-| Hoppin stops with an error | 4 |
+| Identical output | 12 |
+| Identical except Hop's right-padding of text columns | 8 |
+| Different text | 2 |
+| Hoppin stops with an error | 3 |
 | Hop could not run it here (not compared) | 4 |
 
-The 14 matching ones include pipelines from eight repositories, from a few rows to 11,000 lines. The differences seen: dates and numbers written to text in another form where the database output was replaced (the database value itself was not compared), and a byte order mark that Hop keeps in a header name. The four errors are CSV rows with more fields than declared, a date format with a time zone (`XXX`) and a field name written in another letter case, which Hop accepts. The first run also found an Excel input that silently read one sheet instead of all; this is fixed.
+The 20 matching ones include pipelines from eleven repositories, from a few rows to 11,000 lines. The first run matched 14; CSV rows with more fields than declared, the text form of numbers and dates, and numeric Excel cells read as strings were then fixed. The first run also found an Excel input that silently read one sheet instead of all, which is fixed too.
+
+What still differs:
+
+- A byte order mark that Hop keeps in a header name (two pipelines). One of them also writes a date that only passes through other transforms with the zero padding of its format (`03/15/2022` for `3/15/2022`).
+- A date format with a time zone (`XXX`) in two pipelines. The import warns that the mask is not applied, and the run rejects the rows.
+- A field name written in another letter case, which Hop accepts and Hoppin reports as a missing column.
 
 ## Hop's sample project
 

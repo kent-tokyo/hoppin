@@ -38,6 +38,8 @@ fn csv_input_step(
             file_row_number: None,
             file_name_column: None,
             refuse_text: None,
+            // Hop's CSV input reads its declared fields and leaves the rest.
+            ignore_extra_fields: header,
             quoted_empty: None,
             window: Default::default(),
             null_values: Some(Vec::new()),
@@ -78,10 +80,21 @@ fn csv_input_step(
             }
             // Lazy conversion keeps the bytes of the file, so a number or
             // date that only passes through to an output stays as
-            // text. Hop rewrites integers, and a field that any step
-            // reads has to be typed.
-            let as_read = carried.is_some_and(|c| c.contains_key(name));
-            if keeps_text && (as_read || field.text_of("type") != Some("Integer")) {
+            // text. Hop rewrites numbers and integers, and a field that any
+            // step reads has to be typed.
+            let as_read = carried.and_then(|c| c.get(name)).is_some_and(|c| c.as_read);
+            let trim_zeros = carried
+                .and_then(|c| c.get(name))
+                .is_some_and(|c| c.trim_zeros);
+            if trim_zeros {
+                values.push((name.to_string(), plain_decimal(&column(name))));
+                continue;
+            }
+            let rewritten = matches!(
+                field.text_of("type"),
+                Some("Integer" | "Number" | "Date" | "Timestamp")
+            );
+            if keeps_text && (as_read || !rewritten) {
                 continue;
             }
             match text_input_type(field, name) {
@@ -118,6 +131,21 @@ fn csv_input_step(
     }
     note("CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input".into());
     Ok(steps)
+}
+
+/// The text of a BigNumber as Hop writes it: `007.50` is `7.5`, `2` is `2.0`.
+/// Other text, such as one with an exponent, stays as it is.
+fn plain_decimal(column: &str) -> String {
+    let mut value = format!("replace({column}, ',', '')");
+    for (pattern, with) in [
+        (r"^\+?(-?)0+([0-9])", "$1$2"),
+        (r"^(-?[0-9]+)$", "${1}.0"),
+        (r"^(-?[0-9]+\.[0-9]*?[1-9])0+$", "$1"),
+        (r"^(-?[0-9]+)\.0*$", "${1}.0"),
+    ] {
+        value = format!("regex_replace({value}, \"{pattern}\", \"{with}\")");
+    }
+    value
 }
 
 fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
@@ -203,6 +231,7 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             file_name_column: included_file_name(e)
                 .or_else(|| short_file_name(e).map(|_| FILE_PATH.to_string())),
             refuse_text: escape.clone(),
+            ignore_extra_fields: false,
             window: RecordWindow {
                 skip_leading,
                 skip_trailing,
@@ -599,7 +628,9 @@ fn text_file_output_step(
             let mask = carried
                 .and_then(|c| c.get(name))
                 .map_or("", |c| c.mask.as_str());
-            let mask = if mask.is_empty() {
+            let mask = if mask.is_empty() && field.text_of("type") == Some("Number") {
+                "0.0#########"
+            } else if mask.is_empty() {
                 "0.0###################"
             } else {
                 mask
@@ -713,7 +744,8 @@ fn text_file_output_step(
         .filter_map(|f| f.text_of("name"))
         .collect();
     for (name, c) in carried.into_iter().flatten() {
-        if c.mask.is_empty()
+        // Hop writes a Number without a format with at most ten decimals.
+        if (c.mask.is_empty() && !c.number)
             || own.contains(&name.as_str())
             || formats.iter().any(|(n, _)| n == name)
             || (!fields_listed.is_empty() && !fields_listed.contains(name))
@@ -721,7 +753,12 @@ fn text_file_output_step(
             continue;
         }
         let value = column(name);
-        let expr = format!("hop_to_string({value}, {})", literal(&c.mask, "String"));
+        let mask = if c.mask.is_empty() {
+            "0.0#########"
+        } else {
+            &c.mask
+        };
+        let expr = format!("hop_to_string({value}, {})", literal(mask, "String"));
         formats.push((name.to_string(), expr));
     }
     if !formats.is_empty() {

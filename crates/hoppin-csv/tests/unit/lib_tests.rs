@@ -211,3 +211,21 @@ fn skipped_records_preserve_physical_header_position() {
     .unwrap();
     assert_eq!(r.header_line(), Some(3));
 }
+
+#[test]
+fn extra_fields_are_left_when_asked() {
+    let options = CsvOptions {
+        ignore_extra_fields: true,
+        ..Default::default()
+    };
+    let (_, rows) = read(b"a,b\n1,2,3\n4\n", options);
+    assert_eq!(
+        rows[0],
+        Row::Good(Record {
+            line: 2,
+            fields: vec!["1".into(), "2".into()]
+        })
+    );
+    // A missing field is still an error.
+    assert!(matches!(rows[1], Row::Bad(_)));
+}

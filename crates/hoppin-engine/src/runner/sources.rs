@@ -487,6 +487,7 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
             file_row_number,
             file_name_column,
             refuse_text,
+            ignore_extra_fields,
             quoted_empty,
             ..
         } => {
@@ -505,6 +506,7 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                 }),
                 blank_row_fields: blank_row_columns.map(|n| n as usize),
                 quoted_empty: quoted_empty.clone(),
+                ignore_extra_fields: *ignore_extra_fields,
                 header: match header {
                     None => HeaderMode::Auto,
                     Some(true) => HeaderMode::Yes,
@@ -560,8 +562,17 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
             header_row,
             range,
             columns,
+            text_columns,
             ..
         } => {
+            let number_text = text_columns
+                .iter()
+                .map(|t| {
+                    columns.iter().position(|c| c == t).ok_or_else(|| {
+                        err(format!("`text-columns`: `{t}` is not one of `columns`"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let range = range
                 .as_deref()
                 .map(str::parse)
@@ -578,6 +589,7 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                     Some(0) => HeaderRow::None,
                     Some(n) => HeaderRow::Row(*n),
                 },
+                number_text,
                 ..ExcelOptions::default()
             };
             let source = if every {
@@ -652,6 +664,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             file_row_number: None,
             file_name_column: None,
             refuse_text: None,
+            ignore_extra_fields: false,
             quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,
@@ -670,6 +683,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             headers: Vec::new(),
             columns: Vec::new(),
             file: String::new(),
+            text_columns: Vec::new(),
             xlsx_calamine: false,
             sheet: None,
             header_row: Some(1),

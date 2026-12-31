@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Importing: a CSV row with more fields than declared is read, as Hop does
+  (`ignore-extra-fields`), instead of being rejected.
+
+- Importing: lazily converted CSV numbers are written as Hop writes them
+  (`1970.0`), and a number without a format has at most ten decimals.
+
+- Importing: a date changed by Select values is written with its mask.
+
+- Importing: a number cell of an Excel input read as String keeps Hop's decimal
+  point (`202501.0`; the `text-columns` key of `excel-input`).
+
 - Importing: a field name that begins with a byte order mark (saved by Hop's
   "Get fields") no longer stops the run with "no column".
 

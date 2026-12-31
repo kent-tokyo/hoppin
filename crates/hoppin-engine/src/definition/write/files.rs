@@ -15,6 +15,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             file_row_number,
             file_name_column,
             refuse_text,
+            ignore_extra_fields,
             quoted_empty,
             min_file_rows,
             expected_files,
@@ -43,6 +44,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             opt(o, "file-row-number", file_row_number);
             opt(o, "file-name-column", file_name_column);
             opt(o, "refuse-text", refuse_text);
+            if *ignore_extra_fields {
+                let _ = writeln!(o, "ignore-extra-fields = true");
+            }
             opt(o, "quoted-empty", quoted_empty);
             opt(o, "min-modified-unix", min_modified_unix);
             if let Some(files) = expected_sha256 {
@@ -91,10 +95,15 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             range,
             headers,
             columns,
+            text_columns,
         } => {
             let _ = writeln!(o, "file = {}", q(file));
             if !columns.is_empty() {
                 super::arr(o, columns);
+            }
+            if !text_columns.is_empty() {
+                let names: Vec<_> = text_columns.iter().map(|c| q(c)).collect();
+                let _ = writeln!(o, "text-columns = [{}]", names.join(", "));
             }
             if *xlsx_calamine {
                 let _ = writeln!(o, "xlsx-reader = \"calamine\"");

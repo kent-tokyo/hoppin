@@ -167,6 +167,8 @@ pub enum StepKind {
         file_name_column: Option<String>,
         /// Stop the run when a value holds this text.
         refuse_text: Option<String>,
+        /// Drop the fields of a row beyond the header's columns.
+        ignore_extra_fields: bool,
         /// Minimum parsed data rows required in each input file.
         min_file_rows: u64,
         /// Exact parsed data row count for each required basename.
@@ -194,6 +196,9 @@ pub enum StepKind {
         /// Column names by position, replacing the sheet's; only these
         /// columns are read. Empty: keep the sheet's names.
         columns: Vec<String>,
+        /// Of `columns`, those read as Apache Hop reads a String: a number
+        /// cell keeps its decimal point (`5.0`).
+        text_columns: Vec<String>,
         /// Cells to read, `B3:F200` (`None`: the whole sheet).
         range: Option<String>,
         /// Request headers when `file` is an https:// URL.

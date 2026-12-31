@@ -144,6 +144,9 @@ pub struct ExcelOptions {
     /// Read a whole number whose format is only zeros (`000000`) as text
     /// with the zeros Excel shows (`.xlsx` / `.xlsm`).
     pub zero_padded_text: bool,
+    /// Columns (0-based) read as text, a number cell written as Apache Hop
+    /// writes a Number: `5` is `5.0`.
+    pub number_text: Vec<usize>,
 }
 
 // Written by hand so that `range` shows only when set: `replace` keeps
@@ -171,6 +174,9 @@ impl fmt::Debug for ExcelOptions {
         }
         if self.zero_padded_text {
             d.field("zero_padded_text", &true);
+        }
+        if !self.number_text.is_empty() {
+            d.field("number_text", &self.number_text);
         }
         d.finish()
     }

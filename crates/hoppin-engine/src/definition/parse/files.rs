@@ -107,6 +107,15 @@ fn csv_input_step(f: &Fields) -> Result<StepKind, String> {
         file_row_number: opt("file-row-number")?,
         file_name_column: opt("file-name-column")?,
         refuse_text: opt("refuse-text")?,
+        ignore_extra_fields: match get("ignore-extra-fields") {
+            None => false,
+            Some(Value::Boolean(b)) => *b,
+            Some(_) => {
+                return Err(format!(
+                    "{what}: `ignore-extra-fields` must be true or false"
+                ));
+            }
+        },
         quoted_empty: opt("quoted-empty")?,
         min_modified_unix: opt("min-modified-unix")?,
         expected_sha256: get("expected-sha256")
@@ -211,6 +220,10 @@ fn excel_input_step(f: &Fields) -> Result<StepKind, String> {
         columns: match get("columns") {
             None => Vec::new(),
             Some(v) => super::list(v, &format!("{what}: `columns`"))?,
+        },
+        text_columns: match get("text-columns") {
+            None => Vec::new(),
+            Some(v) => super::list(v, &format!("{what}: `text-columns`"))?,
         },
     })
 }

@@ -120,6 +120,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "file-row-number",
             "file-name-column",
             "refuse-text",
+            "ignore-extra-fields",
             "quoted-empty",
             "expected-files",
             "expected-sha256",
@@ -138,6 +139,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "columns",
             "headers",
             "xlsx-reader",
+            "text-columns",
         ],
         "csv-output" => &[
             "file",

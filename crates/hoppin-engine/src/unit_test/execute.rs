@@ -290,6 +290,7 @@ pub(super) fn prepare(
             file_row_number: None,
             file_name_column: None,
             refuse_text: None,
+            ignore_extra_fields: false,
             quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,
