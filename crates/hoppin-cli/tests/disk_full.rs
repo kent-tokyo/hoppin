@@ -11,10 +11,11 @@ use std::time::Duration;
 mod common;
 use common::hoppin;
 
-/// `hoppin` with its files held to `blocks` of 512 bytes, or not at all.
-fn command(dir: &Path, blocks: Option<u32>, args: &[&str]) -> Command {
-    let limit = blocks.map_or_else(String::new, |n| format!("trap '' XFSZ; ulimit -f {n}; "));
-    let mut command = Command::new("sh");
+/// `hoppin` with its files held to `kib` KiB, or not at all. Through bash,
+/// whose unit is 1024 bytes everywhere; that of `sh` differs between systems.
+fn command(dir: &Path, kib: Option<u32>, args: &[&str]) -> Command {
+    let limit = kib.map_or_else(String::new, |n| format!("trap '' XFSZ; ulimit -f {n}; "));
+    let mut command = Command::new("bash");
     command
         .arg("-c")
         .arg(format!("{limit}exec \"$0\" \"$@\""))
@@ -24,14 +25,14 @@ fn command(dir: &Path, blocks: Option<u32>, args: &[&str]) -> Command {
         .env("TMPDIR", dir.join("tmp"));
     // Under cargo llvm-cov, a profile cut short by the limit stops the whole
     // report.
-    if blocks.is_some() {
+    if kib.is_some() {
         command.env("LLVM_PROFILE_FILE", "/dev/null");
     }
     command
 }
 
-fn run(dir: &Path, blocks: Option<u32>, args: &[&str]) -> (Option<i32>, String) {
-    let out = command(dir, blocks, args).output().unwrap();
+fn run(dir: &Path, kib: Option<u32>, args: &[&str]) -> (Option<i32>, String) {
+    let out = command(dir, kib, args).output().unwrap();
     let text = [out.stdout, out.stderr].concat();
     (
         out.status.code(),
@@ -88,7 +89,7 @@ fn a_full_disk_leaves_the_old_output() {
         ));
         std::fs::write(dir.path().join(file), "old").unwrap();
         let before = files(dir.path());
-        let (code, text) = run(dir.path(), Some(512), &["run", "p.toml"]);
+        let (code, text) = run(dir.path(), Some(256), &["run", "p.toml"]);
         assert_eq!(code, Some(1), "{kind}: {text}");
         assert_eq!(files(dir.path()), before, "{kind}: {text}");
         let left = std::fs::read(dir.path().join(file)).unwrap();
@@ -105,7 +106,7 @@ fn a_full_disk_while_sorting_leaves_nothing() {
          [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n",
     );
     let before = files(dir.path());
-    let (code, text) = run(dir.path(), Some(512), &["run", "p.toml"]);
+    let (code, text) = run(dir.path(), Some(256), &["run", "p.toml"]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("hoppin-sort"), "{text}");
     assert_eq!(files(dir.path()), before, "{text}");
@@ -146,7 +147,7 @@ const APPEND: &str = "[[steps]]\nname = \"out\"\ntype = \"db-output\"\n\
 
 /// 20 MB of padding, and room for 1 MB more.
 const PADDING: usize = 20_000_000;
-const LIMIT: u32 = 41_000;
+const LIMIT: u32 = 20_500;
 
 #[test]
 fn a_full_disk_loads_no_row_of_a_database_output() {
@@ -209,7 +210,7 @@ fn a_full_disk_while_capturing_names_what_to_do() {
     let url = database(dir.path(), 0);
     let param = format!("DB={url}");
     let start = ["run", "--param", &param, "--recoverable", "saved", "p.toml"];
-    let (code, text) = run(dir.path(), Some(512), &start);
+    let (code, text) = run(dir.path(), Some(256), &start);
     assert_eq!(code, Some(1), "{text}");
     assert_eq!(count(&url), "0", "{text}");
     let connection = format!("out={url}");
