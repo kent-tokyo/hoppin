@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Internal
+
+- Tests run the Snowflake paths against a local stand-in over TLS (Linux only),
+  and cover more Java expressions and multi-file inputs.
+
 ## [0.8.41] - 2026-12-31
 
 ### Added

@@ -263,9 +263,7 @@ fn ordinary(sql: &str) -> Result<Table, String> {
         number(2)
     } else if sql.starts_with("SELECT CAST(") {
         number(3)
-    } else if sql.starts_with("SELECT (SELECT") {
-        number(0)
-    } else if sql.starts_with("SELECT IFF") {
+    } else if sql.starts_with("SELECT (SELECT") || sql.starts_with("SELECT IFF") {
         number(0)
     } else {
         text(json!([["ok"]]))
@@ -286,12 +284,6 @@ const LOAD: [&str; 12] = [
     "--job",
     "nightly",
 ];
-
-fn load(server: &Server, extra: &[&str]) -> (Option<i32>, String) {
-    let mut args = LOAD.to_vec();
-    args.extend_from_slice(extra);
-    server.hoppin(&args)
-}
 
 /// A period replace, from the files to the history table.
 #[test]
