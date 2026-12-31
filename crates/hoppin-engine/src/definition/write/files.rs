@@ -137,8 +137,10 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             null_token,
             encoding,
             delimiter,
+            file_column,
         } => {
             let _ = writeln!(o, "file = {}", q(file));
+            opt(o, "file-column", file_column);
             opt(o, "encoding", encoding);
             opt(o, "delimiter", delimiter);
             if !header {

@@ -38,7 +38,7 @@ pub(crate) use build::{Built, build_cached};
 use build::{InputThread, step_report};
 use outputs::{
     BoundedOut, CsvOut, CsvTarget, DurableOut, FileOut, JsonBlockFileOut, JsonGroupFileOut,
-    JsonOut, MemOut, ParquetOut, XlsxOut, XmlOut, delimiter, encoding, temp_name,
+    JsonOut, MemOut, ParquetOut, SplitCsvOut, XlsxOut, XmlOut, delimiter, encoding, temp_name,
 };
 use reject_log::RejectLog;
 use segment::{OutputSpec, Segment, Tail, Unit, run_segment, spawn_input};

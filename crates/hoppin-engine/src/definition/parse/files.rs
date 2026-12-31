@@ -234,6 +234,19 @@ fn csv_output_step(f: &Fields) -> Result<StepKind, String> {
     let opt = |k: &str| f.opt(k);
     let file = || f.file();
     let what = &f.what;
+    let file_column = opt("file-column")?;
+    if file_column.is_some() {
+        if !file()?.contains("{value}") || file()?.contains("://") {
+            return Err(format!(
+                "{what}: with `file-column`, `file` must be a local name with `{{value}}` where the column's value goes"
+            ));
+        }
+        if matches!(get("footer"), Some(Value::Boolean(true))) {
+            return Err(format!(
+                "{what}: `footer` cannot be used with `file-column`"
+            ));
+        }
+    }
     Ok(StepKind::CsvOutput {
         file: file()?,
         header: match get("header") {
@@ -349,6 +362,7 @@ fn csv_output_step(f: &Fields) -> Result<StepKind, String> {
             .transpose()?,
         encoding: opt("encoding")?,
         delimiter: opt("delimiter")?,
+        file_column,
     })
 }
 

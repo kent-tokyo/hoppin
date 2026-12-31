@@ -228,6 +228,9 @@ pub enum StepKind {
         encoding: Option<String>,
         /// Default `,`.
         delimiter: Option<String>,
+        /// The column that names each row's file: `file` holds `{value}`
+        /// where the column's value goes, and the column is not written.
+        file_column: Option<String>,
     },
     ExcelOutput {
         file: String,

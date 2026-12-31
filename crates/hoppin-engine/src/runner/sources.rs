@@ -655,6 +655,13 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
 /// compare`): the same encoding and delimiter, a header row.
 pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
     if matches!(&step.kind, StepKind::CsvOutput { null_tokens, .. } if !null_tokens.is_empty())
+        || matches!(
+            &step.kind,
+            StepKind::CsvOutput {
+                file_column: Some(_),
+                ..
+            }
+        )
         || matches!(&step.kind, StepKind::CsvOutput { line_ending: Some(ending), .. } if ending == "none")
         || matches!(
             &step.kind,
@@ -754,6 +761,16 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         ));
     };
     let step = &mut def.steps[i];
+    if let StepKind::CsvOutput {
+        file_column: Some(_),
+        ..
+    } = step.kind
+    {
+        return Err(format!(
+            "step `{}`: an output with `file-column` writes several files and cannot be redirected",
+            step.name
+        ));
+    }
     match &mut step.kind {
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }

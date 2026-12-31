@@ -188,8 +188,10 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             null_token,
             encoding,
             delimiter,
+            file_column,
         } => StepKind::CsvOutput {
             file: f(file),
+            file_column: file_column.clone(),
             header: *header,
             footer: *footer,
             line_ending: line_ending.clone(),

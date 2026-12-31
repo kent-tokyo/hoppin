@@ -490,13 +490,38 @@ fn text_file_output_step(
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
-    if yes(e, "fileNameInField") == Some(true) {
-        return Err(
-            "TextFileOutput fileNameInField: output paths from rows are not supported".into(),
-        );
-    }
-    let mut file = file_name(e).ok_or("no file name")?;
-    let f = e.child("file").expect("file_name found it");
+    // Each row names its file: the value, then the extension.
+    let name_field = if yes(e, "fileNameInField") == Some(true) {
+        Some(
+            e.text_of("fileNameField")
+                .filter(|v| !v.trim().is_empty())
+                .ok_or("TextFileOutput fileNameInField without fileNameField")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let mut file = match name_field {
+        None => file_name(e).ok_or("no file name")?,
+        Some(_) => {
+            let extension = e
+                .child("file")
+                .and_then(|f| f.text_of("extention").or_else(|| f.text_of("extension")))
+                .unwrap_or_default();
+            let gzip = e
+                .text_of("compression")
+                .is_some_and(|v| v.eq_ignore_ascii_case("GZip"));
+            let mut name = "{value}".to_string();
+            if !extension.is_empty() {
+                name = format!("{name}.{extension}");
+            }
+            if gzip {
+                name.push_str(".gz");
+            }
+            name
+        }
+    };
+    let f = e.child("file").ok_or("no file settings")?;
     // "Include transform number in file name": a single copy is number 0.
     if yes(f, "split") == Some(true) {
         if e.text_of("copies").is_some_and(|n| n.trim() != "1") {
@@ -508,8 +533,11 @@ fn text_file_output_step(
         {
             return Err("a transform number with other name parts is not supported yet".into());
         }
-        let name = f.text_of("name").expect("file_name found it");
-        file.insert_str(name.len(), "_0");
+        let name = match name_field {
+            Some(_) => "{value}".len(),
+            None => f.text_of("name").expect("file_name found it").len(),
+        };
+        file.insert_str(name, "_0");
     }
     for (flag, what) in [
         ("append", "appending"),
@@ -534,6 +562,12 @@ fn text_file_output_step(
     // into it although no row came.
     let header_when_empty = header && yes(f, "do_not_open_newfile_init") != Some(true);
     let footer = yes(e, "footer") == Some(true);
+    if name_field.is_some() && (footer || e.raw_text_of("endedLine").is_some_and(|v| !v.is_empty()))
+    {
+        return Err(
+            "TextFileOutput fileNameInField with a footer or ending line is not supported".into(),
+        );
+    }
     if e.text_of("encoding").is_some_and(|value| {
         let normalized = value.replace(['-', '_'], "").to_ascii_lowercase();
         matches!(
@@ -726,7 +760,21 @@ fn text_file_output_step(
         })
         .unwrap_or_default();
     let fields_listed = fields.clone();
+    // The name is taken before the fields are chosen or formatted.
+    let name_column = name_field.map(|field| {
+        let copy = "hoppin_file_name".to_string();
+        out.push(StepDef {
+            name: named(&s.name, "file name"),
+            kind: StepKind::Calc {
+                columns: vec![(copy.clone(), column(&field))],
+            },
+            note: None,
+        });
+        copy
+    });
+    let mut fields = fields;
     if !fields.is_empty() {
+        fields.extend(name_column.clone());
         note("fields without an output format of their own are written as read or cast".into());
         out.push(StepDef {
             name: named(&s.name, "columns"),
@@ -782,7 +830,8 @@ fn text_file_output_step(
             null_tokens,
             hop_compat: true,
             hop_enclosure_fix_disabled,
-            header_when_empty,
+            header_when_empty: header_when_empty && name_column.is_none(),
+            file_column: name_column,
             validate_csv: false,
             quote_all,
             null_token: None,

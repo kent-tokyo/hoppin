@@ -259,6 +259,7 @@ pub(super) fn data_set_output(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, Stri
                 hop_compat: false,
                 hop_enclosure_fix_disabled: false,
                 header_when_empty: false,
+                file_column: None,
                 validate_csv: false,
                 quote_all: false,
                 null_token: None,

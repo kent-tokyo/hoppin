@@ -160,6 +160,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "validate-csv",
             "null-token",
             "min-rows",
+            "file-column",
         ],
         "excel-output" => &["file"],
         "json-input" => &[

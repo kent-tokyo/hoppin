@@ -613,6 +613,12 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
     for s in &def.steps {
         let step = Some(s.name.as_str());
         match &s.kind {
+            StepKind::CsvOutput {
+                file_column: Some(_),
+                ..
+            } => {
+                e.unknown(&format!("{}: file names from the rows", s.name));
+            }
             StepKind::CsvOutput { file, .. }
             | StepKind::ExcelOutput { file }
             | StepKind::JsonOutput { file, .. }

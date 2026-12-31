@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `csv-output`: `file-column` writes one file per value of a column (`{value}` in
+  `file`); `hop import` reads Text file output's file name from a field.
+
 - `csv-input`: `exclude-files` leaves files of a `*` pattern out; `hop import`
   reads Text file input's exclusion mask.
 

@@ -1,6 +1,7 @@
 //! Running the steps of one thread.
 
 use super::*;
+use std::path::Path;
 
 /// A transform step run inside a segment.
 pub(super) struct Unit {
@@ -277,7 +278,15 @@ impl Segment {
             });
         }
         let path = spec.endpoint.path().expect("a file output").to_path_buf();
+        let split = matches!(
+            step.kind,
+            StepKind::CsvOutput {
+                file_column: Some(_),
+                ..
+            }
+        );
         if let Some(dir) = path.parent()
+            && !split
             && !dir.as_os_str().is_empty()
         {
             std::fs::create_dir_all(dir)
@@ -322,6 +331,7 @@ impl Segment {
                 null_token,
                 encoding: enc,
                 delimiter: del,
+                file_column,
                 ..
             } => {
                 let options = ConvertOptions {
@@ -380,16 +390,9 @@ impl Segment {
                         step.name
                     )));
                 }
-                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                // A row can only be rejected for these, so without them the
-                // writing can go on its own thread.
-                let never_rejects = null_token.is_none()
-                    && null_tokens.is_empty()
-                    && trim_columns.is_empty()
-                    && !*validate_csv
-                    && (*hop_compat || options.line_ending.as_deref() != Some("none"))
+                let can_reject_nothing = (*hop_compat
+                    || options.line_ending.as_deref() != Some("none"))
                     && matches!(options.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom);
-                let name = path.to_string_lossy().into_owned();
                 let (footer, header) = (*footer, *header);
                 let trailer = ending_line.clone();
                 let trim = trim_columns.clone();
@@ -397,17 +400,52 @@ impl Segment {
                 let (hop, fix, validate) =
                     (*hop_compat, *hop_enclosure_fix_disabled, *validate_csv);
                 let header_when_empty = *header_when_empty;
-                let make = move || -> Box<dyn FileOut> {
+                let build = move |file: OutputFile| -> CsvSink<CsvTarget> {
+                    let name = file.target().to_string_lossy().into_owned();
                     let sink = CsvSink::new(CsvTarget::new(file), &options, name)
                         .with_footer(footer)
-                        .with_trailer(trailer)
-                        .with_trim_columns(trim)
-                        .with_null_tokens(nulls)
+                        .with_trailer(trailer.clone())
+                        .with_trim_columns(trim.clone())
+                        .with_null_tokens(nulls.clone())
                         .with_hop_format(hop, fix, validate)
                         .with_header_when_empty(header_when_empty);
-                    let sink = if header { sink } else { sink.without_header() };
-                    Box::new(CsvOut(Some(sink)))
+                    if header { sink } else { sink.without_header() }
                 };
+                if let Some(column) = file_column {
+                    // `path` is the template under the pipeline's folder:
+                    // the folder is what is left without the template.
+                    let template = match &step.kind {
+                        StepKind::CsvOutput { file, .. } => file.clone(),
+                        _ => unreachable!("checked"),
+                    };
+                    let base = path
+                        .ancestors()
+                        .nth(Path::new(&template).components().count())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_default();
+                    let sink: Box<dyn FileOut> = Box::new(SplitCsvOut::new(
+                        column.clone(),
+                        template,
+                        base,
+                        Box::new(build),
+                    ));
+                    let mut sink = sink;
+                    sink.begin(&spec.schema)?;
+                    return Ok(Sink::File {
+                        sink,
+                        rep,
+                        step: step.name.clone(),
+                    });
+                }
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                // A row can only be rejected for these, so without them the
+                // writing can go on its own thread.
+                let never_rejects = null_token.is_none()
+                    && null_tokens.is_empty()
+                    && trim_columns.is_empty()
+                    && !*validate_csv
+                    && can_reject_nothing;
+                let make = move || -> Box<dyn FileOut> { Box::new(CsvOut(Some(build(file)))) };
                 if never_rejects {
                     start(Box::new(make))?
                 } else {
