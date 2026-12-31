@@ -195,6 +195,8 @@ pub(super) enum Pat {
     Minute(bool),
     Second(bool),
     Fraction(usize),
+    /// `X` (`+09`), `XX` (`+0900`) and `XXX` (`+09:00`); UTC is `Z`.
+    Offset(usize),
     Lit(String),
 }
 
@@ -274,6 +276,7 @@ pub(super) fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
             'm' => Pat::Minute(two),
             's' => Pat::Second(two),
             'S' => Pat::Fraction(n),
+            'X' if n <= 3 => Pat::Offset(n),
             '\'' => {
                 let end = chars[i + 1..]
                     .iter()
@@ -291,7 +294,7 @@ pub(super) fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
             }
             c if c.is_ascii_alphabetic() => {
                 return Err(format!(
-                    "date pattern `{p}`: unknown letter `{c}` (y, M, d, D, E, u, H, h, k, K, a, m, s, S; put other text in single quotes)"
+                    "date pattern `{p}`: unknown letter `{c}` (y, M, d, D, E, u, H, h, k, K, a, m, s, S, X; put other text in single quotes)"
                 ));
             }
             c => {
@@ -345,6 +348,10 @@ pub(super) fn format_with(p: &[Pat], t: Timestamp) -> String {
                 s.push_str(&f[..(*n).min(9)]);
                 Ok(())
             }
+            Pat::Offset(n) => {
+                push_offset(&mut s, local_offset(t), *n);
+                Ok(())
+            }
             Pat::Lit(l) => {
                 s.push_str(l);
                 Ok(())
@@ -352,6 +359,74 @@ pub(super) fn format_with(p: &[Pat], t: Timestamp) -> String {
         };
     }
     s
+}
+
+fn naive(t: Timestamp) -> Option<chrono::NaiveDateTime> {
+    chrono::NaiveDate::from_ymd_opt(t.date.year.into(), t.date.month.into(), t.date.day.into())?
+        .and_hms_nano_opt(t.hour.into(), t.minute.into(), t.second.into(), t.nanos)
+}
+
+/// Seconds east of UTC of the machine's time zone at local time `t`, as
+/// Java's default zone.
+fn local_offset(t: Timestamp) -> i32 {
+    use chrono::TimeZone as _;
+    naive(t)
+        .and_then(|n| chrono::Local.from_local_datetime(&n).earliest())
+        .map_or(0, |d| d.offset().local_minus_utc())
+}
+
+fn push_offset(s: &mut String, seconds: i32, letters: usize) {
+    use std::fmt::Write as _;
+    if seconds == 0 {
+        s.push('Z');
+        return;
+    }
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let minutes = seconds.unsigned_abs() / 60;
+    let (h, m) = (minutes / 60, minutes % 60);
+    // Writing to a String does not fail.
+    let _ = match letters {
+        1 if m == 0 => write!(s, "{sign}{h:02}"),
+        3 => write!(s, "{sign}{h:02}:{m:02}"),
+        _ => write!(s, "{sign}{h:02}{m:02}"),
+    };
+}
+
+/// Reads `Z` or a `+09`, `+0900` or `+09:00` offset, as seconds east of UTC.
+fn read_offset(rest: &mut &str, letters: usize) -> Option<i32> {
+    if let Some(after) = rest.strip_prefix('Z') {
+        *rest = after;
+        return Some(0);
+    }
+    let sign = match rest.chars().next()? {
+        '+' => 1,
+        '-' => -1,
+        _ => return None,
+    };
+    let number = |text: &str| {
+        (text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<i32>().ok())
+            .flatten()
+    };
+    let hours = number(rest.get(1..3)?)?;
+    let start = match letters {
+        3 => {
+            rest.get(3..4).filter(|c| *c == ":")?;
+            4
+        }
+        _ => 3,
+    };
+    let minutes = rest.get(start..start + 2).and_then(number);
+    let (minutes, end) = match (letters, minutes) {
+        (1, None) => (0, 3),
+        (_, Some(m)) => (m, start + 2),
+        _ => return None,
+    };
+    if hours > 18 || minutes > 59 {
+        return None;
+    }
+    *rest = &rest[end..];
+    Some(sign * (hours * 3600 + minutes * 60))
 }
 
 /// A month or weekday name: all of it, or its first three letters.
@@ -404,6 +479,7 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
     let (mut h, mut mi, mut se, mut ns) = (0u8, 0u8, 0u8, 0u32);
     // `h` with `a`: the hour is known once both are read.
     let (mut h12, mut pm) = (None, false);
+    let mut offset = None;
     let digits = |rest: &mut &str, min: usize, max: usize| -> Option<u32> {
         let n = rest
             .bytes()
@@ -461,6 +537,7 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
                 ns = v * 10u32.pow(9 - got as u32);
                 let _ = n;
             }
+            Pat::Offset(n) => offset = Some(read_offset(&mut rest, *n)?),
             Pat::Lit(l) => rest = rest.strip_prefix(l.as_str())?,
         }
     }
@@ -473,11 +550,33 @@ pub(super) fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
     if !rest.is_empty() || h > 23 || mi > 59 || se > 59 {
         return None;
     }
-    Some(Timestamp {
+    let read = Timestamp {
         date: Date::new(y, mo, d)?,
         hour: h,
         minute: mi,
         second: se,
         nanos: ns,
+    };
+    let Some(offset) = offset else {
+        return Some(read);
+    };
+    // The moment, written in the machine's time zone.
+    use chrono::{Datelike as _, TimeZone as _, Timelike as _};
+    let utc = naive(read)?.checked_sub_signed(chrono::TimeDelta::seconds(offset.into()))?;
+    let local = chrono::Local.from_utc_datetime(&utc).naive_local();
+    Some(Timestamp {
+        date: Date::new(
+            u16::try_from(local.year()).ok()?,
+            local.month() as u8,
+            local.day() as u8,
+        )?,
+        hour: local.hour() as u8,
+        minute: local.minute() as u8,
+        second: local.second() as u8,
+        nanos: read.nanos,
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/date_offset_tests.rs"]
+mod offset_tests;
