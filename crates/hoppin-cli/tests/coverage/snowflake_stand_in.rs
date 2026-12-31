@@ -602,6 +602,69 @@ fn replace_options_and_an_unchanged_load() {
     assert!(out.contains("dry run"), "{out}");
 }
 
+/// Staged files replace exactly the tuples their manifest names.
+#[test]
+fn a_staged_replacement_checks_every_count() {
+    let whole = std::sync::atomic::AtomicUsize::new(0);
+    let server = Server::start(Arc::new(move |sql| {
+        let number = |n: i64| table(&[("N", "fixed")], json!([[n.to_string()]]));
+        if sql.starts_with("LIST") {
+            table(&[("size", "text")], json!([["10"]]))
+        } else if sql.starts_with("SELECT t.$1") {
+            table(
+                &[("A", "text"), ("B", "text"), ("C", "text")],
+                json!([["id", "ym", null]]),
+            )
+        } else if sql.contains("CURRENT_TRANSACTION") {
+            number(7)
+        } else if sql.starts_with("COPY") {
+            table(
+                &[
+                    ("file", "text"),
+                    ("status", "text"),
+                    ("rows_parsed", "fixed"),
+                    ("rows_loaded", "fixed"),
+                    ("errors_seen", "fixed"),
+                ],
+                json!([["a.csv", "LOADED", "1", "1", "0"]]),
+            )
+        } else if sql.starts_with("SELECT COUNT") && !sql.contains("WHERE") {
+            // The work table is empty before the COPY and holds one row after.
+            number(i64::from(
+                whole.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0,
+            ))
+        } else if sql.starts_with("SELECT COUNT") {
+            number(1)
+        } else {
+            ordinary(sql)
+        }
+    }));
+    server.write(
+        "m.toml",
+        "target = \"DB.S.T\"\nstage = \"@DB.S.ST/run1\"\nrun-id = \"run1\"\n\
+         header-format = \"DB.S.F\"\ncolumns = [\"id\", \"ym\"]\nscope-columns = [\"ym\"]\n\
+         scopes = [[\"202611\"]]\nfiles = [{ name = \"a.csv\", rows = 1 }]\n\
+         normalize-set = '\"ym\" = TRIM(\"ym\")'\n",
+    );
+    server.write(
+        "w.toml",
+        "name = \"w\"\n[[actions]]\nname = \"a\"\ntype = \"snowflake-replace-staged\"\nfile = \"m.toml\"\n",
+    );
+    let (code, out) = server.hoppin(&["run", "w.toml"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("a.csv: 1 rows"), "{out}");
+    let sent = server.statements();
+    assert!(
+        sent.iter().any(|s| s.starts_with("DELETE FROM \"DB\"")),
+        "{sent:#?}"
+    );
+    assert_eq!(sent.last().map(String::as_str), Some("COMMIT"), "{sent:#?}");
+    // A second run finds the work table already holding rows and changes nothing.
+    let (code, out) = server.hoppin(&["run", "w.toml"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("work table must be empty"), "{out}");
+}
+
 /// The same warehouse for a load of one row.
 fn one_row(sql: &str) -> Result<Table, String> {
     let number = |n: i64| table(&[("N", "fixed")], json!([[n.to_string()]]));
