@@ -4,6 +4,8 @@ recovery recovery_ok       eventually_all        pass
 atomic   atomic_ok         no_duplicate,no_loss,success_is_complete pass
 atomic   atomic_small      eventually_all        pass
 atomic   lookback_ok       no_duplicate,window_no_loss pass
+corrections corrections_ok one_correction,success_is_what_got_in,marker_matches pass
+corrections corrections_ok eventually_all        pass
 # Broken designs.
 recovery separate_marker   at_most_once          violation
 recovery no_unique_marker  at_most_once          violation
@@ -18,3 +20,6 @@ atomic   split_commit      no_duplicate          violation
 atomic   no_fence          no_duplicate          violation
 atomic   no_lookback       window_no_loss        violation
 atomic   full_page_closes  window_no_loss        violation
+corrections no_unique_correction one_correction  violation
+corrections found_is_success success_is_what_got_in violation
+corrections separate_correction one_correction   violation

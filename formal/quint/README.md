@@ -2,12 +2,13 @@
 
 [Quint](https://quint.sh/) describes the same kind of model as
 [TLA+](../tla/README.md), and [Quint Connect](https://github.com/informalsystems/quint-connect)
-replays traces of the model on a program. Two designs are checked that way:
+replays traces of the model on a program. Three designs are checked that way:
 
 | Model | Command | Code |
 | --- | --- | --- |
 | `recovery.qnt` | `hoppin run --recoverable` and `--resume` | `crates/hoppin-engine/src/recovery.rs` |
 | `atomic.qnt` | `hoppin run --atomic-incremental`, with and without `lookback` | `crates/hoppin-engine/src/incremental.rs` |
+| `corrections.qnt` | `hoppin rejects replay --execute`, two at once | `crates/hoppin-engine/src/recovery.rs` |
 
 ```sh
 formal/quint/run.sh                  # model checks, then the replay
@@ -51,13 +52,25 @@ may arrive late.
 | `success_is_complete` | A run that reports success wrote every row that was there at its start (without a lookback) |
 | `eventually_all` | Once the kills stop, every row reaches the output (three rows, without a lookback) |
 
-`cases.txt` also lists ten broken designs and the property each must violate.
+`corrections.qnt`: two processes that correct the same rejected row, each with
+a value of its own (also a different primary key), up to three kills. A process
+looks for the marker of the rejected row, writes row and marker, and commits.
+While one has the transaction open, the other waits for it.
+
+| Property | Meaning |
+| --- | --- |
+| `one_correction` | A rejected row gives at most one row |
+| `success_is_what_got_in` | A process that reports success has its own value in the table |
+| `marker_matches` | The marker is there exactly when its row is |
+| `eventually_all` | Once the kills stop and someone keeps trying, the row is corrected |
+
+`cases.txt` also lists thirteen broken designs and the property each must violate.
 
 ## The replay
 
 The tests in `replay/tests/` run 60 random traces of up to 30 steps on real
-`hoppin` processes and a SQLite file: one set for `recovery.qnt` and two for
-`atomic.qnt`. Built with `--features fault-injection`,
+`hoppin` processes and a SQLite file: one set each for `recovery.qnt` and
+`corrections.qnt`, and two for `atomic.qnt`. Built with `--features fault-injection`,
 `hoppin` stops at the points the model names. Each step of a trace lets one
 process go on to its next point, or kills it, also between the rows and the
 COMMIT. After every step these are compared with the model: the saved files,
@@ -65,8 +78,12 @@ the rows and markers or ledger records in the database, where each process is
 and how it ended.
 
 The test fails when no trace had one of the situations it is there for, such
-as two processes writing the same output. `mutations.py` puts twelve bugs into
-the Rust code; the replay must see each of them.
+as two processes writing the same output. `mutations.py` puts sixteen bugs into
+the Rust code; the replay must see each of them (`mutations.py corrections`
+runs only those of one model). It takes much longer than the replay, so CI
+runs it weekly and when `formal/quint` changes
+(`formal-quint-mutations.yml`); every other run only checks that the lines it
+replaces are still there (`mutations.py --anchors`).
 
 Seeds that are close to each other give mostly the same traces, so take one far
 away from 1. The weekly run in CI does.
