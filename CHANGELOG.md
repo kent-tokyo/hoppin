@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without row values.
 - Tests: a full disk (file outputs, sorting, database and recoverable loads),
   and a connection cut followed by killed resumes.
+- [What each connector is tested against](docs/connectors.md), and proposed
+  1.0.0 criteria in the [roadmap](ROADMAP.md).
 
 ## [0.8.39] - 2026-12-31
 

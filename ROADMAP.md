@@ -313,6 +313,21 @@ A [local Docker build](packaging/container/README.md) is available. CI runs the 
 - [ ] Measure the parity criteria below
 - [ ] Behaviour changes only in minor releases, always in the CHANGELOG (Hop pain point)
 
+### Proposed criteria for 1.0.0
+
+A proposal from the 0.8.39 review. It is not decided yet.
+
+| Criterion | Proposed bar | At 0.8.39 |
+|---|---|---|
+| Public Hop files that import | 85 % or more | 55.2 % (1,022 of 1,850, [report](docs/hop-compat-report.md)) |
+| Public Hop projects that import completely | 60 % or more | 20 of 94 (21 %) |
+| Pipelines compared with Apache Hop | 10,000 or more | 4,080 |
+| 38-digit decimals | the same in the main functions | arithmetic, `sum`, `avg` and `sql` keep 38; functions such as `round` read up to 28 |
+| MySQL and PostgreSQL | tests against real servers keep passing | in the [database workflow](.github/workflows/db.yml) |
+| Snowflake | a round trip on a real account | **Undecided.** Tests use mocks; no real connection is made |
+| Long run | 72 hours | **Undecided.** Not started; to be agreed before 1.0 |
+| Compatibility of APIs and file formats | a written policy | written: [compatibility and upgrades](docs/compatibility.md) |
+
 ## Parallel track — Snowflake bulk load and safety
 
 Not blocked by the phases above.
