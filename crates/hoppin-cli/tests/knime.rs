@@ -290,3 +290,77 @@ fn matches_knime_on_replaced_columns_comparisons_and_labels() {
     assert_eq!(out.replace('\r', ""), "big,qty (Max*)\n0,1\n1,5\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn reads_exports_and_directories_of_workflows() {
+    use std::io::Write as _;
+    let dir = folder("export");
+    let source = dir.join("src");
+    std::fs::create_dir_all(&source).unwrap();
+    workflow(&source, "Sum");
+    let all = dir.join("all");
+    std::fs::create_dir_all(all.join("deeper")).unwrap();
+    let export = all.join("deeper/sales.knwf");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&export).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    let mut pending = vec![source.clone()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(&source).unwrap().to_string_lossy();
+            zip.start_file(format!("Sales/{}", name.replace('\\', "/")), options)
+                .unwrap();
+            zip.write_all(&std::fs::read(&path).unwrap()).unwrap();
+        }
+    }
+    zip.finish().unwrap();
+    std::fs::write(all.join("broken.knwf"), "not a zip").unwrap();
+
+    let (ok, text) = hoppin(&dir, &["knime", "analyze", "--json", "all"]);
+    assert!(ok, "{text}");
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["summary"]["unreadable"], 1, "{text}");
+    assert_eq!(report["files"].as_array().unwrap().len(), 2, "{text}");
+
+    let (ok, text) = hoppin(&dir, &["knime", "analyze", "all"]);
+    assert!(
+        ok && text.contains("not a zip") || text.contains("unreadable"),
+        "{text}"
+    );
+    // It reads files kept inside the export, which have to be unzipped first.
+    let (ok, text) = hoppin(&dir, &["knime", "import", "all/deeper/sales.knwf"]);
+    assert!(!ok && text.contains("unzip it"), "{text}");
+
+    for (args, why) in [
+        (vec!["knime", "analyze"], "give a workflow folder"),
+        (vec!["knime", "analyze", "--nope", "all"], "unknown option"),
+        (vec!["knime", "analyze", "a", "b"], "one file or directory"),
+        (
+            vec!["knime", "analyze", "src/CSV Reader"],
+            "no KNIME workflows",
+        ),
+        (vec!["knime", "import"], "give a workflow folder"),
+        (vec!["knime", "import", "--nope"], "unknown option"),
+        (vec!["knime", "import", "-o"], "-o needs a file"),
+        (vec!["knime", "import", "a", "b"], "give one workflow"),
+        (vec!["knime", "import", "all"], "no workflow.knime"),
+        (
+            vec!["knime", "import", "--draft", "-o", "x", "src"],
+            "leave out -o",
+        ),
+        (vec!["knime", "nope"], "commands"),
+    ] {
+        let (ok, text) = hoppin(&dir, &args);
+        assert!(!ok || why == "no KNIME workflows", "{args:?}: {text}");
+        if why != "no KNIME workflows" {
+            assert!(text.contains(why), "{args:?}: {text}");
+        }
+    }
+    let (ok, text) = hoppin(&dir, &["knime"]);
+    assert!(ok && text.contains("Usage"), "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
