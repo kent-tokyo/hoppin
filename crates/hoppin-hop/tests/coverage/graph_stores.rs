@@ -1191,3 +1191,92 @@ fn graph_vector_search() {
         "vector search is supported",
     );
 }
+
+/// `gen -> out (Neo4j Output) -> act (Neo4j Load)`: the graphs go to CSV.
+fn graph_csv(output: &str, load: &str) -> Result<Imported, String> {
+    let dir = project();
+    let xml = format!(
+        "<pipeline><info><name>p</name></info>\
+         <transform><name>gen</name><type>RowGenerator</type><limit>1</limit><fields><field><name>a</name><type>String</type><nullif>x</nullif></field></fields></transform>\
+         <transform><name>out</name><type>Neo4JOutput</type>{output}</transform>\
+         <transform><name>act</name><type>Neo4jLoad</type>{load}</transform>\
+         <order><hop><from>gen</from><to>out</to><enabled>Y</enabled></hop>\
+         <hop><from>out</from><to>act</to><enabled>Y</enabled></hop></order></pipeline>"
+    );
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let out = convert(&file, &Project::find(&dir), &dir, &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+#[test]
+fn neo4j_csv_from_graph_values() {
+    let node = |tag: &str, label: &str, ty: &str| {
+        format!(
+            "<{tag}><labels>{label}</labels><properties><property><name>id</name><value>a</value><type>{ty}</type><primary>Y</primary></property></properties></{tag}>"
+        )
+    };
+    let graph = |ty: &str, label: &str, extra: &str| {
+        format!(
+            "<returning_graph>Y</returning_graph><return_graph_field>g</return_graph_field>{}{}{extra}",
+            node("from", label, ty),
+            node("to", "<value>B</value>", "String"),
+        )
+    };
+    let load = |extra: &str| {
+        format!("<graph_field_name>g</graph_field_name><base_folder>out</base_folder>{extra}")
+    };
+    let relationship = "<relationship_value>R</relationship_value><relprops><relprop><name>n</name><value>a</value><type>Boolean</type></relprop></relprops>";
+    for (ty, header, unique) in [
+        ("Integer", "PLAIN", "First"),
+        ("Float", "Neo4jAdmin", "Last"),
+        ("Boolean", "", ""),
+    ] {
+        let out = graph_csv(
+            &graph(ty, "<value>A</value>", relationship),
+            &load(&format!(
+                "<header_format>{header}</header_format><uniqueness_strategy>{unique}</uniqueness_strategy>"
+            )),
+        )
+        .unwrap();
+        let written = out.definition.to_toml();
+        assert!(written.contains("out"), "{written}");
+    }
+    for (output, load_body, why) in [
+        (
+            graph("Date", "<value>A</value>", ""),
+            load(""),
+            "Date property",
+        ),
+        (
+            graph("String", "<label>a</label>", ""),
+            load(""),
+            "label from a field",
+        ),
+        (
+            graph("String", "<value>A</value>", ""),
+            "<graph_field_name>g</graph_field_name>".to_string(),
+            "no base folder",
+        ),
+        (
+            graph("String", "<value>A</value>", ""),
+            "<graph_field_name>h</graph_field_name>".to_string(),
+            "straight from one Neo4j Output",
+        ),
+    ] {
+        let e = match graph_csv(&output, &load_body) {
+            Ok(out) => panic!("converted: {}", out.definition.to_toml()),
+            Err(e) => e,
+        };
+        assert!(e.contains(why), "{why:?} not in {e}");
+    }
+}
+
+#[test]
+fn neo4j_check_and_table_exists_actions() {
+    let connections = "<connections><connection>neo</connection></connections>";
+    let got = action("", "NEO4J_CHECK_CONNECTIONS", connections).unwrap();
+    assert!(got.contains("check-db") || got.contains("urls"), "{got}");
+    let e = action("", "NEO4J_CHECK_CONNECTIONS", "").unwrap_err();
+    assert!(e.contains("no connection to check"), "{e}");
+}
