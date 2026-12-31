@@ -90,7 +90,7 @@ const ACTIONS: Partial<Record<Family, string>> = {
   run: 'pipeline pipeline-each-row workflow repeat end-repeat',
   folder: 'copy-files move-files delete-files create-folder delete-folder',
   flag: 'success fail',
-  message: 'log notify',
+  message: 'log notify mail',
 };
 
 const byType = (families: Partial<Record<Family, string>>) =>

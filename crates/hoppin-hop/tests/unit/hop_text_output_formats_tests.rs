@@ -357,3 +357,31 @@ fn fixed_and_grouped_number_masks_write_hop_text() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_number_is_written_with_its_decimal_symbol_without_a_format() {
+    let xml = r#"<pipeline><info><name>decimal</name></info><order>
+    <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>DataGrid</type>
+      <fields><field><name>n</name><type>Number</type></field></fields>
+      <data><line><item>5</item></line><line><item>-0.005</item></line><line><item></item></line></data></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>;</separator>
+      <enclosure>"</enclosure><header>N</header><format>UNIX</format><encoding>UTF-8</encoding>
+      <file><name>out.csv</name><extention/></file>
+      <fields><field><name>n</name><type>Number</type><length>-1</length><precision>2</precision>
+        <decimal>,</decimal></field></fields></transform></pipeline>"#;
+    let dir = std::env::temp_dir().join(format!("hoppin-output-decimal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let options = RunOptions {
+        base_dir: dir.clone(),
+        ..Default::default()
+    };
+    runner::run(&imported.definition, &options).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "5,0\n-0,005\n\n"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

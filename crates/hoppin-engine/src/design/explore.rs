@@ -167,6 +167,7 @@ pub(super) fn class(k: &ActionKind) -> Class {
         | ActionKind::CheckSite(_)
         | ActionKind::RunTests { .. } => Class::Condition,
         ActionKind::Notify { .. }
+        | ActionKind::Mail(_)
         | ActionKind::Log { .. }
         | ActionKind::Wait { .. }
         | ActionKind::WriteFile { .. }

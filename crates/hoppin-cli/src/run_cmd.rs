@@ -841,9 +841,9 @@ fn run_workflow(
             {
                 let path = definition::resolve_path(f, &opts.base_dir);
                 let is_pipeline = match &a.kind {
-                    workflow::ActionKind::Pipeline { .. }
-                    | workflow::ActionKind::PipelineEachRow { .. } => true,
-                    workflow::ActionKind::Repeat(_) => {
+                    workflow::ActionKind::Pipeline { .. } => true,
+                    workflow::ActionKind::PipelineEachRow { .. }
+                    | workflow::ActionKind::Repeat(_) => {
                         std::fs::read_to_string(&path).is_ok_and(|src| !workflow::is_workflow(&src))
                     }
                     _ => false,

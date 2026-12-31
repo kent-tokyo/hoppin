@@ -163,6 +163,15 @@ pub enum StepKind {
         quoted_empty: Option<String>,
         /// Add a row number column that starts again in every file.
         file_row_number: Option<String>,
+        /// Add a column with the full path of the file each row is from.
+        file_name_column: Option<String>,
+        /// Stop the run when a value holds this text.
+        refuse_text: Option<String>,
+        /// Drop the fields of a row beyond the header's columns.
+        ignore_extra_fields: bool,
+        /// A regular expression: files of a `*` pattern whose whole name
+        /// matches are left out.
+        exclude_files: Option<String>,
         /// Minimum parsed data rows required in each input file.
         min_file_rows: u64,
         /// Exact parsed data row count for each required basename.
@@ -190,6 +199,9 @@ pub enum StepKind {
         /// Column names by position, replacing the sheet's; only these
         /// columns are read. Empty: keep the sheet's names.
         columns: Vec<String>,
+        /// Of `columns`, those read as Apache Hop reads a String: a number
+        /// cell keeps its decimal point (`5.0`).
+        text_columns: Vec<String>,
         /// Cells to read, `B3:F200` (`None`: the whole sheet).
         range: Option<String>,
         /// Request headers when `file` is an https:// URL.
@@ -216,6 +228,9 @@ pub enum StepKind {
         encoding: Option<String>,
         /// Default `,`.
         delimiter: Option<String>,
+        /// The column that names each row's file: `file` holds `{value}`
+        /// where the column's value goes, and the column is not written.
+        file_column: Option<String>,
     },
     ExcelOutput {
         file: String,

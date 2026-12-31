@@ -87,7 +87,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | Type | Keys | What it does |
 |---|---|---|
 | `pipeline` | `file`, `params` | Runs a pipeline definition. Fails if the pipeline fails. Rows its `to-result` steps hand on go to the next pipeline's `from-result` steps. |
-| `pipeline-each-row` | `file`, `params`, `row-params` (parameter = result column) | Runs a pipeline once for each result row, one after another, with that row as its `from-result` rows. With no rows it does not run. |
+| `pipeline-each-row` | `file`, `params`, `row-params` (parameter = result column) | Runs a pipeline or a workflow once for each result row, one after another, with that row as its `from-result` rows. With no rows it does not run. |
 | `workflow` | `file`, `params` | Runs a child workflow. |
 | `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
 | `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize; `connection` | Shows status or manages a Snowflake warehouse. |
@@ -102,6 +102,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `log` | `text` | Writes the text to the output. |
 | `wait` | `seconds` | Waits. |
 | `notify` | `url`, `text` | Posts `{"text": ..., "workflow": ...}` to a webhook (Slack, Teams, or your own). Fails if the webhook cannot be reached or answers with an error, so a failure hop can handle it. |
+| `mail` | `server`, `from`, `to`; `port`, `security` (`starttls`, the default, `tls` or `none`), `user`, `password`, `from-name`, `cc`, `bcc`, `reply-to`, `subject`, `body`, `html`, `date` | Sends one e-mail over SMTP. Several addresses are separated by spaces or commas; `date = true` adds `Message date: ...` under the body. Keep the password in a variable (`${MAIL_PASSWORD}`). No attachments. |
 | `delete-folder` | `folder` | Deletes the folder and everything in it. A folder that does not exist is a success. |
 | `compare-files` | `file`, `other` | Succeeds when the two files have the same bytes. |
 | `create-file` | `file`; `fail-if-exists` | Creates an empty file. An existing file is kept, or fails the action with `fail-if-exists = true`. |

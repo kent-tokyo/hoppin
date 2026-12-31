@@ -75,6 +75,9 @@ pub struct CsvOptions {
     /// Read a quoted empty field (`""`) as this text, to keep it apart from
     /// an empty unquoted one.
     pub quoted_empty: Option<String>,
+    /// Drop the fields after the last column of a longer row, instead of
+    /// rejecting it.
+    pub ignore_extra_fields: bool,
 }
 
 impl Default for CsvOptions {
@@ -91,6 +94,7 @@ impl Default for CsvOptions {
             separator_text: None,
             blank_row_fields: None,
             quoted_empty: None,
+            ignore_extra_fields: false,
         }
     }
 }
@@ -522,6 +526,7 @@ fn prepare<R: Read, S: TextSource>(
         expected: (!headers.is_empty()).then_some(headers.len()),
         encoding,
         normalize_width: options.normalize_width,
+        ignore_extra_fields: options.ignore_extra_fields,
         skip_trailing: window.skip_trailing,
         trailing: VecDeque::new(),
     };
@@ -564,6 +569,7 @@ struct Parser<S: TextSource> {
     expected: Option<usize>,
     encoding: TextEncoding,
     normalize_width: bool,
+    ignore_extra_fields: bool,
     skip_trailing: usize,
     trailing: VecDeque<ParsedRecord>,
 }
@@ -804,8 +810,15 @@ impl<S: TextSource> Parser<S> {
                 }
                 self.record.line
             };
-            let fields = batch.ends.len() - first_field;
+            let mut fields = batch.ends.len() - first_field;
             let expected = *self.expected.get_or_insert(fields);
+            if self.ignore_extra_fields && fields > expected {
+                fields = expected;
+                batch.ends.truncate(first_field + fields);
+                batch
+                    .text
+                    .truncate(batch.ends.last().copied().unwrap_or(start));
+            }
             let kind = if fields != expected {
                 RowKind::FieldCount { expected }
             } else {

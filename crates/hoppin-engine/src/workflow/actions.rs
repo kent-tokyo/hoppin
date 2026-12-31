@@ -28,7 +28,9 @@ impl Ctx<'_> {
                 params,
                 row_params,
             } => self.each_row_action(file, params, row_params),
-            ActionKind::Workflow { file, params, wait } => self.workflow_action(file, params, wait),
+            ActionKind::Workflow { file, params, wait } => {
+                self.workflow_action(file, params, wait, &[])
+            }
             ActionKind::Sql {
                 url,
                 sql,
@@ -222,6 +224,18 @@ impl Ctx<'_> {
                 let (url, text) = (self.sub(url)?, self.sub(text)?);
                 notify(&url, &text, &self.def.name)
             }
+            ActionKind::Mail(spec) => {
+                let mut spec = spec.clone();
+                for (_, value) in spec.texts() {
+                    if let Some(value) = value {
+                        *value = self.sub(value)?;
+                    }
+                }
+                let now = chrono::Local::now()
+                    .format("%Y/%m/%d %H:%M:%S%.3f")
+                    .to_string();
+                super::mail::send(&spec, &now)
+            }
             ActionKind::Wait { seconds } => self.wait_action(seconds),
             ActionKind::Success | ActionKind::Join => Ok(String::new()),
             ActionKind::Fail { message } => Err(match message {
@@ -313,6 +327,9 @@ impl Ctx<'_> {
         let (columns, rows) = self.rows.clone().unwrap_or_default();
         let mut handed: Option<crate::flow::ResultRows> = None;
         let mut total = PipelineCounts::default();
+        // The file may be a workflow, which hands no rows of its own on.
+        let child_workflow = std::fs::read_to_string(self.path(file)?)
+            .is_ok_and(|src| crate::workflow::is_workflow(&src));
         for (n, row) in rows.iter().enumerate() {
             if self
                 .opts
@@ -332,15 +349,19 @@ impl Ctx<'_> {
                 values.push((param.clone(), value.clone()));
             }
             self.rows = Some((columns.clone(), vec![row.clone()]));
-            self.pipeline_action(
-                file,
-                params,
-                &ChildWait::UntilFinished,
-                &false,
-                &None,
-                &None,
-                &values,
-            )
+            if child_workflow {
+                self.workflow_action(file, params, &ChildWait::UntilFinished, &values)
+            } else {
+                self.pipeline_action(
+                    file,
+                    params,
+                    &ChildWait::UntilFinished,
+                    &false,
+                    &None,
+                    &None,
+                    &values,
+                )
+            }
             .map_err(|e| format!("row {}: {e}", n + 1))?;
             if let Some((c, r)) = self.rows.take() {
                 handed.get_or_insert_with(|| (c, Vec::new())).1.extend(r);
@@ -352,7 +373,12 @@ impl Ctx<'_> {
                 total.rejected += counts.rejected;
             }
         }
-        self.rows = handed;
+        // After workflows, the rows stay the ones that were run over.
+        self.rows = if child_workflow {
+            Some((columns, rows.clone()))
+        } else {
+            handed
+        };
         self.counts = Some(total);
         Ok(format!(
             "ran {} times, once for each result row",
@@ -472,6 +498,8 @@ impl Ctx<'_> {
         file: &str,
         params: &[(String, String)],
         wait: &ChildWait,
+        // Parameter values that are data: no `${NAME}` is filled in.
+        values: &[(String, String)],
     ) -> Result<String, String> {
         if self.depth + 1 >= MAX_DEPTH {
             return Err(format!(
@@ -481,6 +509,10 @@ impl Ctx<'_> {
         let path = self.path(file)?;
         let def = read(&path)?;
         let mut opts = self.child_opts(&path, params, &def.parameters)?;
+        for (name, value) in values {
+            opts.params.retain(|(k, _)| k != name);
+            opts.params.push((name.clone(), value.clone()));
+        }
         let wait = self.child_wait(wait)?;
         let parent_cancel = opts.cancel.clone();
         let child_cancel = matches!(wait, Some(Some(_)))
@@ -870,7 +902,7 @@ impl Ctx<'_> {
         let path = self.path(&r.file)?;
         let src = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let child = if is_workflow(&src) {
+        let child = if crate::workflow::is_workflow(&src) {
             ActionKind::Workflow {
                 file: r.file.clone(),
                 params: r.params.clone(),

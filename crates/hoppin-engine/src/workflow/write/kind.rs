@@ -281,6 +281,21 @@ pub(super) fn write_kind(
         ActionKind::Notify { url, text } => {
             let _ = writeln!(o, "url = {}\ntext = {}", q(url), q(text));
         }
+        ActionKind::Mail(m) => {
+            let mut m = m.clone();
+            let (html, date) = (m.html, m.date);
+            for (key, value) in m.texts() {
+                if let Some(value) = value.filter(|v| !v.is_empty()) {
+                    let _ = writeln!(o, "{key} = {}", q(value));
+                }
+            }
+            if html {
+                o.push_str("html = true\n");
+            }
+            if date {
+                o.push_str("date = true\n");
+            }
+        }
         ActionKind::Success | ActionKind::Join => {}
         ActionKind::Fail { message } => {
             if let Some(m) = message {

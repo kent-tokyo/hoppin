@@ -87,7 +87,7 @@ fail-if-empty = true
 | 種類 | キー | 内容 |
 |---|---|---|
 | `pipeline` | `file`, `params` | パイプライン定義を実行します。パイプラインが失敗すると失敗します。`to-result` ステップが渡す行は、次のパイプラインの `from-result` ステップに届きます。 |
-| `pipeline-each-row` | `file`, `params`, `row-params`（パラメータ = 結果行の列） | 結果行 1 行ごとにパイプラインを順に実行します。その行が `from-result` の行になります。行がなければ実行しません。 |
+| `pipeline-each-row` | `file`, `params`, `row-params`（パラメータ = 結果行の列） | 結果行 1 行ごとにパイプラインまたはワークフローを順に実行します。その行が `from-result` の行になります。行がなければ実行しません。 |
 | `workflow` | `file`, `params` | 子ワークフローを実行します。 |
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
 | `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size`。`connection` | Snowflake ウェアハウスの状態確認・操作を行います。 |
@@ -102,6 +102,7 @@ fail-if-empty = true
 | `log` | `text` | テキストを出力します。 |
 | `wait` | `seconds` | 待ちます。 |
 | `notify` | `url`, `text` | Webhook（Slack、Teams、独自のもの）に `{"text": ..., "workflow": ...}` を送ります。届かないときやエラーが返ったときは失敗するので、失敗のホップで扱えます。 |
+| `mail` | `server`、`from`、`to`。`port`、`security`（`starttls`（既定）、`tls`、`none`）、`user`、`password`、`from-name`、`cc`、`bcc`、`reply-to`、`subject`、`body`、`html`、`date` | SMTP でメールを 1 通送る。複数の宛先は空白かカンマで区切る。`date = true` は本文の下に `Message date: ...` を付ける。パスワードは変数（`${MAIL_PASSWORD}`）にする。添付は無い。 |
 | `delete-folder` | `folder` | フォルダーを中身ごと削除します。フォルダーがなければ成功です。 |
 | `compare-files` | `file`, `other` | 2 つのファイルの中身（バイト）が同じなら成功です。 |
 | `create-file` | `file`、`fail-if-exists` | 空のファイルを作ります。既にあるファイルはそのまま残します（`fail-if-exists = true` なら失敗）。 |

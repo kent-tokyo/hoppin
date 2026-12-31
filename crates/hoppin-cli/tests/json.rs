@@ -74,7 +74,7 @@ fn import_hop_json_input() {
         std::fs::read_to_string(dir.join("out/注文.csv"))
             .unwrap()
             .replace("\r\n", "\n"),
-        "注文番号,顧客,金額\n1,山田,1234.50\n2,𠮷田,0.10\n3,王,99999999999999.99\n"
+        "注文番号,顧客,金額\n1,山田,1234.5\n2,𠮷田,0.1\n3,王,99999999999999.99\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

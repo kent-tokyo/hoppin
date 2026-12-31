@@ -645,6 +645,7 @@ const ko: Dict = {
   'st.log': '로그 쓰기',
   'st.wait': '대기',
   'st.notify': '알림(Webhook)',
+  'st.mail': '메일 보내기',
   'st.success': '성공으로 종료',
   'st.fail': '실패로 종료',
   'pe.open': '열기',

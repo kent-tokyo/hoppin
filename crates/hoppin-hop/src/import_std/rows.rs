@@ -316,7 +316,7 @@ pub(super) fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, 
         return Err("counting duplicates is not supported for this transform".into());
     }
     if flag(e, "reject_duplicate_row") {
-        return Err("sending duplicates to error handling is not supported yet".into());
+        return rejecting_unique(s);
     }
     let mut columns = Vec::new();
     let mut ignore_case = Vec::new();
@@ -356,6 +356,57 @@ pub(super) fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, 
         kind,
         note: None,
     }])
+}
+
+/// The column that counts a row within its run of equal rows.
+pub(crate) const REPEAT: &str = "__hop_repeat";
+
+/// `Unique` that sends the repeated rows to error handling: number each run
+/// of equal rows, keep the first, and give the others to the error hop.
+fn rejecting_unique(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if s.type_id != "Unique" || flag(e, "count_rows") {
+        return Err("sending duplicates to error handling is not supported yet".into());
+    }
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        if flag(f, "case_insensitive") {
+            return Err(
+                "sending duplicates to error handling compares case-sensitively only".into(),
+            );
+        }
+        columns.push(txt(f, "name").ok_or("a field without a name")?.to_string());
+    }
+    if columns.is_empty() {
+        return Err("sending duplicates to error handling needs the compared fields".into());
+    }
+    Ok(vec![
+        StepDef {
+            name: named(&s.name, "repeat number"),
+            kind: StepKind::Sequence {
+                column: REPEAT.to_string(),
+                start: 1,
+                increment: 1,
+                max: None,
+                reset: columns,
+            },
+            note: None,
+        },
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Filter {
+                condition: format!("{REPEAT} = 1"),
+            },
+            note: None,
+        },
+        StepDef {
+            name: named(&s.name, "drop repeat number"),
+            kind: StepKind::Remove {
+                columns: vec![REPEAT.to_string()],
+            },
+            note: None,
+        },
+    ])
 }
 
 pub(super) fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {

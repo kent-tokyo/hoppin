@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// Leaves out the files whose whole name matches `exclude-files`.
+fn without_excluded(step: &StepDef, files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    let StepKind::CsvInput {
+        exclude_files: Some(mask),
+        ..
+    } = &step.kind
+    else {
+        return Ok(files);
+    };
+    let exclude = regex::Regex::new(&format!(r"\A(?:{mask})\z"))
+        .map_err(|e| format!("step `{}`: bad `exclude-files`: {e}", step.name))?;
+    Ok(files
+        .into_iter()
+        .filter(|f| {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .is_none_or(|n| !exclude.is_match(n))
+        })
+        .collect())
+}
+
 pub(super) fn encoding(
     name: &Option<String>,
     step: &StepDef,
@@ -297,9 +318,17 @@ pub(crate) fn open_source(
                 step.name
             ));
         }
+        let mut columns = missing_columns.expect("optional schema").clone();
+        if let StepKind::CsvInput {
+            file_name_column: Some(name),
+            ..
+        } = &step.kind
+        {
+            columns.insert(0, name.clone());
+        }
         Ok(Box::new(crate::flow::GridSource::new(
             &step.name,
-            missing_columns.expect("optional schema"),
+            &columns,
             Vec::new(),
             0,
         )))
@@ -322,6 +351,7 @@ pub(crate) fn open_source(
             crate::multi::matching(path)
         }
         .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        let files = without_excluded(step, files)?;
         if let Some(expected) = expected_files {
             let actual: std::collections::BTreeSet<_> = files
                 .iter()
@@ -477,6 +507,9 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
             window,
             blank_row_columns,
             file_row_number,
+            file_name_column,
+            refuse_text,
+            ignore_extra_fields,
             quoted_empty,
             ..
         } => {
@@ -495,6 +528,7 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                 }),
                 blank_row_fields: blank_row_columns.map(|n| n as usize),
                 quoted_empty: quoted_empty.clone(),
+                ignore_extra_fields: *ignore_extra_fields,
                 header: match header {
                     None => HeaderMode::Auto,
                     Some(true) => HeaderMode::Yes,
@@ -527,9 +561,19 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                     CsvSource::open_window(path, options, *window).map_err(|e| err(e.message))?,
                 )
             };
-            match file_row_number {
+            let source: Box<dyn RecordSource> = match refuse_text {
+                Some(text) => Box::new(crate::multi::RefusingSource::new(source, text)),
+                None => source,
+            };
+            let source: Box<dyn RecordSource> = match file_row_number {
                 Some(column) => {
                     Box::new(crate::multi::NumberedSource::new(source, column).map_err(err)?)
+                }
+                None => source,
+            };
+            match file_name_column {
+                Some(column) => {
+                    Box::new(crate::multi::FileNameSource::new(source, column, path).map_err(err)?)
                 }
                 None => source,
             }
@@ -540,26 +584,42 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
             header_row,
             range,
             columns,
+            text_columns,
             ..
         } => {
+            let number_text = text_columns
+                .iter()
+                .map(|t| {
+                    columns.iter().position(|c| c == t).ok_or_else(|| {
+                        err(format!("`text-columns`: `{t}` is not one of `columns`"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let range = range
                 .as_deref()
                 .map(str::parse)
                 .transpose()
                 .map_err(|e: String| err(format!("`range`: {e}")))?;
+            // `*` cannot be a sheet's name: every sheet, one after another.
+            let every = sheet.as_deref() == Some("*");
             let options = ExcelOptions {
                 range,
                 xlsx_calamine: *xlsx_calamine,
-                sheet: sheet.clone().map(SheetRef::Name),
+                sheet: sheet.clone().filter(|_| !every).map(SheetRef::Name),
                 header: match header_row {
                     None => HeaderRow::Auto,
                     Some(0) => HeaderRow::None,
                     Some(n) => HeaderRow::Row(*n),
                 },
+                number_text,
                 ..ExcelOptions::default()
             };
-            let source: Box<dyn RecordSource> =
-                Box::new(ExcelSource::open(path, options).map_err(|e| err(e.to_string()))?);
+            let source = if every {
+                ExcelSource::open_sheets(path, options, &SheetSelection::All, None)
+            } else {
+                ExcelSource::open(path, options)
+            };
+            let source: Box<dyn RecordSource> = Box::new(source.map_err(|e| err(e.to_string()))?);
             if columns.is_empty() {
                 source
             } else {
@@ -595,6 +655,13 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
 /// compare`): the same encoding and delimiter, a header row.
 pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
     if matches!(&step.kind, StepKind::CsvOutput { null_tokens, .. } if !null_tokens.is_empty())
+        || matches!(
+            &step.kind,
+            StepKind::CsvOutput {
+                file_column: Some(_),
+                ..
+            }
+        )
         || matches!(&step.kind, StepKind::CsvOutput { line_ending: Some(ending), .. } if ending == "none")
         || matches!(
             &step.kind,
@@ -624,6 +691,10 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             missing_columns: None,
             blank_row_columns: None,
             file_row_number: None,
+            file_name_column: None,
+            refuse_text: None,
+            ignore_extra_fields: false,
+            exclude_files: None,
             quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,
@@ -642,6 +713,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             headers: Vec::new(),
             columns: Vec::new(),
             file: String::new(),
+            text_columns: Vec::new(),
             xlsx_calamine: false,
             sheet: None,
             header_row: Some(1),
@@ -689,6 +761,16 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         ));
     };
     let step = &mut def.steps[i];
+    if let StepKind::CsvOutput {
+        file_column: Some(_),
+        ..
+    } = step.kind
+    {
+        return Err(format!(
+            "step `{}`: an output with `file-column` writes several files and cannot be redirected",
+            step.name
+        ));
+    }
     match &mut step.kind {
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }

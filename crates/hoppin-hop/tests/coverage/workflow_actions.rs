@@ -156,10 +156,11 @@ fn child_workflows_and_pipelines() {
         &[],
         &["without a default"],
     );
-    refused(
+    ok(
         "WORKFLOW",
-        &format!("{file}{}", tag("exec_per_row", "Y")),
-        "once per result row",
+        &format!("{}{}", tag("filename", "c.hwf"), tag("exec_per_row", "Y")),
+        &["PipelineEachRow"],
+        &[],
     );
     refused(
         "PIPELINE",
@@ -555,7 +556,28 @@ fn logs_waits_and_simple_actions() {
         );
     }
     refused("DELAY", &tag("maximumTimeout", "x"), "not a number");
-    refused("MAIL", "", "roadmap Phase 4");
+    refused("MAIL", "", "no mail server");
+    let mail = tags(&[
+        ("server", "smtp.example.com"),
+        ("replyto", "a@example.com"),
+        ("destination", "b@example.com"),
+        ("use_auth", "Y"),
+        ("auth_user", "u"),
+        ("auth_password", "Encrypted 2be98"),
+        ("use_secure_auth", "Y"),
+        ("secureconnectiontype", "TLS"),
+    ]);
+    ok(
+        "MAIL",
+        &mail,
+        &["starttls", "${MAIL_PASSWORD}", "port: \"25\""],
+        &["password is not copied", "run report"],
+    );
+    refused(
+        "MAIL",
+        &format!("{mail}{}", tag("include_files", "Y")),
+        "attaches",
+    );
     refused("NOSUCHTHING", "", "cannot import yet");
 }
 
