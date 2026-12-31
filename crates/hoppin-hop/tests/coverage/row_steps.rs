@@ -227,8 +227,22 @@ fn unique() {
         "<count_rows>Y</count_rows>",
         "not supported for this",
     );
+    ok(
+        "Unique",
+        &format!(
+            "<reject_duplicate_row>Y</reject_duplicate_row>{}",
+            fields(&[&[("name", "a")]])
+        ),
+        &["Sequence", "__hop_repeat = 1"],
+        &[],
+    );
     refused(
         "Unique",
+        "<reject_duplicate_row>Y</reject_duplicate_row>",
+        "compared fields",
+    );
+    refused(
+        "UniqueRowsByHashSet",
         "<reject_duplicate_row>Y</reject_duplicate_row>",
         "error handling",
     );

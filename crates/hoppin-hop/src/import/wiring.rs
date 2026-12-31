@@ -174,6 +174,10 @@ fn error_route(
     notes: &mut Vec<String>,
 ) {
     let src = file.step(&h.from).expect("listed");
+    if src.type_id == "Unique" {
+        duplicate_route(file, h, from, to, steps, hops);
+        return;
+    }
     // Hop's hop to the error target is the error route.
     let when = Route::Error;
     let named = file.error_fields.iter().find(|e| e.source == h.from);
@@ -276,6 +280,79 @@ fn error_route(
     });
     hops.push(HopDef {
         from: remove,
+        to: to.0.clone(),
+        when: Route::Rows,
+    });
+}
+
+/// The repeated rows of a `Unique`, with the error fields Hop adds to them.
+fn duplicate_route(
+    file: &HopFile,
+    h: &crate::model::Hop,
+    from: &(String, String, String),
+    to: &(String, String, String),
+    steps: &mut Vec<StepDef>,
+    hops: &mut Vec<HopDef>,
+) {
+    let src = file.step(&h.from).expect("listed");
+    let text = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    let compared: Vec<&str> = src
+        .element
+        .child("fields")
+        .map(|f| {
+            f.children_named("field")
+                .filter_map(|f| f.text_of("name"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns: Vec<(String, String)> = Vec::new();
+    if let Some(n) = file.error_fields.iter().find(|e| e.source == h.from) {
+        let description = src
+            .element
+            .text_of("error_description")
+            .filter(|d| !d.is_empty())
+            .map_or_else(|| "null".to_string(), text);
+        for (name, value) in [
+            (&n.count, "1".to_string()),
+            (&n.descriptions, description),
+            (&n.fields, text(&compared.join(","))),
+            (&n.codes, "'UNR001'".to_string()),
+        ] {
+            if let Some(name) = name {
+                columns.push((name.clone(), value));
+            }
+        }
+    }
+    let drop = format!("{} (error rows)", h.from);
+    steps.push(StepDef {
+        name: drop.clone(),
+        kind: StepKind::Remove {
+            columns: vec![crate::import_std::rows::REPEAT.to_string()],
+        },
+        note: None,
+    });
+    hops.push(HopDef {
+        from: from.1.clone(),
+        to: drop.clone(),
+        when: Route::False,
+    });
+    let mut last = drop;
+    if !columns.is_empty() {
+        let fields = format!("{} (error fields)", h.from);
+        steps.push(StepDef {
+            name: fields.clone(),
+            kind: StepKind::Calc { columns },
+            note: None,
+        });
+        hops.push(HopDef {
+            from: last,
+            to: fields.clone(),
+            when: Route::Rows,
+        });
+        last = fields;
+    }
+    hops.push(HopDef {
+        from: last,
         to: to.0.clone(),
         when: Route::Rows,
     });

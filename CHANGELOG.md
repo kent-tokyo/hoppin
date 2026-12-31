@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Importing: Hop's Unique rows step that sends duplicates to error handling,
+  with the same error fields (`UNR001`).
+
 - `scripts/hop_public_projects.py` measures how many real Hop projects import,
   groups why the rest do not, and ranks what to support next.
 

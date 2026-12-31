@@ -5,7 +5,7 @@
 mod calc;
 mod fields;
 mod grid;
-mod rows;
+pub(crate) mod rows;
 mod strings;
 #[cfg(test)]
 use calc::calculation;
