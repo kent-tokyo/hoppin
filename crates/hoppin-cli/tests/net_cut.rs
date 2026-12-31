@@ -223,6 +223,8 @@ fn a_recoverable_run_survives_a_cut_and_kills() {
         for wait in [20, 100, 400] {
             let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
                 .args(resume)
+                // A killed process must not leave half a coverage profile.
+                .env("LLVM_PROFILE_FILE", "/dev/null")
                 .spawn()
                 .unwrap();
             std::thread::sleep(std::time::Duration::from_millis(wait));

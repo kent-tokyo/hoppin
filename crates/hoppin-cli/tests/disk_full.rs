@@ -22,6 +22,11 @@ fn command(dir: &Path, blocks: Option<u32>, args: &[&str]) -> Command {
         .args(args)
         .current_dir(dir)
         .env("TMPDIR", dir.join("tmp"));
+    // Under cargo llvm-cov, a profile cut short by the limit stops the whole
+    // report.
+    if blocks.is_some() {
+        command.env("LLVM_PROFILE_FILE", "/dev/null");
+    }
     command
 }
 
@@ -179,7 +184,11 @@ fn a_recoverable_run_survives_a_full_disk_and_kills() {
     assert_eq!(code, Some(1), "{text}");
     assert_eq!(count(&url), "0", "{text}");
     for wait in [5, 20, 60, 150] {
-        let mut child = command(dir.path(), None, &resume).spawn().unwrap();
+        let mut child = command(dir.path(), None, &resume)
+            // Nor may a killed process leave half a profile.
+            .env("LLVM_PROFILE_FILE", "/dev/null")
+            .spawn()
+            .unwrap();
         std::thread::sleep(Duration::from_millis(wait));
         let _ = child.kill();
         child.wait().unwrap();
