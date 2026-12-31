@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `scripts/hop_public_projects.py` measures how many real Hop projects import,
+  groups why the rest do not, and ranks what to support next.
+
 - `mail` workflow action (SMTP); `hop import` reads the Mail action when it attaches no files. The run report Hop writes into the message is not sent.
 - `csv-input`: `file-name-column` and `refuse-text`.
 - `xml-input`: attributes of elements above the row (`../@id`, `/root/@id`) absolute attribute paths outside the rows, and `*[name()='x']` steps.
@@ -17,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hop import`: Get file names with several folders, Parquet file names with copy and split numbers (one file; the run stops when Hop would start a second), and Text file input with a file name column or an escape character (the run stops at a value that holds it).
 
 ### Fixed
+
+- Importing: XML input fields with a repeated name are numbered `name_1` as in
+  Hop, and a pipeline with no hops between its transforms imports as one that
+  does nothing.
 
 - `hop import` reads an XML field path written as `<xpath>`, which was taken as empty.
 

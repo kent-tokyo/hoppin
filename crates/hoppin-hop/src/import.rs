@@ -299,8 +299,12 @@ fn convert_with_year_guards(
 
     // Hop runs a pipeline with no transforms and does nothing; a definition
     // needs a step, so it gets one that makes no rows.
-    if file.steps.is_empty() {
-        notes.push("the pipeline has no transforms; it does nothing".into());
+    if steps.is_empty() {
+        notes.push(if file.steps.is_empty() {
+            "the pipeline has no transforms; it does nothing".into()
+        } else {
+            "no hop connects the transforms, so no rows move; it does nothing".to_string()
+        });
         steps.push(StepDef {
             name: "nothing".into(),
             kind: no_rows(),

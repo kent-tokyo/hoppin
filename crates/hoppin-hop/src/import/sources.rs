@@ -596,6 +596,12 @@ pub(super) fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec
             .filter(|n| !n.is_empty())
             .ok_or("a field without a name")?
             .to_string();
+        // Hop names a repeated field `name_1`, `name_2`, ...
+        let name = (1..)
+            .map(|i| format!("{name}_{i}"))
+            .take_while(|_| fields.iter().any(|(n, _)| *n == name))
+            .find(|other| fields.iter().all(|(n, _)| n != other))
+            .unwrap_or(name);
         // Hop reads tag names ignoring case; files have both spellings.
         let mut path = fld
             .text_of("xPath")
