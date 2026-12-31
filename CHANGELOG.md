@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin run --memory SIZE` (or `HOPPIN_MEMORY`): the memory that the sort,
+  join, group by, lookup, append and diff steps of a pipeline share equally.
 - The `Performance history` workflow fails, after recording the result, when a
   task is more than 5% slower than in the release before, also when measured
   again (`compare_builds.py --slower`).

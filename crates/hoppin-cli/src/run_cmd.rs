@@ -13,7 +13,7 @@ hoppin run: run a pipeline or workflow definition (.toml)
 
 Usage:
   hoppin run [--param NAME=VALUE]... [--env-file FILE] [--check] [--json]
-             [--full] [--threads N] [--step-memory SIZE] <pipeline.toml | workflow.toml>
+             [--full] [--threads N] [--memory SIZE] [--step-memory SIZE] <pipeline.toml | workflow.toml>
 
 A definition lists steps: inputs (csv-input, excel-input, json-input,
 parquet-input, fixed-width-input, dbf-input, avro-input, access-input,
@@ -60,6 +60,9 @@ Options:
                       the definition)
   --threads N         threads to work with (default one for each CPU). 1 uses
                       the least memory. Also HOPPIN_THREADS
+  --memory SIZE       memory the sort, join, group and other holding steps of
+                      a pipeline share equally (not a limit on the whole
+                      program). Also HOPPIN_MEMORY
   --step-memory SIZE  what a sort, join or other holding step keeps in memory
                       before it writes temporary files (default 256m; e.g. 1g),
                       unless the step has `memory`. Also HOPPIN_STEP_MEMORY
@@ -161,6 +164,10 @@ fn parse_run_args<'a>(args: &'a [String]) -> Result<Option<RunArgs<'a>>, String>
                 limits::set_threads(
                     limits::parse_threads(n).map_err(|e| format!("--threads: {e}"))?,
                 );
+            }
+            "--memory" => {
+                let n = it.next().ok_or("--memory needs a size such as 1g")?;
+                limits::set_memory(limits::parse_bytes(n).map_err(|e| format!("--memory: {e}"))?);
             }
             "--step-memory" => {
                 let n = it.next().ok_or("--step-memory needs a size such as 1g")?;
