@@ -245,7 +245,7 @@ claude mcp add hoppin -- hoppin mcp --root ~/data
 
 ## 示例
 
-附带输入文件和预期结果的[示例项目](examples/README.md)（英文）：[Excel 到 MySQL](examples/excel-to-mysql/README.md)、[从 Apache Hop 迁移](examples/hop-migration/README.md)、[数据质量检查](examples/data-quality/README.md)。
+附带输入文件和预期结果的[示例项目](examples/README.md)（英文）：[Excel 到 MySQL](examples/excel-to-mysql/README.md)、[从 Apache Hop 迁移](examples/hop-migration/README.md)、[数据质量检查](examples/data-quality/README.md)、[从 Pentaho 迁移](examples/pentaho-migration/README.md)、[CP932 日文业务数据](examples/japanese-cp932/README.md)。
 
 ## 文档
 

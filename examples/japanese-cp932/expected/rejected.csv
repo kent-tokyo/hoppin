@@ -1,0 +1,2 @@
+伝票番号,売上日,店舗,商品名,金額,error_step,error_column,error_reason
+S-0006,2026/12/6,東京支店,トナー,未定,check,金額,"金額: `未定` is not a valid decimal(38,10)"

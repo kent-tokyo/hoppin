@@ -251,7 +251,7 @@ claude mcp add hoppin -- hoppin mcp --root ~/data
 
 ## サンプル
 
-入力ファイルと期待する結果が付いた[サンプルプロジェクト](examples/README.ja.md)があります：[Excel から MySQL](examples/excel-to-mysql/README.ja.md)、[Apache Hop からの移行](examples/hop-migration/README.ja.md)、[データ品質の検査](examples/data-quality/README.ja.md)。
+入力ファイルと期待する結果が付いた[サンプルプロジェクト](examples/README.ja.md)があります：[Excel から MySQL](examples/excel-to-mysql/README.ja.md)、[Apache Hop からの移行](examples/hop-migration/README.ja.md)、[データ品質の検査](examples/data-quality/README.ja.md)、[Pentaho からの移行](examples/pentaho-migration/README.ja.md)、[CP932 の日本語業務データ](examples/japanese-cp932/README.ja.md)。
 
 ## ドキュメント
 

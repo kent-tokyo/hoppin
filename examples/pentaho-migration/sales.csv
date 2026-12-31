@@ -1,0 +1,6 @@
+order_id,store,amount
+S-0001,Tokyo,12000
+S-0002,Osaka,1980
+S-0003,Tokyo,-500
+S-0004,Nagoya,45000
+S-0005,Osaka,0

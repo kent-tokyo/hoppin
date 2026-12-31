@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ClickHouse, Elasticsearch, OpenSearch and Trino are tested against real
   servers in their own workflow (when their code changes, and weekly).
+- Sample projects for moving a Pentaho transformation and for CP932 Japanese
+  business data, a Pentaho migration tutorial, and what to do in the Hop
+  tutorial when a file does not import.
+- A record of the time from installation to the first run.
 
 ### Fixed
 

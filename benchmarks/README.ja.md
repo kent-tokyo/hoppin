@@ -176,6 +176,7 @@ python3 benchmarks/compare_builds.py \
 
 | 日付 | 記録 | 計測機 |
 |---|---|---|
+| 2026-12-31 | [インストールから初回実行まで、0.8.40（英語）](first-run-2026-12-31.md) | クラウド VM |
 | 2026-12-30 | [Polars 2.2.0・DuckDB 2.0.1 と Hoppin 0.8.34 の比較](engines-2026-12-30.md) | クラウド VM |
 | 2026-12-30 | [`fuzzy-lookup` の高速化前後](fuzzy-2026-12-30.md) | クラウド VM |
 | 2026-12-29 | [JSON Lines への出力、Faucet 1.19.0 と Hoppin 0.8.33](faucet-2026-12-29.md) | クラウド VM |
