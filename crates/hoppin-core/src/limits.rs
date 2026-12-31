@@ -3,6 +3,7 @@
 //! Set for the whole process: by `hoppin run --threads` and `--step-memory`,
 //! or by the `HOPPIN_THREADS` and `HOPPIN_STEP_MEMORY` environment variables.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Rows a sort, join or other holding step keeps in memory before it writes
@@ -15,6 +16,13 @@ pub const MOST_THREADS: usize = 64;
 /// 0: not set.
 static THREADS: AtomicUsize = AtomicUsize::new(0);
 static STEP_MEMORY: AtomicUsize = AtomicUsize::new(0);
+static MEMORY: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// What [`step_memory`] says while a step is being made with a share of
+    /// the whole run's memory. 0: not set.
+    static SHARE: Cell<usize> = const { Cell::new(0) };
+}
 
 pub fn set_threads(threads: usize) {
     THREADS.store(threads.min(MOST_THREADS), Ordering::Relaxed);
@@ -40,7 +48,43 @@ pub fn threads() -> usize {
     asked_threads().unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
+/// The memory all holding steps of a pipeline share, if asked for.
+pub fn set_memory(bytes: usize) {
+    MEMORY.store(bytes, Ordering::Relaxed);
+}
+
+pub fn asked_memory() -> Option<usize> {
+    match MEMORY.load(Ordering::Relaxed) {
+        0 => std::env::var("HOPPIN_MEMORY")
+            .ok()
+            .and_then(|v| parse_bytes(&v).ok()),
+        n => Some(n),
+    }
+}
+
+/// Runs `make` with [`step_memory`] cut to one of `holders` equal parts of
+/// the memory asked for, if any was.
+pub fn with_step_share<T>(holders: usize, make: impl FnOnce() -> T) -> T {
+    let Some(total) = asked_memory() else {
+        return make();
+    };
+    let mut share = (total / holders.max(1)).max(1);
+    // A step's own limit holds where one was asked for too.
+    if STEP_MEMORY.load(Ordering::Relaxed) != 0 || std::env::var_os("HOPPIN_STEP_MEMORY").is_some()
+    {
+        share = share.min(step_memory());
+    }
+    let before = SHARE.replace(share);
+    let made = make();
+    SHARE.set(before);
+    made
+}
+
 pub fn step_memory() -> usize {
+    let share = SHARE.get();
+    if share != 0 {
+        return share;
+    }
     match STEP_MEMORY.load(Ordering::Relaxed) {
         0 => std::env::var("HOPPIN_STEP_MEMORY")
             .ok()
@@ -54,6 +98,9 @@ pub fn step_memory() -> usize {
 pub fn check_env() -> Result<(), String> {
     if let Ok(v) = std::env::var("HOPPIN_THREADS") {
         parse_threads(&v).map_err(|e| format!("HOPPIN_THREADS: {e}"))?;
+    }
+    if let Ok(v) = std::env::var("HOPPIN_MEMORY") {
+        parse_bytes(&v).map_err(|e| format!("HOPPIN_MEMORY: {e}"))?;
     }
     if let Ok(v) = std::env::var("HOPPIN_STEP_MEMORY") {
         parse_bytes(&v).map_err(|e| format!("HOPPIN_STEP_MEMORY: {e}"))?;

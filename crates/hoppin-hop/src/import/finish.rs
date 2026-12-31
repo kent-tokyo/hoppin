@@ -558,6 +558,26 @@ pub(super) fn declared_types(file: &HopFile) -> HopTypes {
     let mut out = std::collections::HashMap::new();
     for s in &file.steps {
         walk(&s.element, &mut out);
+        // Fields whose type the transform fixes without writing it.
+        let added: Vec<(Option<&str>, &str)> = match s.type_id.as_str() {
+            "Sequence" => vec![(s.element.text_of("valuename"), "Integer")],
+            "StringOperations" => s
+                .element
+                .child("fields")
+                .into_iter()
+                .flat_map(|f| f.children_named("field"))
+                .map(|f| (f.text_of("out_stream_name"), "String"))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (name, ty) in added {
+            if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+                let seen = out.entry(name.to_string()).or_insert(Some(ty.to_string()));
+                if seen.as_deref() != Some(ty) {
+                    *seen = None;
+                }
+            }
+        }
     }
     out.into_iter().filter_map(|(n, t)| Some((n, t?))).collect()
 }

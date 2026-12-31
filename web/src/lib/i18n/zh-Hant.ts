@@ -645,6 +645,7 @@ const zhHant: Dict = {
   'st.log': '寫入日誌',
   'st.wait': '等待',
   'st.notify': '通知（Webhook）',
+  'st.mail': '傳送郵件',
   'st.success': '以成功結束',
   'st.fail': '以失敗結束',
   'pe.open': '開啟',

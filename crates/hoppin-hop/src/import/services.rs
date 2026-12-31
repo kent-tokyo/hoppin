@@ -294,37 +294,24 @@ pub(super) fn get_file_names(
                 .into(),
         );
     }
-    let files: Vec<_> = e.children_named("file").collect();
-    let file = match files.as_slice() {
-        [f] => *f,
-        [] => return Err("no folder is set".into()),
-        _ => {
-            return Err(format!(
-                "{} folders are listed; Hoppin lists one folder per step (use one file-list step per folder and an append step)",
-                files.len()
-            ));
-        }
-    };
-    let folder = file
-        .text_of("name")
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .ok_or("no folder is set")?
-        .to_string();
-    let mask = file.text_of("filemask").map(str::trim).unwrap_or("");
-    let (pattern, regex) = name_match(mask)?;
-    let exclude_regex = file
-        .text_of("exclude_filemask")
-        .filter(|m| !m.is_empty())
-        .map(|m| {
-            if !m.contains("${") {
-                regex::Regex::new(&format!(r"\A(?:{m})\z")).map_err(|e| {
-                    format!("the exclude mask `{m}` is not a regular expression Hoppin reads: {e}")
-                })?;
-            }
-            Ok::<String, String>(m.to_string())
-        })
-        .transpose()?;
+    // Hop skips an entry without a folder.
+    let files: Vec<_> = e
+        .children_named("file")
+        .filter(|f| f.text_of("name").is_some_and(|n| !n.trim().is_empty()))
+        .collect();
+    if files.is_empty() {
+        return Err("no folder is set".into());
+    }
+    if files.len() > 1 && yes(e, "raiseAnExceptionIfNoFile") {
+        return Err(
+            "several folders are listed and the run fails only when all are empty; not supported yet"
+                .into(),
+        );
+    }
+    let folders: Vec<FolderList> = files
+        .iter()
+        .map(|file| folder_list(file, &yes))
+        .collect::<Result<_, _>>()?;
     let types = match e
         .child("filter")
         .and_then(|f| f.text_of("filterfiletype"))
@@ -343,21 +330,100 @@ pub(super) fn get_file_names(
     {
         note("the row limit is not applied; all matching files are listed".into());
     }
-    Ok(vec![StepDef {
-        name: s.name.clone(),
-        kind: StepKind::FileList {
-            folder,
-            pattern,
-            regex,
-            exclude_regex,
-            subfolders: yes(file, "include_subfolders"),
-            types,
-            fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || yes(file, "file_required"),
-            content: false,
-            hop_columns: true,
-        },
-        note: None,
-    }])
+    let count = folders.len();
+    let mut out: Vec<StepDef> = folders
+        .into_iter()
+        .enumerate()
+        .map(|(i, list)| StepDef {
+            name: if count == 1 {
+                s.name.clone()
+            } else {
+                named(&s.name, &format!("folder {}", i + 1))
+            },
+            kind: StepKind::FileList {
+                folder: list.folder,
+                pattern: list.pattern,
+                regex: list.regex,
+                exclude_regex: list.exclude_regex,
+                subfolders: list.subfolders,
+                types,
+                fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || list.required,
+                content: false,
+                hop_columns: true,
+            },
+            note: None,
+        })
+        .collect();
+    if count > 1 {
+        // Hop sorts the files of all folders together.
+        let mut head = out[0].name.clone();
+        for i in 1..count {
+            let name = named(&s.name, &format!("joined {i}"));
+            let tail = out[i].name.clone();
+            out.push(StepDef {
+                name: name.clone(),
+                kind: StepKind::Append {
+                    head,
+                    tail,
+                    memory: None,
+                },
+                note: None,
+            });
+            head = name;
+        }
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Sort {
+                columns: vec!["filename".into()],
+                memory: None,
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// One `<file>` entry of Get file names.
+struct FolderList {
+    folder: String,
+    pattern: String,
+    regex: Option<String>,
+    exclude_regex: Option<String>,
+    subfolders: bool,
+    required: bool,
+}
+
+fn folder_list(
+    file: &crate::xml::Element,
+    yes: &dyn Fn(&crate::xml::Element, &str) -> bool,
+) -> Result<FolderList, String> {
+    let folder = file
+        .text_of("name")
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let mask = file.text_of("filemask").map(str::trim).unwrap_or("");
+    let (pattern, regex) = name_match(mask)?;
+    let exclude_regex = file
+        .text_of("exclude_filemask")
+        .filter(|m| !m.is_empty())
+        .map(|m| {
+            if !m.contains("${") {
+                regex::Regex::new(&format!(r"\A(?:{m})\z")).map_err(|e| {
+                    format!("the exclude mask `{m}` is not a regular expression Hoppin reads: {e}")
+                })?;
+            }
+            Ok::<String, String>(m.to_string())
+        })
+        .transpose()?;
+    Ok(FolderList {
+        folder,
+        pattern,
+        regex,
+        exclude_regex,
+        subfolders: yes(file, "include_subfolders"),
+        required: yes(file, "file_required"),
+    })
 }
 
 /// REST client as an `http` step.

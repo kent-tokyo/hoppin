@@ -32,6 +32,7 @@ mod ftp;
 pub mod funcs;
 mod fuzzy;
 mod graph;
+mod held;
 pub mod hop_field_split;
 mod hop_number_format;
 mod http_service;
@@ -78,7 +79,6 @@ pub mod snowflake_stage;
 pub mod spill;
 pub mod sql_step;
 pub mod suggest;
-#[cfg(any(feature = "ldap", feature = "mongodb"))]
 mod tls;
 pub mod transform;
 pub mod unit_test;

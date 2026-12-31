@@ -645,6 +645,7 @@ const zhHans: Dict = {
   'st.log': '写日志',
   'st.wait': '等待',
   'st.notify': '通知（Webhook）',
+  'st.mail': '发送邮件',
   'st.success': '以成功结束',
   'st.fail': '以失败结束',
   'pe.open': '打开',

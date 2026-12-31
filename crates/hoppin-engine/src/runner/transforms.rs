@@ -76,10 +76,9 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
         StepKind::IfNull { columns, all } => {
             Some(Box::new(IfNull::new(columns.clone(), all.clone())))
         }
-        StepKind::Sort { columns, memory } => Some(Box::new(Sort::new(
-            columns.iter().map(|c| sort_key(c)).collect(),
-            mem(memory)?,
-        ))),
+        StepKind::Sort { columns, memory } => Some(Box::new(
+            Sort::new(columns.iter().map(|c| sort_key(c)).collect(), mem(memory)?).packed(),
+        )),
         StepKind::GroupBy {
             group,
             aggregates,

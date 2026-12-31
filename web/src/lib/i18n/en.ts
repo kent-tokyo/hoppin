@@ -643,6 +643,7 @@ const en = {
   'st.log': 'Write to log',
   'st.wait': 'Wait',
   'st.notify': 'Notify (webhook)',
+  'st.mail': 'Send e-mail',
   'st.success': 'Finish as success',
   'st.fail': 'Finish as failure',
   'pe.open': 'Open',

@@ -167,7 +167,9 @@ From the [roadmap](../ROADMAP.md#benchmark-targets).
 After each release the `Performance history` workflow times it against the one
 before and adds the result to the
 [`bench-history` branch](https://github.com/kent-tokyo/hoppin/tree/bench-history)
-(the branch appears with the first release after this was added).
+(the branch appears with the first release after this was added). A task more
+than 5% slower, also when measured twice as long, makes that workflow fail
+after the result is recorded.
 
 ```sh
 benchmarks/run.sh              # 1,000,000 rows; or: benchmarks/run.sh 10000000

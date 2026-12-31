@@ -118,7 +118,13 @@ pub fn parse_with_comments(
                 }
             }
             Event::End(_) => {
-                let el = stack.pop().ok_or("unbalanced closing tag")?;
+                let mut el = stack.pop().ok_or("unbalanced closing tag")?;
+                // Hop's "Get fields" keeps a CSV file's byte order mark in the
+                // first field's name; the reader here drops it from the header.
+                // Data Grid cells are values and stay as they are.
+                if el.name != "item" && el.text.starts_with('\u{feff}') {
+                    el.text.remove(0);
+                }
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(el),
                     None => root = Some(el),

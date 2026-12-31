@@ -118,6 +118,10 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "min-file-rows",
             "blank-row-columns",
             "file-row-number",
+            "file-name-column",
+            "refuse-text",
+            "ignore-extra-fields",
+            "exclude-files",
             "quoted-empty",
             "expected-files",
             "expected-sha256",
@@ -136,6 +140,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "columns",
             "headers",
             "xlsx-reader",
+            "text-columns",
         ],
         "csv-output" => &[
             "file",
@@ -155,6 +160,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "validate-csv",
             "null-token",
             "min-rows",
+            "file-column",
         ],
         "excel-output" => &["file"],
         "json-input" => &[

@@ -103,6 +103,9 @@ pub struct Sort {
     pub(super) budget: usize,
     pub(super) dir: PathBuf,
     pub(super) runs: Vec<Run>,
+    /// Rows held packed, when asked for and the keys allow it.
+    held: Option<Held>,
+    pack: bool,
 }
 
 impl Sort {
@@ -116,13 +119,31 @@ impl Sort {
             budget: memory.unwrap_or_else(step_memory),
             dir: std::env::temp_dir(),
             runs: Vec::new(),
+            held: None,
+            pack: false,
         }
     }
 
+    /// Holds rows packed rather than as [`Row`]s, which takes less memory and
+    /// sorts faster when a row goes on as soon as it is sorted. A step that
+    /// then holds many rows itself (a join) gains nothing from it.
+    pub(crate) fn packed(mut self) -> Sort {
+        self.pack = true;
+        self
+    }
+
     pub(super) fn spill(&mut self) -> Result<(), DataError> {
-        let keys = &self.resolved;
-        sort_rows(keys, &mut self.buf);
-        let run = Run::write(&self.dir, "sort", self.buf.drain(..))?;
+        let run = match self.held.as_mut().filter(|h| !h.is_empty()) {
+            Some(held) => {
+                let run = Run::write_encoded(&self.dir, "sort", held.sorted_bytes())?;
+                *held = Held::default();
+                run
+            }
+            None => {
+                sort_rows(&self.resolved, &mut self.buf);
+                Run::write(&self.dir, "sort", self.buf.drain(..))?
+            }
+        };
         self.runs.push(run);
         compact(&self.dir, "sort", &mut self.runs, &self.resolved)?;
         self.size = 0;
@@ -145,12 +166,27 @@ impl Transform for Sort {
                 })
             })
             .collect::<Result<_, DataError>>()?;
+        self.held = (self.pack && Held::suits(&self.resolved)).then(Held::default);
         Ok(input.clone())
     }
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
-        self.size += row_size(&row);
-        self.buf.push(row);
+        let packed = match &mut self.held {
+            Some(held) => held.push(&self.resolved, &row).then(|| held.size()),
+            None => None,
+        };
+        match packed {
+            Some(size) => self.size = size,
+            None => {
+                // A key that cannot be packed: the rows go on as rows.
+                if let Some(held) = self.held.take() {
+                    self.buf = held.into_rows()?;
+                    self.size = self.buf.iter().map(row_size).sum();
+                }
+                self.size += row_size(&row);
+                self.buf.push(row);
+            }
+        }
         if self.size > self.budget {
             self.spill()?;
         }
@@ -158,13 +194,18 @@ impl Transform for Sort {
     }
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        if self.runs.is_empty()
+            && let Some(held) = self.held.take()
+        {
+            return Ok(Box::new(held.into_sorted()));
+        }
         if self.runs.is_empty() {
             let keys = &self.resolved;
             let mut rows = std::mem::take(&mut self.buf);
             sort_rows(keys, &mut rows);
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
-        if !self.buf.is_empty() {
+        if !self.buf.is_empty() || self.held.as_ref().is_some_and(|h| !h.is_empty()) {
             self.spill()?;
         }
         let mut merge = Merge::new(&self.runs, self.resolved.clone())?;

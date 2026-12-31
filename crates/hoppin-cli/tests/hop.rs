@@ -641,9 +641,9 @@ fn import_value_transforms() {
     assert_eq!(
         read_csv(dir.join("out/計算_202611.csv")),
         "伝票番号,区分,数量,単価,売上日,備考,金額,税込,月末,区分CD,番号\n\
-         S-0001,通常,3,\"1,200\",2026/11/04,なし,3600,3960,2026/11/30 00:00:00.000,01,1\n\
-         S-0002,返品,1,-500,2026/11/15,至急,-500,-550,2026/11/30 00:00:00.000,02,2\n\
-         S-0003,サンプル,2,0,2026/11/30,なし,0,0,2026/11/30 00:00:00.000,99,3\n"
+         S-0001,通常,3,\"1,200\",2026/11/04,なし,3600.0,3960.0,2026/11/30 00:00:00.000,01,1\n\
+         S-0002,返品,1,-500,2026/11/15,至急,-500.0,-550.0,2026/11/30 00:00:00.000,02,2\n\
+         S-0003,サンプル,2,0,2026/11/30,なし,0.0,0.0,2026/11/30 00:00:00.000,99,3\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1065,6 +1065,31 @@ fn import_pipeline_executor() {
         "月,ExecutionResult,ExecutionNrErrors\n202611,Y,0\n202612,Y,0\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hop's REST client makes one request when only a hop leads on from it.
+#[test]
+fn a_rest_client_without_input_is_imported_as_one_request() {
+    let dir = std::env::temp_dir().join(format!("hoppin-rest-once-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hpl = dir.join("once.hpl");
+    std::fs::write(
+        &hpl,
+        "<pipeline><info><name>once</name></info>\
+         <order><hop><from>rest</from><to>end</to><enabled>Y</enabled></hop></order>\
+         <transform><name>rest</name><type>Rest</type><url>http://127.0.0.1:9/x</url>\
+         <method>GET</method><result><name>body</name></result></transform>\
+         <transform><name>end</name><type>Dummy</type></transform></pipeline>",
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = std::fs::read_to_string(dir.join("once.hoppin.toml")).unwrap();
+    assert!(
+        toml.contains("\"rest (once)\"") && toml.contains("\"rest (result)\""),
+        "{toml}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A Hop project with a pipeline unit test (golden data set) run by a

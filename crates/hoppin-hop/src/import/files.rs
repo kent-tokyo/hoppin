@@ -290,10 +290,13 @@ fn excel_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, S
     if sheets.len() > 1 {
         return Err("reads several sheets; one sheet per pipeline for now".into());
     }
-    let sheet = sheets
-        .first()
-        .and_then(|s| s.text_of("name"))
-        .map(str::to_string);
+    // A sheet without a name stands for every sheet.
+    let sheet = sheets.first().map(|s| {
+        s.text_of("name")
+            .filter(|n| !n.is_empty())
+            .unwrap_or("*")
+            .to_string()
+    });
     // Hop's sheet coordinates are zero-based; the engine uses a
     // one-based, open-ended cell range. Preserve the row offset even
     // when the sheet has no header.
@@ -342,9 +345,20 @@ fn excel_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, S
         .filter_map(|f| f.text_of("name"))
         .map(|n| (n.to_string(), hoppin_core::data::DataType::Float))
         .collect();
+    let text_columns: Vec<String> = e
+        .child("fields")
+        .into_iter()
+        .flat_map(|f| f.children_named("field"))
+        .filter(|f| f.text_of("type").map(str::trim) == Some("String"))
+        .filter(|f| f.text_of("format").is_none_or(|m| m.trim().is_empty()))
+        .filter_map(|f| f.text_of("name"))
+        .map(str::to_string)
+        .filter(|n| columns.contains(n))
+        .collect();
     let mut out = one(StepKind::ExcelInput {
         headers: Vec::new(),
         columns,
+        text_columns,
         file,
         xlsx_calamine,
         sheet,
@@ -394,6 +408,26 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
         _ => "",
     };
     let ext = ext.trim_start_matches('.');
+    // Hop adds the copy number ("-00" for one copy), then the split number.
+    let mut base = base.to_string();
+    if yes(e, "filename_include_copy") == Some(true) {
+        if e.text_of("copies")
+            .map(str::trim)
+            .is_some_and(|c| !c.is_empty() && c != "1")
+        {
+            return Err("several copies write one file each; not supported yet".into());
+        }
+        base.push_str("-00");
+    }
+    let mut most_rows = None;
+    if yes(e, "filename_include_split") == Some(true) {
+        base.push_str("-0000");
+        let size = e.text_of("filename_split_size").map_or("", str::trim);
+        if size.contains("${") {
+            return Err("the split size comes from a variable; not supported yet".into());
+        }
+        most_rows = size.parse::<u64>().ok().filter(|n| *n > 0);
+    }
     let file = if yes(e, "filename_compression_before_extension") == Some(true) {
         format!("{base}{codec_ext}.{ext}")
     } else {
@@ -406,8 +440,6 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
             "filename_include_datetime",
             "a date and time in the file name",
         ),
-        ("filename_include_copy", "copy numbers in the file name"),
-        ("filename_include_split", "splitting into several files"),
     ] {
         if yes(e, flag) == Some(true) {
             return Err(format!("{what} is not supported yet"));
@@ -431,6 +463,21 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
         }
     };
     let mut out = Vec::new();
+    if let Some(threshold) = most_rows {
+        note(format!(
+            "Hop starts a second file after {threshold} rows; Hoppin writes one file, and stops with nothing written when there are more"
+        ));
+        out.push(StepDef {
+            name: named(&s.name, "one file"),
+            kind: StepKind::Abort {
+                threshold,
+                message: Some(format!(
+                    "more than {threshold} rows: Hop would split the Parquet file here"
+                )),
+            },
+            note: None,
+        });
+    }
     let mut keep = Vec::new();
     let mut rename = Vec::new();
     for fld in e

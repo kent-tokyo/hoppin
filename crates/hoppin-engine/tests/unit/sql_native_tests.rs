@@ -115,6 +115,7 @@ const QUERIES: &[&str] = &[
     "SELECT t, sum(t) FROM input GROUP BY t",
     "SELECT name, sum(f) FROM input GROUP BY name",
     "SELECT name FROM input GROUP BY name",
+    "SELECT id, price * qty AS a, price * qty AS b, t + 1 AS c, t + 1 AS d FROM input",
 ];
 
 /// The result, or the error; and whether SQLite was left out.
@@ -168,13 +169,115 @@ fn the_same_with_and_without_sqlite() {
     assert!(simple > all * 3 / 4, "{simple} of {all} without SQLite");
 }
 
+const JOINS: &[&str] = &[
+    "SELECT input.id, input.name, m.v FROM input JOIN m ON m.name = input.name",
+    "SELECT input.id, name, m.w FROM input JOIN m USING (name)",
+    "SELECT input.id, m.v, m.w FROM input LEFT JOIN m ON input.name = m.name",
+    "SELECT input.id, m.v FROM input LEFT JOIN m ON input.name = m.name AND m.qty = input.qty",
+    "SELECT m.v, input.id FROM m INNER JOIN input ON input.name = m.name",
+    "SELECT m.v, input.id FROM m LEFT JOIN input ON input.price = m.price",
+    "SELECT input.id, m.v FROM input JOIN m ON m.name = input.name WHERE m.qty > 0 AND input.id < 20",
+    "SELECT input.id, m.v FROM input LEFT JOIN m ON m.name = input.name WHERE m.v IS NULL",
+    "SELECT input.id, input.t + m.w AS x FROM input JOIN m ON m.name = input.name",
+    "SELECT input.id, m.w, m.v FROM input JOIN m ON m.name = input.name ORDER BY 2, 1",
+    "SELECT input.id, m.v FROM input JOIN m ON m.name = input.name ORDER BY 2 LIMIT 5 OFFSET 2",
+    "SELECT input.id, m.v FROM input JOIN m ON m.name = input.name LIMIT 9",
+    "SELECT m.w, count(*), sum(input.price), max(input.f) FROM input JOIN m ON m.name = input.name GROUP BY m.w",
+    "SELECT DISTINCT m.w FROM input LEFT JOIN m ON m.name = input.name",
+];
+
+fn run_joined(
+    query: &str,
+    main: &[Vec<Value>],
+    second: &[Vec<Value>],
+    memory: Option<usize>,
+    sqlite: bool,
+) -> (Result<String, String>, bool) {
+    let mut s = SqlStep::new(query, &[], memory).unwrap();
+    if sqlite {
+        s = s.sqlite_only();
+    }
+    s.input_names(&["input"], Some("m"));
+    let schema = Schema::new(COLUMNS.iter().map(|(n, t)| Field::new(*n, *t)).collect());
+    let other = Schema::new(vec![
+        Field::new("name", DataType::String),
+        Field::new("v", DataType::Integer),
+        Field::new("w", DataType::Integer),
+        Field::new("qty", DataType::Integer),
+        Field::new("price", DEC),
+    ]);
+    s.second_input(&other).unwrap();
+    let schema = s.output_schema(&schema).unwrap();
+    let simple = s.native.is_some();
+    let result = (|| {
+        for (i, values) in second.iter().enumerate() {
+            s.apply_second(Row {
+                row: i as u64 + 1,
+                values: values.clone(),
+            })?;
+        }
+        for (i, values) in main.iter().enumerate() {
+            s.apply(Row {
+                row: i as u64 + 1,
+                values: values.clone(),
+            })?;
+        }
+        let rows = s.finish()?.collect::<Result<Vec<_>, _>>()?;
+        Ok(format!("{schema:?}\n{rows:?}"))
+    })();
+    (result.map_err(|e: DataError| e.to_string()), simple)
+}
+
+/// Rows of the second table: several of a name, some without one.
+fn others(seed: u64, n: u64) -> Vec<Vec<Value>> {
+    let mut r = Random(seed);
+    (0..n)
+        .map(|i| {
+            let name = r.pick(&["a", "b", "B", "東京", "", "-", "c"]);
+            vec![
+                match name {
+                    "-" => Value::Null,
+                    n => Value::Text(n.into()),
+                },
+                Value::Int(i as i64),
+                Value::Int(r.below(4) as i64),
+                Value::Int(r.below(3) as i64),
+                match r.pick(&["0.10", "1.5", "3", "-"]) {
+                    "-" => Value::Null,
+                    v => crate::transform::cast(&Value::Text(v.into()), DEC).unwrap(),
+                },
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn joins_the_same_with_and_without_sqlite() {
+    for query in JOINS {
+        for seed in 0..8 {
+            let main = rows(
+                seed + 1,
+                [0, 1, 7, 40, 300, 60, 25, 9][seed as usize],
+                seed % 2 == 1,
+            );
+            let second = others(seed + 100, [5, 0, 7, 30, 12, 200, 3, 1][seed as usize]);
+            for memory in [None, Some(4096)] {
+                let (with, _) = run_joined(query, &main, &second, memory, true);
+                let (without, used) = run_joined(query, &main, &second, memory, false);
+                assert!(used, "{query}");
+                assert_eq!(without, with, "{query}, seed {seed}, memory {memory:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn says_how_a_query_runs() {
     for (query, how) in [
         ("SELECT name FROM input WHERE qty > 1", "without SQLite"),
         ("SELECT random() AS r FROM input", "random"),
         (
-            "SELECT a.id FROM input a JOIN input b ON a.id = b.id",
+            "SELECT a.id FROM input a JOIN input b ON a.id > b.id",
             "a join",
         ),
         (

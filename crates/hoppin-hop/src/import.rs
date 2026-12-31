@@ -201,6 +201,16 @@ fn convert_with_year_guards(
                 },
                 note: None,
             }])
+        } else if does_nothing_unfed(file, s) {
+            notes.push(format!(
+                "{}: no hop leads to it, so Hop passes no rows through it; it does nothing here",
+                s.name
+            ));
+            Ok(vec![StepDef {
+                name: s.name.clone(),
+                kind: no_rows(),
+                note: None,
+            }])
         } else {
             step(s, &mut notes, &mut db).map(|mut v| {
                 v.extend(group_order(file, s));
@@ -219,6 +229,30 @@ fn convert_with_year_guards(
                 if let Some(step) = v.iter_mut().find(|d| d.name == s.name) {
                     step.kind = no_rows();
                 }
+            }
+            v
+        });
+        // Hop's REST and HTTP clients with no hop leading to them make
+        // their request once, against an empty row.
+        let converted = converted.map(|mut v| {
+            if matches!(s.type_id.as_str(), "Rest" | "Http") && unfed(file, &s.name) {
+                let seed = StepDef {
+                    name: format!("{} (once)", s.name),
+                    kind: StepKind::DataGrid {
+                        columns: vec!["nothing".into()],
+                        rows: vec![vec![String::new()]],
+                        repeat: 1,
+                    },
+                    note: None,
+                };
+                v.insert(0, seed);
+                v.push(StepDef {
+                    name: format!("{} (result)", s.name),
+                    kind: StepKind::Remove {
+                        columns: vec!["nothing".into()],
+                    },
+                    note: None,
+                });
             }
             v
         });
@@ -255,11 +289,34 @@ fn convert_with_year_guards(
                     });
                 }
                 for w in v.windows(2) {
+                    // Sources take no rows, and an append names its two inputs.
+                    if matches!(
+                        w[1].kind,
+                        StepKind::FileList { .. } | StepKind::Append { .. }
+                    ) && v.len() > 1
+                    {
+                        continue;
+                    }
                     hops.push(HopDef {
                         from: w[0].name.clone(),
                         to: w[1].name.clone(),
                         when: Route::Rows,
                     });
+                }
+                for d in &v {
+                    // Only an append of this transform's own steps: a Hop
+                    // Append names other transforms, wired by their hops.
+                    if let StepKind::Append { head, tail, .. } = &d.kind
+                        && v.iter().any(|x| x.name == *head)
+                    {
+                        for from in [head, tail] {
+                            hops.push(HopDef {
+                                from: from.clone(),
+                                to: d.name.clone(),
+                                when: Route::Rows,
+                            });
+                        }
+                    }
                 }
                 spans.insert(s.name.as_str(), (first, main, last));
                 steps.append(&mut v);
@@ -276,8 +333,12 @@ fn convert_with_year_guards(
 
     // Hop runs a pipeline with no transforms and does nothing; a definition
     // needs a step, so it gets one that makes no rows.
-    if file.steps.is_empty() {
-        notes.push("the pipeline has no transforms; it does nothing".into());
+    if steps.is_empty() {
+        notes.push(if file.steps.is_empty() {
+            "the pipeline has no transforms; it does nothing".into()
+        } else {
+            "no hop connects the transforms, so no rows move; it does nothing".to_string()
+        });
         steps.push(StepDef {
             name: "nothing".into(),
             kind: no_rows(),
@@ -344,6 +405,37 @@ fn no_rows() -> StepKind {
         rows: Vec::new(),
         repeat: 1,
     }
+}
+
+/// A transform left without an incoming hop that Hop runs without any effect:
+/// it gets no rows, writes nothing, and changes no table.
+fn does_nothing_unfed(file: &HopFile, s: &Step) -> bool {
+    let flag = |name| s.element.text_of(name).is_some_and(|v| v == "Y");
+    let leads_on = file.enabled_hops().any(|h| h.from == s.name)
+        || file.error_routes.iter().any(|(from, _)| *from == s.name);
+    // Only a leftover beside a connected pipeline: a file without hops is
+    // converted step by step.
+    unfed(file, &s.name)
+        && file.enabled_hops().next().is_some()
+        && match s.type_id.as_str() {
+            // These pass rows on, so no rows is all a later step would see.
+            "SortRows"
+            | "SelectValues"
+            | "Calculator"
+            | "StringOperations"
+            | "IfNull"
+            | "BlockingTransform"
+            | "BlockUntilTransformsFinish"
+            | "DBLookup" => true,
+            // XML taken from a field has no rows to take it from.
+            "getXMLData" => flag("IsInFields"),
+            "MemoryGroupBy" => !flag("give_back_row"),
+            // Filter rows chooses between targets; only a dangling one goes.
+            "FilterRows" | "InsertUpdate" => !leads_on,
+            // Hop empties the table even without rows, unless told not to.
+            "TableOutput" => !leads_on && (!flag("truncate") || flag("only_when_have_rows")),
+            _ => false,
+        }
 }
 
 /// Whether no enabled hop and no error route leads to the step.
@@ -650,6 +742,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     }
     if s.type_id == "ConcatFields" {
         return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));
+    }
+    if s.type_id == "Janino" {
+        return crate::import_std::java_expression(s, &db.declared);
     }
     if s.type_id == "Calculator" {
         return crate::import_std::calculator(s, notes, &db.declared);

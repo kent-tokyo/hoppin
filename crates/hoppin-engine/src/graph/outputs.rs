@@ -552,3 +552,135 @@ impl FileOut for ReferenceOut {
             .map(|s| Pending::File(s.into_inner().expect("finished snapshot")))
     }
 }
+
+/// The most files one `file-column` output may write in a run.
+const MAX_SPLIT_FILES: usize = 500;
+
+type BuildCsv = Box<dyn Fn(OutputFile) -> CsvSink<CsvTarget>>;
+
+/// A CSV output whose file name comes from a column: one file for each
+/// value, all of them put in place together when the run succeeds.
+pub(super) struct SplitCsvOut {
+    column: String,
+    template: String,
+    base: PathBuf,
+    build: BuildCsv,
+    at: usize,
+    schema: Schema,
+    files: std::collections::HashMap<PathBuf, usize>,
+    sinks: Vec<CsvOut>,
+    row: Row,
+}
+
+impl SplitCsvOut {
+    pub(super) fn new(column: String, template: String, base: PathBuf, build: BuildCsv) -> Self {
+        SplitCsvOut {
+            column,
+            template,
+            base,
+            build,
+            at: 0,
+            schema: Schema::default(),
+            files: Default::default(),
+            sinks: Vec::new(),
+            row: Row {
+                row: 0,
+                values: Vec::new(),
+            },
+        }
+    }
+
+    fn path(&self, row: &Row) -> Result<PathBuf, String> {
+        let value = row.values.get(self.at).map(Value::to_string);
+        let value = match value {
+            Some(v) if !matches!(row.values[self.at], Value::Null) && !v.is_empty() => v,
+            _ => {
+                return Err(format!(
+                    "row {}: `{}` is empty, so the row has no file",
+                    row.row, self.column
+                ));
+            }
+        };
+        // The data chooses the name, so it may not climb out of the folder
+        // the pipeline names, or point at a remote store.
+        if value.contains('\0')
+            || value.contains("://")
+            || value.contains("${")
+            || value.split(['/', '\\']).any(|part| part == "..")
+        {
+            return Err(format!(
+                "row {}: `{}` is not accepted as a file name (`..`, a web address, a variable or a NUL)",
+                row.row, self.column
+            ));
+        }
+        let name = self.template.replace("{value}", &value);
+        Ok(crate::definition::resolve_path(&name, &self.base))
+    }
+
+    fn open(&mut self, path: PathBuf) -> Result<usize, DataError> {
+        let failed =
+            |e: String| DataError::new(Location::default(), format!("{}: {e}", path.display()));
+        if self.sinks.len() == MAX_SPLIT_FILES {
+            return Err(failed(format!(
+                "`{}` names more than {MAX_SPLIT_FILES} files",
+                self.column
+            )));
+        }
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(dir).map_err(|e| failed(e.to_string()))?;
+        }
+        let file = OutputFile::create(&path).map_err(|e| failed(e.to_string()))?;
+        let mut sink = CsvOut(Some((self.build)(file)));
+        sink.begin(&self.schema)?;
+        self.sinks.push(sink);
+        self.files.insert(path, self.sinks.len() - 1);
+        Ok(self.sinks.len() - 1)
+    }
+}
+
+impl FileOut for SplitCsvOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.at = schema.index_of(&self.column).ok_or_else(|| {
+            DataError::new(
+                Location::default(),
+                format!(
+                    "file-column: {}",
+                    crate::suggest::unknown_column(&self.column, schema)
+                ),
+            )
+        })?;
+        self.schema = schema.clone();
+        self.schema.fields.remove(self.at);
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        let path = match self.path(row) {
+            Ok(path) => path,
+            Err(reason) => return Err(DataError::new(Location::default(), reason)),
+        };
+        let i = match self.files.get(&path) {
+            Some(&i) => i,
+            None => self.open(path)?,
+        };
+        self.row.row = row.row;
+        self.row.values.clone_from(&row.values);
+        self.row.values.remove(self.at);
+        self.sinks[i].write(&self.row)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.sinks.iter_mut().try_for_each(FileOut::finish)
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        let files: Vec<OutputFile> = self
+            .sinks
+            .iter_mut()
+            .filter_map(|s| match s.pending() {
+                Some(Pending::File(f)) => Some(f),
+                _ => None,
+            })
+            .collect();
+        (!files.is_empty()).then(|| Pending::Files(files))
+    }
+}

@@ -144,6 +144,11 @@ impl ExcelSource {
                 }
             }
         }
+        for &i in &src.options.number_text {
+            if let Some(kind) = kinds.get_mut(i) {
+                *kind = Some(Kind::Text);
+            }
+        }
         let mut fields: Vec<Field> = src
             .sheet_column
             .iter()
@@ -228,7 +233,13 @@ impl ExcelSource {
         let skip = usize::from(self.sheet_column.is_some());
         for (i, field) in self.schema.fields.iter().skip(skip).enumerate() {
             let cell = row.cells.get(i).unwrap_or(&Cell::Null);
-            match to_value(cell, field.ty) {
+            let number = self
+                .options
+                .number_text
+                .contains(&i)
+                .then(|| number_text(cell))
+                .flatten();
+            match number.map(Value::Text).or_else(|| to_value(cell, field.ty)) {
                 Some(v) => values.push(v),
                 None => {
                     let reason = format!(
@@ -285,6 +296,24 @@ impl hoppin_core::data::RecordSource for ExcelSource {
         } else {
             format!("{} [{} sheets]", self.file, self.sheets.len())
         }
+    }
+}
+
+/// A number cell as Java writes it for Hop: at most ten decimals, and always
+/// a decimal point.
+fn number_text(cell: &Cell) -> Option<String> {
+    match cell {
+        Cell::Int(n) => Some(format!("{n}.0")),
+        Cell::Float(x) if x.is_finite() => {
+            let text = format!("{x:.10}");
+            let text = text.trim_end_matches('0');
+            Some(if text.ends_with('.') {
+                format!("{text}0")
+            } else {
+                text.to_string()
+            })
+        }
+        _ => None,
     }
 }
 

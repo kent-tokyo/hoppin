@@ -13,6 +13,10 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             missing_columns,
             blank_row_columns,
             file_row_number,
+            file_name_column,
+            refuse_text,
+            ignore_extra_fields,
+            exclude_files,
             quoted_empty,
             min_file_rows,
             expected_files,
@@ -39,6 +43,14 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "blank-row-columns = {columns}");
             }
             opt(o, "file-row-number", file_row_number);
+            opt(o, "file-name-column", file_name_column);
+            opt(o, "refuse-text", refuse_text);
+            if let Some(mask) = exclude_files {
+                let _ = writeln!(o, "exclude-files = {}", q(mask));
+            }
+            if *ignore_extra_fields {
+                let _ = writeln!(o, "ignore-extra-fields = true");
+            }
             opt(o, "quoted-empty", quoted_empty);
             opt(o, "min-modified-unix", min_modified_unix);
             if let Some(files) = expected_sha256 {
@@ -87,10 +99,15 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             range,
             headers,
             columns,
+            text_columns,
         } => {
             let _ = writeln!(o, "file = {}", q(file));
             if !columns.is_empty() {
                 super::arr(o, columns);
+            }
+            if !text_columns.is_empty() {
+                let names: Vec<_> = text_columns.iter().map(|c| q(c)).collect();
+                let _ = writeln!(o, "text-columns = [{}]", names.join(", "));
             }
             if *xlsx_calamine {
                 let _ = writeln!(o, "xlsx-reader = \"calamine\"");
@@ -120,8 +137,10 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             null_token,
             encoding,
             delimiter,
+            file_column,
         } => {
             let _ = writeln!(o, "file = {}", q(file));
+            opt(o, "file-column", file_column);
             opt(o, "encoding", encoding);
             opt(o, "delimiter", delimiter);
             if !header {

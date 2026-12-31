@@ -85,7 +85,7 @@ fn unsupported_row_and_failure_settings_fail_with_actionable_diagnostics() {
         ),
         ("<line_wrapped>Y</line_wrapped>", "", "", "wrapped"),
         ("<layout_paged>Y</layout_paged>", "", "", "paged"),
-        ("<include>Y</include>", "", "", "filename"),
+        ("<include>Y</include>", "", "", "file name column"),
         ("<sizeFieldName>size</sizeFieldName>", "", "", "filename"),
         (
             "<error_ignored>Y</error_ignored>",

@@ -44,6 +44,18 @@ impl Func {
                     Value::Text(t)
                 }
             }
+            F::HopJava => {
+                let (program, fields) = self
+                    .java
+                    .as_deref()
+                    .ok_or_else(|| "hop_java(): not compiled".to_string())?;
+                let values = (0..fields.len())
+                    .map(|i| c.arg(2 + 2 * i))
+                    .collect::<Result<Vec<_>, _>>()?;
+                program
+                    .run(fields, &values)
+                    .map_err(|e| format!("hop_java(): {e}"))?
+            }
             F::RegexMatch => match c.text(0)? {
                 Some(t) => Value::Bool(self.re().is_match(&t)),
                 None => Value::Null,

@@ -11,6 +11,7 @@ fn run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
         .arg("p.toml")
         .env_remove("HOPPIN_THREADS")
         .env_remove("HOPPIN_STEP_MEMORY")
+        .env_remove("HOPPIN_MEMORY")
         .envs(env.iter().copied())
         .output()
         .unwrap();
@@ -66,6 +67,7 @@ to = "out"
         // Small enough that the sort writes temporary files.
         &["--step-memory", "200k"],
         &["--step-memory", "200k", "--threads", "1"],
+        &["--memory", "200k"],
     ] {
         std::fs::remove_file(dir.join("out.csv")).unwrap();
         let (ok, err) = run(&dir, args, &[]);
@@ -79,6 +81,7 @@ to = "out"
     for (args, env, names) in [
         (&["--threads", "0"][..], &[][..], "--threads"),
         (&["--step-memory", "lots"], &[], "--step-memory"),
+        (&["--memory", "0"], &[], "--memory"),
         (&[], &[("HOPPIN_THREADS", "many")], "HOPPIN_THREADS"),
     ] {
         let (ok, err) = run(&dir, args, env);

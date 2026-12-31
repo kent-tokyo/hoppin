@@ -35,6 +35,11 @@ jobs:
     # About 13 minutes with the build cache, over 20 without it (a changed
     # Cargo.lock). A job that is cut off never saves the cache.
     timeout-minutes: 40
+    # The coverage build, the Python package and the browser tests together
+    # filled the runner's disk; without debuginfo the builds are much smaller.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

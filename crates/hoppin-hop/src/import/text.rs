@@ -36,6 +36,11 @@ fn csv_input_step(
         StepKind::CsvInput {
             blank_row_columns: None,
             file_row_number: None,
+            file_name_column: None,
+            refuse_text: None,
+            // Hop's CSV input reads its declared fields and leaves the rest.
+            ignore_extra_fields: header,
+            exclude_files: None,
             quoted_empty: None,
             window: Default::default(),
             null_values: Some(Vec::new()),
@@ -76,10 +81,21 @@ fn csv_input_step(
             }
             // Lazy conversion keeps the bytes of the file, so a number or
             // date that only passes through to an output stays as
-            // text. Hop rewrites integers, and a field that any step
-            // reads has to be typed.
-            let as_read = carried.is_some_and(|c| c.contains_key(name));
-            if keeps_text && (as_read || field.text_of("type") != Some("Integer")) {
+            // text. Hop rewrites numbers and integers, and a field that any
+            // step reads has to be typed.
+            let as_read = carried.and_then(|c| c.get(name)).is_some_and(|c| c.as_read);
+            let trim_zeros = carried
+                .and_then(|c| c.get(name))
+                .is_some_and(|c| c.trim_zeros);
+            if trim_zeros {
+                values.push((name.to_string(), plain_decimal(&column(name))));
+                continue;
+            }
+            let rewritten = matches!(
+                field.text_of("type"),
+                Some("Integer" | "Number" | "Date" | "Timestamp")
+            );
+            if keeps_text && (as_read || !rewritten) {
                 continue;
             }
             match text_input_type(field, name) {
@@ -118,6 +134,21 @@ fn csv_input_step(
     Ok(steps)
 }
 
+/// The text of a BigNumber as Hop writes it: `007.50` is `7.5`, `2` is `2.0`.
+/// Other text, such as one with an exponent, stays as it is.
+fn plain_decimal(column: &str) -> String {
+    let mut value = format!("replace({column}, ',', '')");
+    for (pattern, with) in [
+        (r"^\+?(-?)0+([0-9])", "$1$2"),
+        (r"^(-?[0-9]+)$", "${1}.0"),
+        (r"^(-?[0-9]+\.[0-9]*?[1-9])0+$", "$1"),
+        (r"^(-?[0-9]+)\.0*$", "${1}.0"),
+    ] {
+        value = format!("regex_replace({value}, \"{pattern}\", \"{with}\")");
+    }
+    value
+}
+
 fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
@@ -126,12 +157,23 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
     if file.contains("/**/") {
         note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
     }
-    if let Some(escape) = e.raw_text_of("escapechar") {
-        let encoding = e.text_of("encoding").unwrap_or("");
-        if escape == "␛" && encoding.eq_ignore_ascii_case("Windows-31J") {
+    // An escape character only matters where the file holds it, so the run
+    // stops there instead of reading the value differently from Hop.
+    let mut escape = None;
+    if let Some(text) = e.raw_text_of("escapechar").filter(|t| !t.is_empty()) {
+        if text.contains("${") {
+            return Err("TextFileInput escapechar from a variable is not supported".into());
+        }
+        if text == "␛"
+            && e.text_of("encoding")
+                .is_some_and(|c| c.eq_ignore_ascii_case("Windows-31J"))
+        {
             note("the configured escape character U+241B cannot occur in Windows-31J input; quoted records use the standard CSV rules".into());
         } else {
-            return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
+            note(format!(
+                "the escape character `{text}` is not read; the run stops at a value that holds it"
+            ));
+            escape = Some(text.to_string());
         }
     }
     let record_count = |key: &str| -> Result<usize, String> {
@@ -187,6 +229,11 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             file_row_number: rows_numbered_per_file(e)
                 .then(|| e.text_of("rownum_field").map(str::to_string))
                 .flatten(),
+            file_name_column: included_file_name(e)
+                .or_else(|| short_file_name(e).map(|_| FILE_PATH.to_string())),
+            refuse_text: escape.clone(),
+            ignore_extra_fields: false,
+            exclude_files: exclude_mask(e),
             window: RecordWindow {
                 skip_leading,
                 skip_trailing,
@@ -227,6 +274,11 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
         *header = false;
         if let Some(number) = per_file {
             columns.insert(0, number.to_string());
+        }
+        if let Some(name) =
+            included_file_name(e).or_else(|| short_file_name(e).map(|_| FILE_PATH.to_string()))
+        {
+            columns.insert(0, name);
         }
     }
     let fields: Vec<_> = e
@@ -333,8 +385,23 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             note: None,
         });
     }
-    if let Some(number) = per_file {
-        // Hop puts the row number after the fields.
+    let file_name = included_file_name(e);
+    let short_name = short_file_name(e);
+    if let Some(short) = &short_name {
+        let path = file_name.as_deref().unwrap_or(FILE_PATH);
+        steps.push(StepDef {
+            name: named(&s.name, "short file name"),
+            kind: StepKind::Calc {
+                columns: vec![(
+                    short.clone(),
+                    format!(r"regex_replace({}, '^.*[/\\]', '')", column(path)),
+                )],
+            },
+            note: None,
+        });
+    }
+    if per_file.is_some() || file_name.is_some() || short_name.is_some() {
+        // Hop puts the file name and then the row number after the fields.
         let mut columns: Vec<String> = e
             .child("fields")
             .into_iter()
@@ -342,16 +409,27 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             .filter_map(|f| f.text_of("name"))
             .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
             .collect();
-        columns.push(number.to_string());
+        columns.extend(file_name);
+        columns.extend(per_file.map(str::to_string));
+        columns.extend(short_name.clone());
         steps.push(StepDef {
-            name: named(&s.name, "row number"),
+            name: named(
+                &s.name,
+                if per_file.is_some() {
+                    "row number"
+                } else {
+                    "file name"
+                },
+            ),
             kind: StepKind::Select {
                 columns,
                 keep_unspecified: false,
             },
             note: None,
         });
-    } else if yes(e, "rownum") == Some(true)
+    }
+    if per_file.is_none()
+        && yes(e, "rownum") == Some(true)
         && let Some(column) = e.text_of("rownum_field")
     {
         steps.push(StepDef {
@@ -412,13 +490,38 @@ fn text_file_output_step(
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
-    if yes(e, "fileNameInField") == Some(true) {
-        return Err(
-            "TextFileOutput fileNameInField: output paths from rows are not supported".into(),
-        );
-    }
-    let mut file = file_name(e).ok_or("no file name")?;
-    let f = e.child("file").expect("file_name found it");
+    // Each row names its file: the value, then the extension.
+    let name_field = if yes(e, "fileNameInField") == Some(true) {
+        Some(
+            e.text_of("fileNameField")
+                .filter(|v| !v.trim().is_empty())
+                .ok_or("TextFileOutput fileNameInField without fileNameField")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let mut file = match name_field {
+        None => file_name(e).ok_or("no file name")?,
+        Some(_) => {
+            let extension = e
+                .child("file")
+                .and_then(|f| f.text_of("extention").or_else(|| f.text_of("extension")))
+                .unwrap_or_default();
+            let gzip = e
+                .text_of("compression")
+                .is_some_and(|v| v.eq_ignore_ascii_case("GZip"));
+            let mut name = "{value}".to_string();
+            if !extension.is_empty() {
+                name = format!("{name}.{extension}");
+            }
+            if gzip {
+                name.push_str(".gz");
+            }
+            name
+        }
+    };
+    let f = e.child("file").ok_or("no file settings")?;
     // "Include transform number in file name": a single copy is number 0.
     if yes(f, "split") == Some(true) {
         if e.text_of("copies").is_some_and(|n| n.trim() != "1") {
@@ -430,8 +533,11 @@ fn text_file_output_step(
         {
             return Err("a transform number with other name parts is not supported yet".into());
         }
-        let name = f.text_of("name").expect("file_name found it");
-        file.insert_str(name.len(), "_0");
+        let name = match name_field {
+            Some(_) => "{value}".len(),
+            None => f.text_of("name").expect("file_name found it").len(),
+        };
+        file.insert_str(name, "_0");
     }
     for (flag, what) in [
         ("append", "appending"),
@@ -456,6 +562,12 @@ fn text_file_output_step(
     // into it although no row came.
     let header_when_empty = header && yes(f, "do_not_open_newfile_init") != Some(true);
     let footer = yes(e, "footer") == Some(true);
+    if name_field.is_some() && (footer || e.raw_text_of("endedLine").is_some_and(|v| !v.is_empty()))
+    {
+        return Err(
+            "TextFileOutput fileNameInField with a footer or ending line is not supported".into(),
+        );
+    }
     if e.text_of("encoding").is_some_and(|value| {
         let normalized = value.replace(['-', '_'], "").to_ascii_lowercase();
         matches!(
@@ -542,6 +654,37 @@ fn text_file_output_step(
             if let Some(expr) = text_output_format(field, name)? {
                 formats.push((name.to_string(), expr));
             }
+        } else if matches!(field.text_of("type"), Some("Number" | "BigNumber"))
+            && let Some(decimal) = field
+                .raw_text_of("decimal")
+                .filter(|d| !d.is_empty() && *d != ".")
+        {
+            // Hop writes the field's decimal symbol also without a format.
+            let value = column(name);
+            let mask = carried
+                .and_then(|c| c.get(name))
+                .map_or("", |c| c.mask.as_str());
+            let mask = if mask.is_empty() && field.text_of("type") == Some("Number") {
+                "0.0#########"
+            } else if mask.is_empty() {
+                "0.0###################"
+            } else {
+                mask
+            };
+            let written = if mask.contains(',') {
+                return Err(format!(
+                    "TextFileOutput field {name:?}: a decimal symbol with a grouped incoming format is not supported"
+                ));
+            } else {
+                format!("hop_to_string({value}, {})", literal(mask, "String"))
+            };
+            formats.push((
+                name.to_string(),
+                format!(
+                    "if({value} is null, null, replace({written}, '.', {}))",
+                    literal(decimal, "String")
+                ),
+            ));
         } else if field.text_of("type").map_or("String", str::trim) == "String" {
             // Hop cuts a String to the field length and, unless "Do not
             // right-pad fields" is checked, pads it with spaces to it.
@@ -583,10 +726,16 @@ fn text_file_output_step(
                 ));
             }
         } else {
+            // Without a length, Hop ignores a number's precision.
+            let number = matches!(field.text_of("type"), Some("Number" | "BigNumber"));
+            let no_length = field
+                .text_of("length")
+                .is_none_or(|v| v.parse::<i64>().is_ok_and(|n| n < 0));
             for option in ["length", "precision"] {
-                if field
-                    .text_of(option)
-                    .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
+                if !(option == "precision" && number && no_length)
+                    && field
+                        .text_of(option)
+                        .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
                 {
                     return Err(format!(
                         "TextFileOutput field {name:?}: {option} is not supported"
@@ -611,7 +760,21 @@ fn text_file_output_step(
         })
         .unwrap_or_default();
     let fields_listed = fields.clone();
+    // The name is taken before the fields are chosen or formatted.
+    let name_column = name_field.map(|field| {
+        let copy = "hoppin_file_name".to_string();
+        out.push(StepDef {
+            name: named(&s.name, "file name"),
+            kind: StepKind::Calc {
+                columns: vec![(copy.clone(), column(&field))],
+            },
+            note: None,
+        });
+        copy
+    });
+    let mut fields = fields;
     if !fields.is_empty() {
+        fields.extend(name_column.clone());
         note("fields without an output format of their own are written as read or cast".into());
         out.push(StepDef {
             name: named(&s.name, "columns"),
@@ -631,7 +794,8 @@ fn text_file_output_step(
         .filter_map(|f| f.text_of("name"))
         .collect();
     for (name, c) in carried.into_iter().flatten() {
-        if c.mask.is_empty()
+        // Hop writes a Number without a format with at most ten decimals.
+        if (c.mask.is_empty() && !c.number)
             || own.contains(&name.as_str())
             || formats.iter().any(|(n, _)| n == name)
             || (!fields_listed.is_empty() && !fields_listed.contains(name))
@@ -639,7 +803,12 @@ fn text_file_output_step(
             continue;
         }
         let value = column(name);
-        let expr = format!("hop_to_string({value}, {})", literal(&c.mask, "String"));
+        let mask = if c.mask.is_empty() {
+            "0.0#########"
+        } else {
+            &c.mask
+        };
+        let expr = format!("hop_to_string({value}, {})", literal(mask, "String"));
         formats.push((name.to_string(), expr));
     }
     if !formats.is_empty() {
@@ -661,7 +830,8 @@ fn text_file_output_step(
             null_tokens,
             hop_compat: true,
             hop_enclosure_fix_disabled,
-            header_when_empty,
+            header_when_empty: header_when_empty && name_column.is_none(),
+            file_column: name_column,
             validate_csv: false,
             quote_all,
             null_token: None,
@@ -762,12 +932,54 @@ pub(super) fn quoted_empty_kept(e: &Element) -> bool {
         && e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
 }
 
+/// Holds each row's path until the short name is taken from it.
+const FILE_PATH: &str = "__hop_file";
+
+fn short_file_name(e: &Element) -> Option<String> {
+    e.text_of("shortFileFieldName")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// The column Hop fills with each row's file, when asked to.
+fn included_file_name(e: &Element) -> Option<String> {
+    (yes(e, "include") == Some(true))
+        .then(|| e.text_of("include_field").map(str::trim))
+        .flatten()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
 /// Whether the row number starts again in each of several files.
 pub(super) fn rows_numbered_per_file(e: &Element) -> bool {
     yes(e, "rownum") == Some(true)
         && yes(e, "rownumByFile") == Some(true)
         && input_file(e)
             .is_ok_and(|file| file.contains('*') || file.contains('?') || file.contains(';'))
+}
+
+/// The exclusion mask of the input's file entry.
+fn exclude_mask(e: &Element) -> Option<String> {
+    let entry = e
+        .child("files")
+        .and_then(|f| f.child("file"))
+        .or_else(|| e.child("file"))?;
+    entry
+        .text_of("exclude_filemask")
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+}
+
+/// Whether Java and Hoppin read the pattern alike: no classes written with
+/// a backslash letter, no class set operations, no variables.
+fn plain_regex(pattern: &str) -> bool {
+    let escapes_letter = pattern
+        .split('\\')
+        .skip(1)
+        .any(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric()));
+    !escapes_letter && !pattern.contains("&&") && !pattern.contains("${")
 }
 
 pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
@@ -817,10 +1029,11 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
     if enabled("line_wrapped") || enabled("layout_paged") {
         return Err("TextFileInput wrapped or paged layouts are not supported".into());
     }
-    if enabled("include")
-        || enabled("prependFileName")
+    if enabled("include") && included_file_name(e).is_none() {
+        return Err("TextFileInput file name column has no name".into());
+    }
+    if enabled("prependFileName")
         || [
-            "shortFileFieldName",
             "pathFieldName",
             "hiddenFieldName",
             "lastModificationTimeFieldName",
@@ -888,7 +1101,7 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
     {
         return Err("TextFileInput non-CSV file type is not supported".into());
     }
-    for f in files {
+    for f in &files {
         if let Some(ty) = f.text_of("type")
             && (!ty.eq_ignore_ascii_case("CSV")
                 || e.text_of("file_type")
@@ -896,10 +1109,15 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
         {
             return Err("TextFileInput non-CSV or conflicting file type is not supported".into());
         }
+        // One folder with a file mask: the exclusion filters its matches.
         if f.children_named("exclude_filemask")
             .any(|n| !n.text.trim().is_empty())
+            && (files.len() != 1
+                || f.text_of("filemask").is_none_or(|m| m.trim().is_empty())
+                || f.children_named("name").count() != 1
+                || !exclude_mask(e).is_some_and(|m| plain_regex(&m)))
         {
-            return Err("TextFileInput exclusion masks are not supported".into());
+            return Err("TextFileInput exclusion masks are supported for one folder with a file mask and a simple pattern".into());
         }
         if f.children_named("file_required").any(|n| {
             !n.text.trim().is_empty()
@@ -1057,8 +1275,15 @@ pub(crate) fn text_input_type(field: &Element, name: &str) -> Result<TextInputTy
 /// The expression that writes a field as Text File Output's format mask
 /// does, or `None` when the value already prints that way.
 pub(crate) fn text_output_format(field: &Element, name: &str) -> Result<Option<String>, String> {
-    let mask = field.text_of("format").unwrap_or("");
+    let mut mask = field.text_of("format").unwrap_or("");
     let ty = field.text_of("type").map_or("String", str::trim);
+    // `P;-P` says what DecimalFormat does with `P` alone.
+    if matches!(ty, "Integer" | "Number" | "BigNumber")
+        && let Some((positive, negative)) = mask.split_once(';')
+        && negative.strip_prefix('-') == Some(positive)
+    {
+        mask = positive;
+    }
     let value = column(name);
     let unsupported = || {
         Err(format!(
@@ -1067,7 +1292,8 @@ pub(crate) fn text_output_format(field: &Element, name: &str) -> Result<Option<S
     };
     let text = |s: &str| literal(s, "String");
     let expr = match ty {
-        "Integer" if matches!(mask, "#" | "0") => return Ok(None),
+        "Integer" if matches!(mask, "#" | "0" | "####0") => return Ok(None),
+        "String" if !mask.is_empty() => format!("hop_string_mask({value})"),
         "Integer" | "Number" | "BigNumber" if hoppin_engine::supports_hop_number_mask(mask) => {
             let symbol = |key: &str, default: &str| {
                 text(
