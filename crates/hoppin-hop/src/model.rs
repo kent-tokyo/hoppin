@@ -389,16 +389,35 @@ fn kettle_tags(e: &mut Element) {
     e.children.iter_mut().for_each(kettle_tags);
 }
 
+/// Kettle's names for the folder of the file being run, in a file path of a
+/// transformation. `Internal.Job.Filename.Directory` is left alone: there it
+/// is the folder of whichever job runs the transformation.
 fn kettle_folder(path: &mut Element) {
-    const FOLDER: &str = "${Internal.Transformation.Filename.Directory}";
-    // Pentaho files written on Windows use `\`, which is part of a name on
-    // Linux and macOS: the file would then not be found.
-    if path.text.contains(FOLDER) {
-        path.text = path
-            .text
-            .replace(FOLDER, "${HOPPIN_DIR}")
-            .replace('\\', "/");
+    for folder in [
+        "${Internal.Transformation.Filename.Directory}",
+        "${Internal.Entry.Current.Directory}",
+    ] {
+        // Pentaho files written on Windows use `\`, which is part of a name
+        // on Linux and macOS: the file would then not be found.
+        if path.text.contains(folder) {
+            path.text = path
+                .text
+                .replace(folder, "${HOPPIN_DIR}")
+                .replace('\\', "/");
+        }
     }
+}
+
+/// The same folder in a job, under the name Hop's job entries use. Job
+/// entries fill in variables in any of their settings.
+fn kettle_job_folder(e: &mut Element) {
+    for folder in [
+        "${Internal.Job.Filename.Directory}",
+        "${Internal.Entry.Current.Directory}",
+    ] {
+        e.text = e.text.replace(folder, "${Internal.Entry.Current.Folder}");
+    }
+    e.children.iter_mut().for_each(kettle_job_folder);
 }
 
 fn yes(e: &Element, name: &str, default: bool) -> bool {
@@ -634,13 +653,15 @@ fn kettle_step(
     }
     // These built-ins denote the transformation file's directory.
     // Rewrite only file paths, never user data or expressions.
-    if ty == "CsvInput" {
-        if let Some(path) = child.children.iter_mut().find(|c| c.name == "filename") {
-            kettle_folder(path);
-        }
-    } else if let Some(file) = child.children.iter_mut().find(|c| c.name == "file") {
-        for path in file.children.iter_mut().filter(|c| c.name == "name") {
-            kettle_folder(path);
+    for part in &mut child.children {
+        match part.name.as_str() {
+            "filename" => kettle_folder(part),
+            "file" | "template" => part
+                .children
+                .iter_mut()
+                .filter(|c| c.name == "name" || c.name == "filename")
+                .for_each(kettle_folder),
+            _ => {}
         }
     }
     if ty == "FilterRows" {
@@ -839,17 +860,9 @@ fn kettle_entry(entry: &mut Element, starts: &mut usize) -> Result<(), String> {
             }
             let filename = entry
                 .children
-                .iter_mut()
+                .iter()
                 .find(|e| e.name == "filename")
                 .ok_or("Pentaho child has no filename")?;
-            for variable in [
-                "${Internal.Job.Filename.Directory}",
-                "${Internal.Entry.Current.Directory}",
-            ] {
-                filename.text = filename
-                    .text
-                    .replace(variable, "${Internal.Entry.Current.Folder}");
-            }
             let path = filename.text.trim();
             if path.is_empty()
                 || path
@@ -904,6 +917,7 @@ fn kettle_job(mut root: Element, draft: bool) -> Result<HopFile, String> {
         if entry.name != "entry" {
             continue;
         }
+        kettle_job_folder(entry);
         if let Err(reason) = kettle_entry(entry, &mut starts) {
             if !draft {
                 return Err(reason);

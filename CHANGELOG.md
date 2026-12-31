@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pentaho import: `${Internal.Entry.Current.Directory}` in a transformation's
+  file paths, and it and `${Internal.Job.Filename.Directory}` in any job entry
+  setting, no longer stop the run with "no value".
 - Importing: a CSV row with more fields than declared is read, as Hop does
   (`ignore-extra-fields`), instead of being rejected.
 
