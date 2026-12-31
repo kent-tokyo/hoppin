@@ -126,3 +126,71 @@ async fn refuses_what_it_cannot_follow() {
         assert!(answer["error"].is_null(), "{answer}");
     }
 }
+
+#[tokio::test]
+async fn reliability_steps_say_what_they_compute() {
+    let steps = [
+        (
+            "unit",
+            "unit-convert",
+            "column = \"x\"\ninto = \"km\"\nfrom = \"m\"\nto = \"km\"",
+        ),
+        (
+            "fuzzy",
+            "fuzzy-cluster",
+            "columns = [\"x\"]\nblock-by = [\"id\"]",
+        ),
+        ("tree", "hierarchy", "id = \"id\"\nparent = \"x\""),
+        (
+            "gate",
+            "quality-gate",
+            "rules = [{ name = \"r\", columns = [\"x\"], condition = \"id > 0\", metric = \"row-count\", min = \"1\", action = \"warn\" }]",
+        ),
+        (
+            "contract",
+            "schema-contract",
+            "columns = { id = \"string\", x = \"integer\" }\noptional = [\"x\"]\ncast = true",
+        ),
+        ("profile", "profile", "sample-size = 10"),
+        ("check", "reconcile", "from = \"a\"\nmetrics = [\"sum:x\"]"),
+    ];
+    let mut refused = Vec::new();
+    for (name, ty, body) in steps {
+        let toml = chain(&[(name, ty, body), ("after", "sort", "columns = [\"id\"]")])
+            + &hops(&[("a", name), (name, "after")]);
+        if let Err(e) = hoppin_engine::definition::parse(&toml) {
+            refused.push(format!("{ty}: {e}"));
+            continue;
+        }
+        for column in [
+            "id",
+            "x",
+            "w",
+            "km",
+            "cluster_id",
+            "hierarchy_path",
+            "profile",
+            "metric",
+            "nope",
+            "schema_changes",
+            "quality_report",
+        ] {
+            for step in ["after", name] {
+                let answer = lineage(&toml, step, column).await;
+                assert!(answer["error"].is_null(), "{ty} {column}: {answer}");
+                assert!(!answer["nodes"].as_array().unwrap().is_empty());
+            }
+        }
+        let made = match ty {
+            "unit-convert" => "km",
+            "fuzzy-cluster" => "cluster_id",
+            "hierarchy" => "hierarchy_path",
+            "profile" => "profile",
+            "reconcile" => "metric",
+            _ => continue,
+        };
+        let answer = lineage(&toml, name, made).await;
+        assert_eq!(answer["nodes"][0]["status"], "computed", "{ty}: {answer}");
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
