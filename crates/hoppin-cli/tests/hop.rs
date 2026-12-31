@@ -3425,3 +3425,40 @@ fn dimension_lookup_without_update_finds_the_row_valid_now() {
         "k;dim_key;v\na;2;now\nzz;0;\n"
     );
 }
+
+/// Every way the Hop side of a comparison can fail says why.
+#[cfg(unix)]
+#[test]
+fn compare_says_why_hop_gave_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_copy("compare-fails");
+    let hop = dir.join("hop");
+    std::fs::create_dir_all(&hop).unwrap();
+    let hpl = dir.join("売上変換.hpl");
+    let (hop, hpl) = (hop.to_str().unwrap(), hpl.to_str().unwrap());
+    let script = dir.join("hop/hop-run.sh");
+    let run = |args: &[&str]| {
+        let mut all = vec!["hop", "compare"];
+        all.extend_from_slice(args);
+        let (ok, _, err) = hoppin(&all);
+        assert!(!ok, "{args:?}");
+        err
+    };
+    assert!(run(&["--hop", hop, hpl]).contains("not found"));
+    let write = |body: &str, mode: u32| {
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write("#!/bin/sh\nexit 0\n", 0o644);
+    assert!(run(&["--hop", hop, hpl]).contains("cannot run"));
+    write("#!/bin/sh\nexit 3\n", 0o755);
+    assert!(run(&["--hop", hop, hpl]).contains("Hop failed"));
+    write("#!/bin/sh\nexit 0\n", 0o755);
+    assert!(run(&["--hop", hop, hpl]).contains("did not write"));
+    assert!(run(&["--hop-output", "no-such.csv", hpl]).contains("does not exist"));
+    assert!(run(&["--param", "YM", hpl]).contains("NAME=VALUE"));
+    assert!(run(&["--nope", hpl]).contains("unknown option"));
+    assert!(run(&[hpl, hpl]).contains("one .hpl"));
+    assert!(run(&["--env"]).contains("--env needs a file"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

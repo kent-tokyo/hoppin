@@ -11,11 +11,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A `sql` `JOIN` or `LEFT JOIN` of two tables on equal columns is run without SQLite, and without `ORDER BY` gives the rows in the order of the first table, each with its matches in the order of the second.
 - A `sql` query run without SQLite calculates an expression written for several columns once.
-- `round` (and its variants), `floor`, `ceil`, `abs`, `to_number`, `to_text` with decimals and `power` with a whole-number exponent keep up to 38 digits (they stopped with an error above 28).
 
 ### Fixed
 
 - `/` and `avg` of very large or very small quotients (from about 10^15, depending on the divisor) could keep fewer than 10 places, or be rounded twice; they are now calculated with 38 digits.
+
+## [0.8.40] - 2026-12-31
+
+### Added
+
+- `hoppin verify-migration --report FILE.md` writes a reconciliation report:
+  verdicts, row and difference counts and the SHA-256 of the compared files,
+  without row values.
+- Tests: a full disk (file outputs, sorting, database and recoverable loads),
+  and a connection cut followed by killed resumes.
+- [What each connector is tested against](docs/connectors.md), and proposed
+  1.0.0 criteria in the [roadmap](ROADMAP.md).
+
+### Changed
+
+- `round` (and its variants), `floor`, `ceil`, `abs`, `to_number`, `to_text` with decimals and `power` with a whole-number exponent keep up to 38 digits (they stopped with an error above 28).
+
+### Fixed
+
+- A `--recoverable` or `--resume` run whose database write failed (a full
+  disk, for example) reported "the database side stopped" instead of the
+  database's reason.
+- `--resume` on a directory whose run stopped before its outputs were captured
+  says so and what to do, instead of "No such file or directory".
+- A load into SQLite that ran out of disk no longer adds "ROLLBACK failed":
+  SQLite had already rolled it back.
 
 ## [0.8.39] - 2026-12-31
 
@@ -1861,7 +1886,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.39...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.40...HEAD
+[0.8.40]: https://github.com/kent-tokyo/hoppin/compare/v0.8.39...v0.8.40
 [0.8.39]: https://github.com/kent-tokyo/hoppin/compare/v0.8.38...v0.8.39
 [0.8.38]: https://github.com/kent-tokyo/hoppin/compare/v0.8.37...v0.8.38
 [0.8.37]: https://github.com/kent-tokyo/hoppin/compare/v0.8.36...v0.8.37
