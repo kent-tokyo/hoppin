@@ -884,3 +884,122 @@ fn select_values_type_changes() {
         refused_fed("SelectValues", &fields(&many), why, true);
     }
 }
+
+#[test]
+fn avro_input_and_decode() {
+    refused(
+        "AvroFileInput",
+        "<data_filename_field>f</data_filename_field>",
+        "from field `f`",
+    );
+    refused(
+        "AvroFileInput",
+        "<hoppin_file>a.avro</hoppin_file><rows_limit>3</rows_limit>",
+        "row limit",
+    );
+    ok(
+        "AvroFileInput",
+        "<hoppin_file>a.avro</hoppin_file><rows_limit>0</rows_limit>",
+        &["Avro"],
+        &[],
+    );
+
+    let field = |pairs: &[(&str, &str)]| tag("field", &tags(pairs));
+    let list = |items: &[String]| tag("fields", &items.concat());
+    let body = list(&[
+        field(&[
+            ("source_field", "a"),
+            ("target_field_name", "b"),
+            ("target_type", "Integer"),
+            ("source_avro_type", "String"),
+        ]),
+        field(&[
+            ("source_field", "when"),
+            ("target_type", "Date"),
+            ("target_format", "yyyy-MM-dd"),
+            ("source_avro_type", "String"),
+        ]),
+        field(&[("source_field", "n"), ("target_type", "Number")]),
+        field(&[("source_field", "ip"), ("target_type", "Internet Address")]),
+    ]);
+    ok_fed(
+        "AvroDecode",
+        &body,
+        &["Cast", "Select", "Rename"],
+        &["stays text", "whole record is not kept"],
+    );
+    for (items, why) in [
+        (vec![field(&[("source_field", "a.b")])], "nested field"),
+        (
+            vec![field(&[("source_field", "a"), ("target_type", "Vector9")])],
+            "is not supported",
+        ),
+        (vec![], "no fields to decode"),
+    ] {
+        refused_fed("AvroDecode", &list(&items), why, true);
+    }
+}
+
+#[test]
+fn avro_output_options() {
+    let field = |pairs: &[(&str, &str)]| tag("field", &tags(pairs));
+    let body = |extra: &str, items: &[String]| format!("{extra}{}", tag("fields", &items.concat()));
+    let one = [field(&[("name", "a")])];
+    for (avrotype, cast) in [
+        ("Int", "Integer"),
+        ("Double", "Decimal"),
+        ("String", "String"),
+        ("Boolean", "Boolean"),
+    ] {
+        let items = [field(&[
+            ("name", "a"),
+            ("avroname", "$.z"),
+            ("avrotype", avrotype),
+        ])];
+        ok_fed(
+            "AvroOutput",
+            &body(
+                "<filename>o</filename><compressiontype>snappy</compressiontype>",
+                &items,
+            ),
+            &["o.avro", "snappy", cast],
+            &["schema follows the columns"],
+        );
+    }
+    ok_fed(
+        "AvroOutput",
+        &body("<filename>o.avro</filename>", &one),
+        &["o.avro"],
+        &[],
+    );
+    for (extra, why) in [
+        ("<output_type>Field</output_type>", "to a file"),
+        ("<split>Y</split>", "`split`"),
+        ("", "no file name"),
+        (
+            "<filename>o</filename><compressiontype>bzip2</compressiontype>",
+            "compression `bzip2`",
+        ),
+    ] {
+        refused_fed("AvroOutput", &body(extra, &one), why, true);
+    }
+    for (items, why) in [
+        (vec![field(&[("avroname", "x")])], "without a name"),
+        (
+            vec![field(&[("name", "a"), ("avroname", "x.y")])],
+            "nested field",
+        ),
+        (
+            vec![field(&[("name", "a"), ("avrotype", "Map")])],
+            "Avro type `Map`",
+        ),
+        (vec![], "no fields to write"),
+    ] {
+        refused_fed(
+            "AvroOutput",
+            &body("<filename>o</filename>", &items),
+            why,
+            true,
+        );
+    }
+}
