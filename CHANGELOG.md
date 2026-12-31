@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Date patterns understand `X`, `XX` and `XXX` (ISO 8601 offsets, `Z` for UTC),
   in the machine's time zone like Java, when reading and writing.
+- `parquet-output`: `rows-per-file` splits the output into numbered files
+  (`{split}` in `file`). `hop import` uses it for Hop's split size and numbers
+  files from 1 as Hop does, where it used to write one file and stop.
 
 ### Changed
 

@@ -374,9 +374,14 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             }
             StepKind::FormatOutput(out)
         }
-        StepKind::ParquetOutput { file, compression } => StepKind::ParquetOutput {
+        StepKind::ParquetOutput {
+            file,
+            compression,
+            rows_per_file,
+        } => StepKind::ParquetOutput {
             file: f(file),
             compression: o(compression, f),
+            rows_per_file: *rows_per_file,
         },
         StepKind::RestInput {
             url,

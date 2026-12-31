@@ -148,7 +148,7 @@ file = "out/売上_${YM}.csv"
 | `json-block-output` | `file`、`fields` と `key`（`json-block` と同じ）、`size`、`create-empty`（行がないときに空のファイルを作る）。Hop の JSON Output と同じようにブロックをファイルに書く。`size` があると `name_0.json`、`name_1.json` のように番号を付け、なければ `file` に書く |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
 | `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |
-| `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
+| `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。`rows-per-file` はその行数ごとに新しいファイルにする（`file` の `{split}` が `0001`、`0002`… になる。最大 500 ファイル）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
 | `fixed-width-output` | `file`。`fields` は入力と同じ、`encoding`、`line-ending`（既定 `crlf`、`lf`、`none`）。項目より長い値や、その文字コードで書けない文字はエラーで、切り捨てない |
 | `ltsv-output` | `file`。`encoding`。ラベルに `:` は使えず、ラベルと値にタブ・改行は入れられない |
 | `dbf-output` | `file`(dBASE III)。`encoding` を省くと ASCII 以外は書けない。`shift_jis` はファイルに記録されるが、`utf-8` は読む側で指定が必要。列名は 10 バイト、文字列は 254 バイト、数値は 20 文字まで。切り捨てはせず、入らない値があれば実行を止める |
