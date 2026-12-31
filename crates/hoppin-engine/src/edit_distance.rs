@@ -5,10 +5,7 @@ const LONGEST: usize = 4096;
 
 /// A text prepared to be compared with others.
 pub(crate) struct Pattern<C> {
-    /// Kept for a text so long that its masks would take much memory; it
-    /// is compared cell by cell.
     text: Vec<C>,
-    len: usize,
     blocks: usize,
     /// For each character of the text, `blocks` words of where it stands.
     at: Positions,
@@ -17,8 +14,9 @@ pub(crate) struct Pattern<C> {
 
 impl<C: Copy + Eq + Into<u32>> Pattern<C> {
     pub(crate) fn new(text: &[C]) -> Self {
-        let long = text.len() > LONGEST;
-        let masked = if long { &[][..] } else { text };
+        // A text so long that its masks would take much memory has none; it
+        // is compared cell by cell.
+        let masked = if text.len() > LONGEST { &[][..] } else { text };
         let blocks = masked.len().div_ceil(64);
         let mut at = Positions::new(masked.len());
         let mut masks = Vec::new();
@@ -30,15 +28,19 @@ impl<C: Copy + Eq + Into<u32>> Pattern<C> {
             masks[start + i / 64] |= 1 << (i % 64);
         }
         Pattern {
-            text: if long { text.to_vec() } else { Vec::new() },
-            len: text.len(),
+            text: text.to_vec(),
             blocks,
             at,
             masks,
         }
     }
 
+    pub(crate) fn text(&self) -> &[C] {
+        &self.text
+    }
+
     /// The number of edits that turn the prepared text into `other`.
+    #[cfg(test)]
     pub(crate) fn distance(&self, other: &[C]) -> usize {
         self.distance_within(other, usize::MAX)
     }
@@ -46,20 +48,34 @@ impl<C: Copy + Eq + Into<u32>> Pattern<C> {
     /// [`Pattern::distance`] where only a result up to `max` matters: for a
     /// larger distance any larger number may come back.
     pub(crate) fn distance_within(&self, other: &[C], max: usize) -> usize {
-        if !self.text.is_empty() {
-            return table(&self.text, other);
+        let len = self.text.len();
+        // The lengths alone differ by this many edits.
+        if len.abs_diff(other.len()) > max {
+            return max + 1;
+        }
+        if len > LONGEST {
+            return if max < len / 2 {
+                band(&self.text, other, max)
+            } else {
+                table(&self.text, other)
+            };
+        }
+        // With few edits allowed in a long text, the cells near the diagonal
+        // are less work than all of its blocks.
+        if self.blocks >= 8 && max < self.blocks / 2 {
+            return band(&self.text, other, max);
         }
         match self.blocks {
             0 => other.len(),
             1 => self.short(other, max),
-            _ => self.long(other),
+            _ => self.long(other, max),
         }
     }
 
     fn short(&self, other: &[C], max: usize) -> usize {
         let (mut plus, mut minus) = (!0u64, 0u64);
-        let mut score = self.len;
-        let last = 1u64 << (self.len - 1);
+        let mut score = self.text.len();
+        let last = 1u64 << (score - 1);
         for (i, &c) in other.iter().enumerate() {
             let eq = self.at.get(c.into()).map_or(0, |start| self.masks[start]);
             let xv = eq | minus;
@@ -80,16 +96,16 @@ impl<C: Copy + Eq + Into<u32>> Pattern<C> {
         score
     }
 
-    fn long(&self, other: &[C]) -> usize {
+    fn long(&self, other: &[C], max: usize) -> usize {
         let mut columns = vec![(!0u64, 0u64); self.blocks];
-        let mut score = self.len;
-        let last = 1u64 << ((self.len - 1) % 64);
-        for &c in other {
+        let mut score = self.text.len();
+        let last = 1u64 << ((score - 1) % 64);
+        for (i, &c) in other.iter().enumerate() {
             let start = self.at.get(c.into());
             // The difference along the top row is one per character.
             let mut carry: i8 = 1;
-            for (i, (plus, minus)) in columns.iter_mut().enumerate() {
-                let mut eq = start.map_or(0, |s| self.masks[s + i]);
+            for (block, (plus, minus)) in columns.iter_mut().enumerate() {
+                let mut eq = start.map_or(0, |s| self.masks[s + block]);
                 let xv = eq | *minus;
                 if carry < 0 {
                     eq |= 1;
@@ -97,7 +113,7 @@ impl<C: Copy + Eq + Into<u32>> Pattern<C> {
                 let xh = ((eq & *plus).wrapping_add(*plus) ^ *plus) | eq;
                 let mut up = *minus | !(xh | *plus);
                 let mut down = *plus & xh;
-                if i + 1 == self.blocks {
+                if block + 1 == self.blocks {
                     score += usize::from(up & last != 0);
                     score -= usize::from(down & last != 0);
                 }
@@ -112,6 +128,10 @@ impl<C: Copy + Eq + Into<u32>> Pattern<C> {
                 *plus = down | !(xv | up);
                 *minus = up & xv;
                 carry = out;
+            }
+            // As in `short`.
+            if score > max.saturating_add(other.len() - i - 1) {
+                break;
             }
         }
         score
@@ -153,6 +173,36 @@ impl Positions {
         }
         self.slots[i].1
     }
+}
+
+/// The table's cells within `max` of the diagonal; `max + 1` when the
+/// distance is larger. `max` is less than the length of `a`.
+fn band<C: Eq>(a: &[C], b: &[C], max: usize) -> usize {
+    let over = max + 1;
+    let mut line: Vec<usize> = (0..=b.len()).map(|j| j.min(over)).collect();
+    for (i, x) in a.iter().enumerate() {
+        let row = i + 1;
+        let from = row.saturating_sub(max).max(1);
+        let to = row.saturating_add(max).min(b.len());
+        let mut diagonal = line[from - 1];
+        let mut left = if from == 1 { row.min(over) } else { over };
+        line[from - 1] = left;
+        let mut least = left;
+        for j in from..=to {
+            let above = line[j];
+            left = (diagonal + usize::from(*x != b[j - 1]))
+                .min(above + 1)
+                .min(left + 1)
+                .min(over);
+            diagonal = above;
+            line[j] = left;
+            least = least.min(left);
+        }
+        if least > max {
+            return over;
+        }
+    }
+    line[b.len()]
 }
 
 /// The textbook table, one row at a time.
@@ -216,6 +266,30 @@ mod tests {
             b[len - 1] = 'b';
             b.push('c');
             assert_eq!(Pattern::new(&a).distance(&b), 2, "{len}");
+        }
+        for len in [449, 1000, LONGEST, LONGEST + 1] {
+            let a: Vec<char> = (0..len).map(|_| CHARS[next(5)]).collect();
+            let pattern = Pattern::new(&a);
+            for edits in 0..12 {
+                let mut b = a.clone();
+                for _ in 0..edits {
+                    match next(3) {
+                        0 => {
+                            b.remove(next(b.len()));
+                        }
+                        1 => b.insert(next(b.len() + 1), CHARS[next(5)]),
+                        _ => {
+                            let at = next(b.len());
+                            b[at] = CHARS[next(5)];
+                        }
+                    }
+                }
+                let exact = table(&a, &b);
+                for max in [0, 1, 3, 7, 31, 400] {
+                    let within = pattern.distance_within(&b, max);
+                    assert_eq!(within.min(max + 1), exact.min(max + 1), "{len} {max}");
+                }
+            }
         }
         let a = vec!['a'; LONGEST + 1];
         assert_eq!(Pattern::new(&a).distance(&a[3..]), 3);

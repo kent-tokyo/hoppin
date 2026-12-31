@@ -162,8 +162,10 @@ impl Cluster {
                 let mut matches = Vec::new();
                 let mut remaining = fuzzy::WORK;
                 if let Some(group) = group.filter(|_| self.config.threshold < 1.0) {
+                    let query = fuzzy::Query::new(&terms, self.config.threshold);
                     for &id in group.values() {
-                        if fuzzy::score(&terms, &self.nodes[id].terms, &mut remaining)
+                        if query
+                            .score(&self.nodes[id].terms, &mut remaining)
                             .map_err(err)?
                             .is_some_and(|s| s >= self.config.threshold)
                         {

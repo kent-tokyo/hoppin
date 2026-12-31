@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Fuzzy matching is faster: `lookup` with `fuzzy-threshold` and `fuzzy-cluster`
+  prepare each row once and stop a comparison that cannot reach the threshold,
+  and `fuzzy-lookup` stops earlier on texts over 64 characters. Matches and
+  scores are unchanged.
+
 ## [0.8.41] - 2026-12-31
 
 ### Added
