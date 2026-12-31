@@ -578,6 +578,16 @@ fn logs_waits_and_simple_actions() {
         &format!("{mail}{}", tag("include_files", "Y")),
         "attaches",
     );
+    // Only files of the type "error" are chosen, and Hop makes none.
+    ok(
+        "MAIL",
+        &format!(
+            "{mail}{}<filetypes><filetype>ERROR</filetype></filetypes>",
+            tag("include_files", "Y")
+        ),
+        &["starttls"],
+        &["run report"],
+    );
     refused("NOSUCHTHING", "", "cannot import yet");
 }
 

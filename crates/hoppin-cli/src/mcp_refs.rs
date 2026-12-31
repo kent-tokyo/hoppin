@@ -257,6 +257,13 @@ impl Refs {
                     self.definition(&child, given, env_file, depth + 1);
                 }
             }
+            StepKind::ParquetRead { file_column, .. } => {
+                self.unknown(
+                    file,
+                    name,
+                    &format!("reads the files in column `{file_column}`"),
+                );
+            }
             StepKind::FileExists { column, .. } => {
                 self.unknown(
                     file,

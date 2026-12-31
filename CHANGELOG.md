@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.42] - 2026-12-31
+
+### Added
+
+- ClickHouse, Elasticsearch, OpenSearch and Trino are tested against real
+  servers in their own workflow (when their code changes, and weekly).
+- Sample projects for moving a Pentaho transformation and for CP932 Japanese
+  business data, a Pentaho migration tutorial, and what to do in the Hop
+  tutorial when a file does not import.
+- A record of the time from installation to the first run.
+- The `Performance history` workflow measures each task 11 times, records the
+  fastest and slowest run beside the median, and fails, after recording the
+  result, when a task is more than 10% slower than in the release before, also
+  when measured again (`compare_builds.py --slower`).
+- `parquet-read`: reads the Parquet file each row names; `hop import` uses it
+  for Parquet File Input fed by file names.
+- `db-query`: `first-row` uses only the first row of a query.
+- Importing: Database lookup with `<`, `<=`, `>`, `>=` or `<>`; PostgreSQL
+  database sequences; a Table input whose hop only made it wait; Mail actions
+  that choose only result files Hop never makes.
+- `hop analyze`: notes that do not change the result (sorted merge join inputs,
+  canvas note styles, an unused transform without effect, the unquoted-output
+  advice) no longer keep a file from being *Ready*.
+- Tests after a recovery compare every row and column, not only the count; a
+  volume that is really full (Linux CI); several `--resume` of one run at once
+  (SQLite, PostgreSQL, MySQL).
+
+### Changed
+
+- Rounding 38-digit values and adding two of them are faster.
+- Kani proofs cover 38-digit rounding and addition and the carry of `SUM`.
+- A Quint model of two `rejects replay` commands correcting the same row,
+  replayed on the program. The check that injected bugs are caught runs weekly
+  and when the models change.
+
+### Fixed
+
+- `clickhouse-input` stops when a query fails partway. ClickHouse wrote the
+  error as one more row, so a query with one text column ended as a successful,
+  shorter result with the message in its last row.
+- `clickhouse-output` accepts `nan`, `inf` and `-inf` in float columns.
+- `elasticsearch-output` writes objects back into `geo_point`, `object`,
+  `nested` and similar fields, which the input reads as JSON text. A
+  `geo_point` was refused.
+- `/` and `avg` of very large or very small quotients (from about 10^15, depending on the divisor) could keep fewer than 10 places, or be rounded twice; they are now calculated with 38 digits.
+- Pentaho import: `${Internal.Entry.Current.Directory}` in a transformation's
+  file paths, and it and `${Internal.Job.Filename.Directory}` in any job entry
+  setting, no longer stop the run with "no value".
+
+### Internal
+
+- Tests run the Snowflake paths against a local stand-in over TLS (Linux only),
+  and cover more Java expressions and multi-file inputs.
+
 ## [0.8.41] - 2026-12-31
 
 ### Added
@@ -1957,7 +2011,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.41...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.42...HEAD
+[0.8.42]: https://github.com/kent-tokyo/hoppin/compare/v0.8.41...v0.8.42
 [0.8.41]: https://github.com/kent-tokyo/hoppin/compare/v0.8.40...v0.8.41
 [0.8.40]: https://github.com/kent-tokyo/hoppin/compare/v0.8.39...v0.8.40
 [0.8.39]: https://github.com/kent-tokyo/hoppin/compare/v0.8.38...v0.8.39

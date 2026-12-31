@@ -13,6 +13,8 @@ and are compiled only by Kani.
 | [number](../../crates/hoppin-core/tests/kani/number.rs) | `hoppin-core/src/number.rs` | Adding to a total never overflows, and a refused number changes nothing; with two decimals the total is the exact sum | any 128-bit total, scales 0 to 30 |
 | [change](../../crates/hoppin-core/tests/kani/change.rs) | `hoppin-core/src/sql/change.rs` | The change `--max-change` compares keeps its direction and never overflows | any two 64-bit values |
 | [lines](../../crates/hoppin-csv/tests/kani/lines.rs) | `hoppin-csv/src/lines.rs` | The rewriter for `quoted-empty` and `blank-row-columns` sees the same quoted values as a model of the CSV parser | any line of up to 6 bytes |
+| [wide](../../crates/hoppin-engine/tests/kani/wide.rs) | `hoppin-engine/src/wide.rs` | Cutting and rounding 38-digit values never overflows; midpoint rules, floor and ceiling pick the right neighbour; the short cut for adding gives the exact sum | any 128-bit value and any number of places |
+| [sql_sum](../../crates/hoppin-engine/tests/kani/sql_sum.rs) | `hoppin-engine/src/sql_step/values.rs` | A `SUM` that outgrows 128 bits carries over without losing anything | any two 128-bit values |
 | [cell](../../crates/hoppin-excel/tests/kani/cell.rs) | `hoppin-excel/src/cell.rs` | An Excel serial number is a real date and time up to 9999, or refused | any 64-bit float, both date systems |
 | [xlsbfix](../../crates/hoppin-excel/tests/kani/xlsbfix.rs) | `hoppin-excel/src/xlsbfix.rs` | A record size reads back as written | sizes below 2^28 |
 
@@ -28,13 +30,15 @@ smallest 64-bit total overflowed in `--max-change`.
   forms, whole workbook records) took too long. A proof works best on a small
   function over numbers or fixed bytes, so arithmetic is split out where it
   matters (`DecimalTotal::add_units`, `parse_iso`).
+- Proving that a rounded value times its step, plus what was cut, gives the
+  value back took over 150 seconds, so that is left to the tests.
 - Kani uses its own Rust toolchain, not the one releases are built with.
 
 ## Run
 
 ```sh
 cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
-formal/kani/run.sh                                  # all, about 4 minutes
+formal/kani/run.sh                                  # all, about 5 minutes
 cargo kani -p hoppin-core --harness a_total_is      # one
 ```
 

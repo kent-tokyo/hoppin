@@ -63,9 +63,15 @@ impl Process {
         }
     }
 
-    fn go_on(&mut self) -> Result<Reached> {
+    /// Lets the process leave its point, without waiting for the next one.
+    fn release(&mut self) -> Result<()> {
         std::fs::write(self.steps.join(format!("{}.go", self.next)), "")?;
         self.next += 1;
+        Ok(())
+    }
+
+    fn go_on(&mut self) -> Result<Reached> {
+        self.release()?;
         self.wait()
     }
 
@@ -125,12 +131,18 @@ impl Processes {
 
     /// Starts `hoppin run` and waits for its first point.
     pub fn start(&mut self, process: &str, args: &[String], failure: &str) -> Result<()> {
+        let mut command = vec!["run".to_string()];
+        command.extend_from_slice(args);
+        self.start_command(process, &command, failure)
+    }
+
+    /// Starts `hoppin` and waits for its first point, or its end.
+    pub fn start_command(&mut self, process: &str, args: &[String], failure: &str) -> Result<()> {
         let steps = self.dir().join(format!("steps-{}", self.started));
         self.started += 1;
         std::fs::create_dir(&steps)?;
         let mut running = Process {
             child: Command::new(&self.hoppin)
-                .arg("run")
                 .args(args)
                 .current_dir(self.dir())
                 .env("HOPPIN_TEST_STEPS", &steps)
@@ -169,6 +181,26 @@ impl Processes {
     /// Lets a process go on to its next point.
     pub fn go_on(&mut self, process: &str) -> Result<()> {
         let reached = self.process(process)?.go_on()?;
+        self.reached(process, reached, "failed")
+    }
+
+    /// Lets a process go on into a wait for another one's transaction. It is
+    /// given time to get there, and must not end.
+    pub fn block(&mut self, process: &str) -> Result<()> {
+        let running = self.process(process)?;
+        running.release()?;
+        std::thread::sleep(Duration::from_millis(100));
+        ensure!(
+            running.child.try_wait()?.is_none(),
+            "{process} did not wait for the other transaction"
+        );
+        self.at.get_mut(process).context("unknown process")?.doing = "blocked".into();
+        Ok(())
+    }
+
+    /// Waits for where a blocked process gets to.
+    pub fn unblock(&mut self, process: &str) -> Result<()> {
+        let reached = self.process(process)?.wait()?;
         self.reached(process, reached, "failed")
     }
 

@@ -1,0 +1,79 @@
+# A CP932 sales file from a Japanese system: unify character widths, read the
+# Japanese era dates and business-style amounts, set aside rows that cannot be
+# read, and total the rest by store as UTF-8.
+
+[[steps]]
+name = "read"
+type = "csv-input"
+file = "sales_cp932.csv"
+encoding = "cp932"
+
+[[steps]]
+name = "normalize"
+type = "calc"
+columns = { "商品名" = "normalize_width(商品名)", "金額" = "normalize_width(金額)", "売上日" = "normalize_width(売上日)" }
+
+[[steps]]
+name = "check"
+type = "validate"
+all = true
+rules = [
+  { column = "伝票番号", required = true, pattern = "S-\\d{4}" },
+  { column = "売上日", required = true, type = "date" },
+  { column = "金額", required = true, type = "decimal" },
+]
+
+[[steps]]
+name = "types"
+type = "calc"
+columns = { "売上日" = "to_date(売上日)", "金額" = "to_number(金額)" }
+
+[[steps]]
+name = "details"
+type = "csv-output"
+file = "out/details.csv"
+
+[[steps]]
+name = "by store"
+type = "group-by"
+group = ["店舗"]
+aggregates = { "件数" = "count()", "合計金額" = "sum(金額)" }
+
+[[steps]]
+name = "totals"
+type = "csv-output"
+file = "out/totals.csv"
+
+[[steps]]
+name = "rejected"
+type = "csv-output"
+file = "out/rejected.csv"
+
+[[hops]]
+from = "read"
+to = "normalize"
+
+[[hops]]
+from = "normalize"
+to = "check"
+
+[[hops]]
+from = "check"
+to = "types"
+
+[[hops]]
+from = "check"
+to = "rejected"
+when = "error"
+
+[[hops]]
+from = "types"
+to = "details"
+
+[[hops]]
+from = "types"
+to = "by store"
+
+[[hops]]
+from = "by store"
+to = "totals"

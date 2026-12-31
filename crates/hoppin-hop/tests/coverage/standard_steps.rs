@@ -305,7 +305,7 @@ fn sequences() {
     refused(
         "Sequence",
         &tags(&[("valuename", "n"), ("use_database", "Y")]),
-        "database sequences",
+        "no database connection",
     );
     refused(
         "Sequence",

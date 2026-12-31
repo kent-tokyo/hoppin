@@ -677,6 +677,7 @@ fn parse_step(
         | "elasticsearch-output"
         | "trino-input"
         | "run-each"
+        | "parquet-read"
         | "sftp-upload" => external::step(&f)?,
         "select" | "remove" | "copy-field" | "set-constant" | "rename" | "constant" | "cast"
         | "calc" | "map" | "if-null" | "flatten" | "split" | "split-rows" | "file-exists"

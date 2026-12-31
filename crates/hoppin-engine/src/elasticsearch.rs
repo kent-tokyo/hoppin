@@ -455,11 +455,41 @@ fn encode(v: &Value) -> Result<Json, String> {
     })
 }
 
+/// Whether a field of the mapping holds objects or lists, not one value: the
+/// input reads these as JSON text, which is turned back into JSON.
+fn structured(field: &Json) -> bool {
+    match field["type"].as_str() {
+        None => field["properties"].is_object(),
+        Some(t) => {
+            t.ends_with("_range")
+                || matches!(
+                    t,
+                    "object"
+                        | "nested"
+                        | "flattened"
+                        | "flat_object"
+                        | "geo_point"
+                        | "geo_shape"
+                        | "xy_point"
+                        | "xy_shape"
+                        | "join"
+                        | "dense_vector"
+                        | "knn_vector"
+                        | "sparse_vector"
+                        | "rank_features"
+                        | "percolator"
+                )
+        }
+    }
+}
+
 /// Keeps the rows until the run succeeds, then indexes them.
 pub(crate) struct Output {
     step: String,
     options: ElasticOptions,
     fields: Vec<String>,
+    /// Which fields take JSON objects or lists, such as `geo_point`.
+    structured: Vec<bool>,
     id: Option<usize>,
     server: Option<Server>,
     spool: Option<BufWriter<File>>,
@@ -472,6 +502,7 @@ impl Output {
             step: step.to_string(),
             options,
             fields: Vec::new(),
+            structured: Vec::new(),
             id: None,
             server: None,
             spool: None,
@@ -495,8 +526,19 @@ impl Output {
         let server = server(&self.options.url)?;
         let index = &self.options.index;
         // A mistyped name must not make a new index.
-        server.json(&format!("/{}/_mapping", segment(index)), Method::Get, index)?;
+        let mapping = server.json(&format!("/{}/_mapping", segment(index)), Method::Get, index)?;
         self.fields = input.fields.iter().map(|f| f.name.clone()).collect();
+        self.structured = self
+            .fields
+            .iter()
+            .map(|name| {
+                mapping
+                    .as_object()
+                    .into_iter()
+                    .flat_map(Map::values)
+                    .any(|of_index| structured(&of_index["mappings"]["properties"][name]))
+            })
+            .collect();
         let wanted = self.options.id_column.as_deref();
         self.id = self
             .fields
@@ -527,12 +569,19 @@ impl Output {
             action["_id"] = json!(id);
         }
         let mut document = Map::new();
-        for (name, v) in self.fields.iter().zip(&row.values) {
+        for ((name, v), structured) in self.fields.iter().zip(&row.values).zip(&self.structured) {
             if name != "_id" {
-                document.insert(
-                    name.clone(),
-                    encode(v).map_err(|e| format!("column `{name}`: {e}"))?,
-                );
+                let parsed = match v {
+                    Value::Text(s) if *structured && s.starts_with(['{', '[']) => {
+                        serde_json::from_str(s).ok()
+                    }
+                    _ => None,
+                };
+                let json = match parsed {
+                    Some(json) => json,
+                    None => encode(v).map_err(|e| format!("column `{name}`: {e}"))?,
+                };
+                document.insert(name.clone(), json);
             }
         }
         let spool = self.spool.as_mut().ok_or("the index was not opened")?;

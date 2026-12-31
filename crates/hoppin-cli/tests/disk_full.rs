@@ -10,6 +10,10 @@ use std::time::Duration;
 
 mod common;
 use common::hoppin;
+#[allow(dead_code)]
+#[path = "common/rows.rs"]
+mod rows;
+use rows::assert_loaded;
 
 /// `hoppin` with its files held to `kib` KiB, or not at all. Through bash,
 /// whose unit is 1024 bytes everywhere; that of `sh` differs between systems.
@@ -159,9 +163,10 @@ fn a_full_disk_loads_no_row_of_a_database_output() {
     assert_eq!(code, Some(1), "{text}");
     assert!(!text.contains("ROLLBACK failed"), "{text}");
     assert_eq!(count(&url), "0", "{text}");
+    let data = std::fs::read_to_string(dir.path().join("in.csv")).unwrap();
     let (code, text) = run(dir.path(), None, &args);
     assert_eq!(code, Some(0), "{text}");
-    assert_eq!(count(&url), ROWS.to_string());
+    assert_loaded(&url, "t", &data);
 }
 
 /// Failures one after another: the disk is full while the run writes, full
@@ -178,6 +183,7 @@ fn a_recoverable_run_survives_a_full_disk_and_kills() {
     assert_eq!(count(&url), "0", "{text}");
 
     // The captured rows are enough: the input is not read again.
+    let data = std::fs::read_to_string(dir.path().join("in.csv")).unwrap();
     std::fs::remove_file(dir.path().join("in.csv")).unwrap();
     let connection = format!("out={url}");
     let resume = ["run", "--resume", "saved", "--connection", &connection];
@@ -201,6 +207,7 @@ fn a_recoverable_run_survives_a_full_disk_and_kills() {
         assert_eq!(code, Some(0), "{text}");
         assert_eq!(count(&url), ROWS.to_string(), "{text}");
     }
+    assert_loaded(&url, "t", &data);
 }
 
 /// A run that stopped before its rows were saved says so.

@@ -235,6 +235,7 @@ impl PipelineDef {
                 | StepKind::ElasticOutput(_)
                 | StepKind::TrinoInput(_)
                 | StepKind::RunEach { .. }
+                | StepKind::ParquetRead { .. }
                 | StepKind::SftpUpload { .. }
                 | StepKind::Http { .. }) => external::step(&mut o, k),
                 k @ (StepKind::SetVariables { .. }

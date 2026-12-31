@@ -300,6 +300,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'valid-to': ['Valid-to column', '有効終了の列', '失效列', '失效欄', '유효 종료 열'],
   'date': ['Column with the change date', '変更日の列', '变更日期列', '變更日期欄', '변경일 열'],
   'single-statement': ['Run as one statement', '1 つの SQL として実行', '作为单条语句执行', '視為單一陳述式執行', '단일 문으로 실행'],
+  'db-query.first-row': ['Use the first row only', '最初の 1 行だけ使う', '只使用第一行', '只使用第一列', '첫 행만 사용'],
   'literal-sql': ['Send SQL as written', 'SQL を書いたまま送る', '按原样发送 SQL', '照原樣傳送 SQL', 'SQL을 그대로 전송'],
   'copy-expected-rows': ['Expected rows to copy', 'コピーされる想定行数', '预期复制行数', '預期複製列數', '예상 복사 행 수'],
   'query-column': ['Column with the SQL', 'SQL が入っている列', '包含 SQL 的列', '含 SQL 的欄', 'SQL이 담긴 열'],

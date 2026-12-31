@@ -167,9 +167,10 @@ From the [roadmap](../ROADMAP.md#benchmark-targets).
 After each release the `Performance history` workflow times it against the one
 before and adds the result to the
 [`bench-history` branch](https://github.com/kent-tokyo/hoppin/tree/bench-history)
-(the branch appears with the first release after this was added). A task more
-than 5% slower, also when measured twice as long, makes that workflow fail
-after the result is recorded.
+(the branch appears with the first release after this was added). The record keeps the median with
+the fastest and slowest run. A task more than 10% slower, also when measured
+twice as long, makes that workflow fail after the result is recorded; two
+builds of the same source can differ by about 5%.
 
 ```sh
 benchmarks/run.sh              # 1,000,000 rows; or: benchmarks/run.sh 10000000
@@ -210,6 +211,7 @@ extension characters and quoted commas.
 
 | Date | Record | Machine |
 |---|---|---|
+| 2026-12-31 | [Installation to the first run, 0.8.40](first-run-2026-12-31.md) | Cloud VM |
 | 2026-12-30 | [Polars 2.2.0, DuckDB 2.0.1 and Hoppin 0.8.34](engines-2026-12-30.md) | Cloud VM |
 | 2026-12-30 | [`fuzzy-lookup` before and after the speed-up](fuzzy-2026-12-30.md) | Cloud VM |
 | 2026-12-29 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.33](faucet-2026-12-29.md) | Cloud VM |

@@ -29,6 +29,16 @@ CASES = [
     # Losing the race for an output is reported as a failure.
     ("recovery", RECOVERY, "            Err(error) => match committed_identity(url, marker) {",
      "            Err(error) => match Ok::<Option<String>, String>(None) {"),
+    # A correction that finds the marker of another one reports success.
+    ("corrections", RECOVERY, "return if existing == identity {", "return if true {"),
+    # The same for one that lost the race for the transaction.
+    ("corrections", RECOVERY,
+     "Err(error) => match committed_identity(url, marker) {\n                Ok(Some(existing)) if existing == identity =>",
+     "Err(error) => match committed_identity(url, marker) {\n                Ok(Some(_)) =>"),
+    # A second correction replaces the marker instead of being refused.
+    ("corrections", WRITER, '"INSERT INTO hoppin_recovery_commits', '"INSERT OR REPLACE INTO hoppin_recovery_commits'),
+    # The marker is saved in a transaction of its own, before the row.
+    ("corrections", WRITER, "            begin + 1,\n", "            begin,\n"),
     # The window does not reach back.
     ("atomic", INCREMENTAL, "lower_settings.lookback = lookback.clone();", "lower_settings.lookback = None;"),
     # A full page closes the window.
@@ -42,7 +52,17 @@ CASES = [
     # The start of a window looks like a page that was written.
     ("atomic", INCREMENTAL, "is_some_and(|window| window.start_only)", "is_some_and(|_| false)"),
 ]
+# `mutations.py MODEL` runs only the bugs for that model.
+# `mutations.py --anchors` only checks that the lines to replace are there.
+only = sys.argv[1:]
+if only == ["--anchors"]:
+    for _, relative, before, _ in CASES:
+        if (ROOT / relative).read_text(encoding="utf-8").count(before) != 1:
+            sys.exit(f"Missing or ambiguous mutation anchor: {relative}: {before}")
+    sys.exit(0)
 for replay, relative, before, after in CASES:
+    if only and replay not in only:
+        continue
     path = ROOT / relative
     source = path.read_text(encoding="utf-8")
     if source.count(before) != 1:

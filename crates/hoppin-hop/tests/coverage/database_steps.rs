@@ -282,7 +282,7 @@ fn database_lookup() {
         "DBLookup",
         &lookup(
             "",
-            "<key><name>a</name><field>id</field><condition>&gt;</condition></key>",
+            "<key><name>a</name><field>id</field><condition>LIKE</condition></key>",
             value,
         ),
         "only =",
@@ -738,7 +738,7 @@ fn lookup_conditions_on_the_table() {
     );
     refused(
         "DBLookup",
-        &body(key("&lt;", "k"), ""),
+        &body(key("IN LIST", "k"), ""),
         "is not supported yet",
     );
 }
