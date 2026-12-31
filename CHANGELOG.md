@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Rounding 38-digit values and adding two of them are faster.
+- Kani proofs cover 38-digit rounding and addition and the carry of `SUM`.
+
 ## [0.8.40] - 2026-12-31
 
 ### Added

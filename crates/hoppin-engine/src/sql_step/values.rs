@@ -261,6 +261,15 @@ pub(super) struct Sum {
 
 const SMALL_PLACES: u32 = 10;
 
+/// `small + units` where it fits, else `units` alone and `small` to be kept
+/// elsewhere.
+fn carry(small: i128, units: i128) -> (i128, Option<i128>) {
+    match small.checked_add(units) {
+        Some(sum) => (sum, None),
+        None => (units, Some(small)),
+    }
+}
+
 fn too_long() -> String {
     "the sum has more digits than can be kept (38 at most)".into()
 }
@@ -274,13 +283,11 @@ fn units(w: Wide) -> BigInt {
 impl Sum {
     /// Adds `units` of 10^-10, moving what does not fit to `rest`.
     fn add_small(&mut self, units: i128) {
-        match self.small.checked_add(units) {
-            Some(n) => self.small = n,
-            None => {
-                let ten = BigInt::from(10u32).pow(wide::DIGITS - SMALL_PLACES);
-                self.rest += BigInt::from(self.small) * ten;
-                self.small = units;
-            }
+        let (small, moved) = carry(self.small, units);
+        self.small = small;
+        if let Some(moved) = moved {
+            let ten = BigInt::from(10u32).pow(wide::DIGITS - SMALL_PLACES);
+            self.rest += BigInt::from(moved) * ten;
         }
     }
 
@@ -548,3 +555,7 @@ mod tests {
         assert!(encode("1e5").is_err() && encode("").is_err());
     }
 }
+
+#[cfg(kani)]
+#[path = "../../tests/kani/sql_sum.rs"]
+mod proofs;
