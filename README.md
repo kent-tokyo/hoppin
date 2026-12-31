@@ -253,7 +253,7 @@ The server is in the [MCP Registry](https://registry.modelcontextprotocol.io/) a
 
 ## Examples
 
-[Sample projects](examples/README.md) with input files and expected results: [Excel to MySQL](examples/excel-to-mysql/README.md), [Apache Hop migration](examples/hop-migration/README.md) and [data quality checks](examples/data-quality/README.md).
+[Sample projects](examples/README.md) with input files and expected results: [Excel to MySQL](examples/excel-to-mysql/README.md), [Apache Hop migration](examples/hop-migration/README.md), [Pentaho migration](examples/pentaho-migration/README.md), [data quality checks](examples/data-quality/README.md) and [Japanese CP932 business data](examples/japanese-cp932/README.md).
 
 ## Documentation
 

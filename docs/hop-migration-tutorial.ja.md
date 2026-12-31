@@ -90,4 +90,17 @@ hoppin hop compare --param YM=202612 \
 3. Hop と Hoppin を同じ入力・パラメーターで実行し、出力先を検証用に切り替えます。行数や合計のほか、NULL、日付、桁数、エラー行も比較します。DB 出力は検証用テーブルへ書き、キーで突き合わせます。
 4. `.hwf` は子パイプラインの結果を確認してから移します。ワークフロー全体で実行順序、失敗時の分岐、再実行の結果を確認します。
 
+## 取り込めないものがあるとき
+
+`hop analyze` は各ファイルを 5 つの結果に分けます。`Ready` か `Ready with warnings` から始めます。
+
+| 結果 | すること |
+| --- | --- |
+| `Ready` | 取り込んで実行し、比べる。 |
+| `Ready with warnings` | 取り込んで、注意を 1 件ずつ自分のデータで確認する。 |
+| `Partial` | 手で直す箇所か、動きが違う箇所が注意に出る。Hop か取り込んだ定義を直すか、そのパイプラインは Hop に残す。 |
+| `Planned` / `Unsupported` | Hop に残すか、[Hoppin のステップ](pipelines.ja.md)で書き直す。 |
+
+`hoppin hop import --dry-run --json ./hop-project` は、ファイルを書かずにプロジェクト全体を確認します。足りない機能ごとに止まるパイプラインの数を数えると、どの書き直しから効くかがわかります。
+
 コマンドの詳細や対応する Transform・アクションは [Apache Hop からの移行リファレンス](hop-migration.ja.md)を参照してください。変換後の定義は [パイプライン](pipelines.ja.md) と [ワークフロー](workflows.ja.md) の形式で編集できます。

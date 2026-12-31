@@ -208,6 +208,7 @@ extension characters and quoted commas.
 
 | Date | Record | Machine |
 |---|---|---|
+| 2026-12-31 | [Installation to the first run, 0.8.40](first-run-2026-12-31.md) | Cloud VM |
 | 2026-12-30 | [Polars 2.2.0, DuckDB 2.0.1 and Hoppin 0.8.34](engines-2026-12-30.md) | Cloud VM |
 | 2026-12-30 | [`fuzzy-lookup` before and after the speed-up](fuzzy-2026-12-30.md) | Cloud VM |
 | 2026-12-29 | [Export to JSON Lines, Faucet 1.19.0 and Hoppin 0.8.33](faucet-2026-12-29.md) | Cloud VM |

@@ -69,6 +69,26 @@ fn hop_migration() {
 }
 
 #[test]
+fn pentaho_migration() {
+    let dir = copy("pentaho-migration");
+    run(&dir, &["kettle", "analyze", "sales_report.ktr"], None);
+    run(&dir, &["kettle", "import", "sales_report.ktr"], None);
+    run(&dir, &["run", "sales_report.hoppin.toml"], None);
+    same(&dir, "pentaho-migration", "sales_report.csv");
+}
+
+#[test]
+fn japanese_cp932() {
+    let dir = copy("japanese-cp932");
+    let report = run(&dir, &["inspect", "sales_cp932.csv"], None);
+    assert!(report.contains("cp932"), "{report}");
+    run(&dir, &["run", "monthly_by_store.toml"], None);
+    for file in ["details.csv", "totals.csv", "rejected.csv"] {
+        same(&dir, "japanese-cp932", file);
+    }
+}
+
+#[test]
 fn excel_to_mysql() {
     let urls: Vec<String> = ["HOPPIN_TEST_MYSQL_URL", "HOPPIN_TEST_MARIADB_URL"]
         .iter()
