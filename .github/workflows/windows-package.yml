@@ -52,6 +52,10 @@ jobs:
         with:
           components: llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # The next release never found it, and it pushed the others out of the
+          # 10 GB a repository has.
+          save-if: false
       # Profile-guided build: instrumented build, training run, rebuild.
       - run: python scripts/pgo_build.py build
       - name: Package
