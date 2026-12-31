@@ -1285,7 +1285,11 @@ fn decimals_of_38_digits_go_to_a_server_and_back() {
         let (quoted, id, a) = block(async {
             let db = Db::connect(&url).await.unwrap();
             let d = db.dialect();
-            (d.quote_name(&table), d.quote_ident("id"), d.quote_ident("a"))
+            (
+                d.quote_name(&table),
+                d.quote_ident("id"),
+                d.quote_ident("a"),
+            )
         });
         block(async {
             let mut db = Db::connect(&url).await.unwrap();
