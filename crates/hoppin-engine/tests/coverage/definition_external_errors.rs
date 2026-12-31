@@ -260,3 +260,137 @@ fn sftp_and_run_each() {
         "results.t",
     );
 }
+
+#[test]
+fn settings_that_only_go_together_or_are_missing() {
+    let mongo = "url = \"mongodb://h\"\ndatabase = \"d\"\ncollection = \"c\"";
+    let sql = "url = \"sqlite:x.db\"";
+    refused("trino-input", "url = \"trino://u@h/c/s\"", "either `query`");
+    refused(
+        "clickhouse-input",
+        "url = \"clickhouse://h/d\"",
+        "either `query`",
+    );
+    refused(
+        "clickhouse-output",
+        "url = \"clickhouse://h/d\"",
+        "`table` is missing",
+    );
+    refused(
+        "firebird-input",
+        "url = \"firebird://h/d\"",
+        "either `query`",
+    );
+    refused(
+        "firebird-output",
+        "url = \"firebird://h/d\"",
+        "`table` is missing",
+    );
+    refused("firebird-output", "table = \"t\"", "`url` is missing");
+    refused(
+        "cassandra-input",
+        "url = \"cassandra://h/k\"",
+        "either `query`",
+    );
+    refused(
+        "cassandra-output",
+        "url = \"cassandra://h/k\"",
+        "`table` is missing",
+    );
+    refused("cassandra-output", "table = \"t\"", "`url` is missing");
+    refused(
+        "dynamodb-output",
+        "url = \"dynamodb+http://h\"",
+        "`table` is missing",
+    );
+    refused("dynamodb-output", "table = \"t\"", "`url` is missing");
+    refused(
+        "elasticsearch-input",
+        "url = \"http://h\"\nindex = \"i\"\nquery = \"{\"",
+        "search API's query",
+    );
+    refused(
+        "db-output",
+        &format!("{sql}\ntable = \"t\"\nreplace-by = \"d\"\ntruncate = true"),
+        "cannot be used with",
+    );
+    refused(
+        "db-output",
+        &format!("{sql}\ntable = \"t\"\nreplace-by = \"d\""),
+        "for Snowflake outputs",
+    );
+    refused(
+        "ldap-input",
+        "url = \"ldap://h\"\nbase = \"dc=x\"",
+        "`attributes` to read",
+    );
+    refused(
+        "ldap-output",
+        "url = \"ldap://h\"\ndn = \"dn\"\noperation = \"zap\"",
+        "`operation` is one of",
+    );
+    refused(
+        "ldap-output",
+        "url = \"ldap://h\"\ndn = \"dn\"\noperation = \"insert\"",
+        "`attributes` to write",
+    );
+    refused("mongodb-input", mongo, "name a `document` column");
+    refused(
+        "mongodb-input",
+        &format!("{mongo}\ncolumns = {{ a = 1 }}"),
+        "paths must be text",
+    );
+    refused("mongodb-output", mongo, "`fields` to write");
+    refused(
+        "mongodb-output",
+        &format!("{mongo}\nfields = [{{ path = \"p\" }}]"),
+        "needs a `column`",
+    );
+    refused(
+        "mongodb-output",
+        &format!("{mongo}\nfields = [{{ column = \"a\", when = \"never\" }}]"),
+        "always, insert or update",
+    );
+    refused(
+        "mongodb-output",
+        &format!("{mongo}\nfields = [{{ column = \"a\", nope = 1 }}]"),
+        "it takes",
+    );
+    refused("mongodb-delete", mongo, "`conditions` or `query`");
+    refused(
+        "mongodb-delete",
+        &format!("{mongo}\nconditions = [{{ path = \"a\" }}]"),
+        "needs a `path` and an `operator`",
+    );
+    let cypher = "url = \"neo4j://h\"\nquery = \"RETURN 1\"";
+    refused(
+        "neo4j-cypher",
+        &format!("{cypher}\nparams = [\"a\"]\nparam-types = {{ a = \"blob\" }}"),
+        "is not a type",
+    );
+    refused(
+        "neo4j-cypher",
+        &format!("{cypher}\nreturns = {{ a = \"blob\" }}"),
+        "is not a type",
+    );
+    refused(
+        "neo4j-cypher",
+        "url = \"neo4j://h\"\nquery-column = \"q\"\nunwind = \"rows\"",
+        "use `query`",
+    );
+    refused(
+        "neo4j-cypher",
+        &format!("{cypher}\nkeep-input = true"),
+        "goes with `unwind`",
+    );
+    refused(
+        "neo4j-cypher",
+        &format!("{cypher}\nkeep-unmatched = 1"),
+        "true or false",
+    );
+    refused(
+        "neo4j-cypher",
+        &format!("{cypher}\nkeep-unmatched = true"),
+        "goes with `returns`",
+    );
+}
