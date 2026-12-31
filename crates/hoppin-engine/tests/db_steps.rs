@@ -1320,11 +1320,9 @@ fn decimals_of_38_digits_go_to_a_server_and_back() {
         ] {
             run(&parse(&pipeline).unwrap(), &opts).unwrap();
         }
-        assert_eq!(
-            std::fs::read_to_string(dir.join("out.csv")).unwrap(),
-            wide,
-            "{var}"
-        );
+        // Every digit of every value; Oracle writes the names in capitals.
+        let back = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert_eq!(back.to_lowercase(), wide, "{var}");
         block(async {
             let mut db = Db::connect(&url).await.unwrap();
             db.execute(&format!("DROP TABLE {quoted}")).await.unwrap();
