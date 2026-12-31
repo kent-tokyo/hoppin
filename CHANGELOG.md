@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `sql` query run without SQLite calculates an expression written for several columns once.
 - `round` (and its variants), `floor`, `ceil`, `abs`, `to_number`, `to_text` with decimals and `power` with a whole-number exponent keep up to 38 digits (they stopped with an error above 28).
 
+### Fixed
+
+- `/` and `avg` of very large or very small quotients (from about 10^15, depending on the divisor) could keep fewer than 10 places, or be rounded twice; they are now calculated with 38 digits.
+
 ## [0.8.39] - 2026-12-31
 
 ### Added

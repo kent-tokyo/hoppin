@@ -825,7 +825,10 @@ fn numbers_of_38_digits_match_the_expected_ones() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/precision");
     let dir = std::env::temp_dir().join(format!("hoppin-precision-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(fixtures.join("decimal38.csv"), dir.join("in.csv")).unwrap();
+    let mut text = String::new();
+    let packed = std::fs::File::open(fixtures.join("decimal38.csv.gz")).unwrap();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(packed), &mut text).unwrap();
+    std::fs::write(dir.join("in.csv"), text).unwrap();
     // Numbers, not their text: `1.50` is `1.5`.
     let plain = |s: &str| {
         let s = if s.contains('.') {
@@ -843,7 +846,7 @@ fn numbers_of_38_digits_match_the_expected_ones() {
     let expected = table("in.csv");
     let steps = [
         "type='calc'\ncolumns={r1='to_number(a) + to_number(b)', r2='to_number(a) - to_number(b)', \
-         r3='to_number(c) * to_number(b)', r4='round(a, p)', r5='round_half_even(a, p)', \
+         r3='to_number(c) * to_number(b)', q='if(to_number(b) = 0, null, to_number(c) / to_number(b))', r4='round(a, p)', r5='round_half_even(a, p)', \
          r6='round_up(a, p)', r7='round_down(a, p)', r8='floor(a)', r9='ceil(a)', r10='abs(a)'}",
         "type='sql'\nsql='SELECT id, CAST(a AS decimal(38,8)) + CAST(b AS decimal(38,2)) AS r1, \
          round(CAST(a AS decimal(38,8)), CAST(p AS integer)) AS r4 FROM input'",
@@ -865,8 +868,8 @@ fn numbers_of_38_digits_match_the_expected_ones() {
         for (g, e) in got.iter().zip(&expected) {
             // Where each result is in the expected row.
             let (values, columns) = match i {
-                0 => (&g[15..], (5..15).collect::<Vec<_>>()),
-                _ => (&g[1..], vec![5, 8]),
+                0 => (&g[16..], (5..16).collect::<Vec<_>>()),
+                _ => (&g[1..], vec![5, 9]),
             };
             for (value, column) in values.iter().zip(columns) {
                 assert_eq!(

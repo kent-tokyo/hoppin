@@ -1272,6 +1272,8 @@ fn decimals_of_38_digits_go_to_a_server_and_back() {
         "HOPPIN_TEST_POSTGRES_URL",
         "HOPPIN_TEST_MYSQL_URL",
         "HOPPIN_TEST_MARIADB_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
     ] {
         let Ok(url) = std::env::var(var) else {
             continue;
@@ -1279,13 +1281,19 @@ fn decimals_of_38_digits_go_to_a_server_and_back() {
         let dir = std::env::temp_dir().join(format!("hoppin-wide-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let table = format!("hoppin_wide_{}", std::process::id());
+        // Oracle would write names without quotes in capitals.
+        let (quoted, id, a) = block(async {
+            let db = Db::connect(&url).await.unwrap();
+            let d = db.dialect();
+            (d.quote_name(&table), d.quote_ident("id"), d.quote_ident("a"))
+        });
         block(async {
             let mut db = Db::connect(&url).await.unwrap();
-            db.execute(&format!("DROP TABLE IF EXISTS {table}"))
+            db.execute(&format!("DROP TABLE IF EXISTS {quoted}"))
                 .await
                 .unwrap();
             db.execute(&format!(
-                "CREATE TABLE {table} (id INT PRIMARY KEY, a DECIMAL(38,8))"
+                "CREATE TABLE {quoted} ({id} INT PRIMARY KEY, {a} DECIMAL(38,8))"
             ))
             .await
             .unwrap();
@@ -1302,7 +1310,7 @@ fn decimals_of_38_digits_go_to_a_server_and_back() {
             ),
             format!(
                 "[[steps]]\nname='in'\ntype='db-input'\nurl='{url}'\n\
-                 query='SELECT id, a FROM {table} ORDER BY id'\n\
+                 query='SELECT {id}, {a} FROM {quoted} ORDER BY {id}'\n\
                  [[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'\n"
             ),
         ] {
@@ -1315,7 +1323,7 @@ fn decimals_of_38_digits_go_to_a_server_and_back() {
         );
         block(async {
             let mut db = Db::connect(&url).await.unwrap();
-            db.execute(&format!("DROP TABLE {table}")).await.unwrap();
+            db.execute(&format!("DROP TABLE {quoted}")).await.unwrap();
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
