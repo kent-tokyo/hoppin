@@ -241,5 +241,86 @@
     "peak_rss_bytes": 50049024
    }
   }
+ },
+ {
+  "version": "0.8.40",
+  "previous": "0.8.39",
+  "date": "2026-12-31",
+  "commit": "0ab6becba73f4efd99bb4c8a9bbaa823a5a5460e",
+  "cpus": 4,
+  "tasks": {
+   "inspect utf-8": {
+    "rows": 1000000,
+    "seconds": 0.3437,
+    "previous_seconds": 0.3219,
+    "peak_rss_bytes": 22327296
+   },
+   "inspect cp932": {
+    "rows": 1000000,
+    "seconds": 0.4098,
+    "previous_seconds": 0.4156,
+    "peak_rss_bytes": 22867968
+   },
+   "convert utf-8 → utf-8": {
+    "rows": 1000000,
+    "seconds": 0.5423,
+    "previous_seconds": 0.529,
+    "peak_rss_bytes": 20533248
+   },
+   "convert cp932 → utf-8": {
+    "rows": 1000000,
+    "seconds": 0.5608,
+    "previous_seconds": 0.5239,
+    "peak_rss_bytes": 20807680
+   },
+   "convert utf-8 → cp932": {
+    "rows": 1000000,
+    "seconds": 0.6723,
+    "previous_seconds": 0.6321,
+    "peak_rss_bytes": 20803584
+   },
+   "convert xlsx → csv": {
+    "rows": 300000,
+    "seconds": 0.7433,
+    "previous_seconds": 0.7169,
+    "peak_rss_bytes": 19439616
+   },
+   "convert csv → xlsx": {
+    "rows": 300000,
+    "seconds": 0.4333,
+    "previous_seconds": 0.4335,
+    "peak_rss_bytes": 25329664
+   },
+   "run: SQLite → csv": {
+    "rows": 1000000,
+    "seconds": 1.0491,
+    "previous_seconds": 1.0487,
+    "peak_rss_bytes": 38973440
+   },
+   "run: sort by two text columns, few values": {
+    "rows": 1000000,
+    "seconds": 1.5493,
+    "previous_seconds": 1.5502,
+    "peak_rss_bytes": 331313152
+   },
+   "run: sort by two text columns, all different": {
+    "rows": 1000000,
+    "seconds": 1.4799,
+    "previous_seconds": 1.4781,
+    "peak_rss_bytes": 343453696
+   },
+   "run: group by two columns": {
+    "rows": 1000000,
+    "seconds": 0.3295,
+    "previous_seconds": 0.33,
+    "peak_rss_bytes": 31838208
+   },
+   "run: filter and calculate": {
+    "rows": 1000000,
+    "seconds": 0.8128,
+    "previous_seconds": 0.8183,
+    "peak_rss_bytes": 49266688
+   }
+  }
  }
 ]
