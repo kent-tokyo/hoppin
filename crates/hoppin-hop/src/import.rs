@@ -201,6 +201,16 @@ fn convert_with_year_guards(
                 },
                 note: None,
             }])
+        } else if does_nothing_unfed(file, s) {
+            notes.push(format!(
+                "{}: no hop leads to it, so Hop passes no rows through it; it does nothing here",
+                s.name
+            ));
+            Ok(vec![StepDef {
+                name: s.name.clone(),
+                kind: no_rows(),
+                note: None,
+            }])
         } else {
             step(s, &mut notes, &mut db).map(|mut v| {
                 v.extend(group_order(file, s));
@@ -371,6 +381,28 @@ fn no_rows() -> StepKind {
         rows: Vec::new(),
         repeat: 1,
     }
+}
+
+/// A transform left without an incoming hop that Hop runs without any effect:
+/// it gets no rows, writes nothing, and changes no table.
+fn does_nothing_unfed(file: &HopFile, s: &Step) -> bool {
+    let flag = |name| s.element.text_of(name).is_some_and(|v| v == "Y");
+    let leads_on = file.enabled_hops().any(|h| h.from == s.name)
+        || file.error_routes.iter().any(|(from, _)| *from == s.name);
+    // Only a leftover beside a connected pipeline: a file without hops is
+    // converted step by step.
+    unfed(file, &s.name)
+        && file.enabled_hops().next().is_some()
+        && match s.type_id.as_str() {
+            // These pass rows on, so no rows is all a later step would see.
+            "SortRows" | "SelectValues" | "Calculator" | "StringOperations" | "IfNull" => true,
+            "MemoryGroupBy" => !flag("give_back_row"),
+            // Filter rows chooses between targets; only a dangling one goes.
+            "FilterRows" | "InsertUpdate" => !leads_on,
+            // Hop empties the table even without rows, unless told not to.
+            "TableOutput" => !leads_on && (!flag("truncate") || flag("only_when_have_rows")),
+            _ => false,
+        }
 }
 
 /// Whether no enabled hop and no error route leads to the step.

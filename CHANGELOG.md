@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Importing: a transform that no hop leads to, and that would do nothing in
+  Hop, no longer stops the import.
+
 - Importing: Hop's Java expression (Janino) for common expressions
   (`hop_java`); others still need a rewrite.
 
