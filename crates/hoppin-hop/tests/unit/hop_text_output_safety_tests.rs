@@ -60,7 +60,11 @@ fn text_output_rejects_unpreserved_settings_before_execution() {
             "<trim_type>unknown</trim_type>",
             "trim_type",
         ),
-        ("<fieldopts/>", "<format>0000</format>", "format mask"),
+        (
+            "<type>String</type><fieldopts/>",
+            "<type>Integer</type><format>0.0E0</format>",
+            "format mask",
+        ),
         (
             "<type>String</type><fieldopts/>",
             "<type>Integer</type><length>3</length>",

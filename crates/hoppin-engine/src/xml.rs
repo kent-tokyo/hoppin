@@ -64,6 +64,9 @@ fn matches(name: &str, step: &str) -> bool {
 struct FieldPath {
     /// The attribute is on the element this many levels above the row's.
     up: usize,
+    /// An absolute path outside the rows: its value is the first one in
+    /// the document, the same for every row (`steps` from the root).
+    from_root: bool,
     steps: Vec<String>,
     attr: Option<String>,
 }
@@ -107,9 +110,29 @@ fn field_path_at(p: &str, loop_steps: &[String], anchored: bool) -> Result<Field
     {
         return Ok(FieldPath {
             up: loop_steps.len() - 1,
+            from_root: false,
             steps: Vec::new(),
             attr: Some(attr.trim().to_string()),
         });
+    }
+    if let Some(rest) = p.trim().strip_prefix('/')
+        && !rest.starts_with('/')
+        && anchored
+    {
+        let mut path = field_path(rest)?;
+        let inside = path.steps.len() >= loop_steps.len()
+            && path
+                .steps
+                .iter()
+                .zip(loop_steps)
+                .all(|(a, b)| overlap(a, b));
+        if path.attr.is_some() && path.up == 0 && !path.steps.is_empty() && !inside {
+            path.from_root = true;
+            return Ok(path);
+        }
+        return Err(format!(
+            "field path `{p}`: an absolute path reads only an attribute outside the rows, as in `/order/header/@date`; write paths from the row otherwise"
+        ));
     }
     field_path(p)
 }
@@ -149,7 +172,12 @@ fn field_path(p: &str) -> Result<FieldPath, String> {
             "field path `{p}`: after `..` only an attribute can follow, as in `../@id`"
         ));
     }
-    Ok(FieldPath { up, steps, attr })
+    Ok(FieldPath {
+        up,
+        from_root: false,
+        steps,
+        attr,
+    })
 }
 
 /// The value of `path` in the row's element; `take` moves it out instead of
@@ -209,6 +237,7 @@ fn movable(paths: &[FieldPath]) -> Vec<bool> {
             !paths.iter().enumerate().any(|(j, q)| {
                 i != j
                     && p.up == q.up
+                    && p.from_root == q.from_root
                     && match (&p.attr, &q.attr) {
                         (Some(a), Some(b)) => {
                             overlap(a, b)
@@ -222,6 +251,52 @@ fn movable(paths: &[FieldPath]) -> Vec<bool> {
             })
         })
         .collect()
+}
+
+/// The first value each absolute field path finds in the document.
+fn first_values(
+    inner: Box<dyn BufRead + Send>,
+    paths: &[FieldPath],
+) -> Result<Vec<Option<String>>, String> {
+    let mut found: Vec<Option<String>> = vec![None; paths.len()];
+    let mut missing = paths.iter().filter(|p| p.from_root).count();
+    let mut reader = Reader::from_reader(inner);
+    let mut buf = Vec::new();
+    let mut stack: Vec<Arc<str>> = Vec::new();
+    let mut shapes = Shapes::default();
+    while missing > 0 {
+        buf.clear();
+        let ev = reader
+            .read_event_into(&mut buf)
+            .map_err(|e| format!("not valid XML near byte {}: {e}", reader.buffer_position()))?;
+        let (node, open) = match ev {
+            Event::Start(e) => (shapes.node(&e)?, true),
+            Event::Empty(e) => (shapes.node(&e)?, false),
+            Event::End(_) => {
+                stack.pop();
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        stack.push(node.name.clone());
+        for (path, slot) in paths.iter().zip(&mut found) {
+            if path.from_root
+                && slot.is_none()
+                && path.steps.len() == stack.len()
+                && stack.iter().zip(&path.steps).all(|(a, b)| matches(a, b))
+                && let Some(name) = path.attr.as_deref()
+                && let Some((_, v)) = node.attrs.iter().find(|(k, _)| matches(k, name))
+            {
+                *slot = Some(v.clone());
+                missing -= 1;
+            }
+        }
+        if !open {
+            stack.pop();
+        }
+    }
+    Ok(found)
 }
 
 /// Checks a `loop` path and field paths (for the definition parser).
@@ -270,6 +345,7 @@ pub struct XmlSource {
     loop_steps: Vec<String>,
     anchored: bool,
     fields: Vec<FieldPath>,
+    constants: Vec<Option<String>>,
     movable: Vec<bool>,
     /// Names of the open elements outside the current row.
     stack: Vec<Arc<str>>,
@@ -290,14 +366,16 @@ impl XmlSource {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let reader: Box<dyn BufRead + Send> = Box::new(std::io::BufReader::new(file));
-        Self::read(name, reader, loop_path, fields)
+        let reader = || -> Result<Box<dyn BufRead + Send>, String> {
+            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            Ok(Box::new(std::io::BufReader::new(file)))
+        };
+        Self::read(name, &reader, loop_path, fields)
     }
 
     fn read(
         name: String,
-        mut inner: Box<dyn BufRead + Send>,
+        open: &dyn Fn() -> Result<Box<dyn BufRead + Send>, String>,
         loop_path: &str,
         fields: &[(String, String)],
     ) -> Result<XmlSource, String> {
@@ -306,6 +384,12 @@ impl XmlSource {
         for (_, p) in fields {
             paths.push(field_path_at(p, &loop_steps, anchored)?);
         }
+        let constants = if paths.iter().any(|p| p.from_root) {
+            first_values(open()?, &paths)?
+        } else {
+            Vec::new()
+        };
+        let mut inner = open()?;
         // Skip a UTF-8 byte order mark.
         if inner
             .fill_buf()
@@ -330,6 +414,7 @@ impl XmlSource {
             keep_parents: paths.iter().any(|p| p.up > 0),
             parents: Vec::new(),
             fields: paths,
+            constants,
             stack: Vec::new(),
             shapes: Shapes::default(),
             count: 0,
@@ -548,10 +633,13 @@ impl RecordSource for XmlSource {
             self.count += 1;
             let fields = self.fields.iter().zip(&self.movable);
             let parents = &self.parents;
+            let constants = &self.constants;
             Item::Row(Row {
                 row: self.count,
                 values: fields
-                    .map(|(p, &take)| match p.up {
+                    .enumerate()
+                    .map(|(i, (p, &take))| match p.up {
+                        _ if p.from_root => constants[i].clone().map_or(Value::Null, Value::Text),
                         0 => eval(&mut n, p, take),
                         up => ancestor(parents, up, p),
                     })
@@ -600,13 +688,11 @@ impl XmlExplode {
             XmlSource::open(std::path::Path::new(path), &self.loop_path, &self.fields)
                 .map_err(|e| format!("{path}: {e}"))?
         } else {
-            let text = std::io::Cursor::new(value.as_bytes().to_vec());
-            XmlSource::read(
-                self.column.clone(),
-                Box::new(text),
-                &self.loop_path,
-                &self.fields,
-            )?
+            let text = value.as_bytes().to_vec();
+            let open = move || -> Result<Box<dyn BufRead + Send>, String> {
+                Ok(Box::new(std::io::Cursor::new(text.clone())))
+            };
+            XmlSource::read(self.column.clone(), &open, &self.loop_path, &self.fields)?
         };
         let mut rows = Vec::new();
         while let Some(item) = source.next_item().map_err(|e| e.to_string())? {

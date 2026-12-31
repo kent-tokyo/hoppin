@@ -200,7 +200,8 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             file_row_number: rows_numbered_per_file(e)
                 .then(|| e.text_of("rownum_field").map(str::to_string))
                 .flatten(),
-            file_name_column: included_file_name(e),
+            file_name_column: included_file_name(e)
+                .or_else(|| short_file_name(e).map(|_| FILE_PATH.to_string())),
             refuse_text: escape.clone(),
             window: RecordWindow {
                 skip_leading,
@@ -243,7 +244,9 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
         if let Some(number) = per_file {
             columns.insert(0, number.to_string());
         }
-        if let Some(name) = included_file_name(e) {
+        if let Some(name) =
+            included_file_name(e).or_else(|| short_file_name(e).map(|_| FILE_PATH.to_string()))
+        {
             columns.insert(0, name);
         }
     }
@@ -352,7 +355,21 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
         });
     }
     let file_name = included_file_name(e);
-    if per_file.is_some() || file_name.is_some() {
+    let short_name = short_file_name(e);
+    if let Some(short) = &short_name {
+        let path = file_name.as_deref().unwrap_or(FILE_PATH);
+        steps.push(StepDef {
+            name: named(&s.name, "short file name"),
+            kind: StepKind::Calc {
+                columns: vec![(
+                    short.clone(),
+                    format!(r"regex_replace({}, '^.*[/\\]', '')", column(path)),
+                )],
+            },
+            note: None,
+        });
+    }
+    if per_file.is_some() || file_name.is_some() || short_name.is_some() {
         // Hop puts the file name and then the row number after the fields.
         let mut columns: Vec<String> = e
             .child("fields")
@@ -363,6 +380,7 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             .collect();
         columns.extend(file_name);
         columns.extend(per_file.map(str::to_string));
+        columns.extend(short_name.clone());
         steps.push(StepDef {
             name: named(
                 &s.name,
@@ -791,6 +809,16 @@ pub(super) fn quoted_empty_kept(e: &Element) -> bool {
         && e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
 }
 
+/// Holds each row's path until the short name is taken from it.
+const FILE_PATH: &str = "__hop_file";
+
+fn short_file_name(e: &Element) -> Option<String> {
+    e.text_of("shortFileFieldName")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
 /// The column Hop fills with each row's file, when asked to.
 fn included_file_name(e: &Element) -> Option<String> {
     (yes(e, "include") == Some(true))
@@ -858,12 +886,11 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
     if enabled("include") && included_file_name(e).is_none() {
         return Err("TextFileInput file name column has no name".into());
     }
-    if enabled("include") && text_input_optional(e) {
+    if (enabled("include") || short_file_name(e).is_some()) && text_input_optional(e) {
         return Err("TextFileInput file name columns need required files".into());
     }
     if enabled("prependFileName")
         || [
-            "shortFileFieldName",
             "pathFieldName",
             "hiddenFieldName",
             "lastModificationTimeFieldName",
@@ -1100,8 +1127,15 @@ pub(crate) fn text_input_type(field: &Element, name: &str) -> Result<TextInputTy
 /// The expression that writes a field as Text File Output's format mask
 /// does, or `None` when the value already prints that way.
 pub(crate) fn text_output_format(field: &Element, name: &str) -> Result<Option<String>, String> {
-    let mask = field.text_of("format").unwrap_or("");
+    let mut mask = field.text_of("format").unwrap_or("");
     let ty = field.text_of("type").map_or("String", str::trim);
+    // `P;-P` says what DecimalFormat does with `P` alone.
+    if matches!(ty, "Integer" | "Number" | "BigNumber")
+        && let Some((positive, negative)) = mask.split_once(';')
+        && negative.strip_prefix('-') == Some(positive)
+    {
+        mask = positive;
+    }
     let value = column(name);
     let unsupported = || {
         Err(format!(
@@ -1110,7 +1144,8 @@ pub(crate) fn text_output_format(field: &Element, name: &str) -> Result<Option<S
     };
     let text = |s: &str| literal(s, "String");
     let expr = match ty {
-        "Integer" if matches!(mask, "#" | "0") => return Ok(None),
+        "Integer" if matches!(mask, "#" | "0" | "####0") => return Ok(None),
+        "String" if !mask.is_empty() => format!("hop_string_mask({value})"),
         "Integer" | "Number" | "BigNumber" if hoppin_engine::supports_hop_number_mask(mask) => {
             let symbol = |key: &str, default: &str| {
                 text(

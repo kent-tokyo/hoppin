@@ -94,6 +94,16 @@ impl Func {
                     d.round_dp_with_strategy(places as u32, RoundingStrategy::MidpointNearestEven);
                 Value::Text(format!("{d:.prec$}", prec = places as usize))
             }
+            // Hop's format mask does nothing to a string; on another
+            // value it would format it, so the run stops there.
+            F::HopStringMask => match c.arg(0)? {
+                v @ (Value::Null | Value::Text(_)) => v,
+                v => {
+                    return Err(format!(
+                        "`{v}` is not a string: Hop would write it with the format mask, which is not applied"
+                    ));
+                }
+            },
             F::ToText => match c.arg(0)? {
                 Value::Null => Value::Null,
                 v => Value::Text(v.to_string()),

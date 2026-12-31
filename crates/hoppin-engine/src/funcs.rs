@@ -97,6 +97,7 @@ enum F {
     HopPadLeft,
     HopPadRight,
     HopNumberFormat,
+    HopStringMask,
     Concat,
     Md5,
     Sha1,
@@ -245,6 +246,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("hop_pad_left", &[], F::HopPadLeft, 3, 3),
     ("hop_pad_right", &[], F::HopPadRight, 3, 3),
     ("hop_number_format", &[], F::HopNumberFormat, 4, 4),
+    ("hop_string_mask", &[], F::HopStringMask, 1, 1),
     ("concat", &[], F::Concat, 1, 64),
     ("hop_number_range", &[], F::HopNumberRange, 2, 3002),
     ("md5", &[], F::Md5, 1, 64),
@@ -577,7 +579,8 @@ impl Func {
             | F::NormalizeWidth
             | F::FormatDate
             | F::ToText
-            | F::HopNumberFormat => DataType::String,
+            | F::HopNumberFormat
+            | F::HopStringMask => DataType::String,
             F::HopJsIncludes
             | F::HopJsStartsWith
             | F::HopJsEndsWith
@@ -764,6 +767,7 @@ impl Func {
             | F::If
             | F::IfError
             | F::HopNumberFormat
+            | F::HopStringMask
             | F::ToText
             | F::ToNumber
             | F::ToBoolean
