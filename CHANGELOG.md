@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run_started()` in expressions; `hop import` reads "system date (fixed)" of Get system data.
 - [Kani](formal/kani/README.md) proofs of the Rust code for dates, periods,
   decimal totals, quoted CSV values and Excel serial numbers, run weekly.
+- Quint models of `--recoverable`, `--resume` and `--atomic-incremental`
+  (`formal/quint/`), whose traces are replayed on real `hoppin` processes: they
+  are stopped and killed at the steps of the model, and files, database and
+  exit are compared.
 
 ### Changed
 
