@@ -1,0 +1,7 @@
+{
+  "name": "hoppin-quint-tool",
+  "private": true,
+  "dependencies": {
+    "@informalsystems/quint": "0.35.1"
+  }
+}
