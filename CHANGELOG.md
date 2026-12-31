@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `Performance history` workflow fails, after recording the result, when a
+  task is more than 5% slower than in the release before, also when measured
+  again (`compare_builds.py --slower`).
+
 ### Changed
 
 - `sort` holds its rows packed, so it uses less memory and sorts faster.

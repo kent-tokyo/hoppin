@@ -1,9 +1,12 @@
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'compare_builds.py'
 spec = importlib.util.spec_from_file_location('compare_builds', SCRIPT)
@@ -44,6 +47,27 @@ class CompareBuildsTest(unittest.TestCase):
         found = benchmark.slowdowns(report, 15)
         self.assertEqual(list(found), ['slow'])
         self.assertTrue(found['slow'].startswith('slow:'))
+
+    def test_writes_confirmed_slowdowns_to_a_file(self):
+        def report(after):
+            names = {'base': {'median_seconds': 1.0, 'median_peak_rss_bytes': 1},
+                     'head': {'median_seconds': after, 'median_peak_rss_bytes': 1}}
+            return {'builds': {'base': {}, 'head': {}},
+                    'results': [{'task': 'a', 'rows': 1, 'builds': names}]}
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            build = self.script(root / 'hoppin', f'#!{sys.executable}\n')
+            for again, lines in ((1.2, 1), (1.0, 0)):
+                answers = iter([report(1.2), report(again)])
+                argv = ['x', '--build', f'base={build}', '--build', f'head={build}', '--generator', build,
+                        '--max-slowdown', '5', '--slower', str(root / f'{lines}.txt'),
+                        '--output', str(root / f'{lines}.json')]
+                with mock.patch.object(benchmark, 'execute', lambda *a, **k: next(answers)), \
+                        mock.patch.object(sys, 'argv', argv), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    benchmark.main()
+                self.assertEqual(len((root / f'{lines}.txt').read_text().splitlines()), lines)
 
     def test_reports_every_build_and_cleans_scratch(self):
         with tempfile.TemporaryDirectory() as temp:
