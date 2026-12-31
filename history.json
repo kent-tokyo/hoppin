@@ -79,5 +79,86 @@
     "peak_rss_bytes": 39149568
    }
   }
+ },
+ {
+  "version": "0.8.38",
+  "previous": "0.8.37",
+  "date": "2026-12-31",
+  "commit": "e746aeeddba58f9cc533e5d4b5341d43d7910230",
+  "cpus": 4,
+  "tasks": {
+   "inspect utf-8": {
+    "rows": 1000000,
+    "seconds": 0.3643,
+    "previous_seconds": 0.36,
+    "peak_rss_bytes": 22020096
+   },
+   "inspect cp932": {
+    "rows": 1000000,
+    "seconds": 0.3713,
+    "previous_seconds": 0.3795,
+    "peak_rss_bytes": 22478848
+   },
+   "convert utf-8 → utf-8": {
+    "rows": 1000000,
+    "seconds": 0.2715,
+    "previous_seconds": 0.2632,
+    "peak_rss_bytes": 20324352
+   },
+   "convert cp932 → utf-8": {
+    "rows": 1000000,
+    "seconds": 0.2834,
+    "previous_seconds": 0.2677,
+    "peak_rss_bytes": 20762624
+   },
+   "convert utf-8 → cp932": {
+    "rows": 1000000,
+    "seconds": 0.4482,
+    "previous_seconds": 0.4381,
+    "peak_rss_bytes": 20430848
+   },
+   "convert xlsx → csv": {
+    "rows": 300000,
+    "seconds": 0.681,
+    "previous_seconds": 0.6749,
+    "peak_rss_bytes": 19386368
+   },
+   "convert csv → xlsx": {
+    "rows": 300000,
+    "seconds": 0.4035,
+    "previous_seconds": 0.3986,
+    "peak_rss_bytes": 25092096
+   },
+   "run: SQLite → csv": {
+    "rows": 1000000,
+    "seconds": 0.7671,
+    "previous_seconds": 0.7578,
+    "peak_rss_bytes": 39067648
+   },
+   "run: sort by two text columns, few values": {
+    "rows": 1000000,
+    "seconds": 1.3916,
+    "previous_seconds": 1.4483,
+    "peak_rss_bytes": 332386304
+   },
+   "run: sort by two text columns, all different": {
+    "rows": 1000000,
+    "seconds": 1.3415,
+    "previous_seconds": 1.3855,
+    "peak_rss_bytes": 330661888
+   },
+   "run: group by two columns": {
+    "rows": 1000000,
+    "seconds": 0.3518,
+    "previous_seconds": 0.3298,
+    "peak_rss_bytes": 31842304
+   },
+   "run: filter and calculate": {
+    "rows": 1000000,
+    "seconds": 0.5848,
+    "previous_seconds": 0.5893,
+    "peak_rss_bytes": 48742400
+   }
+  }
  }
 ]
