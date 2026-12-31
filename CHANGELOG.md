@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Rounding 38-digit values and adding two of them are faster.
 - Kani proofs cover 38-digit rounding and addition and the carry of `SUM`.
+- A Quint model of two `rejects replay` commands correcting the same row,
+  replayed on the program. The check that injected bugs are caught runs weekly
+  and when the models change.
 
 ## [0.8.40] - 2026-12-31
 
