@@ -133,3 +133,7 @@ pub(crate) fn repair<R: Read + Seek>(reader: R) -> Option<Vec<u8>> {
 #[cfg(test)]
 #[path = "../tests/unit/xlsbfix_tests.rs"]
 mod tests;
+
+#[cfg(kani)]
+#[path = "../tests/kani/xlsbfix.rs"]
+mod proofs;

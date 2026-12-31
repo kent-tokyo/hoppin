@@ -59,7 +59,7 @@ fn rewriting_changes_no_value() {
             })
             .collect()
     };
-    const PIECES: [&str; 8] = [",", "\"", "\"\"", "\n", "\r\n", "a", " ", "名"];
+    const PIECES: [&str; 9] = [",", "\"", "\"\"", "\n", "\r\n", "\r", "a", " ", "名"];
     let mut state = 0x2545_f491_4f6c_dd1du64;
     let mut below = move |n: usize| {
         state ^= state << 13;
@@ -84,4 +84,38 @@ fn rewriting_changes_no_value() {
         .unwrap();
         assert_eq!(parse(&out), parse(input.as_bytes()), "{input:?}");
     }
+}
+
+/// Rows that end with `\r` alone (old Mac files): a quote opens a value at
+/// the start of each row, not only of the first.
+#[test]
+fn a_quote_opens_a_value_after_a_lone_cr() {
+    use crate::{CsvOptions, CsvReader, HeaderMode, Row};
+    let read = |input: &'static str, options: CsvOptions| -> Vec<Vec<String>> {
+        let options = CsvOptions {
+            header: HeaderMode::Yes,
+            ..options
+        };
+        CsvReader::from_reader(input.as_bytes(), options)
+            .unwrap()
+            .map(|r| match r.unwrap() {
+                Row::Good(r) => r.fields,
+                Row::Bad(r) => panic!("{}", r.reason),
+            })
+            .collect()
+    };
+    let separator = CsvOptions {
+        separator_text: Some("||".into()),
+        ..Default::default()
+    };
+    assert_eq!(read("a||b\r\"x||y\"||z\r", separator), [["x||y", "z"]]);
+    let empty = CsvOptions {
+        delimiter: Some(b','),
+        quoted_empty: Some("Q".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        read("a,b\r\"\",1\r\"\",2\r", empty),
+        [["Q", "1"], ["Q", "2"]]
+    );
 }

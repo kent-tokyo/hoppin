@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CSV files whose rows end with `\r` alone: with a separator of several
+  characters or `quoted-empty`, a quoted value at the start of a row after the
+  first was not seen as quoted, so it could be split at a separator inside it,
+  or an empty one was not marked.
+- A date cell past 9999-12-31 in a workbook with the 1904 date system is no
+  longer read as a date in the year 10000 or later.
+- `--max-change` no longer fails on the smallest 64-bit total.
+
+### Added
+
+- [Kani](formal/kani/README.md) proofs of the Rust code for dates, periods,
+  decimal totals, quoted CSV values and Excel serial numbers, run weekly.
+
 ## [0.8.38] - 2026-12-31
 
 ### Fixed

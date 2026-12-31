@@ -99,3 +99,10 @@ fn queries_per_period_and_sum_column() {
     );
     assert_eq!(checks[2].period.to_string(), "202611");
 }
+
+/// The smallest total has no positive counterpart in 64 bits.
+#[test]
+fn the_smallest_total_is_compared() {
+    let c = Comparison::new(&check(Measure::Rows), i64::MIN, 0, None);
+    assert_eq!(c.change_bp, Some(10_000));
+}

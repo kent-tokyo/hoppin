@@ -259,13 +259,6 @@ impl DecimalTotal {
             ));
         }
         let overflow = || format!("the total overflows at {plain:?}");
-        if scale > self.scale {
-            self.units = self
-                .units
-                .checked_mul(10i128.pow(scale - self.scale))
-                .ok_or_else(overflow)?;
-            self.scale = scale;
-        }
         let mut n: i128 = 0;
         for b in int.bytes().chain(frac.bytes()) {
             n = n
@@ -273,15 +266,19 @@ impl DecimalTotal {
                 .and_then(|n| n.checked_add(i128::from(b - b'0')))
                 .ok_or_else(overflow)?;
         }
-        n = n
-            .checked_mul(10i128.pow(self.scale - scale))
-            .ok_or_else(overflow)?;
-        if negative {
-            n = -n;
-        }
-        self.units = self.units.checked_add(n).ok_or_else(overflow)?;
+        self.add_units(if negative { -n } else { n }, scale)
+            .ok_or_else(overflow)
+    }
+
+    /// Add `n / 10^scale`, or change nothing and give `None` on overflow.
+    fn add_units(&mut self, n: i128, scale: u32) -> Option<()> {
+        let common = self.scale.max(scale);
+        let units = self.units.checked_mul(10i128.pow(common - self.scale))?;
+        let n = n.checked_mul(10i128.pow(common - scale))?;
+        self.units = units.checked_add(n)?;
+        self.scale = common;
         self.count += 1;
-        Ok(())
+        Some(())
     }
 
     /// Numbers added so far.
@@ -321,3 +318,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/unit/number_cow_tests.rs"]
 mod cow_tests;
+
+#[cfg(kani)]
+#[path = "../tests/kani/number.rs"]
+mod proofs;
