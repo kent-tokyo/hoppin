@@ -96,3 +96,7 @@ required-features = ["cli"]
 [dev-dependencies]
 rskafka = { version = "0.6", default-features = false }
 tokio = { version = "1", features = ["rt", "net", "time"] }
+
+# A stand-in Snowflake that speaks TLS (tests/coverage/snowflake_stand_in.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustls = "0.23"
