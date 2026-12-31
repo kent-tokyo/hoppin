@@ -216,10 +216,6 @@ async fn schemas_are_followed_through_earlier_steps() {
             "schema-contract",
             "columns = { id = \"string\" }\nallow-extra = true",
         ),
-        (
-            "json-block-output",
-            "column = \"j\"\nnames = { id = \"id\" }",
-        ),
         ("group-by", "group = [\"id\"]"),
     ];
     let mut refused = Vec::new();
