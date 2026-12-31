@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Date patterns understand `X`, `XX` and `XXX` (ISO 8601 offsets, `Z` for UTC),
+  in the machine's time zone like Java, when reading and writing.
+
+### Changed
+
+Outputs of `hop import` now match Apache Hop's in these cases:
+
+- A Text File Output that lists no fields cuts and pads String fields to the
+  length they were declared with.
+- A lazy CSV input that names its encoding keeps dates as written also when the
+  output lists its fields.
+- A field referred to in another letter case is found, and the output header
+  keeps the spelling it lists.
+- A byte order mark that Hop keeps in the first field's name is written back
+  into the header.
+
 ## [0.8.41] - 2026-12-31
 
 ### Added

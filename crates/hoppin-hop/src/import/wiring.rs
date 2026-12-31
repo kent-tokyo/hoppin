@@ -57,6 +57,7 @@ pub(super) fn db_context<'a>(
         typed_fields: typed_fields(file),
         declared: declared_types(file),
         formats: formats::incoming_formats(file),
+        lengths: formats::incoming_lengths(file),
         mapping_paths: Vec::new(),
     }
 }

@@ -78,6 +78,7 @@ pub fn convert(
     let mut problems = Vec::new();
     let mut db = DbCtx {
         formats: Default::default(),
+        lengths: Default::default(),
         project,
         folder,
         connection_variables: env_values
