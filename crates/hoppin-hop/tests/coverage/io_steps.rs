@@ -1003,3 +1003,40 @@ fn avro_output_options() {
         );
     }
 }
+
+#[test]
+fn csv_input_field_types_and_what_is_said_about_them() {
+    let field = |pairs: &[(&str, &str)]| tag("field", &tags(pairs));
+    let body = format!(
+        "<filename>a.csv</filename>{}",
+        tag(
+            "fields",
+            &[
+                field(&[("name", "i"), ("type", "Integer")]),
+                field(&[("name", "n"), ("type", "Number")]),
+                field(&[("name", "d"), ("type", "Date"), ("format", "yyyy-MM-dd")]),
+                field(&[("name", "b"), ("type", "Binary")]),
+                field(&[("name", "s")]),
+            ]
+            .concat()
+        )
+    );
+    ok(
+        "CSVInput",
+        &body,
+        &["Cast", "Calc"],
+        &["for b are not applied", "may differ from Hop"],
+    );
+    ok(
+        "CSVInput",
+        "<filename>a.csv</filename>",
+        &["CsvInput"],
+        &["may differ from Hop"],
+    );
+    refused(
+        "CSVInput",
+        "<filename>a.csv</filename><filename_field>f</filename_field>",
+        "file names from a field",
+    );
+    refused("CSVInput", "", "no file name");
+}
