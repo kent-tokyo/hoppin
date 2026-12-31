@@ -855,3 +855,29 @@ fn sftp_actions() {
         "after SFTP",
     );
 }
+
+#[test]
+fn tables_and_columns_exist() {
+    let body = |extra: &str| format!("<connection>pg</connection>{extra}");
+    let table = tags(&[("tablename", "t"), ("schemaname", "s")]);
+    ok(
+        "TABLE_EXISTS",
+        &body(&table),
+        &["SELECT * FROM s.t WHERE 1 = 0"],
+        &[],
+    );
+    let columns = fields(&[&[("name", "a")], &[("name", "b")]]);
+    ok(
+        "COLUMNS_EXIST",
+        &body(&format!("{}{columns}", tag("tablename", "t"))),
+        &["SELECT a, b FROM t WHERE 1 = 0"],
+        &[],
+    );
+    refused(
+        "COLUMNS_EXIST",
+        &body(&tag("tablename", "t")),
+        "no column to look for",
+    );
+    refused("TABLE_EXISTS", &body(&tag("tablename", "a b")), "quoting");
+    refused("TABLE_EXISTS", &table, "no database connection");
+}
