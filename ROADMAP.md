@@ -324,7 +324,7 @@ A proposal from the 0.8.39 review. It is not decided yet.
 | Pipelines compared with Apache Hop | 10,000 or more | 4,080 |
 | 38-digit decimals | the same in the main functions | arithmetic, `sum`, `avg` and `sql` keep 38; `round`, `floor`, `ceil`, `abs` and `to_number` keep 38 from 0.8.40 |
 | MySQL and PostgreSQL | tests against real servers keep passing | in the [database workflow](.github/workflows/db.yml) |
-| Snowflake | a round trip on a real account | **Undecided.** Tests use mocks; no real connection is made |
+| Snowflake | not required for 1.0; its verification status is published separately ([connectors](docs/connectors.md)) | mocks only; no real connection is made |
 | Long run | 72 hours | **Undecided.** Not started; to be agreed before 1.0 |
 | Compatibility of APIs and file formats | a written policy | written: [compatibility and upgrades](docs/compatibility.md) |
 

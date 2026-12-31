@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Tests after a recovery compare every row and column, not only the count; a
+  volume that is really full (Linux CI); several `--resume` of one run at once
+  (SQLite, PostgreSQL, MySQL).
+
 ## [0.8.41] - 2026-12-31
 
 ### Added

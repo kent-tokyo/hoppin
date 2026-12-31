@@ -139,8 +139,13 @@ jobs:
         with:
           tool: cargo-llvm-cov
       # Runs the test suite once, with coverage instrumentation.
+      # A volume of its own, small enough to fill: tests/full_volume.rs.
+      - if: steps.changes.outputs.rust == 'true'
+        run: sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=16m,mode=1777 tmpfs /mnt/small
       - if: steps.changes.outputs.rust == 'true'
         run: cargo llvm-cov --workspace --locked --features hoppin/javascript --lcov --output-path lcov.info
+        env:
+          HOPPIN_TEST_SMALL_VOLUME: /mnt/small
       # The Python package (crates/hoppin-python): clippy with the binding
       # code on, then a build with maturin and its tests.
       - if: steps.changes.outputs.rust == 'true'

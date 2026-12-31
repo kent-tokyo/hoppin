@@ -12,17 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod common;
 use common::hoppin;
-
-fn sql(url: &str, statement: &str) {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut db = hoppin_db::Db::connect(url).await.unwrap();
-            db.execute(statement).await.unwrap();
-        });
-}
+#[path = "common/rows.rs"]
+mod rows;
+use rows::{assert_loaded, create, input, sql};
 
 fn count(url: &str, table: &str) -> String {
     let query = format!("SELECT COUNT(*) AS n FROM {table}");
@@ -182,15 +174,11 @@ fn a_cut_db_query_transaction_leaves_no_row() {
 fn a_recoverable_run_survives_a_cut_and_kills() {
     const ROWS: usize = 200_000;
     let dir = tempfile::tempdir().unwrap();
-    let data: String = (0..ROWS).map(|i| format!("{i},名前{i}\n")).collect();
-    std::fs::write(dir.path().join("in.csv"), format!("id,name\n{data}")).unwrap();
+    let data = input(ROWS);
+    std::fs::write(dir.path().join("in.csv"), &data).unwrap();
     for (n, url) in servers(&TRANSACTIONS).iter().enumerate() {
         let table = format!("cut_resume_{}_{n}", std::process::id());
-        sql(url, &format!("DROP TABLE IF EXISTS {table}"));
-        sql(
-            url,
-            &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, name VARCHAR(100))"),
-        );
+        create(url, &table);
         let proxy = cut_after(url, 1_000_000);
         let file = dir.path().join("load.toml");
         std::fs::write(
@@ -234,7 +222,7 @@ fn a_recoverable_run_survives_a_cut_and_kills() {
         for _ in 0..2 {
             let (code, out, err) = hoppin(&resume);
             assert_eq!(code, Some(0), "{out}{err}");
-            assert_eq!(count(url, &table), ROWS.to_string());
+            assert_loaded(url, &table, &data);
         }
         sql(url, &format!("DROP TABLE {table}"));
     }
