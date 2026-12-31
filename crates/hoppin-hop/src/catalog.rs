@@ -182,7 +182,8 @@ pub fn transform(type_id: &str) -> Support {
         "ExecuteTests" => phase(6),
 
         "ScriptValueMod" | "SuperScript" => Rewrite { note: "JavaScript" },
-        "UserDefinedJavaClass" | "Janino" | "JavaFilter" => Rewrite { note: "Java" },
+        "Janino" => eq("calc, for common expressions"),
+        "UserDefinedJavaClass" | "JavaFilter" => Rewrite { note: "Java" },
         "MetaInject" => Rewrite {
             note: "metadata injection",
         },

@@ -2402,6 +2402,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "unicode-normalization",
  "ureq",
  "uuid",
  "wasmi",

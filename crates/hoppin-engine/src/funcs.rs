@@ -16,6 +16,7 @@ mod hop_js_string;
 mod hop_number_range;
 
 mod hop_text_file;
+mod java;
 mod text;
 
 use call::Call;
@@ -23,6 +24,7 @@ pub use dates::check_date_pattern;
 pub(crate) use dates::midnight;
 use dates::*;
 pub(crate) use eval_numbers::uuid;
+pub use java::check_java_expression;
 use text::*;
 pub(crate) use text::{JsonStep, json_follow, json_path};
 
@@ -59,6 +61,7 @@ enum F {
     HopRound,
     HopToInteger,
     HopToString,
+    HopJava,
     HopCompare,
     Coalesce,
     HopToBoolean,
@@ -343,6 +346,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("hop_round", &[], F::HopRound, 1, 2),
     ("hop_to_integer", &[], F::HopToInteger, 1, 1),
     ("hop_to_string", &[], F::HopToString, 2, 2),
+    ("hop_java", &[], F::HopJava, 1, 255),
     ("hop_compare", &[], F::HopCompare, 3, 4),
     ("to_float", &[], F::ToFloat, 1, 1),
 ];
@@ -360,6 +364,9 @@ pub(crate) fn known(name: &str) -> bool {
         .any(|(n, alt, ..)| *n == lower || alt.contains(&lower.as_str()))
 }
 
+/// A `hop_java` expression and the (name, Hop type) of its fields.
+type JavaCall = (java::Program, Vec<(String, String)>);
+
 /// A function in an expression, with its regular expression or date
 /// pattern prepared.
 #[derive(Debug, Clone)]
@@ -372,6 +379,8 @@ pub struct Func {
     timezone: Option<crate::zones::Tz>,
     started: Option<chrono::NaiveDateTime>,
     text_input: Option<(String, String, String)>,
+    /// The compiled `hop_java` expression and its fields.
+    java: Option<std::sync::Arc<JavaCall>>,
     /// [`Func::data_type`] of the resolved arguments, so that it isn't
     /// worked out again for every row.
     ty: Option<DataType>,
@@ -448,6 +457,7 @@ impl Func {
             timezone: None,
             started: (f == F::RunStarted).then(|| chrono::Local::now().naive_local()),
             text_input: None,
+            java: None,
             ty: None,
         };
         match f {
@@ -469,6 +479,25 @@ impl Func {
                     return Err("TextFileInput has an invalid trim setting".into());
                 }
                 func.text_input = Some((marker, default, trim));
+            }
+            F::HopJava => {
+                let code = lit(0, "expression")?;
+                let fields = (1..args.len())
+                    .step_by(2)
+                    .map(|i| {
+                        let spec = lit(i, "field")?;
+                        let (name, ty) = spec
+                            .rsplit_once(':')
+                            .ok_or("hop_java(): a field is written `name:Type`")?;
+                        Ok((name.to_string(), ty.to_string()))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                if args.len() != 1 + 2 * fields.len() {
+                    return Err("hop_java(): each field needs a value".into());
+                }
+                let program =
+                    java::Program::new(&code, &fields).map_err(|e| format!("hop_java(): {e}"))?;
+                func.java = Some(std::sync::Arc::new((program, fields)));
             }
             F::HopNumberRange => func.ranges = Some(hop_number_range::compile(args)?),
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
@@ -620,6 +649,12 @@ impl Func {
             | F::HopToInteger
             | F::ToInteger => DataType::Integer,
             F::HopToString => DataType::String,
+            F::HopJava => match self.java.as_ref().map(|j| j.0.result_type()) {
+                Some("Integer") => DataType::Integer,
+                Some("Number") => DataType::Float,
+                Some("Boolean") => DataType::Boolean,
+                _ => DataType::String,
+            },
             // Hop divides two Integers into an Integer.
             F::HopDivide => match (numeric(a()), numeric(args[1].data_type())) {
                 (DataType::Integer, DataType::Integer) => DataType::Integer,
@@ -791,6 +826,7 @@ impl Func {
             | F::OnlyDigits
             | F::RemoveDigits
             | F::SplitPart
+            | F::HopJava
             | F::NormalizeWidth => self.eval_patterns(&c),
             F::Md5
             | F::Sha1

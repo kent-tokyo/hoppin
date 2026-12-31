@@ -39,7 +39,7 @@ mod unique_consecutive_tests;
 
 use hoppin_engine::definition::{PivotColumn, StepDef, StepKind};
 
-use crate::import::{column, hop_type, literal, named};
+use crate::import::{HopTypes, column, hop_type, literal, named};
 use crate::model::Step;
 use crate::xml::Element;
 
@@ -87,6 +87,46 @@ mod hop_concat_delimiter_spaces_tests;
 #[cfg(test)]
 #[path = "../tests/unit/hop_concat_null_tests.rs"]
 mod hop_concat_null_tests;
+
+/// Hop's Java expression, for the part of Java `hop_java` runs.
+pub(crate) fn java_expression(s: &Step, types: &HopTypes) -> Result<Vec<StepDef>, String> {
+    let mut known: Vec<(String, String)> =
+        types.iter().map(|(n, t)| (n.clone(), t.clone())).collect();
+    known.sort();
+    let mut columns = Vec::new();
+    for f in s.element.children_named("formula") {
+        let code = f.raw_text_of("formula_string").unwrap_or("").trim();
+        let name = txt(f, "replace_field")
+            .or_else(|| txt(f, "field_name"))
+            .ok_or("a Java expression without a field name")?;
+        let ty = txt(f, "value_type").unwrap_or("");
+        let (used, result) = hoppin_engine::funcs::check_java_expression(code, &known)
+            .map_err(|e| format!("the Java expression of {name} is not supported: {e}"))?;
+        if result != ty {
+            return Err(format!(
+                "the Java expression of {name} gives {result}, not the declared {ty}"
+            ));
+        }
+        let mut args = vec![literal(code, "String")];
+        for field in used {
+            let ty = types.get(&field).map_or("String", String::as_str);
+            args.push(literal(&format!("{field}:{ty}"), "String"));
+            args.push(column(&field));
+        }
+        columns.push((name.to_string(), format!("hop_java({})", args.join(", "))));
+        // A later expression can read this one.
+        known.retain(|(n, _)| n != name);
+        known.push((name.to_string(), ty.to_string()));
+    }
+    if columns.is_empty() {
+        return Err("a Java expression step without expressions".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }])
+}
 
 /// A text literal for an expression.
 fn text(s: &str) -> String {

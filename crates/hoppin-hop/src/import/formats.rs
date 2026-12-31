@@ -411,6 +411,16 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
                 }
             }
         }
+        "Janino" => {
+            for f in e.children_named("formula") {
+                let target = txt(f, "replace_field").or_else(|| txt(f, "field_name"));
+                let Some(name) = target else { continue };
+                match txt(f, "value_type").and_then(|ty| declared(f, ty, "format")) {
+                    Some(c) => out.insert(name.to_string(), c),
+                    None => out.remove(name),
+                };
+            }
+        }
         "Calculator" => {
             for f in e.children_named("calculation") {
                 let Some(name) = txt(f, "field_name") else {

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Importing: Hop's Java expression (Janino) for common expressions
+  (`hop_java`); others still need a rewrite.
+
 - Importing: Hop's Unique rows step that sends duplicates to error handling,
   with the same error fields (`UNR001`).
 

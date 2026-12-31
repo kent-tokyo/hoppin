@@ -44,6 +44,7 @@ jiff.workspace = true
 jiff-tzdb.workspace = true
 csv.workspace = true
 fastrand = "2"
+unicode-normalization = "0.1"
 fs4 = "1"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tempfile = "3"
