@@ -316,7 +316,7 @@ Talend の tMap のようなマッピング編集画面を Web GUI に作る。
 | Apache Hop との差分テスト | 10,000 件以上 | 4,080 件 |
 | 38 桁の Decimal | 主要な関数で統一 | 四則演算・`sum`・`avg`・`sql` は 38 桁。0.8.40 から `round`・`floor`・`ceil`・`abs`・`to_number` も 38 桁 |
 | MySQL・PostgreSQL | 実サーバーでの統合テストが継続して成功 | [データベース用のワークフロー](.github/workflows/db.yml)で実行 |
-| Snowflake | 実アカウントでの往復確認 | **未決定。** テストはモックのみで、実接続はしていない |
+| Snowflake | 1.0 の必須条件にしない。検証状況は別に公開する（[コネクタ](docs/connectors.ja.md)） | モックのみで、実接続はしていない |
 | 長時間の連続試験 | 72 時間 | **未決定。** 未着手。1.0 の前に相談して決める |
 | API・設定ファイル形式の後方互換性 | 方針を定める | 定めた: [互換性とアップグレード](docs/compatibility.ja.md) |
 
