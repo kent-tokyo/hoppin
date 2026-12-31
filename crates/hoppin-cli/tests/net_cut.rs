@@ -8,7 +8,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod common;
 use common::hoppin;
@@ -31,9 +31,18 @@ fn count(url: &str, table: &str) -> String {
     out.lines().nth(1).unwrap_or_default().to_string()
 }
 
+struct Proxy {
+    /// The URL to use instead of the server's.
+    url: String,
+    /// Bytes the clients sent.
+    sent: Arc<AtomicUsize>,
+    /// Set to pass everything on again.
+    mended: Arc<AtomicBool>,
+}
+
 /// Passes bytes on until the client has sent `limit` of them, then closes
-/// every connection, and every later one. Returns the URL to use instead.
-fn cut_after(url: &str, limit: usize) -> (String, Arc<AtomicUsize>) {
+/// every connection, and every later one until mended.
+fn cut_after(url: &str, limit: usize) -> Proxy {
     let at = url.find('@').expect("a URL with a user") + 1;
     let end = url[at..].find(['/', '?']).map_or(url.len(), |i| at + i);
     let mut server = url[at..end].to_string();
@@ -48,10 +57,11 @@ fn cut_after(url: &str, limit: usize) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let here = listener.local_addr().unwrap();
     let sent = Arc::new(AtomicUsize::new(0));
-    let total = sent.clone();
+    let mended = Arc::new(AtomicBool::new(false));
+    let (total, whole) = (sent.clone(), mended.clone());
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
-            if total.load(Ordering::SeqCst) >= limit {
+            if total.load(Ordering::SeqCst) >= limit && !whole.load(Ordering::SeqCst) {
                 continue; // dropped: the network stays down
             }
             let upstream = TcpStream::connect(&server).unwrap();
@@ -60,13 +70,13 @@ fn cut_after(url: &str, limit: usize) -> (String, Arc<AtomicUsize>) {
                 let _ = std::io::copy(&mut from, &mut to);
                 let _ = to.shutdown(Shutdown::Both);
             });
-            let (mut from, mut to, total) = (client, upstream, total.clone());
+            let (mut from, mut to, total, whole) = (client, upstream, total.clone(), whole.clone());
             std::thread::spawn(move || {
                 let mut buffer = [0; 4096];
                 while let Ok(n @ 1..) = from.read(&mut buffer) {
-                    if total.fetch_add(n, Ordering::SeqCst) + n >= limit
-                        || to.write_all(&buffer[..n]).is_err()
-                    {
+                    let cut = total.fetch_add(n, Ordering::SeqCst) + n >= limit
+                        && !whole.load(Ordering::SeqCst);
+                    if cut || to.write_all(&buffer[..n]).is_err() {
                         break;
                     }
                 }
@@ -75,7 +85,11 @@ fn cut_after(url: &str, limit: usize) -> (String, Arc<AtomicUsize>) {
             });
         }
     });
-    (format!("{}{here}{}", &url[..at], &url[end..]), sent)
+    Proxy {
+        url: format!("{}{here}{}", &url[..at], &url[end..]),
+        sent,
+        mended,
+    }
 }
 
 const TRANSACTIONS: [&str; 2] = ["POSTGRES", "MYSQL"];
@@ -129,10 +143,13 @@ fn check(
             .unwrap();
             hoppin(&["run", file.to_str().unwrap()])
         };
-        let (proxy, sent) = cut_after(url, limit);
-        let (code, out, err) = load(&proxy);
+        let proxy = cut_after(url, limit);
+        let (code, out, err) = load(&proxy.url);
         assert_ne!(code, Some(0), "{out}{err}");
-        assert!(sent.load(Ordering::SeqCst) >= limit, "not cut: {out}{err}");
+        assert!(
+            proxy.sent.load(Ordering::SeqCst) >= limit,
+            "not cut: {out}{err}"
+        );
         assert_eq!(count(url, &table), "0", "after the cut: {err}");
         let (code, out, err) = load(url);
         assert_eq!(code, Some(0), "{out}{err}");
@@ -156,4 +173,67 @@ fn a_cut_db_query_transaction_leaves_no_row() {
              params = [\"id\", \"name\"]\nquery = \"INSERT INTO {table} VALUES (?, ?)\"\n"
         )
     });
+}
+
+/// Failures one after another on a recoverable run: the connection is cut
+/// while it writes, stays down for the first resume, and the next resumes are
+/// killed. Every row arrives once.
+#[test]
+fn a_recoverable_run_survives_a_cut_and_kills() {
+    const ROWS: usize = 200_000;
+    let dir = tempfile::tempdir().unwrap();
+    let data: String = (0..ROWS).map(|i| format!("{i},名前{i}\n")).collect();
+    std::fs::write(dir.path().join("in.csv"), format!("id,name\n{data}")).unwrap();
+    for (n, url) in servers(&TRANSACTIONS).iter().enumerate() {
+        let table = format!("cut_resume_{}_{n}", std::process::id());
+        sql(url, &format!("DROP TABLE IF EXISTS {table}"));
+        sql(
+            url,
+            &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, name VARCHAR(100))"),
+        );
+        let proxy = cut_after(url, 1_000_000);
+        let file = dir.path().join("load.toml");
+        std::fs::write(
+            &file,
+            format!(
+                "[[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n\
+                 [[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = '{}'\n\
+                 table = \"{table}\"\n",
+                proxy.url
+            ),
+        )
+        .unwrap();
+        let saved = dir.path().join(format!("saved{n}"));
+        let saved = saved.to_str().unwrap();
+        let file = file.to_str().unwrap();
+        let connection = format!("out={}", proxy.url);
+        let resume = ["run", "--resume", saved, "--connection", &connection];
+
+        let (code, out, err) = hoppin(&["run", "--recoverable", saved, file]);
+        assert_ne!(code, Some(0), "{out}{err}");
+        assert!(
+            proxy.sent.load(Ordering::SeqCst) >= 1_000_000,
+            "not cut: {out}{err}"
+        );
+        let (code, out, err) = hoppin(&resume);
+        assert_ne!(code, Some(0), "{out}{err}");
+        assert_eq!(count(url, &table), "0", "after the cut: {err}");
+
+        proxy.mended.store(true, Ordering::SeqCst);
+        for wait in [20, 100, 400] {
+            let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hoppin"))
+                .args(resume)
+                .spawn()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+        for _ in 0..2 {
+            let (code, out, err) = hoppin(&resume);
+            assert_eq!(code, Some(0), "{out}{err}");
+            assert_eq!(count(url, &table), ROWS.to_string());
+        }
+        sql(url, &format!("DROP TABLE {table}"));
+    }
 }

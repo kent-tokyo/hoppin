@@ -306,6 +306,9 @@ pub async fn run_plan<S: Session>(
             if in_tx {
                 match session.execute(plan.dialect.rollback()).await {
                     Ok(()) => err.rolled_back = true,
+                    // SQLite has already rolled back after some errors, such as a
+                    // full disk.
+                    Err(e) if e.to_string().contains("no transaction is active") => {}
                     Err(e) => err.rollback_error = Some(e),
                 }
             }

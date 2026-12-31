@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `--recoverable` or `--resume` run whose database write failed (a full
+  disk, for example) reported "the database side stopped" instead of the
+  database's reason.
+- `--resume` on a directory whose run stopped before its outputs were captured
+  says so and what to do, instead of "No such file or directory".
+- A load into SQLite that ran out of disk no longer adds "ROLLBACK failed":
+  SQLite had already rolled it back.
+
+### Added
+
+- Tests: a full disk (file outputs, sorting, database and recoverable loads),
+  and a connection cut followed by killed resumes.
+
 ## [0.8.39] - 2026-12-31
 
 ### Added
