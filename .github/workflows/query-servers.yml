@@ -1,0 +1,88 @@
+name: Query servers
+
+# ClickHouse, Elasticsearch, OpenSearch and Trino against real servers. Like
+# db.yml, separate from the main CI: it runs only when their code changes, and
+# once a week.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "crates/hoppin-engine/src/clickhouse.rs"
+      - "crates/hoppin-engine/src/elasticsearch.rs"
+      - "crates/hoppin-engine/src/trino.rs"
+      - "crates/hoppin-engine/src/http_service.rs"
+      - "crates/hoppin-cli/tests/query_servers.rs"
+      - ".github/workflows/query-servers.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+  schedule:
+    - cron: "0 20 * * 0"
+
+concurrency:
+  group: query-servers-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  query-servers:
+    name: ClickHouse / Elasticsearch / OpenSearch / Trino
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      clickhouse:
+        image: mirror.gcr.io/library/clickhouse:25.8
+        env:
+          CLICKHOUSE_USER: hoppin
+          CLICKHOUSE_PASSWORD: Hoppin_pw1
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "clickhouse-client --user hoppin --password Hoppin_pw1 -q 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:9.2.0
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          cluster.routing.allocation.disk.threshold_enabled: "false"
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ["9200:9200"]
+        options: >-
+          --health-cmd "curl -fs http://localhost:9200/_cluster/health"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+      opensearch:
+        image: mirror.gcr.io/opensearchproject/opensearch:3.3.0
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          cluster.routing.allocation.disk.threshold_enabled: "false"
+          OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ["9201:9200"]
+        options: >-
+          --health-cmd "curl -fs http://localhost:9200/_cluster/health"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+      trino:
+        # The image has its own health check.
+        image: mirror.gcr.io/trinodb/trino:484
+        ports: ["8080:8080"]
+    env:
+      HOPPIN_TEST_CLICKHOUSE_URL: http://hoppin:Hoppin_pw1@localhost:8123
+      HOPPIN_TEST_ELASTICSEARCH_URL: http://localhost:9200
+      HOPPIN_TEST_OPENSEARCH_URL: http://localhost:9201
+      HOPPIN_TEST_TRINO_URL: http://localhost:8080
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: query-servers
+      - run: cargo test -p hoppin --test query_servers --locked

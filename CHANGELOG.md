@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- ClickHouse, Elasticsearch, OpenSearch and Trino are tested against real
+  servers in their own workflow (when their code changes, and weekly).
+
+### Fixed
+
+- `clickhouse-input` stops when a query fails partway. ClickHouse wrote the
+  error as one more row, so a query with one text column ended as a successful,
+  shorter result with the message in its last row.
+- `clickhouse-output` accepts `nan`, `inf` and `-inf` in float columns.
+- `elasticsearch-output` writes objects back into `geo_point`, `object`,
+  `nested` and similar fields, which the input reads as JSON text. A
+  `geo_point` was refused.
+
 ## [0.8.40] - 2026-12-31
 
 ### Added

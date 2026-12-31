@@ -27,6 +27,15 @@ SQLite is tested in every CI run.
 | Neo4j | Neo4j 5 |
 | SFTP | OpenSSH server |
 
+The [query server workflow](../.github/workflows/query-servers.yml) does the
+same for these:
+
+| Connector | Server in the tests |
+|---|---|
+| ClickHouse | ClickHouse 25.8 |
+| Elasticsearch, OpenSearch | Elasticsearch 9.2, OpenSearch 3.3 |
+| Trino (input only) | Trino 484 |
+
 ## Emulator, tested automatically
 
 | Connector | Stand-in for the service | Not checked |
@@ -40,9 +49,6 @@ development; it is not repeated for later releases.
 
 | Connector | Tried by hand |
 |---|---|
-| ClickHouse | a ClickHouse server |
-| Elasticsearch, OpenSearch | Elasticsearch 9.2, OpenSearch 3.3 |
-| Trino | a Trino server |
 | FTP and FTPS | pyftpdlib and vsftpd |
 | Azure Blob Storage | the Azurite emulator, not a real account |
 | Google Cloud Storage | the fake-gcs-server emulator, not a real account; uploads over 16 MB could not be tried |
