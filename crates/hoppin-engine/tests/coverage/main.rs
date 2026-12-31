@@ -14,6 +14,7 @@ mod http_stand_ins;
 mod legacy_formats;
 mod parquet_types;
 mod reject_replay;
+mod sample_files;
 #[cfg(unix)]
 mod sftp_stand_in;
 mod workflow_data_actions;

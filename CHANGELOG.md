@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `hop_js()` given fewer values than its operator needs now says so instead of
+  stopping the program.
 - A `sql` `SUM` or `AVG` of very many very large decimals could overflow its running total.
 - `hop import` takes a Dummy that no hop leads to: no rows come from it, as in Hop. Before, the converted file could not be read.
 - CSV files whose rows end with `\r` alone: with a separator of several
@@ -43,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A date cell past 9999-12-31 in a workbook with the 1904 date system is no
   longer read as a date in the year 10000 or later.
 - `--max-change` no longer fails on the smallest 64-bit total.
+
+### Internal
+
+- Tests for more of the file formats, Hop import, the SQL step, definition
+  checks and CLI commands.
 
 ## [0.8.38] - 2026-12-31
 

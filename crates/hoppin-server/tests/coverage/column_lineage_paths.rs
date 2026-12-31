@@ -126,3 +126,121 @@ async fn refuses_what_it_cannot_follow() {
         assert!(answer["error"].is_null(), "{answer}");
     }
 }
+
+#[tokio::test]
+async fn reliability_steps_say_what_they_compute() {
+    let steps = [
+        (
+            "unit",
+            "unit-convert",
+            "column = \"x\"\ninto = \"km\"\nfrom = \"m\"\nto = \"km\"",
+        ),
+        (
+            "fuzzy",
+            "fuzzy-cluster",
+            "columns = [\"x\"]\nblock-by = [\"id\"]",
+        ),
+        ("tree", "hierarchy", "id = \"id\"\nparent = \"x\""),
+        (
+            "gate",
+            "quality-gate",
+            "rules = [{ name = \"r\", columns = [\"x\"], condition = \"id > 0\", metric = \"row-count\", min = \"1\", action = \"warn\" }]",
+        ),
+        (
+            "contract",
+            "schema-contract",
+            "columns = { id = \"string\", x = \"integer\" }\noptional = [\"x\"]\ncast = true",
+        ),
+        ("profile", "profile", "sample-size = 10"),
+        ("check", "reconcile", "from = \"a\"\nmetrics = [\"sum:x\"]"),
+    ];
+    let mut refused = Vec::new();
+    for (name, ty, body) in steps {
+        let toml = chain(&[(name, ty, body), ("after", "sort", "columns = [\"id\"]")])
+            + &hops(&[("a", name), (name, "after")]);
+        if let Err(e) = hoppin_engine::definition::parse(&toml) {
+            refused.push(format!("{ty}: {e}"));
+            continue;
+        }
+        for column in [
+            "id",
+            "x",
+            "w",
+            "km",
+            "cluster_id",
+            "hierarchy_path",
+            "profile",
+            "metric",
+            "nope",
+            "schema_changes",
+            "quality_report",
+        ] {
+            for step in ["after", name] {
+                let answer = lineage(&toml, step, column).await;
+                assert!(answer["error"].is_null(), "{ty} {column}: {answer}");
+                assert!(!answer["nodes"].as_array().unwrap().is_empty());
+            }
+        }
+        let made = match ty {
+            "unit-convert" => "km",
+            "fuzzy-cluster" => "cluster_id",
+            "hierarchy" => "hierarchy_path",
+            "profile" => "profile",
+            "reconcile" => "metric",
+            _ => continue,
+        };
+        let answer = lineage(&toml, name, made).await;
+        assert_eq!(answer["nodes"][0]["status"], "computed", "{ty}: {answer}");
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+/// A later step needs the columns of everything before it.
+#[tokio::test]
+async fn schemas_are_followed_through_earlier_steps() {
+    let tail = "column = \"x\"\ninto = \"km\"\nfrom = \"m\"\nto = \"km\"";
+    let steps = [
+        ("select", "columns = [\"x\"]\nkeep-unspecified = true"),
+        ("select", "columns = [\"x\", \"gone\"]"),
+        ("rename", "columns = { x = \"z\" }"),
+        ("remove", "columns = [\"id\"]"),
+        ("constant", "columns = { x = \"1\" }"),
+        ("calc", "columns = { x = \"1\" }"),
+        ("cast", "columns = { gone = \"string\" }"),
+        ("filter", "condition = \"id > 0\""),
+        (
+            "quality-gate",
+            "rules = [{ name = \"r\", columns = [\"x\"], metric = \"row-count\", min = \"1\", action = \"warn\" }]",
+        ),
+        (
+            "schema-contract",
+            "columns = { id = \"string\" }\nallow-extra = true",
+        ),
+        ("group-by", "group = [\"id\"]"),
+    ];
+    let mut refused = Vec::new();
+    for (ty, body) in steps {
+        let toml = chain(&[("mid", ty, body), ("tail", "unit-convert", tail)])
+            + &hops(&[("a", "mid"), ("mid", "tail")]);
+        if let Err(e) = hoppin_engine::definition::parse(&toml) {
+            refused.push(format!("{ty}: {e}"));
+            continue;
+        }
+        for column in ["id", "x", "z", "km", "nope"] {
+            let answer = lineage(&toml, "tail", column).await;
+            assert!(answer["error"].is_null(), "{ty} {column}: {answer}");
+            assert!(!answer["nodes"].as_array().unwrap().is_empty());
+        }
+    }
+    let count = chain(&[
+        (
+            "l",
+            "lookup",
+            "from = \"b\"\nkeys = [\"id\"]\nmode = \"count\"",
+        ),
+        ("tail", "unit-convert", tail),
+    ]) + &hops(&[("a", "l"), ("b", "l"), ("l", "tail")]);
+    let answer = lineage(&count, "tail", "match_count").await;
+    assert!(answer["error"].is_null(), "{answer}");
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}

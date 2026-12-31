@@ -117,3 +117,41 @@ fn import_dry_run_and_empty_folder() {
     assert_ne!(code, Some(0));
     assert!(err.contains("no .hpl or .hwf"), "{err}");
 }
+
+#[test]
+fn diff_tells_what_a_new_import_would_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipeline = "<pipeline><info><name>p</name></info><transform><name>gen</name><type>RowGenerator</type><limit>1</limit><fields><field><name>a</name><type>String</type><nullif>x</nullif></field></fields></transform><order/></pipeline>";
+    std::fs::write(dir.path().join("p.hpl"), pipeline).unwrap();
+    let root = dir.path().to_str().unwrap();
+
+    let (code, out, err) = hop(&["import", root, "--diff"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("not imported yet"), "{out}");
+    let (code, out, err) = hop(&["import", root]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (_, out, _) = hop(&["import", root, "--diff"]);
+    assert!(out.contains("unchanged"), "{out}");
+    std::fs::write(
+        dir.path().join("p.hpl"),
+        pipeline.replace("<limit>1</limit>", "<limit>2</limit>"),
+    )
+    .unwrap();
+    let (_, out, _) = hop(&["import", root, "--diff"]);
+    assert!(out.contains("would change it"), "{out}");
+    std::fs::remove_file(dir.path().join("p.hpl")).unwrap();
+    std::fs::write(dir.path().join("q.hpl"), pipeline).unwrap();
+    let (_, out, _) = hop(&["import", root, "--diff"]);
+    assert!(out.contains("check it by hand"), "{out}");
+    let (_, out, _) = hop(&["import", root, "--diff", "--json"]);
+    assert!(out.contains("source_missing"), "{out}");
+
+    for args in [
+        vec!["import", root, "--diff", "--force"],
+        vec!["import", root, "--diff", "--dry-run"],
+    ] {
+        let (code, out, err) = hop(&args);
+        assert_ne!(code, Some(0), "{args:?}: {out}");
+        assert!(err.contains("--diff writes nothing"), "{args:?}: {err}");
+    }
+}

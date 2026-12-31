@@ -182,3 +182,63 @@ fn conversions() {
     let date = conform(&t("2026-01-02"), DataType::Date).unwrap();
     assert!(conform(&date, DataType::Timestamp).is_some());
 }
+
+#[test]
+fn hop_javascript_operators() {
+    for (src, want) in [
+        ("hop_js('add', i, 2)", "7"),
+        ("hop_js('add', s, i)", "abc5"),
+        ("hop_js('sub', i, 2)", "3"),
+        ("hop_js('mul', f, 2)", "3"),
+        ("hop_js('mod', i, 3)", "2"),
+        ("hop_js('neg', i)", "-5"),
+        ("hop_js('neg', f)", "-1.5"),
+        ("hop_js('eq', i, '5', 0)", "true"),
+        ("hop_js('seq', i, '5', 0)", "false"),
+        ("hop_js('ne', i, 4, 0)", "true"),
+        ("hop_js('le', i, 5)", "true"),
+        ("hop_js('lt', s, 'b')", "true"),
+        ("hop_js('truthy', n)", "false"),
+        ("hop_js('truthy', f)", "true"),
+        ("hop_js('truthy', i)", "true"),
+        ("hop_js('or', n, s, 0)", "abc"),
+        ("hop_js('and', s, i, 0)", "5"),
+        ("hop_js('str', b)", "true"),
+        ("hop_js('str', 'x')", "x"),
+        ("hop_js('to_string', n)", ""),
+        ("hop_js('to_integer', ' 12 ')", "12"),
+        ("hop_js('to_integer', f)", "1"),
+        ("hop_js('to_number', n)", ""),
+        ("hop_js('to_number', d)", "2.50"),
+        ("hop_js('number', n)", "0"),
+        ("hop_js('number', b)", "1"),
+        ("hop_js('parse_int', '42px')", "42"),
+        ("hop_js('parse_float', '1.5e2x')", "150"),
+        ("hop_js('str2num', '1,234')", "1234"),
+        ("hop_js('num2str', 1234567.5)", "1,234,567.5"),
+        ("hop_js('num2str', -1000)", "-1,000"),
+        ("hop_js('num2str', n)", ""),
+        ("hop_js('round', d)", "3"),
+        ("hop_js('floor', d)", "2"),
+        ("hop_js('ceil', d)", "3"),
+        ("hop_js('abs', i)", "5"),
+        ("hop_js('round', f)", "2"),
+        ("hop_js('ceil', f)", "2"),
+        ("hop_js('floor', f)", "1"),
+    ] {
+        let got = run(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert_eq!(got, want, "{src}");
+    }
+    for (src, why) in [
+        ("hop_js('str2num', 'abc')", "is not a number"),
+        ("hop_js('to_integer', 'abc')", "not a whole number"),
+        ("hop_js('to_number', 'abc')", "not a number"),
+        ("hop_js('num2str', 'abc')", "not a number"),
+        ("hop_js('str', to_date('2026-01-02'))", "depends on Java"),
+        ("hop_js('nope', 1)", "unknown operator"),
+        ("hop_js('add', 1)", "needs another value"),
+    ] {
+        let e = run(src).expect_err(src);
+        assert!(e.contains(why), "{src}: {e}");
+    }
+}

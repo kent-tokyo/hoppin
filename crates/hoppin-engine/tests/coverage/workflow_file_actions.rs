@@ -290,3 +290,36 @@ fn children() {
     assert!(!r.ok);
     fails(&d, "pipeline", "file = \"none.toml\"", "none.toml");
 }
+
+#[test]
+fn metrics_and_folder_checks_refuse_bad_values() {
+    let d = folder();
+    write(&d, "in/a.csv", "1");
+    write(&d, "out/a.csv", "old");
+    fails(
+        &d,
+        "copy-files",
+        "files = \"in/*.csv\"\nto = \"out\"",
+        "already exists",
+    );
+    let metrics = |source: &str, extra: &str, value: &str| {
+        format!(
+            "source = \"{source}\"\nmetric = \"size\"\nis = \"greater\"\nvalue = \"{value}\"\n{extra}"
+        )
+    };
+    for (body, why) in [
+        (metrics("sftp://u@h/x", "", "0"), "local files only"),
+        (metrics("in", "", "1_000"), "underscores"),
+        (metrics("in", "", "abc"), "value"),
+        (metrics("in", "", "1e400"), "value"),
+        (metrics("in", "", "100000"), "is not"),
+    ] {
+        fails(&d, "file-metrics", &body, why);
+    }
+    ok(
+        &d,
+        "file-metrics",
+        &metrics("in", "", "1e-1"),
+        "file metric",
+    );
+}

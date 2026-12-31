@@ -166,3 +166,90 @@ fn hop_audit_and_reimport_report_each_outcome() {
     let (_, out) = hoppin(d, &["hop", "audit", "e.hoppin.toml", "--env", "env.json"]);
     assert!(out.contains("definitions"), "{out}");
 }
+
+#[test]
+fn a_run_is_written_to_the_audit_log_of_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir(d.join(".hoppin")).unwrap();
+    std::fs::write(
+        d.join("load.toml"),
+        "[[steps]]\nname='in'\ntype='data-grid'\ncolumns=['a']\nrows=[['1']]\n\
+         [[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'\n",
+    )
+    .unwrap();
+    let (code, out) = hoppin(d, &["run", "load.toml"]);
+    assert_eq!(code, Some(0), "{out}");
+    let history = std::fs::read(d.join(".hoppin/history.sqlite")).unwrap();
+    let has = |part: &[u8]| history.windows(part.len()).any(|w| w == part);
+    assert!(has(b"load.toml") && has(b"CLI"), "no audit entry");
+}
+
+#[test]
+fn appending_to_a_database_checks_its_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("in.csv"), "id,qty,month\n1,2,202612\nTotal,2,\n").unwrap();
+    let url = "sqlite:app.db?mode=rwc";
+    let base = ["db", "load", "--url", url, "--mode", "append"];
+    let with = |more: &[&'static str]| [&base[..], more].concat();
+
+    let (code, out) = hoppin(
+        d,
+        &with(&[
+            "--table",
+            "sales",
+            "--sum-columns",
+            "qty",
+            "--encoding",
+            "auto",
+            "--null",
+            "-",
+            "--skip-total-rows",
+            "--skip-total-rows",
+            "--skip-rows",
+            "id=Total",
+            "--match-columns",
+            "position",
+            "--columns",
+            "id,qty,month",
+            "--history-table",
+            "h",
+            "--load-id",
+            "x1",
+            "--add-column",
+            "src=text:a",
+            "in.csv",
+        ]),
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("dry run"), "{out}");
+    let (code, out) = hoppin(
+        d,
+        &with(&["--table", "s.sales", "--columns", "id,qty", "in.csv"]),
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("dry run"), "{out}");
+    let (code, out) = hoppin(d, &with(&["--help"]));
+    assert_eq!(code, Some(0), "{out}");
+
+    for (args, why) in [
+        (with(&["in.csv"]), "--table is required"),
+        (with(&["--table", "t"]), "no input files"),
+        (with(&["--table"]), "needs a value"),
+        (with(&["--table", "t", "--max-change", "1"]), "--max-change"),
+        (with(&["--table", "t", "--nope"]), "unknown option"),
+        (
+            with(&["--table", "t", "--encoding", "x", "in.csv"]),
+            "--encoding",
+        ),
+        (vec!["db", "load", "--mode", "upsert"], "replace or append"),
+        (vec!["db", "load", "--url"], "needs a value"),
+        (
+            vec!["db", "load", "--mode", "append", "--table", "t", "in.csv"],
+            "HOPPIN_DB_URL",
+        ),
+    ] {
+        fails(d, &args, why);
+    }
+}

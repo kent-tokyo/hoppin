@@ -788,3 +788,250 @@ fn sums_never_overflow_silently() {
         most
     );
 }
+
+#[test]
+fn refused_queries_say_why() {
+    let cases: &[(&str, &str)] = &[
+        ("DELETE FROM 売上", "only a SELECT"),
+        ("SELECT code FROM 売上 FETCH FIRST 1 ROWS ONLY", "use LIMIT"),
+        (
+            "WITH RECURSIVE t AS (SELECT 1 AS a) SELECT a FROM t",
+            "WITH RECURSIVE",
+        ),
+        (
+            "WITH t AS (SELECT 1 AS a), t AS (SELECT 2 AS a) SELECT a FROM t",
+            "twice",
+        ),
+        ("SELECT code FROM 売上 LIMIT 'a'", "whole number"),
+        (
+            "SELECT code FROM 売上 UNION SELECT code, code FROM 売上",
+            "columns",
+        ),
+        (
+            "SELECT code FROM 売上 ORDER BY 3",
+            "the result has 1 columns",
+        ),
+        ("SELECT DISTINCT ON (code) code FROM 売上", "DISTINCT ON"),
+        ("SELECT code FROM 売上 GROUP BY 2", "GROUP BY"),
+        ("SELECT sum(数量) AS s FROM 売上 GROUP BY 1", "aggregate"),
+        ("SELECT code FROM 売上 HAVING code = 'x'", "HAVING needs"),
+        ("SELECT DISTINCT code FROM 売上 ORDER BY 数量", "DISTINCT"),
+        ("SELECT *", "needs a FROM"),
+        ("SELECT code FROM nothing", "nothing"),
+        ("SELECT codo FROM 売上", "did you mean `code`"),
+        ("SELECT a.code FROM 売上 a LEFT JOIN 売上 b", "needs ON"),
+        ("SELECT a.code FROM 売上 a JOIN 売上 a ON 1 = 1", "a"),
+        (
+            "SELECT a.code FROM 売上 a FULL JOIN 売上 b USING (code)",
+            "FULL JOIN",
+        ),
+        (
+            "SELECT a.code FROM 売上 a JOIN 売上 b USING (nope)",
+            "no such column",
+        ),
+        (
+            "SELECT a.code FROM 売上 a JOIN 売上 b ON count(*) > 0",
+            "aggregate",
+        ),
+        (
+            "SELECT code FROM 売上 WHERE INTERVAL '1' DAY IS NULL",
+            "add_days",
+        ),
+        (
+            "SELECT CAST(code AS varchar(3)) AS c FROM 売上",
+            "length would not be applied",
+        ),
+        ("SELECT code FROM 売上 WHERE code IN ()", "IN"),
+        (
+            "SELECT code FROM 売上 WHERE code IN (SELECT code, code FROM 売上)",
+            "one column",
+        ),
+        (
+            "SELECT code FROM 売上 WHERE code IN (SELECT 数量 FROM 売上)",
+            "convert one of them",
+        ),
+        (
+            "SELECT code FROM 売上 WHERE code LIKE 'a' ESCAPE 'ab'",
+            "ESCAPE",
+        ),
+        (
+            "SELECT (SELECT code, code FROM 売上) AS c FROM 売上",
+            "must give one",
+        ),
+        (
+            "SELECT nothing_like_it(code) AS c FROM 売上",
+            "the function",
+        ),
+        (
+            "SELECT lag(DISTINCT code) OVER (ORDER BY code) AS c FROM 売上",
+            "DISTINCT",
+        ),
+        ("SELECT sum(*) AS c FROM 売上", "write the column"),
+        (
+            "SELECT sum(row_number() OVER ()) AS c FROM 売上",
+            "needs ORDER BY in its OVER",
+        ),
+        (
+            "SELECT sum(row_number() OVER (ORDER BY code)) AS c FROM 売上",
+            "window function",
+        ),
+        ("SELECT sum(数量, 2) AS c FROM 売上", "1 value"),
+        ("SELECT sum(数量 ORDER BY code) AS c FROM 売上", "ORDER BY"),
+        ("SELECT string_agg(code, code) AS c FROM 売上", "separator"),
+        (
+            "SELECT string_agg(DISTINCT code, '/') AS c FROM 売上",
+            "comma",
+        ),
+        (
+            "SELECT row_number() FILTER (WHERE 数量 > 1) OVER (ORDER BY code) AS c FROM 売上",
+            "FILTER",
+        ),
+        (
+            "SELECT sum(数量) OVER w AS c FROM 売上 WINDOW w AS (ORDER BY code)",
+            "each OVER",
+        ),
+        (
+            "SELECT sum(数量) OVER (ORDER BY 1) AS c FROM 売上",
+            "name the column",
+        ),
+        (
+            "SELECT sum(金額) OVER (ORDER BY 金額 RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS c FROM 売上",
+            "RANGE with a distance",
+        ),
+        ("SELECT instr(code) AS c FROM 売上", "2 values"),
+        (
+            "SELECT t.x FROM (SELECT code FROM 売上) AS t (x, y)",
+            "names 2 columns",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (sql, why) in cases {
+        match run_with(sql, sales(), None, &[]) {
+            Ok(out) => wrong.push(format!("{sql}\n    ran: {} rows", out.rows.len())),
+            Err(e) if !e.contains(why) => wrong.push(format!("{sql}\n    {e}")),
+            Err(_) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn less_common_forms() {
+    for (sql, want) in [
+        (
+            "SELECT code FROM 売上 WHERE 数量 = 1 LIMIT 1 OFFSET 0",
+            "001",
+        ),
+        ("SELECT code FROM 売上 ORDER BY 数量 OFFSET 3", "-"),
+        (
+            "SELECT code FROM 売上 INTERSECT SELECT code FROM 売上 WHERE 数量 = 3",
+            "x",
+        ),
+        (
+            "SELECT +数量 AS n, -(数量 + 1) AS m FROM 売上 WHERE 数量 = 1",
+            "1,-2",
+        ),
+        (
+            "SELECT ceil(金額) AS c, floor(金額) AS f FROM 売上 WHERE 数量 = 2",
+            "20,19",
+        ),
+        (
+            "SELECT substring(code FROM 2 FOR 1) AS s FROM 売上 WHERE 数量 = 1",
+            "0",
+        ),
+        (
+            "SELECT trim(LEADING FROM code) AS s FROM 売上 WHERE 数量 = 1",
+            "001",
+        ),
+        (
+            "SELECT trim(TRAILING FROM code) AS s FROM 売上 WHERE 数量 = 1",
+            "001",
+        ),
+        (
+            "SELECT position('0' IN code) AS p, strpos(code, '1') AS q FROM 売上 WHERE 数量 = 1",
+            "1,3",
+        ),
+        (
+            "SELECT greatest(数量, 2) AS g, least(数量, 2) AS l FROM 売上 WHERE 数量 = 3",
+            "3,2",
+        ),
+        (
+            "SELECT count(*) AS n FROM 売上 WHERE (数量 > 1) IS NOT FALSE",
+            "3",
+        ),
+        (
+            "SELECT count(*) AS n FROM 売上 WHERE (数量 > 1) IS NOT TRUE",
+            "1",
+        ),
+        (
+            "SELECT count(*) AS n FROM 売上 WHERE code IS NOT DISTINCT FROM 'x'",
+            "1",
+        ),
+        (
+            "SELECT ntile(2) OVER (ORDER BY 数量) AS t FROM 売上",
+            "1|1|2|2",
+        ),
+        (
+            "SELECT nth_value(code, 1) OVER (ORDER BY 数量 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS c FROM 売上",
+            "001|001|001|001",
+        ),
+    ] {
+        assert_eq!(q(sql), want, "{sql}");
+    }
+}
+
+#[test]
+fn more_refusals_and_forms() {
+    let mut wrong = Vec::new();
+    for (sql, why) in [
+        ("SELECT nope AS n FROM 売上 GROUP BY ALL", ""),
+        (
+            "SELECT code FROM 売上 EXCEPT ALL SELECT code FROM 売上",
+            "not supported",
+        ),
+        (
+            "SELECT code, count(*) AS n FROM 売上 GROUP BY ROLLUP(code)",
+            "ROLLUP",
+        ),
+        (
+            "SELECT code FROM 売上 a GLOBAL JOIN 売上 b ON a.code = b.code",
+            "GLOBAL",
+        ),
+        ("SELECT code FROM 売上 NATURAL JOIN 売上 b", "write ON"),
+        ("SELECT code FROM generate_series(1, 2)", ""),
+        ("SELECT db.売上.code FROM 売上", "table.column"),
+        ("SELECT ~数量 AS n FROM 売上", "not supported"),
+        ("SELECT CEIL(金額 TO DAY) AS c FROM 売上", "not supported"),
+        (
+            "SELECT code FROM 売上 WHERE code SIMILAR TO 'a'",
+            "not supported",
+        ),
+        ("SELECT code FROM 売上 WHERE code IN UNNEST(code)", "IN"),
+        ("SELECT code FROM 売上 WHERE 数量 & 1 = 1", "operator"),
+        (
+            "SELECT first_value(code) IGNORE NULLS OVER (ORDER BY code) AS c FROM 売上",
+            "NULLS",
+        ),
+        ("SELECT sum((SELECT 1), 2) AS c FROM 売上", "value"),
+        ("SELECT count(x => 1) AS c FROM 売上", "not supported"),
+        ("SELECT count(ALL 売上.*) AS c FROM 売上", ""),
+        ("SELECT round(金額, 1) OVER () AS c FROM 売上", "aggregate"),
+        ("SELECT instr(code, code, 1, 1, 1) AS c FROM 売上", "values"),
+        (
+            "SELECT string_agg(code, ',' ORDER BY code) OVER (ORDER BY code) AS c FROM 売上",
+            "",
+        ),
+        ("SELECT sum(数量) OVER (w) AS c FROM 売上", "window"),
+        ("SELECT 1.5e3 AS n, TRUE AS t, 'a\0b' AS z FROM 売上", "NUL"),
+        ("SELECT ?1 AS p FROM 売上", "parameter"),
+        ("SELECT X'01' AS p FROM 売上", "not supported"),
+    ] {
+        match run_with(sql, sales(), None, &[]) {
+            Ok(_) if why.is_empty() => {}
+            Ok(out) => wrong.push(format!("{sql}\n    ran: {} rows", out.rows.len())),
+            Err(e) if !e.contains(why) => wrong.push(format!("{sql}\n    {e}")),
+            Err(_) => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
