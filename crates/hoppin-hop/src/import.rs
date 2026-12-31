@@ -232,6 +232,30 @@ fn convert_with_year_guards(
             }
             v
         });
+        // Hop's REST and HTTP clients with no hop leading to them make
+        // their request once, against an empty row.
+        let converted = converted.map(|mut v| {
+            if matches!(s.type_id.as_str(), "Rest" | "Http") && unfed(file, &s.name) {
+                let seed = StepDef {
+                    name: format!("{} (once)", s.name),
+                    kind: StepKind::DataGrid {
+                        columns: vec!["nothing".into()],
+                        rows: vec![vec![String::new()]],
+                        repeat: 1,
+                    },
+                    note: None,
+                };
+                v.insert(0, seed);
+                v.push(StepDef {
+                    name: format!("{} (result)", s.name),
+                    kind: StepKind::Remove {
+                        columns: vec!["nothing".into()],
+                    },
+                    note: None,
+                });
+            }
+            v
+        });
         // In a draft, a placeholder stands for what cannot be converted.
         let converted = converted.or_else(|e| {
             if !file.draft {
@@ -395,7 +419,16 @@ fn does_nothing_unfed(file: &HopFile, s: &Step) -> bool {
         && file.enabled_hops().next().is_some()
         && match s.type_id.as_str() {
             // These pass rows on, so no rows is all a later step would see.
-            "SortRows" | "SelectValues" | "Calculator" | "StringOperations" | "IfNull" => true,
+            "SortRows"
+            | "SelectValues"
+            | "Calculator"
+            | "StringOperations"
+            | "IfNull"
+            | "BlockingTransform"
+            | "BlockUntilTransformsFinish"
+            | "DBLookup" => true,
+            // XML taken from a field has no rows to take it from.
+            "getXMLData" => flag("IsInFields"),
             "MemoryGroupBy" => !flag("give_back_row"),
             // Filter rows chooses between targets; only a dangling one goes.
             "FilterRows" | "InsertUpdate" => !leads_on,

@@ -1067,6 +1067,31 @@ fn import_pipeline_executor() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Hop's REST client makes one request when only a hop leads on from it.
+#[test]
+fn a_rest_client_without_input_is_imported_as_one_request() {
+    let dir = std::env::temp_dir().join(format!("hoppin-rest-once-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hpl = dir.join("once.hpl");
+    std::fs::write(
+        &hpl,
+        "<pipeline><info><name>once</name></info>\
+         <order><hop><from>rest</from><to>end</to><enabled>Y</enabled></hop></order>\
+         <transform><name>rest</name><type>Rest</type><url>http://127.0.0.1:9/x</url>\
+         <method>GET</method><result><name>body</name></result></transform>\
+         <transform><name>end</name><type>Dummy</type></transform></pipeline>",
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = std::fs::read_to_string(dir.join("once.hoppin.toml")).unwrap();
+    assert!(
+        toml.contains("\"rest (once)\"") && toml.contains("\"rest (result)\""),
+        "{toml}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A Hop project with a pipeline unit test (golden data set) run by a
 /// workflow: the import brings the workflow, the test and the pipeline.
 #[test]

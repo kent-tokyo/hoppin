@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Importing: a REST or HTTP client with no hop leading to it makes its one
+  request, as in Hop; unfed blocking, lookup and XML-from-field transforms pass
+  no rows.
+
 - `csv-output`: `file-column` writes one file per value of a column (`{value}` in
   `file`); `hop import` reads Text file output's file name from a field.
 
