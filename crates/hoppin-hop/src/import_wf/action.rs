@@ -422,7 +422,7 @@ fn pipeline_step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Ac
             notes.push(format!("{name}: {CHILD_TIMEOUT_NOTE}"));
         }
         let each_row = yes(e, "exec_per_row");
-        if each_row && s.type_id != "PIPELINE" || !each_row && yes(e, "params_from_previous") {
+        if !each_row && yes(e, "params_from_previous") {
             return Err("runs once per result row; not supported yet".into());
         }
         let mut row_params = Vec::new();

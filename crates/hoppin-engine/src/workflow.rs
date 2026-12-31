@@ -300,8 +300,8 @@ pub enum ActionKind {
         /// Check that a selected fallback child retains its safety settings.
         fallback_check: Option<String>,
     },
-    /// Runs a pipeline once for each result row, one after another, with
-    /// that row as its `from-result` rows.
+    /// Runs a pipeline or workflow once for each result row, one after
+    /// another, with that row as its result rows.
     PipelineEachRow {
         file: String,
         params: Vec<(String, String)>,
