@@ -163,6 +163,10 @@ pub enum StepKind {
         quoted_empty: Option<String>,
         /// Add a row number column that starts again in every file.
         file_row_number: Option<String>,
+        /// Add a column with the full path of the file each row is from.
+        file_name_column: Option<String>,
+        /// Stop the run when a value holds this text.
+        refuse_text: Option<String>,
         /// Minimum parsed data rows required in each input file.
         min_file_rows: u64,
         /// Exact parsed data row count for each required basename.

@@ -364,6 +364,113 @@ impl RecordSource for NamedSource {
     }
 }
 
+/// Stops at the first value that holds a text the reader cannot treat as the
+/// file's writer meant it.
+pub struct RefusingSource {
+    inner: Box<dyn RecordSource>,
+    text: String,
+}
+
+impl RefusingSource {
+    pub fn new(inner: Box<dyn RecordSource>, text: &str) -> Self {
+        RefusingSource {
+            inner,
+            text: text.to_string(),
+        }
+    }
+}
+
+impl RecordSource for RefusingSource {
+    fn schema(&self) -> &Schema {
+        self.inner.schema()
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let item = self.inner.next_item()?;
+        if let Some(Item::Row(row)) = &item
+            && row.values.iter().any(|v| {
+                matches!(v, hoppin_core::data::Value::Text(s) if s.contains(&self.text))
+            })
+        {
+            return Err(DataError::new(
+                hoppin_core::data::Location {
+                    row: Some(row.row),
+                    ..Default::default()
+                },
+                format!(
+                    "a value holds `{}`, which Hop reads as an escape character; Hoppin does not",
+                    self.text
+                ),
+            ));
+        }
+        Ok(item)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+}
+
+/// Adds a first column with the full path of the file the rows are from.
+pub struct FileNameSource {
+    inner: Box<dyn RecordSource>,
+    schema: Schema,
+    file: String,
+}
+
+impl FileNameSource {
+    pub fn new(
+        inner: Box<dyn RecordSource>,
+        column: &str,
+        path: &std::path::Path,
+    ) -> Result<Self, String> {
+        let mut fields = inner.schema().fields.clone();
+        // An empty file has no columns and no rows; leave it that way.
+        if !fields.is_empty() {
+            if fields.iter().any(|f| f.name == column) {
+                return Err(format!("the file name column `{column}` already exists"));
+            }
+            fields.insert(0, Field::new(column, DataType::String));
+        }
+        // `a/./b` and `a/c/../b` are written `a/b`, links are not followed.
+        let mut file = std::path::PathBuf::new();
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        for part in path.components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    file.pop();
+                }
+                other => file.push(other),
+            }
+        }
+        Ok(FileNameSource {
+            inner,
+            schema: Schema::new(fields),
+            file: file.display().to_string(),
+        })
+    }
+}
+
+impl RecordSource for FileNameSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let mut item = self.inner.next_item()?;
+        if let Some(Item::Row(row)) = &mut item {
+            row.values
+                .insert(0, hoppin_core::data::Value::Text(self.file.clone()));
+        }
+        Ok(item)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+}
+
 /// Adds a first column that numbers one file's rows from 1.
 pub struct NumberedSource {
     inner: Box<dyn RecordSource>,

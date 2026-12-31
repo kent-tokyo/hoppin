@@ -121,6 +121,8 @@ export const SETTING_LABELS: Record<string, Names> = {
   'min-file-rows': ['Minimum rows per file', 'ファイルごとの最小行数', '每个文件最少行数', '每個檔案最少列數', '파일별 최소 행 수'],
   'blank-row-columns': ['Columns that mark a blank row', '空行と判定する列数', '判定空行的列数', '判定空白列的欄數', '빈 행 판정 열 수'],
   'file-row-number': ['Column for the line number', '行番号を入れる列', '行号列名', '列號欄名', '행 번호 열'],
+  'refuse-text': ['Stop at values that hold', 'この文字を含む値で停止', '遇到含此文本的值时停止', '遇到含此文字的值時停止', '이 문자가 있는 값에서 중지'],
+  'file-name-column': ['Column for the file name', 'ファイル名を入れる列', '文件名列名', '檔名欄名', '파일 이름 열'],
   'quoted-empty': ['Value of a quoted empty field', '引用符だけの項目の値', '空引号字段的值', '空引號欄位的值', '빈 인용 항목의 값'],
   'expected-files': ['Expected number of files', '想定するファイル数', '预期文件数', '預期檔案數', '예상 파일 수'],
   'expected-sha256': ['Expected SHA-256', '想定する SHA-256', '预期 SHA-256', '預期 SHA-256', '예상 SHA-256'],

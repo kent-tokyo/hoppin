@@ -105,6 +105,8 @@ fn csv_input_step(f: &Fields) -> Result<StepKind, String> {
             }
         },
         file_row_number: opt("file-row-number")?,
+        file_name_column: opt("file-name-column")?,
+        refuse_text: opt("refuse-text")?,
         quoted_empty: opt("quoted-empty")?,
         min_modified_unix: opt("min-modified-unix")?,
         expected_sha256: get("expected-sha256")

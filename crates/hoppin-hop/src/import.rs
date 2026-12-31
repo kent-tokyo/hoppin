@@ -255,11 +255,29 @@ fn convert_with_year_guards(
                     });
                 }
                 for w in v.windows(2) {
+                    // Sources take no rows, and an append names its two inputs.
+                    if matches!(
+                        w[1].kind,
+                        StepKind::FileList { .. } | StepKind::Append { .. }
+                    ) {
+                        continue;
+                    }
                     hops.push(HopDef {
                         from: w[0].name.clone(),
                         to: w[1].name.clone(),
                         when: Route::Rows,
                     });
+                }
+                for d in &v {
+                    if let StepKind::Append { head, tail, .. } = &d.kind {
+                        for from in [head, tail] {
+                            hops.push(HopDef {
+                                from: from.clone(),
+                                to: d.name.clone(),
+                                when: Route::Rows,
+                            });
+                        }
+                    }
                 }
                 spans.insert(s.name.as_str(), (first, main, last));
                 steps.append(&mut v);

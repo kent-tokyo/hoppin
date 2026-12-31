@@ -13,6 +13,8 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             missing_columns,
             blank_row_columns,
             file_row_number,
+            file_name_column,
+            refuse_text,
             quoted_empty,
             min_file_rows,
             expected_files,
@@ -39,6 +41,8 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "blank-row-columns = {columns}");
             }
             opt(o, "file-row-number", file_row_number);
+            opt(o, "file-name-column", file_name_column);
+            opt(o, "refuse-text", refuse_text);
             opt(o, "quoted-empty", quoted_empty);
             opt(o, "min-modified-unix", min_modified_unix);
             if let Some(files) = expected_sha256 {

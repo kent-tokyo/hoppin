@@ -288,6 +288,8 @@ pub(super) fn prepare(
             missing_columns: None,
             blank_row_columns: None,
             file_row_number: None,
+            file_name_column: None,
+            refuse_text: None,
             quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,

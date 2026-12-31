@@ -477,6 +477,8 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
             window,
             blank_row_columns,
             file_row_number,
+            file_name_column,
+            refuse_text,
             quoted_empty,
             ..
         } => {
@@ -527,10 +529,20 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                     CsvSource::open_window(path, options, *window).map_err(|e| err(e.message))?,
                 )
             };
-            match file_row_number {
+            let source: Box<dyn RecordSource> = match refuse_text {
+                Some(text) => Box::new(crate::multi::RefusingSource::new(source, text)),
+                None => source,
+            };
+            let source: Box<dyn RecordSource> = match file_row_number {
                 Some(column) => {
                     Box::new(crate::multi::NumberedSource::new(source, column).map_err(err)?)
                 }
+                None => source,
+            };
+            match file_name_column {
+                Some(column) => Box::new(
+                    crate::multi::FileNameSource::new(source, column, path).map_err(err)?,
+                ),
                 None => source,
             }
         }
@@ -624,6 +636,8 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             missing_columns: None,
             blank_row_columns: None,
             file_row_number: None,
+            file_name_column: None,
+            refuse_text: None,
             quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,

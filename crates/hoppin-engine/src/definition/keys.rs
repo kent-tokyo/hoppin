@@ -118,6 +118,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "min-file-rows",
             "blank-row-columns",
             "file-row-number",
+            "file-name-column",
+            "refuse-text",
             "quoted-empty",
             "expected-files",
             "expected-sha256",

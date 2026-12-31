@@ -36,6 +36,8 @@ fn csv_input_step(
         StepKind::CsvInput {
             blank_row_columns: None,
             file_row_number: None,
+            file_name_column: None,
+            refuse_text: None,
             quoted_empty: None,
             window: Default::default(),
             null_values: Some(Vec::new()),
@@ -126,12 +128,23 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
     if file.contains("/**/") {
         note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
     }
-    if let Some(escape) = e.raw_text_of("escapechar") {
-        let encoding = e.text_of("encoding").unwrap_or("");
-        if escape == "␛" && encoding.eq_ignore_ascii_case("Windows-31J") {
+    // An escape character only matters where the file holds it, so the run
+    // stops there instead of reading the value differently from Hop.
+    let mut escape = None;
+    if let Some(text) = e.raw_text_of("escapechar").filter(|t| !t.is_empty()) {
+        if text.contains("${") {
+            return Err("TextFileInput escapechar from a variable is not supported".into());
+        }
+        if text == "␛"
+            && e.text_of("encoding")
+                .is_some_and(|c| c.eq_ignore_ascii_case("Windows-31J"))
+        {
             note("the configured escape character U+241B cannot occur in Windows-31J input; quoted records use the standard CSV rules".into());
         } else {
-            return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
+            note(format!(
+                "the escape character `{text}` is not read; the run stops at a value that holds it"
+            ));
+            escape = Some(text.to_string());
         }
     }
     let record_count = |key: &str| -> Result<usize, String> {
@@ -187,6 +200,8 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             file_row_number: rows_numbered_per_file(e)
                 .then(|| e.text_of("rownum_field").map(str::to_string))
                 .flatten(),
+            file_name_column: included_file_name(e),
+            refuse_text: escape.clone(),
             window: RecordWindow {
                 skip_leading,
                 skip_trailing,
@@ -227,6 +242,9 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
         *header = false;
         if let Some(number) = per_file {
             columns.insert(0, number.to_string());
+        }
+        if let Some(name) = included_file_name(e) {
+            columns.insert(0, name);
         }
     }
     let fields: Vec<_> = e
@@ -333,8 +351,9 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             note: None,
         });
     }
-    if let Some(number) = per_file {
-        // Hop puts the row number after the fields.
+    let file_name = included_file_name(e);
+    if per_file.is_some() || file_name.is_some() {
+        // Hop puts the file name and then the row number after the fields.
         let mut columns: Vec<String> = e
             .child("fields")
             .into_iter()
@@ -342,16 +361,19 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
             .filter_map(|f| f.text_of("name"))
             .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
             .collect();
-        columns.push(number.to_string());
+        columns.extend(file_name);
+        columns.extend(per_file.map(str::to_string));
         steps.push(StepDef {
-            name: named(&s.name, "row number"),
+            name: named(&s.name, if per_file.is_some() { "row number" } else { "file name" }),
             kind: StepKind::Select {
                 columns,
                 keep_unspecified: false,
             },
             note: None,
         });
-    } else if yes(e, "rownum") == Some(true)
+    }
+    if per_file.is_none()
+        && yes(e, "rownum") == Some(true)
         && let Some(column) = e.text_of("rownum_field")
     {
         steps.push(StepDef {
@@ -762,6 +784,15 @@ pub(super) fn quoted_empty_kept(e: &Element) -> bool {
         && e.raw_text_of("enclosure").is_some_and(|q| !q.is_empty())
 }
 
+/// The column Hop fills with each row's file, when asked to.
+fn included_file_name(e: &Element) -> Option<String> {
+    (yes(e, "include") == Some(true))
+        .then(|| e.text_of("include_field").map(str::trim))
+        .flatten()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
 /// Whether the row number starts again in each of several files.
 pub(super) fn rows_numbered_per_file(e: &Element) -> bool {
     yes(e, "rownum") == Some(true)
@@ -817,8 +848,13 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
     if enabled("line_wrapped") || enabled("layout_paged") {
         return Err("TextFileInput wrapped or paged layouts are not supported".into());
     }
-    if enabled("include")
-        || enabled("prependFileName")
+    if enabled("include") && included_file_name(e).is_none() {
+        return Err("TextFileInput file name column has no name".into());
+    }
+    if enabled("include") && text_input_optional(e) {
+        return Err("TextFileInput file name columns need required files".into());
+    }
+    if enabled("prependFileName")
         || [
             "shortFileFieldName",
             "pathFieldName",
