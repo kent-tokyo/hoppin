@@ -816,3 +816,66 @@ file = "out.csv"
         std::fs::remove_dir_all(d).unwrap();
     }
 }
+
+/// Numbers of up to 38 digits are added, multiplied and rounded as an
+/// independent implementation does (`fixtures/precision/make.py`).
+#[test]
+fn numbers_of_38_digits_match_the_expected_ones() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/precision");
+    let dir = std::env::temp_dir().join(format!("hoppin-precision-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(fixtures.join("decimal38.csv"), dir.join("in.csv")).unwrap();
+    // Numbers, not their text: `1.50` is `1.5`.
+    let plain = |s: &str| {
+        let s = if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            s
+        };
+        s.to_string()
+    };
+    let table = |name: &str| -> Vec<Vec<String>> {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let rows = text.lines().skip(1);
+        rows.map(|l| l.split(',').map(plain).collect()).collect()
+    };
+    let expected = table("in.csv");
+    let steps = [
+        "type='calc'\ncolumns={r1='to_number(a) + to_number(b)', r2='to_number(a) - to_number(b)', \
+         r3='to_number(c) * to_number(b)', r4='round(a, p)', r5='round_half_even(a, p)', \
+         r6='round_up(a, p)', r7='round_down(a, p)', r8='floor(a)', r9='ceil(a)', r10='abs(a)'}",
+        "type='sql'\nsql='SELECT id, CAST(a AS decimal(38,8)) + CAST(b AS decimal(38,2)) AS r1, \
+         round(CAST(a AS decimal(38,8)), CAST(p AS integer)) AS r4 FROM input'",
+    ];
+    for (i, step) in steps.iter().enumerate() {
+        let def = hoppin_engine::definition::parse(&format!(
+            "[[steps]]\nname='in'\ntype='csv-input'\nfile='in.csv'\n\
+             [[steps]]\nname='x'\n{step}\n\
+             [[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'\n"
+        ))
+        .unwrap();
+        let opts = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        hoppin_engine::runner::run(&def, &opts).unwrap();
+        let got = table("out.csv");
+        assert_eq!(got.len(), expected.len());
+        for (g, e) in got.iter().zip(&expected) {
+            // Where each result is in the expected row.
+            let (values, columns) = match i {
+                0 => (&g[15..], (5..15).collect::<Vec<_>>()),
+                _ => (&g[1..], vec![5, 8]),
+            };
+            for (value, column) in values.iter().zip(columns) {
+                assert_eq!(
+                    value, &e[column],
+                    "row {} column {column}: a={}",
+                    e[0], e[1]
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

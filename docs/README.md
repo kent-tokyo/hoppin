@@ -26,6 +26,7 @@ For installation and a first run, start with the [project README](../README.md).
 - [Lost and duplicated rows](data-integrity.md)
 - [Period replace (monthly reload)](period-replace.md)
 - [Databases](databases.md)
+- [What each connector is tested against](connectors.md)
 - [Snowflake](snowflake.md)
 - [Recover rejected rows](recoverable-runs.md)
 - [Atomic incremental lookback](atomic-lookback.ja.md) (Japanese)

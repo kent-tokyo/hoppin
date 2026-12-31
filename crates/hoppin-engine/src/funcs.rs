@@ -946,11 +946,17 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
             let r = shift(d, places).ok_or("round(): too many places")?;
             Value::Float(r.to_string().parse().unwrap_or(f))
         }
-        Num::Wide(_) => return Err("number out of range".into()),
+        Num::Wide(w) => wide_value(w.round(places, strategy))?,
         Num::Dec(d) => dec_value(eval_numbers::unsigned_zero(
             shift(d, places).ok_or("round(): too many places")?,
         )),
     })
+}
+
+/// The result of rounding a number of more than 28 digits.
+fn wide_value(w: Result<crate::wide::Wide, crate::wide::Error>) -> Result<Value, String> {
+    w.map(|w| Value::Decimal(w.to_string()))
+        .map_err(|_| crate::expr::TOO_MANY_DIGITS.into())
 }
 
 /// The exponent of `power(x, n)` when it is a whole number from 0 to 64

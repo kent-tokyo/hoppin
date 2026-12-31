@@ -26,6 +26,7 @@
 - [データの欠落と重複を防ぐ仕組み](data-integrity.ja.md)
 - [期間指定の洗い替え](period-replace.ja.md)
 - [データベース](databases.ja.md)
+- [コネクタごとの検証状況](connectors.ja.md)
 - [Snowflake](snowflake.ja.md)
 - [除外行の復旧](recoverable-runs.ja.md)
 - [atomic 増分の Lookback](atomic-lookback.ja.md)
