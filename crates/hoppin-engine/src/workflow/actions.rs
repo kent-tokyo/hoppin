@@ -224,6 +224,18 @@ impl Ctx<'_> {
                 let (url, text) = (self.sub(url)?, self.sub(text)?);
                 notify(&url, &text, &self.def.name)
             }
+            ActionKind::Mail(spec) => {
+                let mut spec = spec.clone();
+                for (_, value) in spec.texts() {
+                    if let Some(value) = value {
+                        *value = self.sub(value)?;
+                    }
+                }
+                let now = chrono::Local::now()
+                    .format("%Y/%m/%d %H:%M:%S%.3f")
+                    .to_string();
+                super::mail::send(&spec, &now)
+            }
             ActionKind::Wait { seconds } => self.wait_action(seconds),
             ActionKind::Success | ActionKind::Join => Ok(String::new()),
             ActionKind::Fail { message } => Err(match message {

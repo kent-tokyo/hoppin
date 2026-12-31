@@ -259,7 +259,8 @@ fn convert_with_year_guards(
                     if matches!(
                         w[1].kind,
                         StepKind::FileList { .. } | StepKind::Append { .. }
-                    ) {
+                    ) && v.len() > 1
+                    {
                         continue;
                     }
                     hops.push(HopDef {
@@ -269,7 +270,11 @@ fn convert_with_year_guards(
                     });
                 }
                 for d in &v {
-                    if let StepKind::Append { head, tail, .. } = &d.kind {
+                    // Only an append of this transform's own steps: a Hop
+                    // Append names other transforms, wired by their hops.
+                    if let StepKind::Append { head, tail, .. } = &d.kind
+                        && v.iter().any(|x| x.name == *head)
+                    {
                         for from in [head, tail] {
                             hops.push(HopDef {
                                 from: from.clone(),

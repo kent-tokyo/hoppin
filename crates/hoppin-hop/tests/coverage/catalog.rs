@@ -223,6 +223,7 @@ fn actions() {
             "EndRepeat",
             "SFTP",
             "SFTPPUT",
+            "MAIL",
             "RunPipelineTests",
         ],
         &[
@@ -230,7 +231,6 @@ fn actions() {
             "WAIT_FOR_SQL",
             "ZIP_FILE",
             "UNZIP",
-            "MAIL",
             "TRUNCATE_TABLES",
             "FTP",
             "FTP_PUT",

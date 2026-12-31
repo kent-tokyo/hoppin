@@ -645,6 +645,7 @@ const ja: Dict = {
   'st.log': 'ログ出力',
   'st.wait': '待機',
   'st.notify': '通知（Webhook）',
+  'st.mail': 'メール送信',
   'st.success': '成功で終了',
   'st.fail': '失敗で終了',
   'pe.open': '開く',

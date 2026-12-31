@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `mail` workflow action (SMTP); `hop import` reads the Mail action when it attaches no files. The run report Hop writes into the message is not sent.
+- `csv-input`: `file-name-column` and `refuse-text`.
+- `xml-input`: attributes of elements above the row (`../@id`, `/root/@id`) and `*[name()='x']` steps.
+- `pipeline-each-row` also runs a workflow once per result row, and `hop import` reads Hop's workflow actions set to run for every row.
+- `hop import`: Get file names with several folders, Parquet file names with copy and split numbers (one file; the run stops when Hop would start a second), and Text file input with a file name column or an escape character (the run stops at a value that holds it).
+
+### Fixed
+
+- `hop import` reads an XML field path written as `<xpath>`, which was taken as empty.
+
 ## [0.8.39] - 2026-12-31
 
 ### Added

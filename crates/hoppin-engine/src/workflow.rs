@@ -11,6 +11,9 @@
 #[path = "../tests/unit/snowflake_warehouse_tests.rs"]
 mod snowflake_warehouse_tests;
 
+mod mail;
+pub use mail::MailSpec;
+
 use std::path::{Path, PathBuf};
 
 use std::time::{Duration, Instant};
@@ -49,6 +52,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "log",
     "wait",
     "notify",
+    "mail",
     "success",
     "fail",
     "delete-folder",
@@ -421,6 +425,8 @@ pub enum ActionKind {
         url: String,
         text: String,
     },
+    /// Sends one e-mail over SMTP.
+    Mail(Box<MailSpec>),
     /// Deletes a folder and everything in it; a missing folder is a
     /// success.
     DeleteFolder {
@@ -537,6 +543,7 @@ impl ActionKind {
             ActionKind::Log { .. } => "log",
             ActionKind::Wait { .. } => "wait",
             ActionKind::Notify { .. } => "notify",
+            ActionKind::Mail(_) => "mail",
             ActionKind::Success => "success",
             ActionKind::Join => "join",
             ActionKind::Fail { .. } => "fail",

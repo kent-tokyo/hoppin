@@ -311,7 +311,14 @@ fn get_file_names() {
     );
     refused("GetFileNames", "<filefield>Y</filefield>", "incoming field");
     refused("GetFileNames", "", "no folder");
-    refused("GetFileNames", "<file/><file/>", "folders are listed");
+    refused("GetFileNames", "<file/><file/>", "no folder");
+    let two = "<file><name>a</name></file><file><name>b</name></file>";
+    ok("GetFileNames", two, &["Append", "Sort"], &[]);
+    refused(
+        "GetFileNames",
+        &format!("{two}<raiseAnExceptionIfNoFile>Y</raiseAnExceptionIfNoFile>"),
+        "only when all are empty",
+    );
     refused("GetFileNames", "<file/>", "no folder");
     refused(
         "GetFileNames",
@@ -739,12 +746,31 @@ fn parquet_output_options() {
         "filename_include_date",
         "filename_include_time",
         "filename_include_datetime",
-        "filename_include_copy",
-        "filename_include_split",
     ] {
         let flag = tag(flag, "Y");
         refused_fed("ParquetFileOutput", &body(&flag), "not supported", true);
     }
+    let numbered = format!(
+        "{}{}{}",
+        tag("filename_include_copy", "Y"),
+        tag("filename_include_split", "Y"),
+        tag("filename_split_size", "10")
+    );
+    ok_fed(
+        "ParquetFileOutput",
+        &body(&numbered),
+        &["out-00-0000.parquet", "threshold: 10"],
+        &["stops"],
+    );
+    refused_fed(
+        "ParquetFileOutput",
+        &body(&format!(
+            "{}<copies>2</copies>",
+            tag("filename_include_copy", "Y")
+        )),
+        "several copies",
+        true,
+    );
     refused_fed(
         "ParquetFileOutput",
         &body("<partition_fields><partition_field/></partition_fields>"),

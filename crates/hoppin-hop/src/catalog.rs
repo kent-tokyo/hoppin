@@ -228,12 +228,11 @@ pub fn action(type_id: &str) -> Support {
         "CHECK_DB_CONNECTIONS" => eq("check-db"),
         "FILE_COMPARE" => eq("compare-files"),
         "SHELL" => eq("shell"),
+        "MAIL" => eq("mail"),
         "HTTP" => eq("download"),
         "Repeat" => eq("repeat"),
         "EndRepeat" => eq("end-repeat"),
-        "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "ZIP_FILE" | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" => {
-            phase(4)
-        }
+        "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "ZIP_FILE" | "UNZIP" | "TRUNCATE_TABLES" => phase(4),
         "SFTP" => eq("sftp-get"),
         "SFTPPUT" => eq("sftp-put"),
         "NEO4J_CYPHER_SCRIPT" | "NEO4J_INDEX" | "NEO4J_CONSTRAINT" => eq("sql"),

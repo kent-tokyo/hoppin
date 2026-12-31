@@ -388,9 +388,10 @@ impl RecordSource for RefusingSource {
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
         let item = self.inner.next_item()?;
         if let Some(Item::Row(row)) = &item
-            && row.values.iter().any(|v| {
-                matches!(v, hoppin_core::data::Value::Text(s) if s.contains(&self.text))
-            })
+            && row
+                .values
+                .iter()
+                .any(|v| matches!(v, hoppin_core::data::Value::Text(s) if s.contains(&self.text)))
         {
             return Err(DataError::new(
                 hoppin_core::data::Location {

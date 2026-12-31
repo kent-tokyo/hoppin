@@ -540,9 +540,9 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                 None => source,
             };
             match file_name_column {
-                Some(column) => Box::new(
-                    crate::multi::FileNameSource::new(source, column, path).map_err(err)?,
-                ),
+                Some(column) => {
+                    Box::new(crate::multi::FileNameSource::new(source, column, path).map_err(err)?)
+                }
                 None => source,
             }
         }

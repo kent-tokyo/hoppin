@@ -802,6 +802,25 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
         ActionKind::DeleteFiles { files, .. } => g(files),
         ActionKind::CreateFolder { folder } => g(folder),
         ActionKind::Log { text } => g(text),
+        ActionKind::Mail(m) => {
+            g(&mut m.server);
+            g(&mut m.port);
+            g(&mut m.from);
+            g(&mut m.to);
+            g(&mut m.subject);
+            g(&mut m.body);
+            let optional = [
+                &mut m.user,
+                &mut m.password,
+                &mut m.from_name,
+                &mut m.cc,
+                &mut m.bcc,
+                &mut m.reply_to,
+            ];
+            for x in optional.into_iter().flatten() {
+                g(x);
+            }
+        }
         ActionKind::Notify { url, text } => {
             g(url);
             g(text);

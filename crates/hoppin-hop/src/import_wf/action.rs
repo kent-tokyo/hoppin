@@ -391,6 +391,7 @@ pub(super) fn action(
         "CHECK_DB_CONNECTIONS" => check_db_connections_step(s, notes, db)?,
         "RunPipelineTests" => run_pipeline_tests_step(s, notes)?,
         "SHELL" => shell_step(s, notes)?,
+        "MAIL" => mail_step(s, notes)?,
         "ABORT" => ActionKind::Fail {
             message: e.text_of("message").map(str::to_string),
         },
@@ -1138,6 +1139,76 @@ fn run_pipeline_tests_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKi
         // Test names for now; the import turns them into file names.
         ActionKind::RunTests { files: names }
     })
+}
+
+/// Hop's Mail: the comment (and date) over SMTP. The run report Hop adds
+/// to the body unless only the comment is sent cannot be reproduced.
+fn mail_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let name = &s.name;
+    let t = |k: &str| {
+        e.text_of(k)
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+    };
+    if t("connectionName").or_else(|| t("connection")).is_some() {
+        return Err("uses a mail server connection; not supported yet".into());
+    }
+    if yes(e, "usexoauth2") {
+        return Err("XOAUTH2 login is not supported".into());
+    }
+    if yes(e, "include_files") {
+        return Err("attaches the result files; not supported yet".into());
+    }
+    let security = match (yes(e, "use_secure_auth"), t("secureconnectiontype")) {
+        (false, _) => "none",
+        (true, Some(kind)) if kind.starts_with("TLS") => "starttls",
+        (true, _) => "tls",
+    };
+    // Java's own port for each kind of connection.
+    let port = t("port").unwrap_or_else(|| if security == "tls" { "465" } else { "25" }.into());
+    let (user, password) = if yes(e, "use_auth") {
+        let password = match t("auth_password") {
+            Some(p) if p.starts_with("${") => p,
+            _ => {
+                notes.push(format!(
+                    "{name}: the mail password is not copied; set MAIL_PASSWORD"
+                ));
+                "${MAIL_PASSWORD}".into()
+            }
+        };
+        (t("auth_user"), Some(password))
+    } else {
+        (None, None)
+    };
+    if !yes(e, "only_comment") {
+        notes.push(format!(
+            "{name}: the run report Hop writes into the message (workflow, counts, path) is not sent; the comment and date are"
+        ));
+    }
+    if yes(e, "use_Priority") {
+        notes.push(format!("{name}: the priority headers are not set"));
+    }
+    Ok(ActionKind::Mail(Box::new(
+        hoppin_engine::workflow::MailSpec {
+            server: t("server").ok_or("no mail server is set")?,
+            port,
+            security: security.into(),
+            user,
+            password,
+            from: t("replyto").ok_or("no sender address is set")?,
+            from_name: t("replytoname"),
+            to: t("destination").ok_or("no recipient is set")?,
+            cc: t("destinationCc"),
+            bcc: t("destinationBCc"),
+            reply_to: t("replyToAddresses"),
+            subject: t("subject").unwrap_or_default(),
+            body: e.raw_text_of("comment").unwrap_or("").to_string(),
+            html: yes(e, "use_HTML"),
+            date: yes(e, "include_date"),
+        },
+    )))
 }
 
 fn shell_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {

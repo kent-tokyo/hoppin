@@ -397,7 +397,11 @@ fn folder_list(
     file: &crate::xml::Element,
     yes: &dyn Fn(&crate::xml::Element, &str) -> bool,
 ) -> Result<FolderList, String> {
-    let folder = file.text_of("name").map(str::trim).unwrap_or("").to_string();
+    let folder = file
+        .text_of("name")
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
     let mask = file.text_of("filemask").map(str::trim).unwrap_or("");
     let (pattern, regex) = name_match(mask)?;
     let exclude_regex = file

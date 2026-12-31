@@ -364,7 +364,14 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
         columns.extend(file_name);
         columns.extend(per_file.map(str::to_string));
         steps.push(StepDef {
-            name: named(&s.name, if per_file.is_some() { "row number" } else { "file name" }),
+            name: named(
+                &s.name,
+                if per_file.is_some() {
+                    "row number"
+                } else {
+                    "file name"
+                },
+            ),
             kind: StepKind::Select {
                 columns,
                 keep_unspecified: false,

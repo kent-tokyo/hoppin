@@ -532,10 +532,12 @@ impl Check<'_, '_> {
         if run.cut {
             return;
         }
-        self.told |= run
-            .ran
-            .iter()
-            .any(|r| matches!(self.g.kind(r.action), ActionKind::Notify { .. }));
+        self.told |= run.ran.iter().any(|r| {
+            matches!(
+                self.g.kind(r.action),
+                ActionKind::Notify { .. } | ActionKind::Mail(_)
+            )
+        });
         let failed = run
             .ran
             .iter()
@@ -543,11 +545,12 @@ impl Check<'_, '_> {
         if let Some(at) = failed {
             if run.ok {
                 self.hidden(run, at);
-            } else if !run
-                .ran
-                .iter()
-                .any(|r| matches!(self.g.kind(r.action), ActionKind::Notify { .. }))
-                && !self.silent.contains(&run.ran[at].action)
+            } else if !run.ran.iter().any(|r| {
+                matches!(
+                    self.g.kind(r.action),
+                    ActionKind::Notify { .. } | ActionKind::Mail(_)
+                )
+            }) && !self.silent.contains(&run.ran[at].action)
             {
                 self.silent.push(run.ran[at].action);
             }
