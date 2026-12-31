@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `sort` holds its rows packed, so it uses less memory and sorts faster.
+  Outputs and row order are unchanged. On 4 CPUs, sorting 1,000,000 rows by
+  three text columns took 0.77 s instead of 1.15 s with 245 MB instead of
+  317 MB, by two numbers and a date 0.67 s instead of 1.70 s, and 10,000,000
+  rows 8.6 s instead of 13.2 s. Sorts on decimal or float columns, or
+  ignoring case, and the sorting inside joins work as before.
+
 ## [0.8.39] - 2026-12-31
 
 ### Added

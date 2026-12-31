@@ -34,6 +34,7 @@ use rust_decimal::Decimal;
 use crate::expr::{
     Arith, DIV_SCALE, Expr, Num, dec_value, divide, exact, exact_add, num, numeric, operand,
 };
+use crate::held::Held;
 use crate::spill::{
     Key, Merge, Run, cmp_rows, cmp_values, compact, row_size, sort_rows, value_size,
 };
