@@ -2,7 +2,9 @@ name: Performance history
 
 # After a release: times it against the release before, built the same way and
 # taking turns on one runner, and adds the result to the `bench-history`
-# branch. It runs beside the publishing and nothing waits for it.
+# branch. It also times it against one fixed release (BASELINE), so that
+# slowdowns too small to notice from one release to the next do not add up
+# unseen. It runs beside the publishing and nothing waits for it.
 
 on:
   workflow_run:
@@ -24,12 +26,14 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Fails when a task is more than 10% slower than in this release.
+  BASELINE: v0.8.37
 
 jobs:
   measure:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     outputs:
       tag: ${{ steps.tags.outputs.tag }}
       previous: ${{ steps.tags.outputs.previous }}
@@ -77,6 +81,11 @@ jobs:
           cp ../new/scripts/pgo_build.py ../old/scripts/pgo_build.py
           (cd ../old && python3 scripts/pgo_build.py build)
           (cd ../new && python3 scripts/pgo_build.py build && cargo build --release --locked -p hoppin-csv --example gen_sales)
+          if [ "$BASELINE" != "$TAG" ] && [ "$BASELINE" != "$PREVIOUS" ]; then
+            git worktree add --detach ../base "$BASELINE"
+            cp ../new/scripts/pgo_build.py ../base/scripts/pgo_build.py
+            (cd ../base && python3 scripts/pgo_build.py build)
+          fi
       - name: Time them
         if: steps.tags.outputs.tag != ''
         env:
@@ -90,6 +99,19 @@ jobs:
             --max-slowdown 5 --slower "$RUNNER_TEMP/slower.txt" \
             --output "$RUNNER_TEMP/bench.json" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - name: Time the release against the fixed one
+        if: steps.tags.outputs.tag != ''
+        env:
+          TAG: ${{ steps.tags.outputs.tag }}
+        run: |
+          [ -d ../base ] || exit 0
+          python3 benchmarks/compare_builds.py \
+            --generator ../new/target/release/examples/gen_sales \
+            --build "${BASELINE#v}=../base/target/release/hoppin" \
+            --build "${TAG#v}=../new/target/release/hoppin" \
+            --max-slowdown 10 --slower "$RUNNER_TEMP/slower-baseline.txt" \
+            --output "$RUNNER_TEMP/bench-baseline.json" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.tags.outputs.tag != ''
         with:
@@ -97,6 +119,8 @@ jobs:
           path: |
             ${{ runner.temp }}/bench.json
             ${{ runner.temp }}/slower.txt
+            ${{ runner.temp }}/bench-baseline.json
+            ${{ runner.temp }}/slower-baseline.txt
 
   # Apart from the builds, so that only this can write to the repository.
   record:
@@ -140,5 +164,11 @@ jobs:
           if [ -s "$RUNNER_TEMP/slower.txt" ]; then
             while read -r line; do echo "::error::slower than the release before: $line"; done \
               < "$RUNNER_TEMP/slower.txt"
-            exit 1
+            failed=1
           fi
+          if [ -s "$RUNNER_TEMP/slower-baseline.txt" ]; then
+            while read -r line; do echo "::error::slower than $BASELINE: $line"; done \
+              < "$RUNNER_TEMP/slower-baseline.txt"
+            failed=1
+          fi
+          [ -z "${failed:-}" ]
