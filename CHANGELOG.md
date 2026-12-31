@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `sql` `JOIN` or `LEFT JOIN` of two tables on equal columns is run without SQLite, and without `ORDER BY` gives the rows in the order of the first table, each with its matches in the order of the second.
+- A `sql` query run without SQLite calculates an expression written for several columns once.
 - `round` (and its variants), `floor`, `ceil`, `abs`, `to_number`, `to_text` with decimals and `power` with a whole-number exponent keep up to 38 digits (they stopped with an error above 28).
 
 ### Fixed

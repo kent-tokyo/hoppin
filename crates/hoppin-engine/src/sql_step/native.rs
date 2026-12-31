@@ -90,12 +90,31 @@ enum Item {
     Key(usize),
 }
 
+/// `a JOIN b ON a.x = b.y [AND ...]`, or a `LEFT JOIN`. The rows come in the
+/// order of `a`, each with its matches in the order of `b`.
+pub(super) struct Join {
+    /// Which table is `a`, and which `b`.
+    pub(super) outer: usize,
+    pub(super) inner: usize,
+    left: bool,
+    /// Columns that must be equal, by position in the row of each side.
+    keys: Vec<(usize, usize)>,
+    /// How many columns each side has.
+    widths: (usize, usize),
+    /// The columns of `b` in the query, for the index SQLite uses.
+    pub(super) index: Vec<String>,
+}
+
 pub(super) struct Plan {
+    pub(super) join: Option<Join>,
     filter: Option<Node>,
     /// Whether the filter can be tried while rows are loaded: it does not
     /// depend on how many places the decimals of all rows have.
     early: bool,
     items: Vec<Item>,
+    /// For each item, an earlier one that calculates the same, whose value
+    /// it takes.
+    same: Vec<Option<usize>>,
     /// `Some` for a grouped query (empty: one group, all rows).
     group: Option<Vec<Node>>,
     distinct: bool,
@@ -112,8 +131,9 @@ pub(super) struct Plan {
 /// What the translation needs to know about the compiled query.
 struct Read<'a> {
     calcs: &'a [Calc],
-    /// Loaded columns: name in the query (`c3`) and type.
-    columns: &'a [(String, DataType)],
+    /// The columns of a row: table alias and name in the query (`r0`, `c3`)
+    /// and type.
+    columns: &'a [(String, String, DataType)],
 }
 
 impl Read<'_> {
@@ -121,11 +141,14 @@ impl Read<'_> {
         Some(match e {
             Expr::Nested(x) => self.node(x)?,
             Expr::CompoundIdentifier(parts) => {
-                let [_, column] = &parts[..] else {
+                let [table, column] = &parts[..] else {
                     return None;
                 };
-                let i = self.columns.iter().position(|c| c.0 == column.value)?;
-                (Node::Col(i), Some(kind_of(self.columns[i].1)))
+                let i = self
+                    .columns
+                    .iter()
+                    .position(|c| c.0 == table.value && c.1 == column.value)?;
+                (Node::Col(i), Some(kind_of(self.columns[i].2)))
             }
             Expr::Value(v) => match &v.value {
                 ast::Value::Null => (Node::Lit(Sql::Null), None),
@@ -312,13 +335,127 @@ fn has_calc(n: &Node) -> bool {
     }
 }
 
+/// The name and alias of a table `tN AS rM`: `(N, rM)`.
+fn table(t: &TableFactor) -> Option<(usize, String)> {
+    let TableFactor::Table {
+        name,
+        alias: Some(alias),
+        args: None,
+        ..
+    } = t
+    else {
+        return None;
+    };
+    let n = name.to_string().strip_prefix('t')?.parse().ok()?;
+    Some((n, alias.name.value.clone()))
+}
+
+/// The columns named by the equalities of `ON`, as pairs.
+fn equalities<'a>(e: &'a Expr, out: &mut Vec<[&'a [ast::Ident]; 2]>) -> Option<()> {
+    match e {
+        Expr::Nested(x) => equalities(x, out),
+        Expr::BinaryOp {
+            left,
+            op: Bin::And,
+            right,
+        } => {
+            equalities(left, out)?;
+            equalities(right, out)
+        }
+        Expr::BinaryOp {
+            left,
+            op: Bin::Eq,
+            right,
+        } => {
+            let (Expr::CompoundIdentifier(a), Expr::CompoundIdentifier(b)) = (&**left, &**right)
+            else {
+                return None;
+            };
+            out.push([a, b]);
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// The columns of a row and, for a join of two tables, how its rows are made.
+type Source = (Vec<(String, String, DataType)>, Option<Join>);
+
+/// The one table, or join of two, that the query reads. `used` has the
+/// columns loaded of each table.
+fn source(from: &ast::TableWithJoins, used: &[Vec<(String, DataType)>]) -> Option<Source> {
+    let of = |n: usize, alias: &str| -> Option<Vec<(String, String, DataType)>> {
+        Some(
+            used.get(n)?
+                .iter()
+                .map(|(name, ty)| (alias.to_string(), name.clone(), *ty))
+                .collect(),
+        )
+    };
+    let from = match &from.relation {
+        TableFactor::NestedJoin {
+            table_with_joins,
+            alias: None,
+        } if from.joins.is_empty() => table_with_joins,
+        _ => from,
+    };
+    let (outer, a) = table(&from.relation)?;
+    let [j] = &from.joins[..] else {
+        if !from.joins.is_empty() || outer != 0 || used.len() != 1 {
+            return None;
+        }
+        return Some((of(outer, &a)?, None));
+    };
+    let (inner, b) = table(&j.relation)?;
+    let (on, left) = match &j.join_operator {
+        ast::JoinOperator::Join(on) | ast::JoinOperator::Inner(on) => (on, false),
+        ast::JoinOperator::Left(on) | ast::JoinOperator::LeftOuter(on) => (on, true),
+        _ => return None,
+    };
+    let ast::JoinConstraint::On(on) = on else {
+        return None;
+    };
+    let (mut columns, second) = (of(outer, &a)?, of(inner, &b)?);
+    let widths = (columns.len(), second.len());
+    let mut pairs = Vec::new();
+    equalities(on, &mut pairs)?;
+    let mut keys = Vec::new();
+    let mut index = Vec::new();
+    for pair in pairs {
+        let find = |of: &[(String, String, DataType)], c: &[ast::Ident]| {
+            let [t, name] = c else { return None };
+            of.iter().position(|x| x.0 == t.value && x.1 == name.value)
+        };
+        let [x, y] = pair;
+        let (i, k) = match (find(&columns, x), find(&second, y)) {
+            (Some(i), Some(k)) => (i, k),
+            _ => (find(&columns, y)?, find(&second, x)?),
+        };
+        if kind_of(columns[i].2) != kind_of(second[k].2) {
+            return None;
+        }
+        keys.push((i, k));
+        index.push(second[k].1.clone());
+    }
+    columns.extend(second);
+    let join = Join {
+        outer,
+        inner,
+        left,
+        keys,
+        widths,
+        index,
+    };
+    Some((columns, Some(join)))
+}
+
 impl Plan {
     /// A plan for the compiled query `sql`, if it is one of the simple
     /// shapes. Call inside [`super::with_stack`].
     pub(super) fn read(
         sql: &str,
         calcs: &[Calc],
-        columns: &[(String, DataType)],
+        used: &[Vec<(String, DataType)>],
         names: Vec<(String, DataType)>,
     ) -> Option<Plan> {
         let out: Vec<DataType> = names.iter().map(|n| n.1).collect();
@@ -343,12 +480,7 @@ impl Plan {
         let [from] = &s.from[..] else {
             return None;
         };
-        if !from.joins.is_empty()
-            || !matches!(&from.relation, TableFactor::Table { name, args: None, .. }
-                if name.to_string() == "t0")
-            || s.having.is_some()
-            || !s.named_window.is_empty()
-        {
+        if s.having.is_some() || !s.named_window.is_empty() {
             return None;
         }
         let distinct = match &s.distinct {
@@ -356,7 +488,11 @@ impl Plan {
             Some(ast::Distinct::Distinct) => true,
             Some(_) => return None,
         };
-        let read = Read { calcs, columns };
+        let (columns, join) = source(from, used)?;
+        let read = Read {
+            calcs,
+            columns: &columns,
+        };
         let filter = match &s.selection {
             Some(e) => {
                 let (node, kind) = read.node(e)?;
@@ -456,6 +592,10 @@ impl Plan {
         if calculated && (offset > 0 || (limit.is_some() && !order.is_empty())) {
             return None;
         }
+        // Where SQLite applies the conditions of a join is its own choice.
+        if join.is_some() && filter.as_ref().is_some_and(has_calc) {
+            return None;
+        }
         // Without anything to order them, SQLite's own order is not promised
         // to be the one of the input.
         if distinct && grouped {
@@ -470,8 +610,22 @@ impl Plan {
         {
             return None;
         }
-        let early = filter.as_ref().is_none_or(|f| !on_places(f, calcs));
+        // A join has its rows only once both tables are read.
+        let early = join.is_none() && filter.as_ref().is_none_or(|f| !on_places(f, calcs));
+        let same = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| match item {
+                Item::Scalar(n) if has_calc(n) => {
+                    items[..i].iter().zip(&out).position(|(x, ty)| {
+                        *ty == out[i] && matches!(x, Item::Scalar(m) if alike(m, n, calcs))
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         Some(Plan {
+            same,
             filter,
             early,
             items,
@@ -481,7 +635,8 @@ impl Plan {
             limit,
             offset,
             calcs: calcs.to_vec(),
-            columns: columns.iter().map(|c| c.1).collect(),
+            columns: columns.iter().map(|c| c.2).collect(),
+            join,
             names,
             out,
         })
@@ -520,8 +675,6 @@ pub(super) fn why_not(sql: &str) -> &'static str {
     let has = |w: &str| text.contains(w);
     if text.starts_with("WITH ") {
         "WITH"
-    } else if has(" JOIN ") {
-        "a join"
     } else if has(" UNION ") || has(" INTERSECT ") || has(" EXCEPT ") {
         "UNION, INTERSECT or EXCEPT"
     } else if has(" OVER (") {
@@ -540,6 +693,8 @@ pub(super) fn why_not(sql: &str) -> &'static str {
         "CAST"
     } else if has(" LIMIT ") && has("hop_calc(") {
         "calculated columns with LIMIT and ORDER BY or OFFSET"
+    } else if has(" JOIN ") {
+        "a join other than JOIN or LEFT JOIN on equal columns, without calculations in WHERE"
     } else {
         "an operator, function or combination only SQLite runs"
     }
@@ -560,6 +715,24 @@ fn on_places(n: &Node, calcs: &[Calc]) -> bool {
             on_places(a, calcs) || on_places(b, calcs)
         }
         Node::Not(a) | Node::IsNull(_, a) => on_places(a, calcs),
+    }
+}
+
+/// Whether two nodes give the same value for every row, and the same error.
+fn alike(a: &Node, b: &Node, calcs: &[Calc]) -> bool {
+    match (a, b) {
+        (Node::Calc(i, x), Node::Calc(k, y)) => {
+            let (c, d) = (&calcs[*i], &calcs[*k]);
+            c.label == d.label
+                && c.args == d.args
+                // The names in the expression are numbered; what they stand
+                // for is what has to match.
+                && c.names.iter().map(|n| &n.1).eq(d.names.iter().map(|n| &n.1))
+                && c.ty == d.ty
+                && x.len() == y.len()
+                && x.iter().zip(y).all(|(x, y)| alike(x, y, calcs))
+        }
+        _ => a == b,
     }
 }
 
@@ -660,6 +833,31 @@ impl<'a> Iterator for KeptRows<'a> {
     }
 }
 
+/// The values of a kept row.
+fn values_of(row: Result<Cow<'_, Row>, DataError>) -> Result<Cow<'_, [Value]>, DataError> {
+    Ok(match row? {
+        Cow::Borrowed(r) => Cow::Borrowed(&r.values[..]),
+        Cow::Owned(r) => Cow::Owned(r.values),
+    })
+}
+
+/// The joined rows of one row, or why there are none.
+enum Either<A, B> {
+    One(A),
+    Many(B),
+}
+
+impl<T, A: Iterator<Item = T>, B: Iterator<Item = T>> Iterator for Either<A, B> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        match self {
+            Either::One(a) => a.next(),
+            Either::Many(b) => b.next(),
+        }
+    }
+}
+
 /// Why the plan could not give a result.
 pub(super) enum Failure {
     /// Left to SQLite: too many groups or distinct values for memory (it
@@ -678,9 +876,14 @@ fn err(e: impl Into<String>) -> DataError {
     DataError::new(Location::default(), e.into())
 }
 
+/// Where the rows of the second table of a join are, by their keys.
+type Matches = HashMap<Vec<u8>, Vec<usize>>;
+
 pub(super) struct Native {
     pub(super) plan: Plan,
-    pub(super) kept: Kept,
+    /// The rows of each table.
+    pub(super) kept: [Kept; 2],
+    matches: Option<Matches>,
     places: Places,
     memory: usize,
     /// Rows the filter let through (all, without one).
@@ -710,7 +913,8 @@ impl Native {
     pub(super) fn new(plan: Plan, places: Places, memory: usize) -> Native {
         Native {
             plan,
-            kept: Kept::default(),
+            kept: Default::default(),
+            matches: None,
             places,
             memory,
             passed: 0,
@@ -818,14 +1022,15 @@ impl Native {
     /// Rows after these cannot be part of the result, nor give an error.
     fn enough(&self) -> Option<u64> {
         let p = &self.plan;
-        (p.group.is_none() && !p.distinct && p.order.is_empty())
+        let whole = p.join.is_some() || p.group.is_some() || p.distinct;
+        (!whole && p.order.is_empty())
             .then(|| p.limit.map(|l| l.saturating_add(p.offset)))
             .flatten()
     }
 
     /// Takes one row of the input: its columns are those loaded, checked to
     /// be values SQLite can hold.
-    pub(super) fn add(&mut self, row: Row) -> Result<(), DataError> {
+    pub(super) fn add(&mut self, side: usize, row: Row) -> Result<(), DataError> {
         if self.enough().is_some_and(|n| self.passed >= n) {
             return Ok(());
         }
@@ -837,7 +1042,85 @@ impl Native {
             }
         }
         self.passed += 1;
-        self.kept.push(row, self.memory / 2)
+        // The first table of a join is read through once: less of it is
+        // held, so that a join takes little more memory than SQLite would.
+        let outer = self.plan.join.as_ref().is_some_and(|j| j.outer == side);
+        let budget = self.memory / if outer { 8 } else { 2 };
+        self.kept[side].push(row, budget)
+    }
+
+    /// The key of a row, or `None` for one with NULL in it, which matches
+    /// nothing.
+    fn join_key(
+        &self,
+        row: &[Value],
+        columns: impl Iterator<Item = usize>,
+        first: usize,
+    ) -> Result<Option<Vec<u8>>, DataError> {
+        let values = columns
+            .map(|i| values::to_sql(row[i].clone(), self.plan.columns[first + i]))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        let null = values.iter().any(|v| matches!(v, Sql::Null));
+        Ok((!null).then(|| key_bytes(&values)))
+    }
+
+    /// Reads the second table of a join into memory.
+    fn match_rows(&mut self) -> Result<(), Failure> {
+        let Some(join) = &self.plan.join else {
+            return Ok(());
+        };
+        let kept = &self.kept[join.inner];
+        if !kept.runs.is_empty() {
+            return Err(Failure::Left);
+        }
+        let mut at: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+        for (n, row) in kept.rows.iter().enumerate() {
+            let keys = join.keys.iter().map(|k| k.1);
+            if let Some(key) = self.join_key(&row.values, keys, join.widths.0)? {
+                at.entry(key).or_default().push(n);
+            }
+        }
+        self.matches = Some(at);
+        Ok(())
+    }
+
+    /// The rows the query reads: those of the one table, or the joined ones.
+    fn source(&self) -> Box<dyn Iterator<Item = Result<Cow<'_, [Value]>, DataError>> + '_> {
+        let (Some(join), Some(matches)) = (&self.plan.join, &self.matches) else {
+            return Box::new(self.kept[0].iter().map(values_of));
+        };
+        Box::new(self.kept[join.outer].iter().flat_map(move |row| {
+            let row = row.and_then(|row| {
+                let keys = join.keys.iter().map(|k| k.0);
+                Ok((self.join_key(&row.values, keys, 0)?, row))
+            });
+            let (key, row) = match row {
+                Ok(x) => x,
+                Err(e) => return Either::One(std::iter::once(Err(e))),
+            };
+            let found = key
+                .and_then(|k| matches.get(&k))
+                .map_or(&[][..], Vec::as_slice);
+            // A LEFT JOIN keeps a row without a match, with NULLs.
+            let unmatched = found.is_empty() && join.left;
+            let width = join.widths;
+            let joined = found
+                .iter()
+                .map(|&i| Some(&self.kept[join.inner].rows[i]))
+                .chain(unmatched.then_some(None))
+                .map(move |other| {
+                    let mut values = Vec::with_capacity(width.0 + width.1);
+                    values.extend_from_slice(&row.values);
+                    match other {
+                        Some(o) => values.extend_from_slice(&o.values),
+                        None => values.resize(width.0 + width.1, Value::Null),
+                    }
+                    Ok(Cow::Owned(values))
+                })
+                .collect::<Vec<_>>();
+            Either::Many(joined.into_iter())
+        }))
     }
 
     /// The values of the output, for the rows that the filter lets through.
@@ -849,7 +1132,7 @@ impl Native {
         // applied again, up to the same error.
         let filtered = self.plan.early && !self.failed;
         let mut n = 0u64;
-        self.kept.iter().filter_map(move |row| {
+        self.source().filter_map(move |row| {
             n += 1;
             if n.is_multiple_of(4096) && stop.iter().any(|s| s.load(Memory::Relaxed)) {
                 return Some(Err(err(crate::runner::CANCELLED)));
@@ -859,32 +1142,36 @@ impl Native {
                 Err(e) => return Some(Err(e)),
             };
             if !filtered {
-                match self.passes(&row.values) {
+                match self.passes(&row) {
                     Ok(true) => {}
                     Ok(false) => return None,
                     Err(e) => return Some(Err(e)),
                 }
             }
-            Some(self.project(&row.values))
+            Some(self.project(&row))
         })
     }
 
+    /// The values of one row of the result of a query without groups.
     fn project(&self, row: &[Value]) -> Result<Vec<Value>, DataError> {
-        self.plan
-            .items
-            .iter()
-            .zip(&self.plan.out)
-            .map(|(item, ty)| match item {
-                Item::Scalar(n) => self.value(n, row, *ty).map_err(err),
-                _ => Err(err("not a grouped query")),
-            })
-            .collect()
+        let p = &self.plan;
+        let mut values: Vec<Value> = Vec::with_capacity(p.items.len());
+        for (i, (item, ty)) in p.items.iter().zip(&p.out).enumerate() {
+            let value = match (item, p.same[i]) {
+                (_, Some(same)) => values[same].clone(),
+                (Item::Scalar(n), None) => self.value(n, row, *ty).map_err(err)?,
+                _ => return Err(err("not a grouped query")),
+            };
+            values.push(value);
+        }
+        Ok(values)
     }
 
     /// Does what can leave the query to SQLite, or fail before any row is
     /// given; [`Native::rows`] gives the result.
     pub(super) fn prepare(&mut self, stop: &[Arc<AtomicBool>]) -> Result<(), Failure> {
         let cancelled = || stop.iter().any(|s| s.load(Memory::Relaxed));
+        self.match_rows()?;
         if self.plan.group.is_some() || self.plan.distinct {
             if self.failed {
                 return Err(Failure::Left);
@@ -1067,9 +1354,9 @@ impl Native {
         let mut size = 0;
         let filtered = self.plan.early;
         let mut n = 0u64;
-        for row in self.kept.iter() {
+        for row in self.source() {
             let row = row?;
-            let row = &row.values[..];
+            let row = &row[..];
             n += 1;
             if n.is_multiple_of(4096) && stop() {
                 return Err(err(crate::runner::CANCELLED).into());
