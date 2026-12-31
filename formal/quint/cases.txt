@@ -1,13 +1,20 @@
-# The design as built.
-recovery_ok        at_most_once          pass
-recovery_ok        marker_means_written  pass
-recovery_ok        success_is_complete   pass
-recovery_ok        nothing_before_ready  pass
-recovery_ok        eventually_all        pass
+# The designs as built.
+recovery recovery_ok       at_most_once,marker_means_written,success_is_complete,nothing_before_ready pass
+recovery recovery_ok       eventually_all        pass
+atomic   atomic_ok         no_duplicate,no_loss,success_is_complete pass
+atomic   atomic_small      eventually_all        pass
+atomic   lookback_ok       no_duplicate,window_no_loss pass
 # Broken designs.
-separate_marker    at_most_once          violation
-no_unique_marker   at_most_once          violation
-ready_before_rows  marker_means_written  violation
-ready_before_rows  eventually_all        violation
-one_marker         success_is_complete   violation
-resume_not_ready   nothing_before_ready  violation
+recovery separate_marker   at_most_once          violation
+recovery no_unique_marker  at_most_once          violation
+recovery ready_before_rows marker_means_written  violation
+recovery ready_before_rows eventually_all        violation
+recovery one_marker        success_is_complete   violation
+recovery resume_not_ready  nothing_before_ready  violation
+atomic   ledger_first      no_loss               violation
+atomic   ledger_first      success_is_complete   violation
+atomic   ledger_first      eventually_all        violation
+atomic   split_commit      no_duplicate          violation
+atomic   no_fence          no_duplicate          violation
+atomic   no_lookback       window_no_loss        violation
+atomic   full_page_closes  window_no_loss        violation

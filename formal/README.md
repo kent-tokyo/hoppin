@@ -7,7 +7,7 @@ they do not cover, is in [docs/data-integrity.md](../docs/data-integrity.md).
 | Directory | Tool | Subject |
 |---|---|---|
 | [tla/](tla/README.md) | TLA+ (TLC) | Incremental loads, checkpoints, recovery, schedules, the step graph, approval, promotion, staged Snowflake replacement |
-| [quint/](quint/README.md) | Quint, Quint Connect | Resuming a stopped run, with traces of the model replayed on the `hoppin` command |
+| [quint/](quint/README.md) | Quint, Quint Connect | Resuming a stopped run and atomic incremental loads, with traces of the models replayed on the `hoppin` command |
 | [period/](period/README.md) | Lean 4 | The intervals a period selection covers |
 | [replace/](replace/README.md) | Lean 4 | Rows kept and replaced by a period replace |
 | [missing/](missing/README.md) | Lean 4 | What happens to a month with no file |

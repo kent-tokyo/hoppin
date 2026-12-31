@@ -5,6 +5,8 @@ on:
     paths: &paths
       - 'formal/quint/**'
       - 'crates/hoppin-engine/src/recovery.rs'
+      - 'crates/hoppin-engine/src/incremental.rs'
+      - 'crates/hoppin-engine/src/incremental/**'
       - 'crates/hoppin-engine/src/db_step.rs'
       - 'crates/hoppin-engine/src/db_step/writer.rs'
       - '.github/workflows/formal-quint.yml'

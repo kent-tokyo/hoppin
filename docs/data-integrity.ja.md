@@ -4,13 +4,13 @@
 
 取り込みが途中で止まる、2 回実行される、想定外のファイルが混ざる。こうしたときに行が抜けたり、二重に入ったりします。このページは、Hoppin が対処する状況と、それぞれで使う機能、形式手法で検証した範囲をまとめたものです。
 
-ここでいう形式手法は 2 つです。処理の順序（停止、同時実行、再試行で何が起きるか）を [TLA+](../formal/tla/README.md)（1 つの設計では [Quint](../formal/quint/README.md) も）でモデル検査すること。計算を [Lean 4](../formal/README.md) で証明し、実際のプログラムの結果と突き合わせること。どちらも該当部分の設計の検証であり、エンジン全体の証明ではありません。[限界](#限界)もあわせて読んでください。
+ここでいう形式手法は 2 つです。処理の順序（停止、同時実行、再試行で何が起きるか）を [TLA+](../formal/tla/README.md)（2 つの設計では [Quint](../formal/quint/README.md) も）でモデル検査すること。計算を [Lean 4](../formal/README.md) で証明し、実際のプログラムの結果と突き合わせること。どちらも該当部分の設計の検証であり、エンジン全体の証明ではありません。[限界](#限界)もあわせて読んでください。
 
 ## 状況ごとの対処
 
 | 起きうること | 使う機能 | 検証 |
 |---|---|---|
-| 増分ロードが途中で止まり、行が抜ける・二重に入る | [`--atomic-incremental`](recoverable-runs.ja.md#データベースの-atomic-増分実行) | TLA+ `AtomicIncremental` |
+| 増分ロードが途中で止まり、行が抜ける・二重に入る | [`--atomic-incremental`](recoverable-runs.ja.md#データベースの-atomic-増分実行) | TLA+ `AtomicIncremental`、Quint [atomic](../formal/quint/README.md) |
 | 通常の増分ロードで、書けていない行より先に読み取り位置が進む | 標準の動作。出力は upsert にする | TLA+ `Checkpoint` |
 | 増分ロードが行を読み直す、同じ値や NULL を持つ後から追加された行を飛ばす | 標準の動作。同じ値の行は [`incremental-key`](pipelines.ja.md#増分ロード) で区別する | Lean 4 の[読み取り位置](../formal/checkpoint/README.md) |
 | 集計・結合・`unique` が別々のキーを同じものとして扱う | パイプラインの実行 | Lean 4 の[キー](../formal/keys/README.md) |
@@ -69,6 +69,7 @@ flowchart LR
 | [TLA+ `AtomicIncremental`](../formal/tla/README.md) | [`hoppin-engine/src/incremental.rs`](../crates/hoppin-engine/src/incremental.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
 | [TLA+ `Checkpoint`](../formal/tla/README.md) | [`hoppin-engine/src/checkpoint.rs`](../crates/hoppin-engine/src/checkpoint.rs), [`hoppin-engine/src/runner.rs`](../crates/hoppin-engine/src/runner.rs), [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
 | [TLA+ `Recovery`](../formal/tla/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
+| [Quint `atomic`](../formal/quint/README.md) | [`hoppin-engine/src/incremental.rs`](../crates/hoppin-engine/src/incremental.rs) | モデルのランダムな実行経路を `hoppin` コマンドで再生 |
 | [Quint `recovery`](../formal/quint/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | モデルのランダムな実行経路を `hoppin` コマンドで再生 |
 | [TLA+ `Scheduler`](../formal/tla/README.md) | [`hoppin-server/src/schedule/tick.rs`](../crates/hoppin-server/src/schedule/tick.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |
 | [TLA+ `Graph`](../formal/tla/README.md) | [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | 壊した設計ごとの[テスト](../formal/tla/tests.txt) |

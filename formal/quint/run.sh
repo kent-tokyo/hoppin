@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Check the Quint models, check that each broken design is caught, and replay
 # traces of the models on the hoppin command. Needs Node.js 18+, Java 17+ and
-# Rust. `run.sh models` or `run.sh replay` runs only that part.
+# Rust. `run.sh models` or `run.sh replay` runs only that part, and
+# `run.sh replay atomic` only the replay of that model.
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$(cd ../.. && pwd)
 part=${1:-all}
+only=${2:-}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/hoppin
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 npm ci --prefix tool --ignore-scripts --no-audit --no-fund --loglevel=error >&2
 quint=$PWD/tool/node_modules/.bin/quint
-"$quint" typecheck recovery.qnt
+for spec in *.qnt; do "$quint" typecheck "$spec"; done
 
 models() {
   # TLC comes with Apalache. Quint would download it without a check.
@@ -30,16 +32,16 @@ models() {
   fi
   export QUINT_HOME=$cache/quint
 
-  # cases.txt: module, what is checked, and "pass" or "violation".
-  local failed=0 port=8830 module property expect
+  # cases.txt: model, module, what is checked, and "pass" or "violation".
+  local failed=0 port=8830 spec module property expect
   check() {
-    local module=$1 property=$2 expect=$3 port=$4 found
+    local spec=$1 module=$2 property=$3 expect=$4 port=$5 found
     local args=(--no-invariant --temporal "$property")
-    [ "$property" = eventually_all ] || args=(--invariants "$property")
+    [ "$property" = eventually_all ] || args=(--invariants ${property//,/ })
     local log=$work/$module-$property.log
     # Apalache writes _apalache-out into the current directory.
     mkdir "$work/$module-$property"
-    (cd "$work/$module-$property" && "$quint" verify "$work/recovery.qnt" --main "$module" \
+    (cd "$work/$module-$property" && "$quint" verify "$work/$spec.qnt" --main "$module" \
       --backend tlc --server-endpoint "localhost:$port" --verbosity 1 \
       "${args[@]}") >"$log" 2>&1 && found=pass || found=error
     if grep -q '\[violation\]' "$log"; then found=violation; fi
@@ -51,11 +53,11 @@ models() {
       return 1
     fi
   }
-  cp recovery.qnt "$work/"
+  cp ./*.qnt "$work/"
   local pids=()
-  while read -r module property expect; do
-    case $module in '' | '#'*) continue ;; esac
-    check "$module" "$property" "$expect" "$port" &
+  while read -r spec module property expect; do
+    case $spec in '' | '#'*) continue ;; esac
+    check "$spec" "$module" "$property" "$expect" "$port" &
     pids+=($!)
     port=$((port + 1))
     if [ ${#pids[@]} -ge 3 ]; then
@@ -75,15 +77,17 @@ replay() {
     "$quint" >"$work/bin/quint"
   chmod +x "$work/bin/quint"
   (cd "$root" && cargo build --locked -p hoppin --features fault-injection)
+  local tests=(--tests)
+  [ -z "$only" ] || tests=(--test "$only")
   local target=${CARGO_TARGET_DIR:-$root/target}
   # The same traces every time; another seed gives other traces.
   (cd replay && PATH="$work/bin:$PATH" HOPPIN_BIN="$target/debug/hoppin" \
     QUINT_SEED="${QUINT_SEED:-1}" QUINT_VERBOSE="${QUINT_VERBOSE:-0}" \
-    cargo test --locked --test recovery -- --nocapture)
+    cargo test --locked --no-fail-fast "${tests[@]}" -- --nocapture)
 }
 
 case $part in
   all) models && replay ;;
   models | replay) "$part" ;;
-  *) echo "usage: run.sh [models|replay]" >&2; exit 2 ;;
+  *) echo "usage: run.sh [models|replay [recovery|atomic]]" >&2; exit 2 ;;
 esac

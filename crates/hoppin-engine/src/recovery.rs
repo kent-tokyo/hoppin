@@ -744,13 +744,13 @@ pub fn prepare_captured_run(
 }
 
 /// Holds the process at a named point until the test lets it go on or kills
-/// it (`formal/quint`). `HOPPIN_TEST_RECOVERY_STEPS` names a directory: the
+/// it (`formal/quint`). `HOPPIN_TEST_STEPS` names a directory: the
 /// n-th point is written to `n` there, and `n.go` lets the process go on.
 #[cfg(feature = "fault-injection")]
-fn hold(point: &str, marker: &str) -> Result<(), String> {
+pub(crate) fn hold(point: &str, marker: &str) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static POINT: AtomicU64 = AtomicU64::new(0);
-    let Some(dir) = std::env::var_os("HOPPIN_TEST_RECOVERY_STEPS") else {
+    let Some(dir) = std::env::var_os("HOPPIN_TEST_STEPS") else {
         return Ok(());
     };
     let dir = Path::new(&dir);

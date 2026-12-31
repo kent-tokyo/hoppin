@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::checkpoint::{Kind, Lookback, Mark, Point, Saved, Settings};
 use crate::db_step::{self, DbWriter, Write};
 use crate::definition::{PipelineDef, Route, StepKind};
+#[cfg(feature = "fault-injection")]
+use crate::recovery::hold;
 use crate::recovery::{connection_digest, step_digest};
 use crate::runner::{self, RunOptions};
 use crate::transform::Outcome;
@@ -393,6 +395,8 @@ fn run_inner(
             }
             Some(active)
         } else {
+            #[cfg(feature = "fault-injection")]
+            hold("window", &format!(":{}", sequence + 1))?;
             // Choose U in the database's own tuple order. Retain H when no
             // current source row sorts after it, even if H was deleted.
             let previous = since.take();
@@ -487,6 +491,10 @@ fn run_inner(
             "SELECT *, {projection} FROM {} AS hoppin_input{filter} ORDER BY {sorting} LIMIT {batch_size}",
             dialect.quote_name(input_table)
         );
+        #[cfg(feature = "fault-injection")]
+        if !start_pending {
+            hold("read", &format!(":{}", sequence + 1))?;
+        }
         let mut source = db_step::open_source(input_url, Some(&query), None, None)?;
         let mut schema = source.schema().clone();
         let width = schema
@@ -556,6 +564,8 @@ fn run_inner(
             })
             .map_err(|e| e.to_string())?;
             let marker = format!("{prefix}{sequence:020}");
+            #[cfg(feature = "fault-injection")]
+            hold("write", &marker)?;
             let mut writer = DbWriter::start_with_identity(
                 output_url,
                 output_table,
@@ -572,6 +582,8 @@ fn run_inner(
             }
             #[cfg(feature = "fault-injection")]
             pause("HOPPIN_TEST_INCREMENTAL_PREPARED", sequence)?;
+            #[cfg(feature = "fault-injection")]
+            hold("transaction", &format!(":{sequence}"))?;
             writer.commit()?;
             #[cfg(feature = "fault-injection")]
             pause("HOPPIN_TEST_INCREMENTAL_COMMITTED", sequence)?;
@@ -634,6 +646,8 @@ fn run_inner(
         // out this stale snapshot before any output becomes visible.
         #[cfg(feature = "fault-injection")]
         pause("HOPPIN_TEST_INCREMENTAL_BEFORE_WRITE", sequence)?;
+        #[cfg(feature = "fault-injection")]
+        hold("write", &marker)?;
         let mut writer = DbWriter::start_with_identity(
             output_url,
             output_table,
@@ -655,6 +669,8 @@ fn run_inner(
         }
         #[cfg(feature = "fault-injection")]
         pause("HOPPIN_TEST_INCREMENTAL_PREPARED", sequence)?;
+        #[cfg(feature = "fault-injection")]
+        hold("transaction", &format!(":{sequence}"))?;
         report.rows += writer.commit()?;
         #[cfg(feature = "fault-injection")]
         pause("HOPPIN_TEST_INCREMENTAL_COMMITTED", sequence)?;
