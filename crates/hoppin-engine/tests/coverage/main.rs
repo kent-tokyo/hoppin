@@ -12,6 +12,7 @@ mod falkordb_stand_in;
 mod ftp_stand_in;
 mod http_stand_ins;
 mod incremental_refusals;
+mod input_refusals;
 mod legacy_formats;
 mod parquet_types;
 mod reject_replay;
