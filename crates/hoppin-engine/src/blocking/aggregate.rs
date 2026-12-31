@@ -542,7 +542,12 @@ impl State {
                 None => Value::Null,
                 Some(Num::Float(f)) => Value::Float(f / c as f64),
                 Some(n) => match n.dec() {
-                    Some(d) if divide(d, Decimal::from(c)).is_ok() => {
+                    // Hop's mean is rounded on its own, below.
+                    Some(d)
+                        if divide(d, Decimal::from(c)).is_ok_and(|q| {
+                            f == AggFn::AvgHop || has_the_places(q, d, Decimal::from(c))
+                        }) =>
+                    {
                         let mut mean =
                             divide(d, Decimal::from(c)).map_err(|e| format!("avg(): {e}"))?;
                         if f == AggFn::AvgHop {

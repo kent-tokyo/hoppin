@@ -1,9 +1,10 @@
-"""Writes decimal38.csv: values of up to 38 digits, as a Snowflake
+"""Writes decimal38.csv.gz: values of up to 38 digits, as a Snowflake
 NUMBER(38, s) holds, and what Python's decimal module gives for them.
 
     python3 fixtures/precision/make.py
 """
 
+import gzip
 import pathlib
 import random
 from decimal import (ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_EVEN,
@@ -36,14 +37,25 @@ def rounded(d, places, how):
     return d.quantize(step, rounding=how) if -d.as_tuple().exponent > places else d
 
 
-rows = ["id,a,b,c,p,add,sub,mul,round,even,up,down,floor,ceil,abs"]
-for i in range(200):
+def quotient(a, b):
+    """`/`: 10 places, more below 0.1 so that 10 digits are left."""
+    if b == 0:
+        return None
+    q = a / b
+    places = 10 if q == 0 else max(10, 9 - q.adjusted())
+    return q.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
+rows = ["id,a,b,c,p,add,sub,mul,div,round,even,up,down,floor,ceil,abs"]
+for i in range(10_000):
     a, b, p = number(30, 8), number(6, 2), random.randint(-4, 8)
     # Small enough for the product to stay within 38 digits.
     c = number(20, 8)
-    results = [a + b, a - b, c * b]
+    results = [a + b, a - b, c * b, quotient(c, b)]
     results += [rounded(a, p, how) for how in
                 (ROUND_HALF_UP, ROUND_HALF_EVEN, ROUND_UP, ROUND_DOWN)]
     results += [a.to_integral_value(ROUND_FLOOR), a.to_integral_value(ROUND_CEILING), abs(a)]
-    rows.append(",".join([str(i), text(a), text(b), text(c), str(p)] + [text(r) for r in results]))
-pathlib.Path(__file__).with_name("decimal38.csv").write_text("\n".join(rows) + "\n")
+    rows.append(",".join([str(i), text(a), text(b), text(c), str(p)] + ["" if r is None else text(r) for r in results]))
+# No time in the header, so that the same rows give the same file.
+data = gzip.compress(("\n".join(rows) + "\n").encode(), mtime=0)
+pathlib.Path(__file__).with_name("decimal38.csv.gz").write_bytes(data)

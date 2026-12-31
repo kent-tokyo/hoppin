@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `elasticsearch-output` writes objects back into `geo_point`, `object`,
   `nested` and similar fields, which the input reads as JSON text. A
   `geo_point` was refused.
+- `/` and `avg` of very large or very small quotients (from about 10^15, depending on the divisor) could keep fewer than 10 places, or be rounded twice; they are now calculated with 38 digits.
 
 ## [0.8.41] - 2026-12-31
 

@@ -32,7 +32,8 @@ use hoppin_core::limits::step_memory;
 use rust_decimal::Decimal;
 
 use crate::expr::{
-    Arith, DIV_SCALE, Expr, Num, dec_value, divide, exact, exact_add, num, numeric, operand,
+    Arith, DIV_SCALE, Expr, Num, dec_value, divide, exact, exact_add, has_the_places, num, numeric,
+    operand,
 };
 use crate::held::Held;
 use crate::spill::{
