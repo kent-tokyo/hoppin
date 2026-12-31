@@ -290,3 +290,39 @@ fn geopackage_shapes_of_every_kind() {
     std::fs::write(d.join("a.gpkg"), "x".repeat(200)).unwrap();
     assert!(csv(&d, input).unwrap_err().contains("not an SQLite file"));
 }
+
+/// `plain.sav`, `wide.sav` and `wide.zsav` were written by pyreadstat:
+/// long names, a 700-byte string, labels, and each way of compressing.
+#[test]
+fn spss_long_strings_and_compression() {
+    let long = format!("{}{}", "あ".repeat(100), "x".repeat(400));
+    for (file, rows) in [("plain.sav", 3), ("wide.sav", 3), ("wide.zsav", 6000)] {
+        let d = folder(file, file);
+        let input = format!("type = \"spss-input\"\nfile = \"{file}\"");
+        let text = csv(&d, &input).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), rows + 1, "{file}");
+        assert_eq!(lines[0], "a_rather_long_variable_name,note,day,seen,at");
+        assert!(
+            lines[1].starts_with("1,short,2026-01-02,2026-01-02"),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[3].contains(&long), "{file}: {}", lines[3]);
+        assert!(lines[3].contains("1969-07-20"), "{file}");
+
+        let picked = csv(&d, &format!("{input}\ncolumns = [\"at\"]")).unwrap();
+        assert!(picked.starts_with("at\n01:02:03\n"), "{picked}");
+        let error = csv(&d, &format!("{input}\nencoding = \"nope\"")).unwrap_err();
+        assert!(error.contains("unknown encoding"), "{error}");
+
+        let whole = std::fs::read(d.join(file)).unwrap();
+        for keep in [2, 100, whole.len() / 2] {
+            std::fs::write(d.join(file), &whole[..keep]).unwrap();
+            assert!(csv(&d, &input).is_err(), "{file} cut to {keep}");
+        }
+        std::fs::write(d.join(file), "not an SPSS file at all").unwrap();
+        let error = csv(&d, &input).unwrap_err();
+        assert!(error.contains("does not start"), "{error}");
+    }
+}
