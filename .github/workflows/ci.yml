@@ -201,12 +201,19 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # Saving the cache took minutes and the next run rarely found it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
       - run: cargo test --workspace --locked --no-fail-fast --features hoppin/javascript
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      # The Intel runner is the slowest and came near the time limit: the
+      # package is built and tested there when a release builds its wheels.
+      - if: matrix.os != 'macos-15-intel'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Python package
+        if: matrix.os != 'macos-15-intel'
         shell: bash
         run: |
           python -m venv .venv
