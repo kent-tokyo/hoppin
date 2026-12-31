@@ -567,10 +567,12 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                 .map(str::parse)
                 .transpose()
                 .map_err(|e: String| err(format!("`range`: {e}")))?;
+            // `*` cannot be a sheet's name: every sheet, one after another.
+            let every = sheet.as_deref() == Some("*");
             let options = ExcelOptions {
                 range,
                 xlsx_calamine: *xlsx_calamine,
-                sheet: sheet.clone().map(SheetRef::Name),
+                sheet: sheet.clone().filter(|_| !every).map(SheetRef::Name),
                 header: match header_row {
                     None => HeaderRow::Auto,
                     Some(0) => HeaderRow::None,
@@ -578,8 +580,12 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                 },
                 ..ExcelOptions::default()
             };
-            let source: Box<dyn RecordSource> =
-                Box::new(ExcelSource::open(path, options).map_err(|e| err(e.to_string()))?);
+            let source = if every {
+                ExcelSource::open_sheets(path, options, &SheetSelection::All, None)
+            } else {
+                ExcelSource::open(path, options)
+            };
+            let source: Box<dyn RecordSource> = Box::new(source.map_err(|e| err(e.to_string()))?);
             if columns.is_empty() {
                 source
             } else {

@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Importing: an Excel input whose sheet has no name reads every sheet, as Hop
+  does (only the first sheet was read).
+
 - Importing: a Text File Output number field with a decimal symbol and no
   format is now written with that symbol, as Hop does (it was written with
   `.`). A precision without a length, which Hop ignores, is accepted.

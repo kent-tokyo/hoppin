@@ -290,10 +290,13 @@ fn excel_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, S
     if sheets.len() > 1 {
         return Err("reads several sheets; one sheet per pipeline for now".into());
     }
-    let sheet = sheets
-        .first()
-        .and_then(|s| s.text_of("name"))
-        .map(str::to_string);
+    // A sheet without a name stands for every sheet.
+    let sheet = sheets.first().map(|s| {
+        s.text_of("name")
+            .filter(|n| !n.is_empty())
+            .unwrap_or("*")
+            .to_string()
+    });
     // Hop's sheet coordinates are zero-based; the engine uses a
     // one-based, open-ended cell range. Preserve the row offset even
     // when the sheet has no header.
