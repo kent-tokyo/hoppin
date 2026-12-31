@@ -1,6 +1,7 @@
 //! Rounding, arithmetic and random values.
 
 use super::*;
+use crate::expr::{Arith, exact, operand};
 
 impl Func {
     pub(super) fn eval_numbers(&self, c: &Call) -> Result<Value, String> {
@@ -9,7 +10,7 @@ impl Func {
         Ok(match self.f {
             F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown | F::HopRound => {
                 let v = c.arg(0)?;
-                let Some(n) = num(&args[0], &v)? else {
+                let Some(n) = operand(&args[0], &v)? else {
                     return Ok(Value::Null);
                 };
                 let places = match args.get(1) {
@@ -30,7 +31,7 @@ impl Func {
                             Num::Int(i) => i < 0,
                             Num::Float(f) => f < 0.0,
                             Num::Dec(d) => d.is_sign_negative(),
-                            Num::Wide(_) => false,
+                            Num::Wide(w) => w.is_negative(),
                         };
                         if negative {
                             RoundingStrategy::MidpointTowardZero
@@ -44,7 +45,7 @@ impl Func {
             }
             F::Floor | F::Ceil => {
                 let v = c.arg(0)?;
-                match num(&args[0], &v)? {
+                match operand(&args[0], &v)? {
                     None => Value::Null,
                     Some(Num::Int(i)) => Value::Int(i),
                     Some(Num::Float(f)) => Value::Float(if self.f == F::Floor {
@@ -52,7 +53,14 @@ impl Func {
                     } else {
                         f.ceil()
                     }),
-                    Some(Num::Wide(_)) => return Err("number out of range".into()),
+                    Some(Num::Wide(w)) => wide_value(w.round(
+                        0,
+                        if self.f == F::Floor {
+                            RoundingStrategy::ToNegativeInfinity
+                        } else {
+                            RoundingStrategy::ToPositiveInfinity
+                        },
+                    ))?,
                     Some(Num::Dec(d)) => dec_value(unsigned_zero(if self.f == F::Floor {
                         d.floor()
                     } else {
@@ -62,7 +70,7 @@ impl Func {
             }
             F::Abs => {
                 let v = c.arg(0)?;
-                match num(&args[0], &v)? {
+                match operand(&args[0], &v)? {
                     None => Value::Null,
                     Some(Num::Int(i)) => match i.checked_abs() {
                         Some(a) => Value::Int(a),
@@ -70,7 +78,8 @@ impl Func {
                     },
                     Some(Num::Float(f)) => Value::Float(f.abs()),
                     Some(Num::Dec(d)) => dec_value(d.abs()),
-                    Some(Num::Wide(_)) => return Err("number out of range".into()),
+                    Some(Num::Wide(w)) if w.is_negative() => Value::Decimal(w.neg().to_string()),
+                    Some(Num::Wide(w)) => Value::Decimal(w.to_string()),
                 }
             }
             F::Power
@@ -80,20 +89,21 @@ impl Func {
                 // (0.1 ^ 3 is 0.001, not 0.0010000000000000002).
                 let n = exact_exponent(args).expect("checked");
                 let v = args[0].value(row)?;
-                match num(&args[0], &v)? {
+                match operand(&args[0], &v)? {
                     None => Value::Null,
                     Some(Num::Int(i)) => Value::Int(i.checked_pow(n).ok_or_else(|| {
                         format!("power(): {i} to the power {n} is too large for an integer")
                     })?),
                     Some(x) => {
-                        let d = x.dec().ok_or("power(): not a number")?;
-                        let mut r = rust_decimal::Decimal::ONE;
+                        let mut r = Num::Int(1);
                         for _ in 0..n {
-                            r = r.checked_mul(d).ok_or_else(|| {
-                                format!("power(): {d} to the power {n} is too large for a decimal")
-                            })?;
+                            let v = exact(r, Arith::Mul, x).map_err(|e| format!("power(): {e}"))?;
+                            r = operand(&args[0], &v)?.ok_or("power(): not a number")?;
                         }
-                        Num::Dec(r.normalize()).value()
+                        match r {
+                            Num::Dec(d) => Num::Dec(d.normalize()).value(),
+                            r => r.value(),
+                        }
                     }
                 }
             }
