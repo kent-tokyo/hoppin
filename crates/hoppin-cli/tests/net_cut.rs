@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod common;
 use common::hoppin;
+#[allow(dead_code)]
 #[path = "common/rows.rs"]
 mod rows;
 use rows::{assert_loaded, create, input, sql};
