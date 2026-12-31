@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.41] - 2026-12-31
+
 ### Added
 
 - Importing: a REST or HTTP client with no hop leading to it makes its one
@@ -1955,7 +1957,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.40...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.41...HEAD
+[0.8.41]: https://github.com/kent-tokyo/hoppin/compare/v0.8.40...v0.8.41
 [0.8.40]: https://github.com/kent-tokyo/hoppin/compare/v0.8.39...v0.8.40
 [0.8.39]: https://github.com/kent-tokyo/hoppin/compare/v0.8.38...v0.8.39
 [0.8.38]: https://github.com/kent-tokyo/hoppin/compare/v0.8.37...v0.8.38
