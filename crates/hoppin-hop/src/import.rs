@@ -207,6 +207,21 @@ fn convert_with_year_guards(
                 v
             })
         };
+        // A Dummy that nothing leads to passes on no rows in Hop. Here a
+        // step that passes rows needs an input, so it becomes a source of
+        // none.
+        let converted = converted.map(|mut v| {
+            if s.type_id == "Dummy" && unfed(file, &s.name) {
+                notes.push(format!(
+                    "{}: no hop leads to this Dummy, so no rows come from it",
+                    s.name
+                ));
+                if let Some(step) = v.iter_mut().find(|d| d.name == s.name) {
+                    step.kind = no_rows();
+                }
+            }
+            v
+        });
         // In a draft, a placeholder stands for what cannot be converted.
         let converted = converted.or_else(|e| {
             if !file.draft {
@@ -265,11 +280,7 @@ fn convert_with_year_guards(
         notes.push("the pipeline has no transforms; it does nothing".into());
         steps.push(StepDef {
             name: "nothing".into(),
-            kind: StepKind::DataGrid {
-                columns: vec!["nothing".into()],
-                rows: Vec::new(),
-                repeat: 1,
-            },
+            kind: no_rows(),
             note: None,
         });
     }
@@ -324,6 +335,21 @@ fn convert_with_year_guards(
         spread(&mut i.definition.layout, &mut i.definition.canvas_notes);
         i
     })
+}
+
+/// A source that makes no rows.
+fn no_rows() -> StepKind {
+    StepKind::DataGrid {
+        columns: vec!["nothing".into()],
+        rows: Vec::new(),
+        repeat: 1,
+    }
+}
+
+/// Whether no enabled hop and no error route leads to the step.
+fn unfed(file: &HopFile, name: &str) -> bool {
+    !file.enabled_hops().any(|h| h.to == name)
+        && !file.error_routes.iter().any(|(_, to)| to == name)
 }
 
 /// `sftp://user:secret@host/x` → `sftp://user@host/x`; `None` when there is

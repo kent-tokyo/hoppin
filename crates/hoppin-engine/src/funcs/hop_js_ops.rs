@@ -313,8 +313,17 @@ impl Func {
     pub(super) fn eval_js(&self, c: &Call) -> Result<Value, String> {
         let op = c.text(0)?.unwrap_or_default();
         let a = c.arg(1)?;
-        let arg = |i: usize| c.arg(i);
-        let flag = |i: usize| -> Result<i64, String> { Ok(c.int(i)?.unwrap_or(0)) };
+        // `hop_js` takes 2 to 4 values; how many depends on the operator.
+        let arg = |i: usize| match c.args.get(i) {
+            Some(_) => c.arg(i),
+            None => Err(format!("hop_js(): `{op}` needs another value")),
+        };
+        let flag = |i: usize| -> Result<i64, String> {
+            Ok(match c.args.get(i) {
+                Some(_) => c.int(i)?.unwrap_or(0),
+                None => 0,
+            })
+        };
         Ok(match op.as_str() {
             "add" => {
                 let b = arg(2)?;

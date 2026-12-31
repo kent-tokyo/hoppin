@@ -3,9 +3,10 @@ use std::cmp::Ordering;
 use std::path::PathBuf;
 
 use crate::blocking::{Aggregate, GroupBy};
-use crate::spill::{DEFAULT_MEMORY, Run, cmp_values, row_size};
+use crate::spill::{Run, cmp_values, row_size};
 use crate::transform::{Outcome, Rows, Transform};
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+use hoppin_core::limits::step_memory;
 
 pub struct GroupByAll {
     group: Vec<String>,
@@ -31,7 +32,7 @@ impl GroupByAll {
         memory: Option<usize>,
         line_number: Option<String>,
     ) -> Self {
-        let budget = memory.unwrap_or(DEFAULT_MEMORY).max(2) / 2;
+        let budget = memory.unwrap_or_else(step_memory).max(2) / 2;
         let internal = "__hoppin_group_run".to_string();
         Self {
             group,

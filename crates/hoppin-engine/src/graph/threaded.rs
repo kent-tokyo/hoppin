@@ -47,8 +47,11 @@ impl Encoders {
     /// `None` when the output cannot encode apart from writing, or there is
     /// no CPU for it beside the rows' and the writer's.
     fn start(out: &dyn FileOut) -> Option<Encoders> {
-        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let n = cpus.saturating_sub(1).min(MOST_ENCODERS);
+        let beside = hoppin_core::limits::threads().saturating_sub(1);
+        let n = match hoppin_core::limits::asked_threads() {
+            Some(_) => beside,
+            None => beside.min(MOST_ENCODERS),
+        };
         if n < 2 {
             return None;
         }

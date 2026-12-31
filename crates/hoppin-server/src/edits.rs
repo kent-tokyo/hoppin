@@ -63,6 +63,7 @@ const ROW_STEPS: &[&str] = &[
     "clone-rows",
     "detect-last-row",
     "json-explode",
+    "xml-explode",
     "yaml-fields",
     "csv-fields",
     "hop-field-split",

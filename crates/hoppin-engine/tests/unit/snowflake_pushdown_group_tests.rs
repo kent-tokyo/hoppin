@@ -32,6 +32,7 @@ table = "{target}"
 }
 fn plan(def: &PipelineDef) -> Plan {
     Plan {
+        how: Vec::new(),
         functions: Vec::new(),
         base_dir: Default::default(),
         steps: def.order().unwrap().into_iter().cloned().collect(),

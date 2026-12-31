@@ -680,8 +680,8 @@ fn parse_step(
         | "sftp-upload" => external::step(&f)?,
         "select" | "remove" | "copy-field" | "set-constant" | "rename" | "constant" | "cast"
         | "calc" | "map" | "if-null" | "flatten" | "split" | "split-rows" | "file-exists"
-        | "json-explode" | "yaml-fields" | "hop-field-split" | "csv-fields" | "json-group"
-        | "javascript" | "mask" | "if-null-type" => fields::step(&f)?,
+        | "json-explode" | "xml-explode" | "yaml-fields" | "hop-field-split" | "csv-fields"
+        | "json-group" | "javascript" | "mask" | "if-null-type" => fields::step(&f)?,
         "filter" | "hop-row-status" | "hop-year-guard" | "sort" | "group-by" | "group-by-all"
         | "unique" | "unique-consecutive" | "join" | "lookup" | "db-lookup" | "switch"
         | "append" | "detect-last-row" | "clone-rows" | "sequence" | "window" | "sql"

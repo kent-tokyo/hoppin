@@ -39,7 +39,7 @@ impl Diff {
         flag: String,
         memory: Option<usize>,
     ) -> Diff {
-        let half = memory.unwrap_or(DEFAULT_MEMORY) / 2;
+        let half = memory.unwrap_or_else(step_memory) / 2;
         let sort = || Sort::new(keys.iter().map(|c| SortKey::plain(c)).collect(), Some(half));
         Diff {
             reference: sort(),

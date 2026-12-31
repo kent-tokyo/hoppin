@@ -679,8 +679,7 @@ impl JsonSource {
                 })
                 .collect()
         };
-        let threads = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
+        let threads = hoppin_core::limits::threads()
             .min(4)
             .min(lines.len() / PER_THREAD)
             .max(1);

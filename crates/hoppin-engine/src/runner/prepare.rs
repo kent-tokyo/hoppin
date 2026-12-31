@@ -668,6 +668,7 @@ pub(super) fn prepare(
     let mut distribute: Vec<String> = def.distribute.iter().cloned().collect();
     distribute.retain(|d| steps.iter().any(|s| s.name == *d));
     Ok(Plan {
+        how: Vec::new(),
         steps,
         base_dir: opts.base_dir.clone(),
         functions,

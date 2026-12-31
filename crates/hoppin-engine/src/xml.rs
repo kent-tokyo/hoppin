@@ -213,12 +213,21 @@ impl XmlSource {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let reader: Box<dyn BufRead + Send> = Box::new(std::io::BufReader::new(file));
+        Self::read(name, reader, loop_path, fields)
+    }
+
+    fn read(
+        name: String,
+        mut inner: Box<dyn BufRead + Send>,
+        loop_path: &str,
+        fields: &[(String, String)],
+    ) -> Result<XmlSource, String> {
         let (loop_steps, anchored) = loop_steps(loop_path)?;
         let mut paths = Vec::new();
         for (_, p) in fields {
             paths.push(field_path(p)?);
         }
-        let mut inner: Box<dyn BufRead + Send> = Box::new(std::io::BufReader::new(file));
         // Skip a UTF-8 byte order mark.
         if inner
             .fill_buf()
@@ -463,6 +472,101 @@ impl RecordSource for XmlSource {
 
     fn name(&self) -> String {
         self.name.clone()
+    }
+}
+
+/// `xml-explode`: one row for every element the loop path finds in the XML
+/// a column holds (or in the file it names), with the columns the field paths
+/// read added, as Hop's "Get data from XML" does with a field as its source.
+/// A row whose XML holds no such element makes none.
+pub struct XmlExplode {
+    column: String,
+    loop_path: String,
+    fields: Vec<(String, String)>,
+    from_file: bool,
+    index: usize,
+}
+
+impl XmlExplode {
+    pub fn new(
+        column: String,
+        loop_path: String,
+        fields: Vec<(String, String)>,
+        from_file: bool,
+    ) -> Result<XmlExplode, String> {
+        check(&loop_path, &fields)?;
+        Ok(XmlExplode {
+            column,
+            loop_path,
+            fields,
+            from_file,
+            index: 0,
+        })
+    }
+
+    fn rows(&self, value: &str, row: &Row) -> Result<Vec<Row>, String> {
+        let mut source = if self.from_file {
+            let path = value.strip_prefix("file://").unwrap_or(value);
+            XmlSource::open(std::path::Path::new(path), &self.loop_path, &self.fields)
+                .map_err(|e| format!("{path}: {e}"))?
+        } else {
+            let text = std::io::Cursor::new(value.as_bytes().to_vec());
+            XmlSource::read(
+                self.column.clone(),
+                Box::new(text),
+                &self.loop_path,
+                &self.fields,
+            )?
+        };
+        let mut rows = Vec::new();
+        while let Some(item) = source.next_item().map_err(|e| e.to_string())? {
+            if let Item::Row(found) = item {
+                let mut values = row.values.clone();
+                values.extend(found.values);
+                rows.push(Row {
+                    row: row.row,
+                    values,
+                });
+            }
+        }
+        Ok(rows)
+    }
+}
+
+impl crate::transform::Transform for XmlExplode {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = input.index_of(&self.column).ok_or_else(|| {
+            DataError::new(
+                Location::default(),
+                crate::suggest::unknown_column(&self.column, input),
+            )
+        })?;
+        let mut fields = input.fields.clone();
+        for (name, _) in &self.fields {
+            if fields.iter().any(|f| &f.name == name) {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!("the rows already have a column `{name}`; use another name"),
+                ));
+            }
+            fields.push(Field::new(name, DataType::String));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<crate::transform::Outcome, DataError> {
+        let value = match &row.values[self.index] {
+            Value::Null => String::new(),
+            v => v.to_string(),
+        };
+        // Hop stops on an empty field.
+        let rows = if value.trim().is_empty() {
+            Err("the XML column is empty".to_string())
+        } else {
+            self.rows(&value, &row)
+        };
+        rows.map(crate::transform::Outcome::Many)
+            .map_err(|e| DataError::new(Location::default(), format!("`{}`: {e}", self.column)))
     }
 }
 

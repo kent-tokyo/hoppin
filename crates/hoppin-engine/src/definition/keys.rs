@@ -342,6 +342,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
         "file-exists" => &["column", "result", "file-type"],
+        "xml-explode" => &["column", "loop", "fields", "from-file"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],

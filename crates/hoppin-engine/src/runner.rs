@@ -440,6 +440,9 @@ pub struct Plan {
     /// Columns each step produces (for an output: the columns it writes),
     /// same order as `steps`.
     pub schemas: Vec<Schema>,
+    /// How each step will do its work, where it has something to say (a
+    /// `sql` step: with or without SQLite).
+    pub how: Vec<Option<String>>,
     /// Incremental inputs.
     pub checkpoints: Vec<crate::checkpoint::Point>,
 }

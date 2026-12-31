@@ -121,7 +121,8 @@ impl<R: Read> Lines<R> {
 
 /// `text` with each `separator` outside quoted fields replaced by
 /// [`UNIT_SEPARATOR`], and whether a quoted field is still open at its end.
-/// A quote opens a field only at its start, as the CSV parser reads it.
+/// A quote opens a field only at its start, as the CSV parser reads it; a
+/// `\r` alone ends a row, too.
 fn split_quoted(text: &str, separator: &str, quote: u8, mut quoted: bool) -> (Vec<u8>, bool) {
     let (bytes, separator) = (text.as_bytes(), separator.as_bytes());
     let mut out = Vec::with_capacity(bytes.len());
@@ -145,7 +146,7 @@ fn split_quoted(text: &str, separator: &str, quote: u8, mut quoted: bool) -> (Ve
                 quoted = true;
             }
         }
-        field_start = false;
+        field_start = !quoted && byte == b'\r';
         out.push(byte);
         at += 1;
     }
@@ -154,6 +155,7 @@ fn split_quoted(text: &str, separator: &str, quote: u8, mut quoted: bool) -> (Ve
 
 /// Whether a quoted field is still open after `line`. As the CSV parser reads
 /// it, a quote opens a field only at its start: in `5" pipe` it is a character.
+/// A `\r` alone ends a row, so a field starts after it.
 fn open_after(line: &[u8], delimiter: u8, quote: u8, mut quoted: bool) -> bool {
     let mut field_start = !quoted;
     let mut at = 0;
@@ -168,7 +170,7 @@ fn open_after(line: &[u8], delimiter: u8, quote: u8, mut quoted: bool) -> bool {
                 quoted = true;
             }
         }
-        field_start = !quoted && byte == delimiter;
+        field_start = !quoted && (byte == delimiter || byte == b'\r');
         at += 1;
     }
     quoted
@@ -202,7 +204,7 @@ fn mark(line: &[u8], marked: &[u8], delimiter: u8, quote: u8, mut quoted: bool) 
                 quoted = true;
             }
         }
-        field_start = !quoted && byte == delimiter;
+        field_start = !quoted && (byte == delimiter || byte == b'\r');
         out.push(byte);
         at += 1;
     }
@@ -232,3 +234,7 @@ impl<R: Read> Read for Lines<R> {
 #[cfg(test)]
 #[path = "../tests/unit/lines_tests.rs"]
 mod tests;
+
+#[cfg(kani)]
+#[path = "../tests/kani/lines.rs"]
+mod proofs;

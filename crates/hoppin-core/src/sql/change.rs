@@ -74,7 +74,7 @@ impl Comparison {
             Some(bp) => Some(bp),
             None if old == 0 => None,
             None => {
-                let bp = (i128::from(new) - i128::from(old)) * 10_000 / i128::from(old.abs());
+                let bp = (i128::from(new) - i128::from(old)) * 10_000 / i128::from(old).abs();
                 Some(bp.clamp(-i128::from(CLAMP_BP), i128::from(CLAMP_BP)) as i64)
             }
         };
@@ -263,3 +263,7 @@ fn int_of(d: Dialect, expr: &str) -> String {
 #[cfg(test)]
 #[path = "../../tests/unit/sql_change_tests.rs"]
 mod tests;
+
+#[cfg(kani)]
+#[path = "../../tests/kani/change.rs"]
+mod proofs;

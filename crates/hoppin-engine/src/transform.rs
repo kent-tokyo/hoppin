@@ -99,6 +99,11 @@ pub trait Transform {
 
     /// Called once after the last row: the rows held back
     /// ([`Outcome::Hold`]), in order.
+    /// How the step will do its work, for `run --check`, when there is more
+    /// than one way. Known after [`Transform::output_schema`].
+    fn explain(&self) -> Option<String> {
+        None
+    }
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         Ok(Box::new(std::iter::empty()))
     }

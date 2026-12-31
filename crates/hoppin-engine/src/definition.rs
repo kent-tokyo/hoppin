@@ -605,6 +605,14 @@ pub enum StepKind {
     },
     /// One row per element of a JSON array held as text in a column (see
     /// [`crate::json::JsonExplode`]).
+    /// One row per XML element found in a column, or in the file it names
+    /// (see [`crate::xml::XmlExplode`]).
+    XmlExplode {
+        column: String,
+        r#loop: String,
+        fields: Vec<(String, String)>,
+        from_file: bool,
+    },
     JsonExplode {
         column: String,
         /// Path to the array inside the JSON (`items`, `$.data.items`).
@@ -931,6 +939,7 @@ pub const STEP_TYPES: &[&str] = &[
     "file-exists",
     "detect-last-row",
     "json-explode",
+    "xml-explode",
     "yaml-fields",
     "csv-fields",
     "hop-field-split",
@@ -1105,6 +1114,7 @@ impl StepKind {
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::FileExists { .. } => "file-exists",
             StepKind::JsonExplode { .. } => "json-explode",
+            StepKind::XmlExplode { .. } => "xml-explode",
             StepKind::YamlFields { .. } => "yaml-fields",
             StepKind::CsvFields { .. } => "csv-fields",
             StepKind::HopFieldSplit { .. } => "hop-field-split",

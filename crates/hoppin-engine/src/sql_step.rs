@@ -175,6 +175,8 @@ pub struct SqlStep {
     /// plan leaves the result to SQLite.
     native: Option<native::Native>,
     fallback: Option<Connection>,
+    /// How the query is run, for [`Transform::explain`].
+    how: String,
     /// Off to have SQLite run every query.
     simple: bool,
     stop: Arc<AtomicBool>,
@@ -223,6 +225,7 @@ impl SqlStep {
             loaded: 0,
             native: None,
             fallback: None,
+            how: String::new(),
             simple: true,
             stop: Arc::default(),
             cancel: None,
@@ -303,6 +306,21 @@ impl SqlStep {
             })
             .transpose()?
             .flatten();
+        self.how = match &plan {
+            Some(_) => "without SQLite (SQLite takes over if the result does not fit in \
+                        memory, or to report an error)"
+                .into(),
+            None => {
+                let why = if self.second.is_some() {
+                    "two input tables"
+                } else if c.volatile {
+                    "values that change from one row to the next (random, now, uuid)"
+                } else {
+                    native::why_not(&c.sql)
+                };
+                format!("in SQLite: {why}")
+            }
+        };
         self.select = c.sql;
         match plan {
             Some(plan) => {
@@ -515,6 +533,10 @@ impl Transform for SqlStep {
     fn set_control(&mut self, stop: Arc<AtomicBool>, cancel: Option<Arc<AtomicBool>>) {
         self.stop = stop;
         self.cancel = cancel;
+    }
+
+    fn explain(&self) -> Option<String> {
+        Some(self.how.clone())
     }
 
     fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {

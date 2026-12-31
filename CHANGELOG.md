@@ -7,12 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.39] - 2026-12-31
+
 ### Added
 
+- `run --check` says for each `sql` step whether Hoppin runs the query itself or SQLite does, and why (`how` in the JSON output).
+- `hoppin run --threads N` (or `HOPPIN_THREADS`) sets how many threads a run
+  works with; 1 splits no work up and uses the least memory.
+  `--step-memory SIZE` (or `HOPPIN_STEP_MEMORY`) sets what sort, join and
+  other holding steps keep in memory before writing temporary files (default
+  256 MB). Outputs do not change. With 1,000,000 rows on 4 CPUs, `1g` took a
+  sort from 1.52 s to 1.18 s and a join from 1.48 s to 1.05 s, with about 100
+  and 220 MB more memory.
+- `xml-explode`: one row per XML element found in a column, or in the file it names; `hop import` reads "Get data from XML" with a field as its source.
+- `run_started()` in expressions; `hop import` reads "system date (fixed)" of Get system data.
+- [Kani](formal/kani/README.md) proofs of the Rust code for dates, periods,
+  decimal totals, quoted CSV values and Excel serial numbers, run weekly.
 - Quint models of `--recoverable`, `--resume` and `--atomic-incremental`
   (`formal/quint/`), whose traces are replayed on real `hoppin` processes: they
   are stopped and killed at the steps of the model, and files, database and
   exit are compared.
+
+### Changed
+
+- 4,080 pipelines are compared with Apache Hop (759 of them run a script); the compatibility report measures public Hop projects on GitHub.
+- A `sql` query with `ORDER BY` and a small `LIMIT` that Hoppin runs itself keeps only the first rows of the order instead of sorting every row.
+- `+`, `-`, `*`, `/` and `%` in expressions and in `sql`, and `sum` and `avg` of `group-by` and `sql`, keep up to 38 digits (they stopped with an error above 28). Functions such as `round` still read up to 28.
+
+### Fixed
+
+- `hop_js()` given fewer values than its operator needs now says so instead of
+  stopping the program.
+- A `sql` `SUM` or `AVG` of very many very large decimals could overflow its running total.
+- `hop import` takes a Dummy that no hop leads to: no rows come from it, as in Hop. Before, the converted file could not be read.
+- CSV files whose rows end with `\r` alone: with a separator of several
+  characters or `quoted-empty`, a quoted value at the start of a row after the
+  first was not seen as quoted, so it could be split at a separator inside it,
+  or an empty one was not marked.
+- A date cell past 9999-12-31 in a workbook with the 1904 date system is no
+  longer read as a date in the year 10000 or later.
+- `--max-change` no longer fails on the smallest 64-bit total.
+
+### Internal
+
+- Tests for more of the file formats, Hop import, the SQL step, definition
+  checks and CLI commands.
 
 ## [0.8.38] - 2026-12-31
 
@@ -1812,7 +1851,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.38...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.39...HEAD
+[0.8.39]: https://github.com/kent-tokyo/hoppin/compare/v0.8.38...v0.8.39
 [0.8.38]: https://github.com/kent-tokyo/hoppin/compare/v0.8.37...v0.8.38
 [0.8.37]: https://github.com/kent-tokyo/hoppin/compare/v0.8.36...v0.8.37
 [0.8.36]: https://github.com/kent-tokyo/hoppin/compare/v0.8.35...v0.8.36

@@ -40,6 +40,8 @@ use hoppin_core::date::{Timestamp, parse_date, parse_timestamp};
 use hoppin_core::number::{parse_leading_point, parse_number, parse_number_cow};
 use rust_decimal::Decimal;
 
+use crate::wide::{self, Wide};
+
 use crate::funcs::{self, Func};
 
 /// A parsed expression. Columns are names until [`Expr::resolve`].
@@ -856,8 +858,9 @@ impl Expr {
             Expr::Col(_) => Cow::Borrowed(&NULL),
             Expr::Neg(e) => {
                 let v = e.value(row)?;
-                Cow::Owned(match num(e, &v)? {
+                Cow::Owned(match operand(e, &v)? {
                     None => Value::Null,
+                    Some(Num::Wide(w)) => Value::Decimal(w.neg().to_string()),
                     Some(Num::Int(i)) => match i.checked_neg() {
                         Some(n) => Value::Int(n),
                         None => dec_value(-Decimal::from(i)),
@@ -937,6 +940,9 @@ pub(crate) enum Num {
     Int(i64),
     Dec(Decimal),
     Float(f64),
+    /// More digits than a [`Decimal`] keeps; only arithmetic, `sum` and
+    /// `avg` read these (see [`operand`]).
+    Wide(Wide),
 }
 
 impl Num {
@@ -945,6 +951,27 @@ impl Num {
             Num::Int(i) => Some(Decimal::from(i)),
             Num::Dec(d) => Some(d),
             Num::Float(f) => float_dec(f),
+            Num::Wide(_) => None,
+        }
+    }
+
+    /// The number with all its digits, for calculations a [`Decimal`] cannot
+    /// hold.
+    pub(crate) fn wide(self) -> Option<Wide> {
+        match self {
+            Num::Int(i) => Some(Wide::from_int(i)),
+            Num::Dec(d) => Wide::parse(&dec_string(d)),
+            Num::Wide(w) => Some(w),
+            Num::Float(f) => float_dec(f).and_then(|d| Wide::parse(&dec_string(d))),
+        }
+    }
+
+    pub(crate) fn float(self) -> f64 {
+        match self {
+            Num::Int(i) => i as f64,
+            Num::Float(f) => f,
+            Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
+            Num::Wide(w) => w.to_f64(),
         }
     }
 
@@ -953,6 +980,7 @@ impl Num {
             Num::Int(i) => Value::Int(i),
             Num::Dec(d) => dec_value(d),
             Num::Float(f) => Value::Float(f),
+            Num::Wide(w) => Value::Decimal(w.to_string()),
         }
     }
 }
@@ -1120,8 +1148,60 @@ pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
     }))
 }
 
+/// [`num`] for arithmetic, `sum` and `avg`, which also take up to 38 digits.
+pub(crate) fn operand(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
+    num(e, v).or_else(|error| {
+        let text = match v {
+            Value::Decimal(s) => Some(Cow::Borrowed(s.as_str())),
+            Value::Text(t) => parse_number_cow(t.trim()),
+            _ => None,
+        };
+        match text {
+            Some(text) => Wide::parse(&text)
+                .map(|w| Some(Num::Wide(w)))
+                .ok_or_else(|| error.replace("(28 at most)", "(38 at most)")),
+            None => Err(error),
+        }
+    })
+}
+
+/// The error of a calculation that needs more than 38 digits.
+pub(crate) const TOO_MANY_DIGITS: &str = "the result has more digits than can be kept (38 at most)";
+
+/// `a + b`, `a * b` and so on of numbers that are not floats: in a
+/// [`Decimal`] when that holds them and the result, else with 38 digits.
+pub(crate) fn exact(p: Num, op: Arith, q: Num) -> Result<Value, String> {
+    if let (Some(x), Some(y)) = (p.dec(), q.dec()) {
+        let r = match op {
+            Arith::Add => exact_add(x, y),
+            Arith::Sub => exact_add(x, -y),
+            Arith::Mul => exact_mul(x, y),
+            Arith::Div => divide(x, y).ok(),
+            Arith::Rem => x.checked_rem(y),
+        };
+        if let Some(r) = r {
+            return Ok(dec_value(r));
+        }
+    }
+    let (Some(x), Some(y)) = (p.wide(), q.wide()) else {
+        return Err("number out of range".into());
+    };
+    let r = match op {
+        Arith::Add => x.add(y),
+        Arith::Sub => x.add(y.neg()),
+        Arith::Mul => x.mul(y),
+        Arith::Div => x.div(y, DIV_SCALE),
+        Arith::Rem => x.rem(y),
+    };
+    match r {
+        Ok(w) => Ok(Value::Decimal(w.to_string())),
+        Err(wide::Error::TooLong) => Err(TOO_MANY_DIGITS.into()),
+        Err(wide::Error::TooSmall) => Err(TOO_SMALL.into()),
+    }
+}
+
 fn arith(a: &Expr, x: &Value, op: Arith, b: &Expr, y: &Value) -> Result<Value, String> {
-    let (Some(p), Some(q)) = (num(a, x)?, num(b, y)?) else {
+    let (Some(p), Some(q)) = (operand(a, x)?, operand(b, y)?) else {
         return Ok(Value::Null);
     };
     let zero = || -> String {
@@ -1147,12 +1227,7 @@ fn arith(a: &Expr, x: &Value, op: Arith, b: &Expr, y: &Value) -> Result<Value, S
         }
     }
     if matches!(p, Num::Float(_)) || matches!(q, Num::Float(_)) {
-        let f = |n: Num| match n {
-            Num::Int(i) => i as f64,
-            Num::Float(f) => f,
-            Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
-        };
-        let (x, y) = (f(p), f(q));
+        let (x, y) = (p.float(), q.float());
         return Ok(Value::Float(match op {
             Arith::Add => x + y,
             Arith::Sub => x - y,
@@ -1163,20 +1238,16 @@ fn arith(a: &Expr, x: &Value, op: Arith, b: &Expr, y: &Value) -> Result<Value, S
             Arith::Rem => x % y,
         }));
     }
-    let (Some(x), Some(y)) = (p.dec(), q.dec()) else {
-        return Err("number out of range".into());
+    let is_zero = match q {
+        Num::Int(i) => i == 0,
+        Num::Dec(d) => d.is_zero(),
+        Num::Wide(w) => w.is_zero(),
+        Num::Float(_) => false,
     };
-    let r = match op {
-        Arith::Add => exact_add(x, y),
-        Arith::Sub => exact_add(x, -y),
-        Arith::Mul => exact_mul(x, y),
-        Arith::Div if y.is_zero() => return Err(zero()),
-        Arith::Div => return divide(x, y).map(dec_value),
-        Arith::Rem if y.is_zero() => return Err(zero()),
-        Arith::Rem => x.checked_rem(y),
-    };
-    r.map(dec_value)
-        .ok_or_else(|| "the result has more digits than can be kept (28 at most)".into())
+    if matches!(op, Arith::Div | Arith::Rem) && is_zero {
+        return Err(zero());
+    }
+    exact(p, op, q)
 }
 
 /// Decimal places kept by `/`.

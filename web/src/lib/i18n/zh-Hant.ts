@@ -601,6 +601,7 @@ const zhHant: Dict = {
   'st.run-each': "逐列執行",
   'st.run-tests': "執行測試",
   'st.yaml-fields': '擷取 YAML 欄位',
+  'st.xml-explode': "展開欄位中的 XML",
   'st.json-explode': "展開 JSON 陣列",
   'st.from-result': "上一個管線的列",
   'st.to-result': "將列傳給工作流程",

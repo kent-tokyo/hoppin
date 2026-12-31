@@ -99,6 +99,7 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             file_type: opt("file-type")?,
         },
         "json-explode" => json_explode_step(f)?,
+        "xml-explode" => xml_explode_step(f)?,
         "yaml-fields" => {
             let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
             let fields = pairs(req("fields")?, "fields").map_err(|e| format!("{what}: {e}"))?;
@@ -233,6 +234,27 @@ fn split_step(f: &Fields) -> Result<StepKind, String> {
                 enclosure,
             }
         }
+    })
+}
+
+fn xml_explode_step(f: &Fields) -> Result<StepKind, String> {
+    let what = &f.what;
+    let column = text(f.req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
+    let r#loop = text(f.req("loop")?, "loop").map_err(|e| format!("{what}: {e}"))?;
+    let fields = pairs(f.req("fields")?, "fields").map_err(|e| format!("{what}: {e}"))?;
+    let from_file = match f.get("from-file") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => return Err(format!("{what}: `from-file` is true or false")),
+    };
+    if !r#loop.contains("${") && !fields.iter().any(|(_, p)| p.contains("${")) {
+        crate::xml::check(&r#loop, &fields).map_err(|e| format!("{what}: {e}"))?;
+    }
+    Ok(StepKind::XmlExplode {
+        column,
+        r#loop,
+        fields,
+        from_file,
     })
 }
 

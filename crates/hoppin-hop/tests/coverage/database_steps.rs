@@ -655,3 +655,164 @@ fn snowflake_bulk_loader() {
     .unwrap_err();
     assert!(error.contains("not a Snowflake"), "{error}");
 }
+
+#[test]
+fn combination_lookup() {
+    let key = "<key><name>a</name></key>";
+    let body = |keys: &str, ret: &str, extra: &str| {
+        pg(&format!(
+            "<fields>{keys}<return>{ret}</return></fields><table>d</table>{extra}"
+        ))
+    };
+    ok(
+        "CombinationLookup",
+        &body(
+            key,
+            "<name>id</name>",
+            "<schema>s</schema><replace>Y</replace>",
+        ),
+        &["Dimension", "s.d", "TableMax", "Remove"],
+        &[],
+    );
+    ok(
+        "CombinationLookup",
+        &body(
+            key,
+            "<name>id</name><creation_method>uuid</creation_method>",
+            "",
+        ),
+        &["Uuid"],
+        &[],
+    );
+    refused(
+        "CombinationLookup",
+        &body(key, "<name>id</name><use_autoinc>Y</use_autoinc>", ""),
+        "is not supported yet",
+    );
+    for (keys, ret, extra, why) in [
+        ("", "<name>id</name>", "", "no key fields"),
+        (key, "<name>id</name>", "<crc>Y</crc>", "hash code"),
+        (
+            key,
+            "<name>id</name>",
+            "<last_update_field>u</last_update_field>",
+            "last-update",
+        ),
+        (key, "", "", "no technical key field"),
+        (
+            key,
+            "<name>id</name><creation_method>sequence</creation_method>",
+            "",
+            "is not supported yet",
+        ),
+    ] {
+        refused("CombinationLookup", &body(keys, ret, extra), why);
+    }
+}
+
+#[test]
+fn lookup_conditions_on_the_table() {
+    let key = |c: &str, field: &str| {
+        format!("<key><name>a</name><field>{field}</field><condition>{c}</condition></key>")
+    };
+    let value = "<value><name>v</name><default>0</default></value>";
+    let body = |keys: String, extra: &str| {
+        pg(&format!(
+            "<lookup><table>t</table>{keys}{value}{extra}</lookup>"
+        ))
+    };
+    let both = format!("{}{}", key("=", "k"), key("IS NULL", "gone"));
+    ok(
+        "DBLookup",
+        &body(
+            both,
+            "<orderby>k</orderby><fail_on_multiple>Y</fail_on_multiple>",
+        ),
+        &["WHERE gone IS NULL ORDER BY k"],
+        &["fail on multiple"],
+    );
+    refused(
+        "DBLookup",
+        &body(key("IS NULL", "a b"), ""),
+        "on column `a b`",
+    );
+    refused(
+        "DBLookup",
+        &body(key("&lt;", "k"), ""),
+        "is not supported yet",
+    );
+}
+
+#[test]
+fn pgvector_upsert() {
+    let columns = tags(&[
+        ("tableName", "t\"x"),
+        ("contentField", "c"),
+        ("embeddingField", "e"),
+        ("documentIdField", "d"),
+    ]);
+    for (metric, ops) in [
+        ("L2", "vector_l2_ops"),
+        ("INNER_PRODUCT", "vector_ip_ops"),
+        ("COSINE", "vector_cosine_ops"),
+    ] {
+        let extra = tags(&[
+            ("schemaName", "s"),
+            ("chunkIndexField", "i"),
+            ("createTableIfMissing", "Y"),
+            ("createHnswIndex", "Y"),
+            ("indexMetric", metric),
+        ]);
+        ok(
+            "PgVectorUpsert",
+            &pg(&format!("{columns}{extra}")),
+            &["CREATE TABLE IF NOT EXISTS", ops, "DbQuery"],
+            &["committed together"],
+        );
+    }
+    ok("PgVectorUpsert", &pg(&columns), &["DbQuery", "Remove"], &[]);
+    refused(
+        "PgVectorUpsert",
+        &pg("<deleteDocumentBeforeUpsert>Y</deleteDocumentBeforeUpsert>"),
+        "deleting a document's chunks",
+    );
+    refused(
+        "PgVectorUpsert",
+        &pg("<idField>i</idField>"),
+        "extra columns",
+    );
+    refused("PgVectorUpsert", &pg(""), "no table name");
+    refused("PgVectorUpsert", "", "no database connection");
+}
+
+#[test]
+fn cratedb_bulk_loader() {
+    let field = "<fields><field><stream_name>a</stream_name><column_name>Col 1</column_name></field></fields>";
+    let body = |extra: &str| {
+        pg(&format!(
+            "<table>t</table><schema>s</schema><use_http_endpoint>Y</use_http_endpoint>{extra}"
+        ))
+    };
+    ok(
+        "CrateDBBulkLoader",
+        &body(&format!("<specify_fields>Y</specify_fields>{field}")),
+        &["INSERT INTO s.t"],
+        &["one by one"],
+    );
+    for tag_name in ["truncate", "trim_whitespace", "strip_null"] {
+        refused("CrateDBBulkLoader", &body(&tag(tag_name, "Y")), tag_name);
+    }
+    refused(
+        "CrateDBBulkLoader",
+        &body("<null_if>x</null_if>"),
+        "null_if",
+    );
+    refused("CrateDBBulkLoader", &body(""), "specify the fields");
+    refused(
+        "CrateDBBulkLoader",
+        &body("<specify_fields>Y</specify_fields>"),
+        "no fields to load",
+    );
+    refused("CrateDBBulkLoader", &pg(""), "already there");
+    refused("CrateDBBulkLoader", "", "no database connection");
+}

@@ -118,6 +118,9 @@ enum F {
     Power,
     Today,
     Now,
+    /// The time the step was built, at the start of the run: the same for
+    /// every row.
+    RunStarted,
     ZonedTime,
     Random,
     VectorText,
@@ -270,6 +273,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("power", &["pow"], F::Power, 2, 2),
     ("today", &["current_date"], F::Today, 0, 0),
     ("now", &["current_timestamp"], F::Now, 0, 0),
+    ("run_started", &[], F::RunStarted, 0, 0),
     ("zoned_time", &[], F::ZonedTime, 1, 2),
     ("random", &["rand"], F::Random, 0, 0),
     ("vector_text", &[], F::VectorText, 1, 1),
@@ -364,6 +368,7 @@ pub struct Func {
     pattern: Option<Vec<Pat>>,
     ranges: Option<Vec<hop_number_range::Rule>>,
     timezone: Option<crate::zones::Tz>,
+    started: Option<chrono::NaiveDateTime>,
     text_input: Option<(String, String, String)>,
     /// [`Func::data_type`] of the resolved arguments, so that it isn't
     /// worked out again for every row.
@@ -439,6 +444,7 @@ impl Func {
             pattern: None,
             ranges: None,
             timezone: None,
+            started: (f == F::RunStarted).then(|| chrono::Local::now().naive_local()),
             text_input: None,
             ty: None,
         };
@@ -650,7 +656,7 @@ impl Func {
                 _ => DataType::Float,
             },
             F::Today | F::MakeDate => DataType::Date,
-            F::Now | F::ZonedTime => DataType::Timestamp,
+            F::Now | F::ZonedTime | F::RunStarted => DataType::Timestamp,
             F::Random => DataType::Float,
             F::RandomInt => DataType::Integer,
             F::RandomText | F::Uuid | F::Fake | F::VectorText | F::HexBytes => DataType::String,
@@ -812,6 +818,7 @@ impl Func {
             F::Today
             | F::Now
             | F::ZonedTime
+            | F::RunStarted
             | F::MakeDate
             | F::Year
             | F::Month
@@ -939,6 +946,7 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
             let r = shift(d, places).ok_or("round(): too many places")?;
             Value::Float(r.to_string().parse().unwrap_or(f))
         }
+        Num::Wide(_) => return Err("number out of range".into()),
         Num::Dec(d) => dec_value(eval_numbers::unsigned_zero(
             shift(d, places).ok_or("round(): too many places")?,
         )),

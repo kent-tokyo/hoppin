@@ -88,6 +88,7 @@ impl Func {
                     Num::Int(i) => Decimal::from(i),
                     Num::Dec(d) => d,
                     Num::Float(f) => float_dec(f).ok_or("to_text(): the number is out of range")?,
+                    Num::Wide(_) => return Err("number out of range".into()),
                 };
                 let d =
                     d.round_dp_with_strategy(places as u32, RoundingStrategy::MidpointNearestEven);

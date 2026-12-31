@@ -94,6 +94,8 @@ const QUERIES: &[&str] = &[
     "SELECT * FROM input ORDER BY price LIMIT 6",
     "SELECT * FROM input ORDER BY d DESC, b LIMIT 9 OFFSET 4",
     "SELECT name, f FROM input ORDER BY f, 1",
+    "SELECT id, name FROM input ORDER BY name, qty LIMIT 30",
+    "SELECT * FROM input ORDER BY qty DESC, name LIMIT 1100 OFFSET 40",
     "SELECT id, price * 2 AS p FROM input ORDER BY p DESC",
     "SELECT DISTINCT name FROM input",
     "SELECT DISTINCT name, qty FROM input",
@@ -164,4 +166,40 @@ fn the_same_with_and_without_sqlite() {
     }
     let all = QUERIES.len() as u32 * 24;
     assert!(simple > all * 3 / 4, "{simple} of {all} without SQLite");
+}
+
+#[test]
+fn says_how_a_query_runs() {
+    for (query, how) in [
+        ("SELECT name FROM input WHERE qty > 1", "without SQLite"),
+        ("SELECT random() AS r FROM input", "random"),
+        (
+            "SELECT a.id FROM input a JOIN input b ON a.id = b.id",
+            "a join",
+        ),
+        (
+            "SELECT id, row_number() OVER (ORDER BY id) AS n FROM input",
+            "a window function",
+        ),
+        (
+            "SELECT name FROM input GROUP BY name HAVING count(*) > 1",
+            "HAVING",
+        ),
+        (
+            "SELECT CASE WHEN id > 0 THEN 1 ELSE 0 END AS c FROM input",
+            "CASE",
+        ),
+        ("SELECT name FROM input WHERE name LIKE ' JOIN %'", "LIKE"),
+        (
+            "SELECT id FROM input WHERE id IN (SELECT id FROM input)",
+            "a subquery",
+        ),
+    ] {
+        let mut s = SqlStep::new(query, &[], None).unwrap();
+        s.input_names(&["input"], None);
+        let schema = Schema::new(COLUMNS.iter().map(|(n, t)| Field::new(*n, *t)).collect());
+        s.output_schema(&schema).unwrap();
+        let got = s.explain().unwrap();
+        assert!(got.contains(how), "{query}: {got}");
+    }
 }
