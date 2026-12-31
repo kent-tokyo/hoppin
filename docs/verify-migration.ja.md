@@ -41,6 +41,10 @@ hoppin verify-migration --json checks.toml
 
 `--max-details` を指定しない限り、CSV の値はレポートに出さない。詳細は[実行記録の比較](compare-runs.ja.md)と [CSV 比較](compare-csv.ja.md)を参照。
 
+## 保存用のレポート
+
+`hoppin verify-migration --report reconciliation.md checks.toml` は、結果を Markdown の文書にも書き出します。内容は、判定、作成日時とバージョン、チェックごとの移行前後の行数と差分の件数、比較した CSV ファイルとブックの SHA-256、署名欄です。行の値とデータベースの URL は含みません。表名、クエリ、ファイル名、エラーメッセージは含むので、外に渡す前に確認してください。
+
 ## Web 画面
 
 `hoppin serve` の「出力を比較」ページでも同じ検証を実行できる。`serve` を起動したフォルダからの相対パスで検証ファイルを指定すると、項目ごとの判定が表示され、「詳細」にレポートが出る。

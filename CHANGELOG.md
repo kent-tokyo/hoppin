@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin verify-migration --report FILE.md` writes a reconciliation report:
+  verdicts, row and difference counts and the SHA-256 of the compared files,
+  without row values.
 - Tests: a full disk (file outputs, sorting, database and recoverable loads),
   and a connection cut followed by killed resumes.
 

@@ -41,6 +41,10 @@ hoppin verify-migration --json checks.toml
 
 CSV values are left out of the report unless a check passes `--max-details`. See [execution report comparison](compare-runs.md) and [CSV comparison](compare-csv.md).
 
+## A report to keep
+
+`hoppin verify-migration --report reconciliation.md checks.toml` also writes the result as a Markdown document: the verdict, when it was made and by which version, one line for each check with the rows before and after and the number of differences, the SHA-256 of every compared CSV file and workbook, and a line to sign. It holds no value of a row and no database URL; table names, queries, file names and error messages are in it, so read it before you pass it on.
+
 ## In the web UI
 
 `hoppin serve` runs the same checks on the **Compare outputs** page: give the path of the checks file relative to the folder `serve` was started in. The verdict of each check is shown, with its report under **Details**.

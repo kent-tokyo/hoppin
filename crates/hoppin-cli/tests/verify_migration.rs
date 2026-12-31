@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::process::Command;
 
 #[test]
@@ -167,4 +168,50 @@ fn workbooks_are_compared_cell_by_cell() {
     // One changed cell and the two cells of the added row.
     assert_eq!(report["checks"][1]["report"]["different_cells"], 3, "{out}");
     assert_eq!(verify("none.xlsx").0, Some(1));
+}
+
+#[test]
+fn the_report_keeps_counts_and_digests_but_no_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    let record = json!({"exit_code": 0, "report": {
+        "ok": true, "kind": "pipeline", "status": "success",
+        "rows_read": 2, "rows_written": 2, "rows_left_out": 0, "rows_rejected": 0, "steps": []
+    }})
+    .to_string();
+    write("before.json", &record);
+    write("after.json", &record);
+    write("before.csv", "id,city\n1,東京\n2,大阪\n");
+    write("after.csv", "id,city\n1,京都\n2,大阪\n");
+    write(
+        "checks.toml",
+        "[runs]\nbefore = \"before.json\"\nafter = \"after.json\"\n\
+         [[csv]]\nbefore = \"before.csv\"\nafter = \"after.csv\"\noptions = [\"--key\", \"id\"]\n",
+    );
+    let run = |report: &str| {
+        Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(["verify-migration", "--report", report, "checks.toml"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run("report.md").status.code(), Some(2));
+    let report = std::fs::read_to_string(dir.path().join("report.md")).unwrap();
+    assert!(report.contains("Verdict: **different**"), "{report}");
+    let row = "| csv[0] | before.csv | after.csv | different | 2 | 2 | 1 |";
+    assert!(report.contains(row), "{report}");
+    // The SHA-256 of before.csv as written above.
+    let digest = Sha256::digest("id,city\n1,東京\n2,大阪\n".as_bytes());
+    let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(report.contains(&digest), "{report}");
+    assert!(
+        !report.contains("京都") && !report.contains("東京"),
+        "{report}"
+    );
+
+    // The report does not replace what it compares.
+    let out = run("before.csv");
+    assert_eq!(out.status.code(), Some(1));
+    let kept = std::fs::read_to_string(dir.path().join("before.csv")).unwrap();
+    assert!(kept.contains("東京"));
 }
