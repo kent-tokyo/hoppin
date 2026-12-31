@@ -297,9 +297,17 @@ pub(crate) fn open_source(
                 step.name
             ));
         }
+        let mut columns = missing_columns.expect("optional schema").clone();
+        if let StepKind::CsvInput {
+            file_name_column: Some(name),
+            ..
+        } = &step.kind
+        {
+            columns.insert(0, name.clone());
+        }
         Ok(Box::new(crate::flow::GridSource::new(
             &step.name,
-            missing_columns.expect("optional schema"),
+            &columns,
             Vec::new(),
             0,
         )))

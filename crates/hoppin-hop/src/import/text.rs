@@ -886,9 +886,6 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
     if enabled("include") && included_file_name(e).is_none() {
         return Err("TextFileInput file name column has no name".into());
     }
-    if (enabled("include") || short_file_name(e).is_some()) && text_input_optional(e) {
-        return Err("TextFileInput file name columns need required files".into());
-    }
     if enabled("prependFileName")
         || [
             "pathFieldName",
