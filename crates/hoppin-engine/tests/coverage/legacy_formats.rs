@@ -370,3 +370,56 @@ fn csv_arrival_checks_say_what_is_missing() {
         assert!(e.contains(why), "{settings}: {e}");
     }
 }
+
+#[test]
+fn fixed_width_refusals_and_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let fields = "fields = [{ name = \"a\", width = 3 }]";
+    let read_as = |bytes: &[u8], extra: &str| {
+        std::fs::write(dir.path().join("a.txt"), bytes).unwrap();
+        read(
+            dir.path(),
+            &format!("type = \"fixed-width-input\"\nfile = \"a.txt\"\n{fields}\n{extra}"),
+        )
+    };
+    assert_eq!(
+        read_as(b"\xEF\xBB\xBFabc\ndef\n", "").unwrap(),
+        "a\nabc\ndef\n"
+    );
+    assert_eq!(
+        read_as(b"HDR\nabc\nTRL\n", "skip-header = 1\nskip-footer = 1").unwrap(),
+        "a\nabc\n"
+    );
+    assert_eq!(
+        read_as(b"abc\nxyz\n", "starts-with = \"a\"").unwrap(),
+        "a\nabc\n"
+    );
+    let long = vec![b'x'; 100_000];
+    let e = read_as(&long, "").unwrap_err();
+    assert!(e.contains("much longer than a record"), "{e}");
+    let e = read_as(b"ab\n", "").unwrap_err();
+    assert!(!e.is_empty());
+    let e = read_as(b"\xff\xfe\xfd\n", "").unwrap_err();
+    assert!(e.contains("text"), "{e}");
+
+    let write = |encoding: &str, value: &str| {
+        let def = parse(&format!(
+            "[[steps]]\nname = \"in\"\ntype = \"data-grid\"\ncolumns = [\"a\"]\nrows = [[{value}]]\n\
+             [[steps]]\nname = \"out\"\ntype = \"fixed-width-output\"\nfile = \"o.txt\"\n{fields}\n{encoding}\n"
+        ))?;
+        let options = RunOptions {
+            base_dir: dir.path().to_path_buf(),
+            ..RunOptions::default()
+        };
+        run(&def, &options).map_err(|e| e.to_string())
+    };
+    for (encoding, value, why) in [
+        ("encoding = \"ibm930\"", "\"a\"", "unknown encoding"),
+        ("encoding = \"utf-16le\"", "\"a\"", "cannot be"),
+        ("encoding = \"klingon\"", "\"a\"", "encoding"),
+        ("", "\"a\\nb\"", "line break"),
+    ] {
+        let e = write(encoding, value).map(|_| ()).expect_err(why);
+        assert!(e.contains(why), "{why}: {e}");
+    }
+}
