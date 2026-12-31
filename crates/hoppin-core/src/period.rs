@@ -797,3 +797,7 @@ pub fn missing_months(months: &MonthSet, files: &[PeriodFile]) -> Vec<Period> {
 #[cfg(test)]
 #[path = "../tests/unit/period_tests.rs"]
 mod tests;
+
+#[cfg(kani)]
+#[path = "../tests/kani/period.rs"]
+mod proofs;

@@ -207,15 +207,8 @@ pub fn parse_date(s: &str) -> Option<Date> {
 pub fn parse_date_with(s: &str, order: DateOrder) -> Option<Date> {
     let s = trim(s);
     // ISO dates (most data) without the other forms' checks.
-    if let [a, b, c, d, b'-', e, f, b'-', g, h] = s.as_bytes()
-        && [a, b, c, d, e, f, g, h].iter().all(|x| x.is_ascii_digit())
-    {
-        let n = |x: &u8| u16::from(x - b'0');
-        return Date::new(
-            n(a) * 1000 + n(b) * 100 + n(c) * 10 + n(d),
-            (n(e) * 10 + n(f)) as u8,
-            (n(g) * 10 + n(h)) as u8,
-        );
+    if let Some(date) = parse_iso(s.as_bytes()) {
+        return date;
     }
     // Hungarian: a dot after every part, often with a space after it.
     let compact;
@@ -256,6 +249,22 @@ pub fn parse_date_with(s: &str, order: DateOrder) -> Option<Date> {
         }
     };
     Date::new(num(y, 4, 4)?, num(m, 1, 2)? as u8, num(d, 1, 2)? as u8)
+}
+
+/// `YYYY-MM-DD`: `None` when written otherwise, `Some(None)` when it is no
+/// day of the calendar.
+fn parse_iso(s: &[u8]) -> Option<Option<Date>> {
+    if let [a, b, c, d, b'-', e, f, b'-', g, h] = s
+        && [a, b, c, d, e, f, g, h].iter().all(|x| x.is_ascii_digit())
+    {
+        let n = |x: &u8| u16::from(x - b'0');
+        return Some(Date::new(
+            n(a) * 1000 + n(b) * 100 + n(c) * 10 + n(d),
+            (n(e) * 10 + n(f)) as u8,
+            (n(g) * 10 + n(h)) as u8,
+        ));
+    }
+    None
 }
 
 fn parse_era_date(s: &str) -> Option<Date> {
@@ -370,3 +379,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../tests/unit/date_iso_tests.rs"]
 mod iso_tests;
+
+#[cfg(kani)]
+#[path = "../tests/kani/date.rs"]
+mod proofs;

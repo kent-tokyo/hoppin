@@ -32,3 +32,13 @@ fn floats() {
     assert_eq!(format_float(-2.25), "-2.25");
     assert_eq!(Cell::Float(3.0).to_text(), "3");
 }
+
+/// Both date systems end on 9999-12-31, at different serials.
+#[test]
+fn no_date_past_the_year_9999() {
+    assert_eq!(ts(2_957_003.0, true), "9999-12-31 00:00:00");
+    assert_eq!(serial_to_timestamp(2_957_004.0, true), None);
+    assert_eq!(serial_to_timestamp(2_958_465.0, true), None);
+    assert_eq!(ts(2_958_465.0, false), "9999-12-31 00:00:00");
+    assert_eq!(serial_to_timestamp(2_958_466.0, false), None);
+}

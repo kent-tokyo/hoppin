@@ -102,6 +102,11 @@ flowchart LR
 
 These ties are tests over chosen cases. They do not prove the Rust code.
 
+A few small functions (dates, day numbers, decimal totals, Excel serial
+numbers, quoted CSV values) are also checked directly with
+[Kani](../formal/kani/README.md), which tries every input within a stated
+bound on the Rust code itself.
+
 ## Limits
 
 - A model is not the Rust code. Tests and comparisons tie the two together,
