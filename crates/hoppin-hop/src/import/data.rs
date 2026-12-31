@@ -283,6 +283,7 @@ pub(super) fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, Strin
             file_name_column: None,
             refuse_text: None,
             ignore_extra_fields: false,
+            exclude_files: None,
             quoted_empty: None,
             window: Default::default(),
             null_values: None,

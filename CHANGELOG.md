@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `csv-input`: `exclude-files` leaves files of a `*` pattern out; `hop import`
+  reads Text file input's exclusion mask.
+
 - Importing: a transform that no hop leads to, and that would do nothing in
   Hop, no longer stops the import.
 

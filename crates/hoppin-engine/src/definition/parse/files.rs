@@ -107,6 +107,7 @@ fn csv_input_step(f: &Fields) -> Result<StepKind, String> {
         file_row_number: opt("file-row-number")?,
         file_name_column: opt("file-name-column")?,
         refuse_text: opt("refuse-text")?,
+        exclude_files: opt("exclude-files")?,
         ignore_extra_fields: match get("ignore-extra-fields") {
             None => false,
             Some(Value::Boolean(b)) => *b,

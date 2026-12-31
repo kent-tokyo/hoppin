@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// Leaves out the files whose whole name matches `exclude-files`.
+fn without_excluded(step: &StepDef, files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    let StepKind::CsvInput {
+        exclude_files: Some(mask),
+        ..
+    } = &step.kind
+    else {
+        return Ok(files);
+    };
+    let exclude = regex::Regex::new(&format!(r"\A(?:{mask})\z"))
+        .map_err(|e| format!("step `{}`: bad `exclude-files`: {e}", step.name))?;
+    Ok(files
+        .into_iter()
+        .filter(|f| {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .is_none_or(|n| !exclude.is_match(n))
+        })
+        .collect())
+}
+
 pub(super) fn encoding(
     name: &Option<String>,
     step: &StepDef,
@@ -330,6 +351,7 @@ pub(crate) fn open_source(
             crate::multi::matching(path)
         }
         .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        let files = without_excluded(step, files)?;
         if let Some(expected) = expected_files {
             let actual: std::collections::BTreeSet<_> = files
                 .iter()
@@ -665,6 +687,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             file_name_column: None,
             refuse_text: None,
             ignore_extra_fields: false,
+            exclude_files: None,
             quoted_empty: None,
             min_file_rows: 0,
             expected_files: None,

@@ -121,6 +121,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "file-name-column",
             "refuse-text",
             "ignore-extra-fields",
+            "exclude-files",
             "quoted-empty",
             "expected-files",
             "expected-sha256",

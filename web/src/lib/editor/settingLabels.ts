@@ -137,6 +137,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'header-row': ['Header row number', '見出し行の番号', '标题行号', '標題列號', '머리글 행 번호'],
   'range': ['Cell range', 'セル範囲', '单元格范围', '儲存格範圍', '셀 범위'],
   'columns': ['Columns', '列', '列', '欄位', '열'],
+  'exclude-files': ['Files to leave out', '除外するファイル', '要排除的文件', '要排除的檔案', '제외할 파일'],
   'text-columns': ['Columns read as text', '文字列として読む列', '按文本读取的列', '按文字讀取的欄位', '문자열로 읽는 열'],
   'xlsx-reader': ['Excel reader', 'Excel の読み取り方式', 'Excel 读取器', 'Excel 讀取器', 'Excel 읽기 방식'],
   'quote-all': ['Quote every field', 'すべての項目を引用符で囲む', '所有字段加引号', '所有欄位加引號', '모든 항목에 인용 부호'],

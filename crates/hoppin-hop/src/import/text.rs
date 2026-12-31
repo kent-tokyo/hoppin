@@ -40,6 +40,7 @@ fn csv_input_step(
             refuse_text: None,
             // Hop's CSV input reads its declared fields and leaves the rest.
             ignore_extra_fields: header,
+            exclude_files: None,
             quoted_empty: None,
             window: Default::default(),
             null_values: Some(Vec::new()),
@@ -232,6 +233,7 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
                 .or_else(|| short_file_name(e).map(|_| FILE_PATH.to_string())),
             refuse_text: escape.clone(),
             ignore_extra_fields: false,
+            exclude_files: exclude_mask(e),
             window: RecordWindow {
                 skip_leading,
                 skip_trailing,
@@ -908,6 +910,29 @@ pub(super) fn rows_numbered_per_file(e: &Element) -> bool {
             .is_ok_and(|file| file.contains('*') || file.contains('?') || file.contains(';'))
 }
 
+/// The exclusion mask of the input's file entry.
+fn exclude_mask(e: &Element) -> Option<String> {
+    let entry = e
+        .child("files")
+        .and_then(|f| f.child("file"))
+        .or_else(|| e.child("file"))?;
+    entry
+        .text_of("exclude_filemask")
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+}
+
+/// Whether Java and Hoppin read the pattern alike: no classes written with
+/// a backslash letter, no class set operations, no variables.
+fn plain_regex(pattern: &str) -> bool {
+    let escapes_letter = pattern
+        .split('\\')
+        .skip(1)
+        .any(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric()));
+    !escapes_letter && !pattern.contains("&&") && !pattern.contains("${")
+}
+
 pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
     let enabled = |name| yes(e, name) == Some(true);
     let nonempty = |node: &Element, name| node.text_of(name).is_some();
@@ -1027,7 +1052,7 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
     {
         return Err("TextFileInput non-CSV file type is not supported".into());
     }
-    for f in files {
+    for f in &files {
         if let Some(ty) = f.text_of("type")
             && (!ty.eq_ignore_ascii_case("CSV")
                 || e.text_of("file_type")
@@ -1035,10 +1060,15 @@ pub(super) fn validate_text_file_input(e: &Element) -> Result<(), String> {
         {
             return Err("TextFileInput non-CSV or conflicting file type is not supported".into());
         }
+        // One folder with a file mask: the exclusion filters its matches.
         if f.children_named("exclude_filemask")
             .any(|n| !n.text.trim().is_empty())
+            && (files.len() != 1
+                || f.text_of("filemask").is_none_or(|m| m.trim().is_empty())
+                || f.children_named("name").count() != 1
+                || !exclude_mask(e).is_some_and(|m| plain_regex(&m)))
         {
-            return Err("TextFileInput exclusion masks are not supported".into());
+            return Err("TextFileInput exclusion masks are supported for one folder with a file mask and a simple pattern".into());
         }
         if f.children_named("file_required").any(|n| {
             !n.text.trim().is_empty()

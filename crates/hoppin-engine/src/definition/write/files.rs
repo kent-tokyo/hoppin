@@ -16,6 +16,7 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             file_name_column,
             refuse_text,
             ignore_extra_fields,
+            exclude_files,
             quoted_empty,
             min_file_rows,
             expected_files,
@@ -44,6 +45,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             opt(o, "file-row-number", file_row_number);
             opt(o, "file-name-column", file_name_column);
             opt(o, "refuse-text", refuse_text);
+            if let Some(mask) = exclude_files {
+                let _ = writeln!(o, "exclude-files = {}", q(mask));
+            }
             if *ignore_extra_fields {
                 let _ = writeln!(o, "ignore-extra-fields = true");
             }

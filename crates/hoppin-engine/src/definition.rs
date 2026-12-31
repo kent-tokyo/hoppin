@@ -169,6 +169,9 @@ pub enum StepKind {
         refuse_text: Option<String>,
         /// Drop the fields of a row beyond the header's columns.
         ignore_extra_fields: bool,
+        /// A regular expression: files of a `*` pattern whose whole name
+        /// matches are left out.
+        exclude_files: Option<String>,
         /// Minimum parsed data rows required in each input file.
         min_file_rows: u64,
         /// Exact parsed data row count for each required basename.
