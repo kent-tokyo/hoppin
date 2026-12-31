@@ -326,3 +326,33 @@ fn spss_long_strings_and_compression() {
         assert!(error.contains("does not start"), "{error}");
     }
 }
+
+#[test]
+fn stata_periods_and_long_strings() {
+    let d = folder("stata", "periods.dta");
+    let got = csv(&d, "type = \"stata-input\"\nfile = \"periods.dta\"").unwrap();
+    let lines: Vec<_> = got.lines().collect();
+    assert_eq!(lines[0], "tc,td,tw,tm,tq,th,ty,_long,b,i,f", "{got}");
+    // Each period starts on its first day. pandas writes the last day of
+    // 1959 as the first week of 1960.
+    assert!(
+        lines[1].starts_with("2026-04-15 12:30:00,2026-04-15,2026-04-09,2026-04-01,2026-04-01,2026-01-01,2026-01-01,xxx"),
+        "{}",
+        &lines[1][..120]
+    );
+    assert!(
+        lines[2].starts_with(
+            "1959-12-31 00:00:00,1959-12-31,1960-01-01,1959-12-01,1959-10-01,1959-07-01,1959-01-01,"
+        ),
+        "{}",
+        lines[2]
+    );
+    assert!(lines[2].ends_with(",-5,-300,"), "{}", lines[2]);
+    let e = csv(
+        &d,
+        "type = \"stata-input\"\nfile = \"periods.dta\"\nencoding = \"klingon\"",
+    )
+    .unwrap_err();
+    assert!(e.contains("unknown `encoding`"), "{e}");
+    let _ = std::fs::remove_dir_all(&d);
+}

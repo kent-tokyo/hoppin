@@ -58,3 +58,53 @@ fn refusals() {
         assert!(e.contains(part), "{text}: {e}");
     }
 }
+
+#[test]
+fn clauses_that_change_nothing_or_are_refused() {
+    let got = summary(
+        "01 R.\n\
+         05 A PIC X(3) JUSTIFIED RIGHT.\n\
+         05 B PIC 9(3) BLANK WHEN ZERO.\n\
+         05 C PIC X GLOBAL.\n\
+         05 D PIC S9(4) SIGN IS TRAILING SEPARATE CHARACTER.\n\
+         05 E OCCURS 2 TIMES ASCENDING KEY IS F INDEXED BY I.\n\
+            10 F PIC 9(2) BINARY.\n",
+    );
+    let want = [
+        ("A", 3),
+        ("B", 3),
+        ("C", 1),
+        ("D", 5),
+        ("F_1", 1),
+        ("F_2", 1),
+    ];
+    assert_eq!(got[..4], want.map(|(n, w)| (n.to_string(), w))[..4]);
+    assert_eq!(got.len(), 6, "{got:?}");
+    for (text, why) in [
+        ("COPY OTHER.", "give the expanded copybook"),
+        ("X1 A PIC X.", "not a level number"),
+        ("01 A PIC.", "PIC has no picture"),
+        ("01 R. 05 A PIC X OCCURS 0.", "OCCURS needs a count"),
+        ("01 A PIC 9 SIGN IS MIDDLE.", "SIGN is LEADING or TRAILING"),
+        ("01 A PIC X WHATEVER.", "is not understood"),
+        ("01 A PIC X USAGE IS POINTER.", "not supported"),
+        ("01 A PIC (3).", "is not a picture"),
+        ("01 A PIC 9(5)P.", "scaling positions"),
+        ("01 A PIC X(2) COMP-3.", "only numbers"),
+        ("01 A PIC 9(39).", "1 to 38 digits"),
+        ("01 A PIC 9(19) BINARY.", "at most 18 digits"),
+        ("01 A PIC S9 SIGN LEADING.", "SEPARATE"),
+        ("01 R. 05 A PIC X. 10 B PIC X.", "cannot hold other fields"),
+        ("01 R. 05 A.", "has no PIC"),
+        ("01 R. 05 A PIC X. 05 A PIC X.", "two fields are named"),
+        ("01 R. 05 FILLER PIC X.", "every field is FILLER"),
+        ("      * only a comment", "no data items"),
+    ] {
+        match layout(text, None, None) {
+            Ok(fields) => panic!("{text}: {} fields", fields.len()),
+            Err(e) => assert!(e.contains(why), "{text}: {e}"),
+        }
+    }
+    let e = layout("01 R. 05 A PIC X.", Some("Q"), None).unwrap_err();
+    assert!(e.contains("no record `Q`"), "{e}");
+}
