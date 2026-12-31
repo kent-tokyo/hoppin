@@ -166,3 +166,21 @@ fn hop_audit_and_reimport_report_each_outcome() {
     let (_, out) = hoppin(d, &["hop", "audit", "e.hoppin.toml", "--env", "env.json"]);
     assert!(out.contains("definitions"), "{out}");
 }
+
+#[test]
+fn a_run_is_written_to_the_audit_log_of_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir(d.join(".hoppin")).unwrap();
+    std::fs::write(
+        d.join("load.toml"),
+        "[[steps]]\nname='in'\ntype='data-grid'\ncolumns=['a']\nrows=[['1']]\n\
+         [[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'\n",
+    )
+    .unwrap();
+    let (code, out) = hoppin(d, &["run", "load.toml"]);
+    assert_eq!(code, Some(0), "{out}");
+    let history = std::fs::read(d.join(".hoppin/history.sqlite")).unwrap();
+    let has = |part: &[u8]| history.windows(part.len()).any(|w| w == part);
+    assert!(has(b"load.toml") && has(b"CLI"), "no audit entry");
+}
