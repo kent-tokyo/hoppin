@@ -552,3 +552,130 @@ fn split_field_to_rows() {
         "row number field",
     );
 }
+
+/// `gen -> act (Simple mapping)` with the sub-pipeline written beside it.
+fn mapping(child: &str, settings: &str) -> Result<Imported, String> {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-mapping-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("child.hpl"), child).unwrap();
+    let xml = format!(
+        "<pipeline><info><name>p</name></info>\
+         <transform><name>gen</name><type>RowGenerator</type><limit>1</limit><fields><field><name>a</name><type>String</type><nullif>x</nullif></field></fields></transform>\
+         <transform><name>act</name><type>SimpleMapping</type>{settings}</transform>\
+         <order><hop><from>gen</from><to>act</to><enabled>Y</enabled></hop></order></pipeline>"
+    );
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let out = convert(&file, &Project::find(&dir), &dir, &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+#[test]
+fn simple_mapping_places_a_straight_line_inline() {
+    let child = |parameters: &str, steps: &[(&str, &str, &str)], hops: &[(&str, &str)]| {
+        let steps: String = steps
+            .iter()
+            .map(|(n, t, body)| {
+                format!("<transform><name>{n}</name><type>{t}</type>{body}</transform>")
+            })
+            .collect();
+        let hops: String = hops
+            .iter()
+            .map(|(f, t)| format!("<hop><from>{f}</from><to>{t}</to><enabled>Y</enabled></hop>"))
+            .collect();
+        format!(
+            "<pipeline><info><name>c</name><parameters>{parameters}</parameters></info>{steps}<order>{hops}</order></pipeline>"
+        )
+    };
+    let ends = [("in", "MappingInput", ""), ("out", "MappingOutput", "")];
+    let file = "<filename>${Internal.Entry.Current.Folder}/child.hpl</filename>";
+    let connector =
+        |p: &str, c: &str| format!("<connector><parent>{p}</parent><child>{c}</child></connector>");
+    let renamed = format!(
+        "{file}<mappings><input><mapping>{}<rename_on_output>Y</rename_on_output></mapping></input><output><mapping>{}</mapping></output></mappings>",
+        connector("a", "b"),
+        connector("z", "y"),
+    );
+    let parameter = "<parameter><name>MONTH</name><default_value>1</default_value></parameter>";
+    let straight = child(parameter, &ends, &[("in", "out")]);
+    let got = mapping(&straight, &renamed).unwrap();
+    let def = format!("{:?}", got.definition);
+    assert!(
+        def.contains("input names") && def.contains("output names"),
+        "{def}"
+    );
+    let notes = got.notes.join("\n");
+    assert!(
+        notes.contains("placed inline") && notes.contains("MONTH"),
+        "{notes}"
+    );
+    let got = mapping(&child("", &ends, &[("in", "out")]), file).unwrap();
+    assert!(format!("{:?}", got.definition).contains("Pass"));
+
+    let two = [
+        ("in", "MappingInput", ""),
+        ("x", "Dummy", ""),
+        ("y", "Dummy", ""),
+        ("out", "MappingOutput", ""),
+    ];
+    for (child_xml, settings, why) in [
+        (straight.clone(), String::new(), "no sub-pipeline file"),
+        (
+            straight.clone(),
+            "<filename>${NOPE}/child.hpl</filename>".to_string(),
+            "without a value",
+        ),
+        (
+            straight.clone(),
+            "<filename>missing.hpl</filename>".to_string(),
+            "sub-pipeline",
+        ),
+        (
+            straight.clone(),
+            format!("{file}<mappings><input><mapping/><mapping/></input></mappings>"),
+            "one of each",
+        ),
+        (
+            straight.clone(),
+            format!("{file}<mappings><parameters><variablemapping/></parameters></mappings>"),
+            "passes parameters",
+        ),
+        (
+            child("", &[("out", "MappingOutput", "")], &[]),
+            file.to_string(),
+            "one Mapping input",
+        ),
+        (
+            child("", &two, &[("in", "x"), ("in", "y")]),
+            file.to_string(),
+            "straight line",
+        ),
+        (
+            child("", &two, &[("in", "x"), ("y", "x"), ("x", "out")]),
+            file.to_string(),
+            "reads from several",
+        ),
+        (
+            child(
+                "",
+                &[
+                    ("in", "MappingInput", ""),
+                    ("x", "NoSuchTransform", ""),
+                    ("out", "MappingOutput", ""),
+                ],
+                &[("in", "x"), ("x", "out")],
+            ),
+            file.to_string(),
+            "in sub-pipeline",
+        ),
+    ] {
+        match mapping(&child_xml, &settings) {
+            Ok(got) => panic!("{why}: {:?}", got.definition),
+            Err(e) => assert!(e.contains(why), "{why:?} not in {e}"),
+        }
+    }
+}
