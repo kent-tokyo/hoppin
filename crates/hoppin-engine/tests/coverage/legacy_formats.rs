@@ -333,3 +333,40 @@ fn avro_decimals_timestamps_and_what_has_no_columns() {
     .unwrap_err();
     assert!(e.contains("durations"), "{e}");
 }
+
+#[test]
+fn csv_arrival_checks_say_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.csv"), "x\n1\n").unwrap();
+    let run = |settings: &str| read(dir.path(), &format!("type = \"csv-input\"\n{settings}"));
+    let ok = "file = \"a.csv\"\nexpected-files = { \"a.csv\" = 1 }\nmin-modified-unix = \"1\"";
+    assert_eq!(run(ok).unwrap(), "x\n1\n");
+    for (settings, why) in [
+        ("file = \"a.csv\"\nencoding = \"klingon\"", "encoding"),
+        (
+            "file = \"a.csv\"\nmin-modified-unix = \"1\"",
+            "requires expected-files",
+        ),
+        (
+            "file = \"a.csv\"\nexpected-files = { \"a.csv\" = 1 }\nmin-modified-unix = \"0\"",
+            "positive Unix seconds",
+        ),
+        (
+            "file = \"a.csv\"\nexpected-files = { \"a.csv\" = 1 }\nmin-modified-unix = \"99999999999\"",
+            "older than",
+        ),
+        (
+            "file = \"a.csv\"\nexpected-files = { \"a.csv\" = 1 }\nmin-file-rows = 2",
+            "below min-file-rows",
+        ),
+        ("file = \"a.csv\"\nexpected-files = {}", "must not be empty"),
+        (
+            "file = \"a.csv\"\nexpected-files = { \"b.csv\" = 1 }",
+            "does not match",
+        ),
+        ("file = \"none*.csv\"\nmin-file-rows = 1", "no file in"),
+    ] {
+        let e = run(settings).expect_err(settings);
+        assert!(e.contains(why), "{settings}: {e}");
+    }
+}
