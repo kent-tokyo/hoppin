@@ -3,6 +3,7 @@
 //! fits there is calculated there, and only the rest here.
 
 use num_bigint::{BigInt, Sign};
+use rust_decimal::RoundingStrategy;
 
 /// The most digits kept, and the most places after the point.
 pub(crate) const DIGITS: u32 = 38;
@@ -180,6 +181,48 @@ impl Wide {
             scale -= 1;
         }
         fit(q, scale)
+    }
+
+    pub(crate) fn is_negative(self) -> bool {
+        self.mantissa < 0
+    }
+
+    /// Rounded to `places` places after the point (before it, when negative),
+    /// keeping fewer places when it has fewer.
+    pub(crate) fn round(self, places: i64, strategy: RoundingStrategy) -> Result<Wide, Error> {
+        let keep = u32::try_from(places.clamp(0, i64::from(DIGITS))).unwrap_or(0);
+        let drop = i64::from(self.scale).saturating_sub(places);
+        if drop <= 0 {
+            return Ok(self);
+        }
+        // Past all the digits, one more place changes nothing.
+        let drop = u32::try_from(drop.min(i64::from(2 * DIGITS + 1))).unwrap_or(0);
+        let m = BigInt::from(self.mantissa);
+        let d = ten(drop);
+        let (mut q, r) = (&m / &d, &m % &d);
+        if r != BigInt::ZERO {
+            let half = (r.magnitude() * 2u32).cmp(d.magnitude());
+            let away = match strategy {
+                RoundingStrategy::ToZero => false,
+                RoundingStrategy::AwayFromZero => true,
+                RoundingStrategy::ToNegativeInfinity => self.is_negative(),
+                RoundingStrategy::ToPositiveInfinity => !self.is_negative(),
+                RoundingStrategy::MidpointAwayFromZero => half.is_ge(),
+                RoundingStrategy::MidpointTowardZero => half.is_gt(),
+                _ => half.is_gt() || (half.is_eq() && &q % 2u32 != BigInt::ZERO),
+            };
+            if away {
+                q += if self.is_negative() { -1 } else { 1 };
+            }
+        }
+        if places < 0 && q != BigInt::ZERO {
+            let zeros = places.unsigned_abs();
+            if zeros > u64::from(DIGITS) {
+                return Err(Error::TooLong);
+            }
+            q *= ten(u32::try_from(zeros).unwrap_or(0));
+        }
+        fit(q, keep)
     }
 
     pub(crate) fn to_f64(self) -> f64 {

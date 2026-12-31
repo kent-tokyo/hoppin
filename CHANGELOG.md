@@ -7,16 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- A `--recoverable` or `--resume` run whose database write failed (a full
-  disk, for example) reported "the database side stopped" instead of the
-  database's reason.
-- `--resume` on a directory whose run stopped before its outputs were captured
-  says so and what to do, instead of "No such file or directory".
-- A load into SQLite that ran out of disk no longer adds "ROLLBACK failed":
-  SQLite had already rolled it back.
-
 ### Added
 
 - `hoppin verify-migration --report FILE.md` writes a reconciliation report:
@@ -26,6 +16,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a connection cut followed by killed resumes.
 - [What each connector is tested against](docs/connectors.md), and proposed
   1.0.0 criteria in the [roadmap](ROADMAP.md).
+
+### Changed
+
+- `round` (and its variants), `floor`, `ceil`, `abs`, `to_number`, `to_text` with decimals and `power` with a whole-number exponent keep up to 38 digits (they stopped with an error above 28).
+
+### Fixed
+
+- A `--recoverable` or `--resume` run whose database write failed (a full
+  disk, for example) reported "the database side stopped" instead of the
+  database's reason.
+- `--resume` on a directory whose run stopped before its outputs were captured
+  says so and what to do, instead of "No such file or directory".
+- A load into SQLite that ran out of disk no longer adds "ROLLBACK failed":
+  SQLite had already rolled it back.
 
 ## [0.8.39] - 2026-12-31
 

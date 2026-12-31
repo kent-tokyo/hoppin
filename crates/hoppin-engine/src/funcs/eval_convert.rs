@@ -68,15 +68,15 @@ impl Func {
             F::ToText if args.len() == 2 => {
                 // A number with exactly `places` decimals (60 -> "60.0").
                 let v = c.arg(0)?;
-                let Some(n) = num(&args[0], &v)? else {
+                let Some(n) = crate::expr::operand(&args[0], &v)? else {
                     return Ok(Value::Null);
                 };
                 let Some(places) = c.int(1)? else {
                     return Ok(Value::Null);
                 };
-                if !(0..=28).contains(&places) {
+                if !(0..=38).contains(&places) {
                     return Err(format!(
-                        "to_text(): the number of decimals must be 0 to 28, not {places}"
+                        "to_text(): the number of decimals must be 0 to 38, not {places}"
                     ));
                 }
                 if let Num::Float(f) = n
@@ -84,15 +84,19 @@ impl Func {
                 {
                     return Ok(Value::Text("NaN".into()));
                 }
+                if let Num::Wide(w) = n {
+                    let w = wide_value(w.round(places, RoundingStrategy::MidpointNearestEven))?;
+                    return Ok(Value::Text(padded(w.to_string(), places as usize)));
+                }
                 let d = match n {
                     Num::Int(i) => Decimal::from(i),
                     Num::Dec(d) => d,
                     Num::Float(f) => float_dec(f).ok_or("to_text(): the number is out of range")?,
-                    Num::Wide(_) => return Err("number out of range".into()),
+                    Num::Wide(_) => unreachable!("returned above"),
                 };
                 let d =
                     d.round_dp_with_strategy(places as u32, RoundingStrategy::MidpointNearestEven);
-                Value::Text(format!("{d:.prec$}", prec = places as usize))
+                Value::Text(padded(d.to_string(), places as usize))
             }
             F::ToText => match c.arg(0)? {
                 Value::Null => Value::Null,
@@ -106,7 +110,7 @@ impl Func {
                 {
                     return Ok(d);
                 }
-                match num(&args[0], &v)? {
+                match crate::expr::operand(&args[0], &v)? {
                     None => Value::Null,
                     Some(n) => n.value(),
                 }
@@ -167,4 +171,14 @@ impl Func {
             _ => unreachable!("not one of these functions"),
         })
     }
+}
+
+/// `n`, a plain number, with zeros added up to `places` places.
+fn padded(mut n: String, places: usize) -> String {
+    let have = n.find('.').map_or(0, |i| n.len() - i - 1);
+    if have == 0 && places > 0 {
+        n.push('.');
+    }
+    n.extend(std::iter::repeat_n('0', places.saturating_sub(have)));
+    n
 }
