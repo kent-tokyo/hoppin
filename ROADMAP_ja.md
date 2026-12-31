@@ -37,7 +37,7 @@ Hoppinは業界に依存しないETLに徹します。hoppin-chematicや化学�
 
 ## 現状
 
-現行バージョンは 0.8.39（[リリース](https://github.com/kent-tokyo/hoppin/releases)、crates.io と PyPI: `hoppin`）。CSV（CJK 文字コード）、Excel、JSON、XML、Parquet、データベース、REST API を読み、グラフ型エンジンでパイプラインとワークフローを実行し、指定期間を Snowflake やデータベースに安全に洗い替えます。Apache Hop（と、限られたステップの Pentaho）のファイルを取り込め、ユーザー・ロールや定期実行のある Web エディター、Python パッケージ、MCP サーバーがあります。[README](README_ja.md) と[ドキュメント一覧](docs/README.ja.md)を参照してください。
+現行バージョンは 0.8.40（[リリース](https://github.com/kent-tokyo/hoppin/releases)、crates.io と PyPI: `hoppin`）。CSV（CJK 文字コード）、Excel、JSON、XML、Parquet、データベース、REST API を読み、グラフ型エンジンでパイプラインとワークフローを実行し、指定期間を Snowflake やデータベースに安全に洗い替えます。Apache Hop（と、限られたステップの Pentaho）のファイルを取り込め、ユーザー・ロールや定期実行のある Web エディター、Python パッケージ、MCP サーバーがあります。[README](README_ja.md) と[ドキュメント一覧](docs/README.ja.md)を参照してください。
 
 次: 0.9.0 Apache Hop 互換性（Phase 9）→ 0.9.1 Pentaho の `.ktr` / `.kjb` の取り込み（Phase 10）→ 0.9.2 ビジュアルな列マッピング（Phase 11）→ 0.9.3 GUI でのステップのデバッグと部分実行（Phase 12）→ 1.0.0 安定性と本番運用（Phase 13）。0.8.x のパッチリリースでは精度・速度・メモリ使用量の改善を続ける。Web GUI（Phase 6）は毎リリースで少しずつ出す。主な比較対象は Apache Hop、Pentaho Data Integration（Kettle）、Talend Studio、KNIME。
 
@@ -308,6 +308,8 @@ Talend の tMap のようなマッピング編集画面を Web GUI に作る。
 ### 1.0.0 の判定条件（案）
 
 0.8.39 の評価で出た案。まだ決定していない。
+
+0.8.40 では、回復可能な実行が失敗した理由を表示するようにし、verify-migration の照合レポートを追加し、round・floor・ceil・abs と Decimal への変換を 38 桁まで扱えるようにし、コネクタごとの検証状況を公開しました。
 
 | 条件 | 案の基準 | 0.8.39 の状況 |
 |---|---|---|
