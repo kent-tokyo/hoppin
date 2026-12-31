@@ -1200,3 +1200,7 @@ fn mongo_target(
         collection: f(&t.collection),
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/substitute_tests.rs"]
+mod tests;
