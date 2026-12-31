@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Importing: a Text File Output number field with a decimal symbol and no
+  format is now written with that symbol, as Hop does (it was written with
+  `.`). A precision without a length, which Hop ignores, is accepted.
+
 - Importing: XML input fields with a repeated name are numbered `name_1` as in
   Hop, and a pipeline with no hops between its transforms imports as one that
   does nothing.

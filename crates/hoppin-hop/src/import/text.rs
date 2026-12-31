@@ -589,6 +589,35 @@ fn text_file_output_step(
             if let Some(expr) = text_output_format(field, name)? {
                 formats.push((name.to_string(), expr));
             }
+        } else if matches!(field.text_of("type"), Some("Number" | "BigNumber"))
+            && let Some(decimal) = field
+                .raw_text_of("decimal")
+                .filter(|d| !d.is_empty() && *d != ".")
+        {
+            // Hop writes the field's decimal symbol also without a format.
+            let value = column(name);
+            let mask = carried
+                .and_then(|c| c.get(name))
+                .map_or("", |c| c.mask.as_str());
+            let mask = if mask.is_empty() {
+                "0.0###################"
+            } else {
+                mask
+            };
+            let written = if mask.contains(',') {
+                return Err(format!(
+                    "TextFileOutput field {name:?}: a decimal symbol with a grouped incoming format is not supported"
+                ));
+            } else {
+                format!("hop_to_string({value}, {})", literal(mask, "String"))
+            };
+            formats.push((
+                name.to_string(),
+                format!(
+                    "if({value} is null, null, replace({written}, '.', {}))",
+                    literal(decimal, "String")
+                ),
+            ));
         } else if field.text_of("type").map_or("String", str::trim) == "String" {
             // Hop cuts a String to the field length and, unless "Do not
             // right-pad fields" is checked, pads it with spaces to it.
@@ -630,10 +659,16 @@ fn text_file_output_step(
                 ));
             }
         } else {
+            // Without a length, Hop ignores a number's precision.
+            let number = matches!(field.text_of("type"), Some("Number" | "BigNumber"));
+            let no_length = field
+                .text_of("length")
+                .is_none_or(|v| v.parse::<i64>().is_ok_and(|n| n < 0));
             for option in ["length", "precision"] {
-                if field
-                    .text_of(option)
-                    .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
+                if !(option == "precision" && number && no_length)
+                    && field
+                        .text_of(option)
+                        .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
                 {
                     return Err(format!(
                         "TextFileOutput field {name:?}: {option} is not supported"
