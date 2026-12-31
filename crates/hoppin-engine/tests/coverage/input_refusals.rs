@@ -70,3 +70,48 @@ fn outputs_are_read_back_by_their_own_format() {
     let e = with_output_file(&two, &file).unwrap_err();
     assert!(e.contains("exactly one"), "{e}");
 }
+
+/// Many files read as one input, with the columns added from each file.
+#[test]
+fn several_files_are_read_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    for i in 0..80 {
+        write(&format!("part{i:02}.csv"), "a\n1\n2\n");
+    }
+    write("odd.txt", "b\n1\n");
+    write("odd2.txt", "a\n1\n");
+    write("mark.csv", "a\nx\\y\n");
+    write("n1.json", "[{\"v\": 1}]");
+    write("n2.json", "[{\"v\": 2.5}]");
+    write("n3.json", "[{\"v\": \"three\"}]");
+    let opts = RunOptions {
+        base_dir: dir.path().to_path_buf(),
+        ..RunOptions::default()
+    };
+    let read = |ty: &str, input: &str| {
+        let toml = format!(
+            "[[steps]]\nname = \"in\"\ntype = \"{ty}\"\n{input}\n\
+             [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n"
+        );
+        definition::parse(&toml)
+            .and_then(|def| run(&def, &opts).map(|_| ()))
+            .map(|()| std::fs::read_to_string(dir.path().join("out.csv")).unwrap())
+    };
+    let all = read(
+        "csv-input",
+        "file = \"part*.csv\"\nfile-name-column = \"from\"\nfile-row-number = \"line\"",
+    )
+    .unwrap();
+    assert_eq!(all.lines().count(), 161, "{all}");
+    assert!(all.lines().next().unwrap().starts_with("from,"), "{all}");
+    assert!(all.contains("part79.csv"), "{all}");
+    let e = read("csv-input", "file = \"odd*.txt\"").unwrap_err();
+    assert!(e.contains("same columns"), "{e}");
+    let e = read("csv-input", "file = \"mark.csv\"\nrefuse-text = \"\\\\\"").unwrap_err();
+    assert!(e.contains("escape character"), "{e}");
+    let e = read("csv-input", "file = \"mark.csv\"\nfile-name-column = \"a\"").unwrap_err();
+    assert!(e.contains("already exists"), "{e}");
+    let mixed = read("json-input", "file = \"n*.json\"").unwrap();
+    assert_eq!(mixed, "v\n1\n2.5\nthree\n");
+}

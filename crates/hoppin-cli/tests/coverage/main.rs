@@ -12,3 +12,5 @@ mod run_arguments;
 mod s3_stand_in;
 #[cfg(target_os = "linux")]
 mod service_dry_run;
+#[cfg(target_os = "linux")]
+mod snowflake_stand_in;

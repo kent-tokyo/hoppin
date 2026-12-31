@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `geo_point` was refused.
 - `/` and `avg` of very large or very small quotients (from about 10^15, depending on the divisor) could keep fewer than 10 places, or be rounded twice; they are now calculated with 38 digits.
 
+### Internal
+
+- Tests run the Snowflake paths against a local stand-in over TLS (Linux only),
+  and cover more Java expressions and multi-file inputs.
+
 ## [0.8.41] - 2026-12-31
 
 ### Added
