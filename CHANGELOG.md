@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `hop_js()` given fewer values than its operator needs now says so instead of
+  stopping the program.
+
+### Internal
+
+- Tests for more of the file formats, Hop import, the SQL step, definition
+  checks and CLI commands.
+
 ## [0.8.38] - 2026-12-31
 
 ### Fixed

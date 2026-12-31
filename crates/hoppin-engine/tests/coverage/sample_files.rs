@@ -203,14 +203,17 @@ fn geopackage_shapes_of_every_kind() {
     let shapes = [
         (line.clone(), "LINESTRING (0 0, 1 1)"),
         (polygon.clone(), "POLYGON ((0 0, 1 1))"),
-        (wkb(4, &[1], &[], &[point.clone()]), "MULTIPOINT ((1 2))"),
         (
-            wkb(5, &[1], &[], &[line.clone()]),
+            wkb(4, &[1], &[], std::slice::from_ref(&point)),
+            "MULTIPOINT ((1 2))",
+        ),
+        (
+            wkb(5, &[1], &[], std::slice::from_ref(&line)),
             "MULTILINESTRING ((0 0, 1 1))",
         ),
         (wkb(6, &[1], &[], &[polygon]), "MULTIPOLYGON (((0 0, 1 1)))"),
         (
-            wkb(7, &[1], &[], &[point.clone()]),
+            wkb(7, &[1], &[], std::slice::from_ref(&point)),
             "GEOMETRYCOLLECTION (POINT (1 2))",
         ),
         (wkb(1001, &[], &[1.0, 2.0, 3.0], &[]), "POINT Z (1 2 3)"),
@@ -263,11 +266,11 @@ fn geopackage_shapes_of_every_kind() {
             "shorter than its points",
         ),
         (
-            geopackage_blob(wkb(4, &[1], &[], &[line.clone()])),
+            geopackage_blob(wkb(4, &[1], &[], std::slice::from_ref(&line))),
             "wrong type",
         ),
         (
-            geopackage_blob(wkb(5, &[1], &[], &[point.clone()])),
+            geopackage_blob(wkb(5, &[1], &[], std::slice::from_ref(&point))),
             "wrong type",
         ),
         (geopackage_blob(wkb(6, &[1], &[], &[point])), "wrong type"),
