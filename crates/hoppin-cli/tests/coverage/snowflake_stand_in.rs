@@ -487,6 +487,121 @@ fn pipelines_and_workflows_run_against_the_warehouse() {
     }
 }
 
+/// A COPY is answered with its report: two rows from `a.csv`.
+#[test]
+fn guarded_copies_commit_or_roll_back() {
+    let server = Server::start(Arc::new(|sql| {
+        if sql.starts_with("COPY") && !sql.contains("NOSUCH") {
+            table(
+                &[
+                    ("file", "text"),
+                    ("status", "text"),
+                    ("rows_parsed", "fixed"),
+                    ("rows_loaded", "fixed"),
+                    ("errors_seen", "fixed"),
+                ],
+                json!([["a.csv", "LOADED", "2", "2", "0"]]),
+            )
+        } else {
+            ordinary(sql)
+        }
+    }));
+    let copy = |table: &str, extra: &[&str]| {
+        let mut args = vec![
+            "snowflake-copy",
+            "--table",
+            table,
+            "--stage",
+            "@DB.S.ST",
+            "--format",
+            "csv",
+            "--file",
+            "a.csv",
+            "--execute",
+        ];
+        args.extend_from_slice(extra);
+        server.hoppin(&args)
+    };
+    for (table, extra, code, says) in [
+        ("DB.S.T", &["--json"][..], 0, "\"status\":\"loaded\""),
+        (
+            "DB.S.T",
+            &["--min-rows", "1", "--json"],
+            0,
+            "\"committed\":true",
+        ),
+        ("DB.S.T", &["--expected-rows", "a.csv=2"], 0, "loaded"),
+        (
+            "DB.S.T",
+            &["--expected-rows", "a.csv=3", "--json"],
+            1,
+            "\"committed\":false",
+        ),
+        ("DB.S.T", &["--min-rows", "9"], 1, "a.csv"),
+        ("DB.S.NOSUCH", &["--json"], 1, "\"status\":\"error\""),
+        (
+            "DB.S.NOSUCH",
+            &["--min-rows", "1"],
+            1,
+            "object does not exist",
+        ),
+        (
+            "DB.S.T",
+            &["--expected-rows", "b.csv=1"],
+            1,
+            "not specified by --file",
+        ),
+        (
+            "DB.S.T",
+            &["--expected-rows", "a.csv=0"],
+            1,
+            "positive integer",
+        ),
+    ] {
+        let (got, out) = copy(table, extra);
+        assert_eq!(got, Some(code), "{extra:?}\n{out}");
+        assert!(out.contains(says), "{extra:?}\n{out}");
+    }
+    let sent = server.statements();
+    assert!(sent.iter().any(|s| s == "COMMIT"), "{sent:#?}");
+    assert!(sent.iter().any(|s| s == "ROLLBACK"), "{sent:#?}");
+}
+
+/// The options that change what is read, and a load that is already there.
+#[test]
+fn replace_options_and_an_unchanged_load() {
+    let server = Server::start(Arc::new(|sql| {
+        if sql.contains("SELECT fingerprint") {
+            table(&[("N", "fixed")], json!([["1"]]))
+        } else {
+            ordinary(sql)
+        }
+    }));
+    server.write("s_202611.csv", "id,ym\n1,202611\n2,202611\nx,total\n");
+    server.write("s_202611.dat", "id,ym\n");
+    for (extra, code, says) in [
+        (
+            &["--skip-unchanged", "s_202611.csv"][..],
+            0,
+            "unchanged since the last load",
+        ),
+        (&["--skip-rows", "ym=total", "s_202611.csv"], 0, "2 rows"),
+        (&["s_202611.dat"], 1, "not a file type"),
+    ] {
+        let mut args = LOAD.to_vec();
+        args.extend_from_slice(extra);
+        let (got, out) = server.hoppin(&args);
+        assert_eq!(got, Some(code), "{extra:?}\n{out}");
+        assert!(out.contains(says), "{extra:?}\n{out}");
+    }
+    let mut dry = LOAD.to_vec();
+    dry.retain(|a| *a != "--execute");
+    dry.push("s_202611.csv");
+    let (got, out) = server.hoppin(&dry);
+    assert_eq!(got, Some(0), "{out}");
+    assert!(out.contains("dry run"), "{out}");
+}
+
 /// The same warehouse for a load of one row.
 fn one_row(sql: &str) -> Result<Table, String> {
     let number = |n: i64| table(&[("N", "fixed")], json!([[n.to_string()]]));
