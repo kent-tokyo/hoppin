@@ -932,24 +932,42 @@ fn more_refusals_and_forms() {
     let mut wrong = Vec::new();
     for (sql, why) in [
         ("SELECT nope AS n FROM 売上 GROUP BY ALL", ""),
-        ("SELECT code FROM 売上 EXCEPT ALL SELECT code FROM 売上", "not supported"),
-        ("SELECT code, count(*) AS n FROM 売上 GROUP BY ROLLUP(code)", "ROLLUP"),
-        ("SELECT code FROM 売上 a GLOBAL JOIN 売上 b ON a.code = b.code", "GLOBAL"),
+        (
+            "SELECT code FROM 売上 EXCEPT ALL SELECT code FROM 売上",
+            "not supported",
+        ),
+        (
+            "SELECT code, count(*) AS n FROM 売上 GROUP BY ROLLUP(code)",
+            "ROLLUP",
+        ),
+        (
+            "SELECT code FROM 売上 a GLOBAL JOIN 売上 b ON a.code = b.code",
+            "GLOBAL",
+        ),
         ("SELECT code FROM 売上 NATURAL JOIN 売上 b", "write ON"),
         ("SELECT code FROM generate_series(1, 2)", ""),
         ("SELECT db.売上.code FROM 売上", "table.column"),
         ("SELECT ~数量 AS n FROM 売上", "not supported"),
         ("SELECT CEIL(金額 TO DAY) AS c FROM 売上", "not supported"),
-        ("SELECT code FROM 売上 WHERE code SIMILAR TO 'a'", "not supported"),
+        (
+            "SELECT code FROM 売上 WHERE code SIMILAR TO 'a'",
+            "not supported",
+        ),
         ("SELECT code FROM 売上 WHERE code IN UNNEST(code)", "IN"),
         ("SELECT code FROM 売上 WHERE 数量 & 1 = 1", "operator"),
-        ("SELECT first_value(code) IGNORE NULLS OVER (ORDER BY code) AS c FROM 売上", "NULLS"),
+        (
+            "SELECT first_value(code) IGNORE NULLS OVER (ORDER BY code) AS c FROM 売上",
+            "NULLS",
+        ),
         ("SELECT sum((SELECT 1), 2) AS c FROM 売上", "value"),
         ("SELECT count(x => 1) AS c FROM 売上", "not supported"),
         ("SELECT count(ALL 売上.*) AS c FROM 売上", ""),
         ("SELECT round(金額, 1) OVER () AS c FROM 売上", "aggregate"),
         ("SELECT instr(code, code, 1, 1, 1) AS c FROM 売上", "values"),
-        ("SELECT string_agg(code, ',' ORDER BY code) OVER (ORDER BY code) AS c FROM 売上", ""),
+        (
+            "SELECT string_agg(code, ',' ORDER BY code) OVER (ORDER BY code) AS c FROM 売上",
+            "",
+        ),
         ("SELECT sum(数量) OVER (w) AS c FROM 売上", "window"),
         ("SELECT 1.5e3 AS n, TRUE AS t, 'a\0b' AS z FROM 売上", "NUL"),
         ("SELECT ?1 AS p FROM 売上", "parameter"),

@@ -689,3 +689,65 @@ fn every_kind_of_output_is_seen_when_two_run_at_once() {
         );
     }
 }
+
+/// A table read by one branch while the other empties it.
+#[test]
+fn every_kind_of_table_input_is_seen_beside_a_truncate() {
+    let inputs = [
+        ("clickhouse-input", "clickhouse://h/d"),
+        ("firebird-input", "firebird://h/d"),
+        ("cassandra-input", "cassandra://h/k"),
+        ("dynamodb-input", "dynamodb+http://h"),
+    ];
+    for (ty, url) in inputs {
+        let read =
+            format!("[[steps]]\nname = \"in\"\ntype = \"{ty}\"\nurl = \"{url}\"\ntable = \"t\"\n");
+        let wipe = format!(
+            "[[steps]]\nname = \"in\"\ntype = \"data-grid\"\ncolumns = [\"a\"]\nrows = [[\"1\"]]\n\
+             [[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = \"{url}\"\ntable = \"t\"\ntruncate = true\n"
+        );
+        let (_dir, base) = files(&[("read.toml", &read), ("wipe.toml", &wipe)]);
+        let def = flow(
+            &[
+                "s log parallel = true",
+                "one pipeline file = \"read.toml\"",
+                "two pipeline file = \"wipe.toml\"",
+            ],
+            &["s one", "s two"],
+        );
+        let found = check_workflow(&def, &opts(&base));
+        assert!(
+            codes(&found).iter().any(|c| c.0.starts_with("parallel")),
+            "{ty}: {found:?}"
+        );
+    }
+}
+
+/// File actions that replace or remove the same files at once.
+#[test]
+fn file_actions_that_meet_are_found() {
+    let pairs = [
+        "write-file file = \"out/a\"\ntext = \"x\"",
+        "delete-files files = \"out/*\"",
+        "delete-folder folder = \"out\"",
+        "copy-files files = \"in/a\"\nto = \"out\"",
+        "move-files files = \"in/a\"\nto = \"out\"",
+        "download url = \"https://x/y\"\nfile = \"out/a\"",
+    ];
+    let (_dir, base) = files(&[]);
+    for action in pairs {
+        let def = flow(
+            &[
+                "s log parallel = true",
+                &format!("one {action}"),
+                "two write-file file = \"out/a\"\ntext = \"y\"",
+            ],
+            &["s one", "s two"],
+        );
+        let found = check_workflow(&def, &opts(&base));
+        assert!(
+            codes(&found).iter().any(|c| c.0.starts_with("parallel")),
+            "{action}: {found:?}"
+        );
+    }
+}
