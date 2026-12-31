@@ -1,17 +1,22 @@
 //! Run the execution-report and CSV comparisons of a migration together and
 //! give one verdict.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use hoppin_core::output::OutputFile;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const HELP: &str = "\
-hoppin verify-migration [--json] CHECKS.toml\n\
+hoppin verify-migration [--json] [--report FILE.md] CHECKS.toml\n\
 Compare the saved run reports and every listed CSV file, workbook or database table of a migration\n\
 and give one verdict. Nothing in the pipelines or workflows is run again; database checks\n\
 only read. Paths are relative to CHECKS.toml.\n\
+--report also writes the result as a Markdown document to keep or sign off, with\n\
+row counts, difference counts and the SHA-256 of each compared file, no values.\n\
 Exit status: 0 passed, 2 different, 3 incomplete, 1 invalid input or I/O error.";
 
 #[derive(Deserialize)]
@@ -79,20 +84,38 @@ const NULL: &str = "\u{1e}NULL";
 pub fn run(args: &[String]) -> Result<u8, String> {
     let mut json_output = false;
     let mut file = None;
-    for arg in args {
+    let mut report_file = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!("{HELP}");
                 return Ok(0);
             }
             "--json" => json_output = true,
+            "--report" => {
+                let path = args.next().ok_or("--report needs a file name")?;
+                report_file = Some(PathBuf::from(path));
+            }
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
             s if file.is_none() => file = Some(PathBuf::from(s)),
             _ => return Err("give one checks file; see hoppin verify-migration --help".into()),
         }
     }
     let file = file.ok_or("give a checks file; see hoppin verify-migration --help")?;
+    if let Some(path) = &report_file {
+        refuse_overwrite(path, &file)?;
+    }
     let (code, report) = verify(&file)?;
+    if let Some(path) = &report_file {
+        let document = markdown(&file, &report)?;
+        let write = || {
+            let mut out = OutputFile::create(path)?;
+            out.write_all(document.as_bytes())?;
+            out.commit()
+        };
+        write().map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     if json_output {
         println!(
             "{}",
@@ -119,13 +142,146 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     Ok(code)
 }
 
+/// The report may not replace the checks file or anything they compare.
+fn refuse_overwrite(report: &Path, file: &Path) -> Result<(), String> {
+    let checks = read(file)?;
+    let base = file.parent().unwrap_or(Path::new("."));
+    let mut inputs = vec![
+        file.to_path_buf(),
+        base.join(&checks.runs.before),
+        base.join(&checks.runs.after),
+    ];
+    for (before, after) in checks.files() {
+        inputs.push(base.join(before));
+        inputs.push(base.join(after));
+    }
+    let inputs: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
+    hoppin_core::output::check_paths(&inputs, &[report]).map_err(|e| e.to_string())
+}
+
+fn read(file: &Path) -> Result<Checks, String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", file.display()))
+}
+
+impl Checks {
+    /// The compared files: CSV first, then workbooks.
+    fn files(&self) -> impl Iterator<Item = (&PathBuf, &PathBuf)> {
+        let csv = self.csv.iter().map(|c| (&c.before, &c.after));
+        csv.chain(self.excel.iter().map(|x| (&x.before, &x.after)))
+    }
+}
+
+/// The result as a document: what was compared, the verdicts and counts.
+/// No value of a row and no database URL is written.
+fn markdown(file: &Path, report: &Value) -> Result<String, String> {
+    let checks = read(file)?;
+    let base = file.parent().unwrap_or(Path::new("."));
+    let cell = |s: &str| s.replace('|', "\\|").replace(['\r', '\n'], " ");
+    let digest = |p: &Path| -> String {
+        let Ok(mut input) = std::fs::File::open(base.join(p)) else {
+            return "not readable".into();
+        };
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 1 << 16];
+        loop {
+            match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&buffer[..n]),
+                Err(_) => return "not readable".into(),
+            }
+        }
+        hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let database = |side: &Side| match (&side.table, &side.query) {
+        (Some(table), _) => format!("table {table}"),
+        (None, Some(query)) => format!("query {query}"),
+        (None, None) => String::new(),
+    };
+    // What each check compared, in the order `verify` ran them.
+    let mut compared = vec![(
+        checks.runs.before.display().to_string(),
+        checks.runs.after.display().to_string(),
+    )];
+    let shown = |p: &PathBuf| p.display().to_string();
+    compared.extend(
+        checks
+            .csv
+            .iter()
+            .map(|c| (shown(&c.before), shown(&c.after))),
+    );
+    compared.extend(
+        checks
+            .db
+            .iter()
+            .map(|d| (database(&d.before), database(&d.after))),
+    );
+    compared.extend(
+        checks
+            .excel
+            .iter()
+            .map(|x| (shown(&x.before), shown(&x.after))),
+    );
+
+    let mut out = format!(
+        "# Migration reconciliation report\n\n\
+         - Verdict: **{}**\n- Checks: `{}`\n- Created: {}\n- Hoppin {}\n\n\
+         | Check | Before | After | Verdict | Rows before | Rows after | Differences |\n\
+         | --- | --- | --- | --- | --- | --- | --- |\n",
+        report["verdict"].as_str().unwrap_or_default(),
+        cell(&file.file_name().unwrap_or_default().to_string_lossy()),
+        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let results = report["checks"].as_array().map_or(&[][..], Vec::as_slice);
+    for (result, (before, after)) in results.iter().zip(&compared) {
+        let found = &result["report"];
+        let number = |key: &str| found[key].as_u64().map_or("-".into(), |n| n.to_string());
+        let differences = found["differences"]
+            .as_array()
+            .map(|d| d.len().to_string())
+            .or_else(|| found["different_cells"].as_u64().map(|n| n.to_string()))
+            .unwrap_or_else(|| number("differences"));
+        out += &format!(
+            "| {} | {} | {} | {} | {} | {} | {differences} |\n",
+            result["name"].as_str().unwrap_or_default(),
+            cell(before),
+            cell(after),
+            result["verdict"].as_str().unwrap_or_default(),
+            number("before_rows"),
+            number("after_rows"),
+        );
+    }
+    let errors: Vec<String> = results
+        .iter()
+        .filter_map(|r| {
+            let error = r["error"].as_str()?;
+            Some(format!("- {}: {}\n", r["name"].as_str()?, cell(error)))
+        })
+        .collect();
+    if !errors.is_empty() {
+        out += &format!("\n## Checks that could not run\n\n{}", errors.concat());
+    }
+    if checks.files().next().is_some() {
+        out += "\n## Compared files\n\n| File | SHA-256 |\n| --- | --- |\n";
+        for (before, after) in checks.files() {
+            for p in [before, after] {
+                out += &format!("| {} | {} |\n", cell(&shown(p)), digest(p));
+            }
+        }
+    }
+    out += "\n## Not checked\n\n\
+            Only what the checks file lists was compared. No pipeline was run again, and \
+            database rows are as they were when this report was made.\n\n\
+            Approved by: ______________  Date: ______________\n";
+    Ok(out)
+}
+
 /// Runs the checks in `file`: the exit code and the report that `--json`
 /// prints.
 pub fn verify(file: &Path) -> Result<(u8, Value), String> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let checks: Checks =
-        toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", file.display()))?;
+    let checks = read(file)?;
     // Equal row counts say nothing about values, so at least one output is required.
     if checks.csv.is_empty() && checks.db.is_empty() && checks.excel.is_empty() {
         return Err("list at least one [[csv]], [[db]] or [[excel]] output to compare".into());

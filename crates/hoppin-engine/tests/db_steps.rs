@@ -1260,3 +1260,63 @@ query = "CREATE TABLE IF NOT EXISTS {table} (a int PRIMARY KEY); INSERT INTO {ta
             .unwrap();
     });
 }
+
+/// Decimals of 38 digits go into a table and come back with every digit.
+#[test]
+fn decimals_of_38_digits_go_to_a_server_and_back() {
+    let wide = "id,a\n\
+                1,123456789012345678901234567890.12345678\n\
+                2,-999999999999999999999999999999.99999999\n\
+                3,0.00000001\n";
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_MARIADB_URL",
+    ] {
+        let Ok(url) = std::env::var(var) else {
+            continue;
+        };
+        let dir = std::env::temp_dir().join(format!("hoppin-wide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let table = format!("hoppin_wide_{}", std::process::id());
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            db.execute(&format!("DROP TABLE IF EXISTS {table}"))
+                .await
+                .unwrap();
+            db.execute(&format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY, a DECIMAL(38,8))"
+            ))
+            .await
+            .unwrap();
+        });
+        std::fs::write(dir.join("in.csv"), wide).unwrap();
+        let opts = RunOptions {
+            base_dir: dir.clone(),
+            ..RunOptions::default()
+        };
+        for pipeline in [
+            format!(
+                "[[steps]]\nname='in'\ntype='csv-input'\nfile='in.csv'\n\
+                 [[steps]]\nname='out'\ntype='db-output'\nurl='{url}'\ntable='{table}'\n"
+            ),
+            format!(
+                "[[steps]]\nname='in'\ntype='db-input'\nurl='{url}'\n\
+                 query='SELECT id, a FROM {table} ORDER BY id'\n\
+                 [[steps]]\nname='out'\ntype='csv-output'\nfile='out.csv'\n"
+            ),
+        ] {
+            run(&parse(&pipeline).unwrap(), &opts).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+            wide,
+            "{var}"
+        );
+        block(async {
+            let mut db = Db::connect(&url).await.unwrap();
+            db.execute(&format!("DROP TABLE {table}")).await.unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -45,7 +45,7 @@ this does not replace the separate Apache Hop migration roadmap.
 
 ## Status
 
-Current version: 0.8.39 ([releases](https://github.com/kent-tokyo/hoppin/releases), crates.io and PyPI: `hoppin`). Hoppin reads CSV (CJK encodings), Excel, JSON, XML, Parquet, databases and REST APIs; runs pipelines and workflows with a graph engine; reloads chosen periods safely into Snowflake and databases; imports Apache Hop (and, for a limited set of steps, Pentaho) files; and offers a web editor with users and roles, schedules, a Python package and an MCP server. See the [README](README.md) and the [documentation index](docs/README.md).
+Current version: 0.8.40 ([releases](https://github.com/kent-tokyo/hoppin/releases), crates.io and PyPI: `hoppin`). Hoppin reads CSV (CJK encodings), Excel, JSON, XML, Parquet, databases and REST APIs; runs pipelines and workflows with a graph engine; reloads chosen periods safely into Snowflake and databases; imports Apache Hop (and, for a limited set of steps, Pentaho) files; and offers a web editor with users and roles, schedules, a Python package and an MCP server. See the [README](README.md) and the [documentation index](docs/README.md).
 
 Next: 0.9.0 Apache Hop compatibility (Phase 9) → 0.9.1 Pentaho `.ktr` / `.kjb` import (Phase 10) → 0.9.2 visual column mapping (Phase 11) → 0.9.3 step debugging and partial runs in the GUI (Phase 12) → 1.0.0 stability and production operations (Phase 13). 0.8.x patch releases keep improving accuracy, speed and memory use. The web GUI (Phase 6) keeps shipping in every release. The main tools Hoppin is compared with are Apache Hop, Pentaho Data Integration (Kettle), Talend Studio and KNIME.
 
@@ -312,6 +312,21 @@ A [local Docker build](packaging/container/README.md) is available. CI runs the 
 - [ ] Benchmarks against Apache Hop, Pentaho, Polars and DuckDB published on the same machine; migration case studies
 - [ ] Measure the parity criteria below
 - [ ] Behaviour changes only in minor releases, always in the CHANGELOG (Hop pain point)
+
+### Proposed criteria for 1.0.0
+
+A proposal from the 0.8.39 review. It is not decided yet.
+
+| Criterion | Proposed bar | At 0.8.39 |
+|---|---|---|
+| Public Hop files that import | 85 % or more | 55.2 % (1,022 of 1,850, [report](docs/hop-compat-report.md)) |
+| Public Hop projects that import completely | 60 % or more | 20 of 94 (21 %) |
+| Pipelines compared with Apache Hop | 10,000 or more | 4,080 |
+| 38-digit decimals | the same in the main functions | arithmetic, `sum`, `avg` and `sql` keep 38; `round`, `floor`, `ceil`, `abs` and `to_number` keep 38 from 0.8.40 |
+| MySQL and PostgreSQL | tests against real servers keep passing | in the [database workflow](.github/workflows/db.yml) |
+| Snowflake | a round trip on a real account | **Undecided.** Tests use mocks; no real connection is made |
+| Long run | 72 hours | **Undecided.** Not started; to be agreed before 1.0 |
+| Compatibility of APIs and file formats | a written policy | written: [compatibility and upgrades](docs/compatibility.md) |
 
 ## Parallel track — Snowflake bulk load and safety
 

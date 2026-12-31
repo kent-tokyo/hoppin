@@ -838,7 +838,18 @@ pub fn apply_captured_run(
     dir: &Path,
     connections: &std::collections::HashMap<String, String>,
 ) -> Result<Vec<u64>, String> {
-    let bytes = std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(dir.join("ready.json")).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "{} has no saved run (no ready.json): either it is not a run directory, or the \
+                 run stopped before its outputs were captured and nothing was written; start it \
+                 again with `--recoverable` and a new directory",
+                dir.display()
+            )
+        } else {
+            e.to_string()
+        }
+    })?;
     let run: PreparedRun = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if run.run_id.len() != 32
         || !run.run_id.bytes().all(|c| c.is_ascii_hexdigit())
@@ -1086,17 +1097,18 @@ fn append_captured_rows_checked(
             writer.abort();
             Err("captured output changed while reading".into())
         }
+        // The database side stopped taking rows: its reason is the one to
+        // report.
+        Err(_) if write_failed => {
+            let reason = writer.failure();
+            match committed_identity(url, marker) {
+                Ok(Some(existing)) if existing == identity => Ok(info.rows),
+                Ok(Some(_)) => Err("recovery marker belongs to a different output".into()),
+                _ => Err(reason),
+            }
+        }
         Err(error) => {
             writer.abort();
-            if write_failed {
-                match committed_identity(url, marker) {
-                    Ok(Some(existing)) if existing == identity => return Ok(info.rows),
-                    Ok(Some(_)) => {
-                        return Err("recovery marker belongs to a different output".into());
-                    }
-                    _ => {}
-                }
-            }
             Err(format!("cannot read captured output: {error}"))
         }
     }
