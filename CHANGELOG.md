@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Importing: a field name that begins with a byte order mark (saved by Hop's
+  "Get fields") no longer stops the run with "no column".
+
 - Importing: an Excel input whose sheet has no name reads every sheet, as Hop
   does (only the first sheet was read).
 

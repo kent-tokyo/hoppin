@@ -22,9 +22,23 @@ Measured on 2026-12-30 with the development version after 0.8.36 (commit `f760cb
 
 ## Public projects on GitHub
 
-The measure closest to a real migration: Hop projects that people have published. On 2026-12-31, 110 public repositories found by searching GitHub for `.hpl` / `.hwf` files were measured (course work as well as working projects). Copies of Apache Hop's own tests and samples, and files that appear twice, are left out. Of the 1,850 files that remain, 1,022 (55.2 %) import, 166 of them without warnings. Of the 94 projects with three or more files, 20 import completely and 33 import at least 80 %.
+The measure closest to a real migration: Hop projects that people have published. On 2026-12-31, 110 public repositories found by searching GitHub for `.hpl` / `.hwf` files were measured (course work as well as working projects). Copies of Apache Hop's own tests and samples, and files that appear twice, are left out. Of the 1,850 files that remain, 1,155 (62.4 %) import, 178 of them without warnings. Of the 94 projects with three or more files, 30 import completely and 46 import at least 80 %. `scripts/hop_public_projects.py` repeats this measurement on any folder of projects, groups the reasons and ranks what to support next.
 
-The largest blockers are not the ones of Hop's test projects: scripts in SuperScript and AI transforms (each in one or two projects), sending mail, text input that adds the file name as a column, listing several folders in one step and writing Parquet copy numbers. This is import analysis only: the imported pipelines were not run against these projects' data.
+A file can be blocked for several reasons. The most common group is a setting of a supported transform that Hoppin does not have, followed by transforms Hoppin lacks, scripts to rewrite, files that are already incomplete in Hop, and what Hoppin does not plan to support (SSH, Git, engine internals).
+
+### Running the pipelines
+
+Import analysis does not show that the output is right, so pipelines from these projects were also run. Only pipelines that read files kept in their repository (or generated rows) and use ordinary transforms were eligible. Each was run with Apache Hop 2.20 and with Hoppin on copies of the same data, after pointing the file paths at those copies and replacing database outputs with text file outputs.
+
+| Result | Pipelines |
+| --- | ---: |
+| Identical output | 10 |
+| Identical except Hop's right-padding of text columns | 4 |
+| Different text | 7 |
+| Hoppin stops with an error | 4 |
+| Hop could not run it here (not compared) | 4 |
+
+The 14 matching ones include pipelines from eight repositories, from a few rows to 11,000 lines. The differences seen: dates and numbers written to text in another form where the database output was replaced (the database value itself was not compared), and a byte order mark that Hop keeps in a header name. The four errors are CSV rows with more fields than declared, a date format with a time zone (`XXX`) and a field name written in another letter case, which Hop accepts. The first run also found an Excel input that silently read one sheet instead of all; this is fixed.
 
 ## Hop's sample project
 
