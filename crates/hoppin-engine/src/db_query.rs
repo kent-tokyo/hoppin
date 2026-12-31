@@ -34,6 +34,8 @@ pub struct DbQueryOptions {
     pub params: Vec<String>,
     /// Keep a row the query returns nothing for (its new columns NULL).
     pub outer: bool,
+    /// Use only the first row the query returns.
+    pub first_row: bool,
     /// Run the SQL for its effect only: the rows go on unchanged. The SQL
     /// may hold several statements split by `;`; each gets the values from
     /// the first one on.
@@ -68,6 +70,8 @@ impl DbQueryOptions {
     pub fn may_write(&self) -> bool {
         self.execute
             || self.query_column.is_some()
+            // Taking a value moves a sequence on.
+            || self.query.to_ascii_lowercase().contains("nextval")
             || statements(&self.query)
                 .iter()
                 .any(|q| statement_kind(q) != Some(3))
@@ -258,7 +262,10 @@ impl DbQuery {
     }
 
     /// The input row joined with each row found, or with NULLs (`outer`).
-    fn join_found(&self, row: Row, found: Vec<Vec<Value>>) -> Outcome {
+    fn join_found(&self, row: Row, mut found: Vec<Vec<Value>>) -> Outcome {
+        if self.o.first_row {
+            found.truncate(1);
+        }
         let base = |mut r: Row| {
             if self.o.drop_input {
                 r.values.clear();

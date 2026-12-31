@@ -44,6 +44,7 @@ on:
       - ".github/workflows/db.yml"
       - "crates/hoppin-engine/src/kafka.rs"
       - "crates/hoppin-cli/tests/kafka.rs"
+      - "crates/hoppin-cli/tests/recovery_together.rs"
       - "crates/hoppin-engine/src/ldap.rs"
       - "crates/hoppin-engine/src/ldap/**"
       - "crates/hoppin-engine/src/mongo.rs"
@@ -93,6 +94,7 @@ on:
       - ".github/workflows/db.yml"
       - "crates/hoppin-engine/src/kafka.rs"
       - "crates/hoppin-cli/tests/kafka.rs"
+      - "crates/hoppin-cli/tests/recovery_together.rs"
       - "crates/hoppin-engine/src/ldap.rs"
       - "crates/hoppin-engine/src/ldap/**"
       - "crates/hoppin-engine/src/mongo.rs"
@@ -259,6 +261,8 @@ jobs:
         run: cargo llvm-cov --no-report -p hoppin --test kill_anywhere --locked
       - name: Cut the connection while loading
         run: cargo llvm-cov --no-report -p hoppin --test net_cut --locked
+      - name: Resume one run several times at once
+        run: cargo llvm-cov --no-report -p hoppin --test recovery_together --locked
       - name: Sample projects under examples/
         run: cargo llvm-cov --no-report -p hoppin --test examples --locked
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5

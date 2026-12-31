@@ -65,7 +65,7 @@ fn serve(mut stream: TcpStream, objects: &Objects) {
     }
 }
 
-fn stand_in() -> (String, Objects) {
+pub(crate) fn stand_in() -> (String, Objects) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let objects = Objects::default();

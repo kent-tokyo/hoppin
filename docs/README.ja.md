@@ -55,6 +55,7 @@
 
 - [他のツールからの乗り換え（最初に読む）](migration.ja.md)
 - [Pentaho（Kettle）の取り込み](pentaho.ja.md)
+- [Pentaho の移行チュートリアル](pentaho-migration-tutorial.ja.md)
 - [Talend Studio の取り込み](talend.ja.md)
 - [KNIME の取り込み](knime.ja.md)
 - [チュートリアル](hop-migration-tutorial.ja.md)

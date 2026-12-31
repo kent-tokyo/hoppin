@@ -794,7 +794,7 @@ fn parquet_and_excel_files() {
     refused(
         "ParquetFileInput",
         "<filename_field>f</filename_field>",
-        "from field `f`",
+        "list the fields",
     );
     let renamed = fields(&[
         &[("source_field", "a"), ("target_field", "b")],

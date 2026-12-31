@@ -89,6 +89,8 @@ mod hop_concat_delimiter_spaces_tests;
 mod hop_concat_null_tests;
 
 /// Hop's Java expression, for the part of Java `hop_java` runs.
+pub(crate) const MERGE_SORTS_NOTE: &str = ": Hoppin sorts both inputs itself, so the sort steps in front of the merge join are no longer needed (they do no harm)";
+
 pub(crate) fn java_expression(s: &Step, types: &HopTypes) -> Result<Vec<StepDef>, String> {
     let mut known: Vec<(String, String)> =
         types.iter().map(|(n, t)| (n.clone(), t.clone())).collect();

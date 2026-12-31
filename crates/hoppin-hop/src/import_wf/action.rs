@@ -1158,7 +1158,15 @@ fn mail_step(s: &Step, notes: &mut Vec<String>) -> Result<ActionKind, String> {
     if yes(e, "usexoauth2") {
         return Err("XOAUTH2 login is not supported".into());
     }
-    if yes(e, "include_files") {
+    // Hop attaches the result files of the chosen types. Nothing in Hop
+    // makes a file of the type "error", so a choice of those alone attaches
+    // nothing.
+    let chooses_no_file = e.child("filetypes").is_some_and(|types| {
+        types
+            .children_named("filetype")
+            .all(|t| matches!(t.text.trim(), "ERROR" | "ERRORLINE"))
+    }) && !yes(e, "zip_files");
+    if yes(e, "include_files") && !chooses_no_file {
         return Err("attaches the result files; not supported yet".into());
     }
     let security = match (yes(e, "use_secure_auth"), t("secureconnectiontype")) {

@@ -840,13 +840,13 @@ fn pentaho_csv_input_maps_types_and_internal_directory() {
 <order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
 <step><name>input</name><type>CsvInput</type><filename>${Internal.Transformation.Filename.Directory}/files/input.csv</filename><separator>;</separator><enclosure>"</enclosure><header>Y</header>
 <fields><field><name>name</name><type>String</type></field><field><name>id</name><type>Integer</type></field></fields></step>
-<step><name>output</name><type>TextFileOutput</type><format>Unix</format><file><name>${Internal.Transformation.Filename.Directory}/result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
+<step><name>output</name><type>TextFileOutput</type><format>Unix</format><file><name>${Internal.Entry.Current.Directory}/result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
     std::fs::write(&path, xml).unwrap();
     let source = HopFile::parse_kettle(xml.as_bytes()).unwrap();
     let project = Project::find(&path);
     let imported = convert(&source, &project, &dir, &[]).unwrap();
     let toml = imported.definition.to_toml();
-    assert!(!toml.contains("Internal.Transformation.Filename.Directory"));
+    assert!(!toml.contains("Internal."));
     assert!(toml.contains("${HOPPIN_DIR}"));
     let def = hoppin_engine::definition::parse(&toml).unwrap();
     let opts = hoppin_engine::runner::RunOptions {

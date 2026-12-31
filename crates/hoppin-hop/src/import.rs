@@ -183,7 +183,12 @@ fn convert_with_year_guards(
     let mut order: Vec<&Step> = Vec::new();
     for s in &file.steps {
         if file.steps.len() > 1 && !connected.contains(s.name.as_str()) {
-            notes.push(format!("{}: not connected to any hop; left out", s.name));
+            let note = if without_effect(&s.type_id) {
+                LEFT_OUT_UNUSED
+            } else {
+                ": not connected to any hop; left out"
+            };
+            notes.push(format!("{}{note}", s.name));
             continue;
         }
         order.push(s);
@@ -423,6 +428,32 @@ fn convert_with_year_guards(
         spread(&mut i.definition.layout, &mut i.definition.canvas_notes);
         i
     })
+}
+
+pub(crate) const LEFT_OUT_UNUSED: &str =
+    ": not connected to any hop; left out (it changes nothing in Hop either)";
+pub(crate) const UNQUOTED_NOTE: &str = ": Hop output may leave delimiters, quotes or line breaks unquoted; use --guard-csv to reject ambiguous records";
+
+/// Transforms that change nothing outside the pipeline when no hop touches
+/// them: they only make or shape rows that go nowhere.
+fn without_effect(type_id: &str) -> bool {
+    matches!(
+        type_id,
+        "Dummy"
+            | "SelectValues"
+            | "Calculator"
+            | "SortRows"
+            | "FilterRows"
+            | "Formula"
+            | "Constant"
+            | "StringOperations"
+            | "RowGenerator"
+            | "DataGrid"
+            | "CSVInput"
+            | "TextFileInput2"
+            | "ExcelInput"
+            | "TableInput"
+    )
 }
 
 /// A source that makes no rows.
@@ -769,6 +800,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     }
     if s.type_id == "ConcatFields" {
         return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));
+    }
+    if s.type_id == "Sequence" && yes(e, "use_database") == Some(true) {
+        return database::step(s, notes, db);
     }
     if s.type_id == "Janino" {
         return crate::import_std::java_expression(s, &db.declared);

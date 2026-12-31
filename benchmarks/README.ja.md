@@ -145,7 +145,7 @@ Pentaho、Talend、KNIME、Polars、DuckDB は計測していません。
 
 公開のたびに `Performance history` ワークフローが直前の版と速度を比べ、結果を
 [`bench-history` ブランチ](https://github.com/kent-tokyo/hoppin/tree/bench-history)
-に追記します(このブランチは、追加後の最初の公開でできます)。5% を超えて遅く、倍の回数で測り直しても遅い処理があれば、結果を記録したあとにワークフローを失敗にします。
+に追記します(このブランチは、追加後の最初の公開でできます)。記録には中央値と最速・最遅を残します。10% を超えて遅く、倍の回数で測り直しても遅い処理があれば、結果を記録したあとにワークフローを失敗にします。同じソースから作った 2 つのビルドでも 5% ほど差が出ます。
 
 ```sh
 benchmarks/run.sh              # 1,000,000 行。1,000 万行なら benchmarks/run.sh 10000000
@@ -176,6 +176,7 @@ python3 benchmarks/compare_builds.py \
 
 | 日付 | 記録 | 計測機 |
 |---|---|---|
+| 2026-12-31 | [インストールから初回実行まで、0.8.40（英語）](first-run-2026-12-31.md) | クラウド VM |
 | 2026-12-30 | [Polars 2.2.0・DuckDB 2.0.1 と Hoppin 0.8.34 の比較](engines-2026-12-30.md) | クラウド VM |
 | 2026-12-30 | [`fuzzy-lookup` の高速化前後](fuzzy-2026-12-30.md) | クラウド VM |
 | 2026-12-29 | [JSON Lines への出力、Faucet 1.19.0 と Hoppin 0.8.33](faucet-2026-12-29.md) | クラウド VM |

@@ -1109,7 +1109,27 @@ pub(crate) fn divide(x: Decimal, y: Decimal) -> Result<Decimal, String> {
     Ok(round_quotient(q))
 }
 
-const TOO_SMALL: &str = "the result is too small to keep (28 decimal places at most) and would \
+/// Whether the quotient `q` of [`divide`] is the correctly rounded `x / y`.
+/// A [`Decimal`] holds 28 digits, and [`divide`] rounds its quotient a second
+/// time: that is exact only when enough digits lie behind the last place kept
+/// to tell the quotient from a half, which takes about as many as the divisor
+/// has. Else (very large or small quotients, long divisors) it is calculated
+/// with 38 digits.
+pub(crate) fn has_the_places(q: Decimal, x: Decimal, y: Decimal) -> bool {
+    if x.is_zero() {
+        return true;
+    }
+    let digits = |n: u128| i64::from(n.checked_ilog10().map_or(0, |d| d + 1));
+    let q = q.abs();
+    // Digits before the point, or the zeros behind it as a negative number.
+    let whole = digits(q.mantissa().unsigned_abs()) - i64::from(q.scale());
+    let places = i64::from(DIV_SCALE) - whole.min(0);
+    let short = (i64::from(x.scale()) - i64::from(y.scale()) - places).max(0);
+    // One of the 28 digits may not be there, and one is for the rounding.
+    27 - whole.max(0) - places > digits(y.mantissa().unsigned_abs()) + short
+}
+
+const TOO_SMALL: &str = "the result is too small to keep (38 decimal places at most) and would \
                          become 0. Multiply before dividing, or use a float";
 
 /// The value as a number; `Ok(None)` for NULL; `Err` names the expression.
@@ -1176,7 +1196,7 @@ pub(crate) fn exact(p: Num, op: Arith, q: Num) -> Result<Value, String> {
             Arith::Add => exact_add(x, y),
             Arith::Sub => exact_add(x, -y),
             Arith::Mul => exact_mul(x, y),
-            Arith::Div => divide(x, y).ok(),
+            Arith::Div => divide(x, y).ok().filter(|q| has_the_places(*q, x, y)),
             Arith::Rem => x.checked_rem(y),
         };
         if let Some(r) = r {

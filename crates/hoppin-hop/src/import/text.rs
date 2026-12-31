@@ -754,7 +754,7 @@ fn text_file_output_step(
         }
     }
     if !quote_all || enclosure.as_deref() == Some("") {
-        note("Hop output may leave delimiters, quotes or line breaks unquoted; use --guard-csv to reject ambiguous records".into());
+        note(crate::import::UNQUOTED_NOTE[2..].into());
     }
     if !null_tokens.is_empty() {
         note("a non-NULL value colliding with a configured NULL token is rejected".into());

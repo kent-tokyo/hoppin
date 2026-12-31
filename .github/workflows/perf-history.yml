@@ -96,7 +96,7 @@ jobs:
             --generator ../new/target/release/examples/gen_sales \
             --build "${PREVIOUS#v}=../old/target/release/hoppin" \
             --build "${TAG#v}=../new/target/release/hoppin" \
-            --max-slowdown 5 --slower "$RUNNER_TEMP/slower.txt" \
+            --runs 11 --max-slowdown 10 --slower "$RUNNER_TEMP/slower.txt" \
             --output "$RUNNER_TEMP/bench.json" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - name: Time the release against the fixed one
@@ -157,8 +157,9 @@ jobs:
           git -C ../history add README.md history.json
           git -C ../history commit -m "Performance of ${TAG#v}"
           git -C ../history push origin bench-history
-      # After the record is kept: a task more than 5% slower than in the
-      # release before, also when measured again, is one to look into.
+      # After the record is kept: a task more than 10% slower than in the
+      # release before, also when measured again, is one to look into. Two
+      # builds of the same source already differ by about 5%.
       - name: Fail if something got slower
         run: |
           if [ -s "$RUNNER_TEMP/slower.txt" ]; then

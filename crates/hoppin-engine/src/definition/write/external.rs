@@ -280,6 +280,9 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             if d.outer {
                 let _ = writeln!(o, "outer = true");
             }
+            if d.first_row {
+                let _ = writeln!(o, "first-row = true");
+            }
             if d.execute {
                 let _ = writeln!(o, "execute = true");
             }
@@ -635,6 +638,18 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "require-body = true");
             }
             opt(o, "response-headers", &h.response_headers);
+        }
+        StepKind::ParquetRead {
+            file_column,
+            columns,
+            ..
+        } => {
+            let _ = writeln!(o, "file-column = {}", q(file_column));
+            let items: Vec<String> = columns
+                .iter()
+                .map(|(c, t)| format!("{} = {}", key(c), q(&type_text(*t))))
+                .collect();
+            let _ = writeln!(o, "columns = {{ {} }}", items.join(", "));
         }
         _ => unreachable!("written elsewhere"),
     }

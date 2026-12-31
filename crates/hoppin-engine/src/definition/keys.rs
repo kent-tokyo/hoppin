@@ -456,6 +456,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "query-column",
             "params",
             "outer",
+            "first-row",
             "transaction",
             "batch-size",
             "execute",
@@ -553,6 +554,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delete-source",
             "move-to",
         ],
+        "parquet-read" => &["file-column", "columns"],
         "run-each" => &[
             "file",
             "file-column",
