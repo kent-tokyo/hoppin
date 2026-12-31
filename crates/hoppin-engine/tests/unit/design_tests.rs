@@ -613,3 +613,79 @@ fn approval_of_a_pipeline_and_its_parameters() {
     assert!(found("sales", "b", &accept).accepted);
     assert!(found("payments", "a", &accept).changed);
 }
+
+/// Two runs of one pipeline side by side: replacing and changing are
+/// reported; adding and upserting rows is not.
+#[test]
+fn every_kind_of_output_is_seen_when_two_run_at_once() {
+    let outputs: [(&str, &str, bool); 14] = [
+        ("csv-output", "file = \"o.csv\"", true),
+        ("excel-output", "file = \"o.xlsx\"", true),
+        ("json-output", "file = \"o.json\"", true),
+        ("parquet-output", "file = \"o.parquet\"", true),
+        ("avro-output", "file = \"o.avro\"", true),
+        ("db-output", "url = \"u\"\ntable = \"a\"", false),
+        (
+            "db-output",
+            "url = \"u\"\ntable = \"b\"\ntruncate = true",
+            true,
+        ),
+        (
+            "db-output",
+            "url = \"u\"\ntable = \"c\"\nmode = \"upsert\"\nkeys = [\"a\"]",
+            false,
+        ),
+        (
+            "clickhouse-output",
+            "url = \"clickhouse://h/d\"\ntable = \"d\"",
+            false,
+        ),
+        (
+            "firebird-output",
+            "url = \"firebird://h/d\"\ntable = \"e\"",
+            false,
+        ),
+        (
+            "cassandra-output",
+            "url = \"cassandra://h/k\"\ntable = \"f\"",
+            false,
+        ),
+        (
+            "dynamodb-output",
+            "url = \"dynamodb+http://h\"\ntable = \"g\"",
+            false,
+        ),
+        (
+            "elasticsearch-output",
+            "url = \"http://h\"\nindex = \"i\"",
+            false,
+        ),
+        (
+            "elasticsearch-output",
+            "url = \"http://h\"\nindex = \"j\"\nid-column = \"a\"",
+            false,
+        ),
+    ];
+    for (ty, body, conflicts) in outputs {
+        let pipeline = format!(
+            "[[steps]]\nname = \"in\"\ntype = \"data-grid\"\ncolumns = [\"a\"]\nrows = [[\"1\"]]\n\
+             [[steps]]\nname = \"out\"\ntype = \"{ty}\"\n{body}\n"
+        );
+        crate::definition::parse(&pipeline).unwrap_or_else(|e| panic!("{ty}: {e}"));
+        let (_dir, base) = files(&[("p.toml", &pipeline)]);
+        let def = flow(
+            &[
+                "s log parallel = true",
+                "one pipeline file = \"p.toml\"",
+                "two pipeline file = \"p.toml\"",
+            ],
+            &["s one", "s two"],
+        );
+        let found = check_workflow(&def, &opts(&base));
+        assert_eq!(
+            codes(&found).iter().any(|c| c.0 == "parallel-write"),
+            conflicts,
+            "{ty} {body}: {found:?}"
+        );
+    }
+}
