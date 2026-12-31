@@ -282,3 +282,54 @@ fn an_lzh_entry_is_unpacked() {
     std::fs::write(dir.path().join("two.lzh"), b"nothing").unwrap();
     assert!(read(dir.path(), &input("two.lzh!a.csv")).is_err());
 }
+
+#[test]
+fn avro_decimals_timestamps_and_what_has_no_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |schema: &str, record: Option<Value>| {
+        let schema = apache_avro::Schema::parse_str(schema).unwrap();
+        let mut writer = apache_avro::Writer::new(&schema, Vec::new()).unwrap();
+        if let Some(record) = record {
+            writer.append_value(record).unwrap();
+        }
+        std::fs::write(dir.path().join("a.avro"), writer.into_inner().unwrap()).unwrap();
+        read(dir.path(), "type = \"avro-input\"\nfile = \"a.avro\"")
+    };
+    let out = write(
+        r#"{"type":"record","name":"r","fields":[
+        {"name":"d","type":{"type":"bytes","logicalType":"decimal","precision":10,"scale":2}},
+        {"name":"ns","type":{"type":"long","logicalType":"timestamp-nanos"}},
+        {"name":"lms","type":{"type":"long","logicalType":"local-timestamp-millis"}},
+        {"name":"maybe","type":["null","long","string"]}
+        ]}"#,
+        Some(Value::Record(vec![
+            (
+                "d".into(),
+                Value::Decimal(apache_avro::Decimal::new([0x30u8, 0x39]).unwrap()),
+            ),
+            ("ns".into(), Value::TimestampNanos(1_000_000_000)),
+            ("lms".into(), Value::LocalTimestampMillis(2_000)),
+            (
+                "maybe".into(),
+                Value::Union(2, Box::new(Value::String("s".into()))),
+            ),
+        ])),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "d,ns,lms,maybe\n123.45,1970-01-01 00:00:01,1970-01-01 00:00:02,s\n"
+    );
+    let e = write(r#""long""#, Some(Value::Long(1))).unwrap_err();
+    assert!(e.contains("does not hold records"), "{e}");
+    let e = write(
+        r#"{"type":"record","name":"r","fields":[
+        {"name":"d","type":{"type":"fixed","name":"t","size":12,"logicalType":"duration"}}]}"#,
+        Some(Value::Record(vec![(
+            "d".into(),
+            Value::Duration(apache_avro::Duration::from([0u8; 12])),
+        )])),
+    )
+    .unwrap_err();
+    assert!(e.contains("durations"), "{e}");
+}
