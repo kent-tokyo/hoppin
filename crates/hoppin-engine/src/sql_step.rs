@@ -267,6 +267,7 @@ impl SqlStep {
              PRAGMA case_sensitive_like = ON; BEGIN"
         ))
         .map_err(message)?;
+        let tables_read = 1 + usize::from(self.second.is_some());
         let calcs = c.calcs.clone();
         values::register(&conn, c.calcs, c.conversions, &self.places).map_err(message)?;
         for (i, used) in c.used.into_iter().enumerate() {
@@ -287,41 +288,64 @@ impl SqlStep {
                 vec!["?"; columns.len()].join(", ")
             );
         }
-        conn.prepare(&c.sql).map_err(message)?;
-        self.wanted = self.second.is_none().then(|| first_rows(&c.sql)).flatten();
+        let mut sql = c.sql;
+        conn.prepare(&sql).map_err(message)?;
+        self.wanted = self.second.is_none().then(|| first_rows(&sql)).flatten();
         self.types = c.columns.iter().map(|c| c.1).collect();
         let names = c.columns.clone();
-        let names: Vec<(String, DataType)> = names.into_iter().map(|c| (c.0, c.1)).collect();
         // A query calculating changing values is left to SQLite: should the
         // result not fit in memory, it starts again from the rows.
-        let plan = (self.simple && self.second.is_none() && !c.volatile)
+        let mut plan = (!c.volatile)
             .then(|| {
-                let side = &self.sides[0];
-                let columns: Vec<(String, DataType)> = side
-                    .used
+                let used: Vec<Vec<(String, DataType)>> = self.sides[..tables_read]
                     .iter()
-                    .map(|&i| (format!("c{i}"), side.schema.fields[i].ty))
+                    .map(|side| {
+                        side.used
+                            .iter()
+                            .map(|&i| (format!("c{i}"), side.schema.fields[i].ty))
+                            .collect()
+                    })
                     .collect();
-                with_stack(|| Ok(native::Plan::read(&c.sql, &calcs, &columns, names)))
+                with_stack(|| Ok(native::Plan::read(&sql, &calcs, &used, names)))
             })
             .transpose()?
             .flatten();
+        // SQLite would choose which table of a join to read in the outer
+        // loop, and in which order to give the matches. Both are fixed, with
+        // or without it, so that the rows come in one order.
+        if let Some(join) = plan.as_ref().and_then(|p| p.join.as_ref()) {
+            conn.execute_batch(&format!(
+                "CREATE INDEX j ON t{} ({})",
+                join.inner,
+                join.index.join(", ")
+            ))
+            .map_err(message)?;
+            let inner = format!("JOIN t{} AS r1 ON", join.inner);
+            let forced = format!("JOIN t{} AS r1 INDEXED BY j ON", join.inner);
+            sql = sql.replacen(&inner, &forced, 1).replacen(
+                &format!(" AS r0 {forced}"),
+                &format!(" AS r0 CROSS {forced}"),
+                1,
+            );
+            conn.prepare(&sql).map_err(message)?;
+        }
+        if !self.simple {
+            plan = None;
+        }
         self.how = match &plan {
             Some(_) => "without SQLite (SQLite takes over if the result does not fit in \
                         memory, or to report an error)"
                 .into(),
             None => {
-                let why = if self.second.is_some() {
-                    "two input tables"
-                } else if c.volatile {
+                let why = if c.volatile {
                     "values that change from one row to the next (random, now, uuid)"
                 } else {
-                    native::why_not(&c.sql)
+                    native::why_not(&sql)
                 };
                 format!("in SQLite: {why}")
             }
         };
-        self.select = c.sql;
+        self.select = sql;
         match plan {
             Some(plan) => {
                 self.native = Some(native::Native::new(plan, self.places.clone(), self.memory));
@@ -388,10 +412,13 @@ impl SqlStep {
                 }
             }
             if let Some(native) = native {
-                native.add(Row {
-                    row: row.row,
-                    values: std::mem::take(&mut kept),
-                })?;
+                native.add(
+                    side,
+                    Row {
+                        row: row.row,
+                        values: std::mem::take(&mut kept),
+                    },
+                )?;
                 continue;
             }
             if values.is_empty() {
@@ -420,39 +447,36 @@ impl SqlStep {
         let conn = self.fallback.take().ok_or_else(|| err("not prepared"))?;
         let inserts = [0, 1].map(|i| self.sides[i].insert.clone());
         let loader = Loader::start(conn, inserts);
-        let side = &self.sides[0];
-        let types: Vec<DataType> = side
-            .used
-            .iter()
-            .map(|&i| side.schema.fields[i].ty)
-            .collect();
-        let mut batch = Vec::with_capacity(BATCH);
-        let mut add = |row: &Row| -> Result<bool, DataError> {
-            let mut values = row
-                .values
+        for (i, kept) in native.kept.iter().enumerate() {
+            let side = &self.sides[i];
+            let types: Vec<DataType> = side
+                .used
                 .iter()
-                .zip(&types)
-                .map(|(v, ty)| values::to_sql(v.clone(), *ty))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(err)?;
-            if values.is_empty() {
-                values.push(rusqlite::types::Value::Null);
-            }
-            batch.push(values);
-            if batch.len() == BATCH {
+                .map(|&c| side.schema.fields[c].ty)
+                .collect();
+            let mut batch = Vec::with_capacity(BATCH);
+            for row in kept.iter() {
+                let mut values = row?
+                    .values
+                    .iter()
+                    .zip(&types)
+                    .map(|(v, ty)| values::to_sql(v.clone(), *ty))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(err)?;
+                if values.is_empty() {
+                    values.push(rusqlite::types::Value::Null);
+                }
+                batch.push(values);
                 // A thread that stopped says why when it is joined.
-                return Ok(loader.send.send((0, std::mem::take(&mut batch))).is_ok());
+                if batch.len() == BATCH
+                    && loader.send.send((i, std::mem::take(&mut batch))).is_err()
+                {
+                    break;
+                }
             }
-            Ok(true)
-        };
-        for row in native.kept.iter() {
-            let row = row?;
-            if !add(&row)? {
-                break;
+            if !batch.is_empty() {
+                let _ = loader.send.send((i, batch));
             }
-        }
-        if !batch.is_empty() {
-            let _ = loader.send.send((0, batch));
         }
         self.loader = Some(loader);
         Ok(())
