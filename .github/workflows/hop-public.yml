@@ -1,0 +1,55 @@
+name: Public Hop projects
+
+# How much of the Apache Hop projects people have published imports: a fixed
+# list of repositories (scripts/hop_public_projects.txt), measured weekly. Not
+# part of pull request CI, and nothing waits for it. The repositories are only
+# read and analyzed; nothing in them runs.
+
+on:
+  schedule:
+    - cron: "30 18 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hop-public
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build -p hoppin --features ldap,mongodb,javascript
+      - name: Fetch Apache Hop's own tests and samples (left out of the count)
+        run: |
+          git init -q "$RUNNER_TEMP/hop"
+          cd "$RUNNER_TEMP/hop"
+          git sparse-checkout set --no-cone '*.hpl' '*.hwf'
+          git fetch -q --depth 1 --filter=blob:none https://github.com/apache/hop f7b464dbf123de6832f79dc0e53a0673066c9d51
+          git checkout -q FETCH_HEAD
+      - name: Measure
+        run: |
+          python3 -I scripts/hop_public_projects.py "$RUNNER_TEMP/projects" \
+            --list scripts/hop_public_projects.txt \
+            --hoppin target/debug/hoppin \
+            --exclude "$RUNNER_TEMP/hop" \
+            --json "$RUNNER_TEMP/hop-public.json" | tee "$RUNNER_TEMP/hop-public.txt"
+          { echo '```'; cat "$RUNNER_TEMP/hop-public.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hop-public
+          path: |
+            ${{ runner.temp }}/hop-public.json
+            ${{ runner.temp }}/hop-public.txt
