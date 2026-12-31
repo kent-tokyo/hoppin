@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fastest and slowest run beside the median, and fails, after recording the
   result, when a task is more than 10% slower than in the release before, also
   when measured again (`compare_builds.py --slower`).
+- `parquet-read`: reads the Parquet file each row names; `hop import` uses it
+  for Parquet File Input fed by file names.
+- `db-query`: `first-row` uses only the first row of a query.
+- Importing: Database lookup with `<`, `<=`, `>`, `>=` or `<>`; PostgreSQL
+  database sequences; a Table input whose hop only made it wait; Mail actions
+  that choose only result files Hop never makes.
+- `hop analyze`: notes that do not change the result (sorted merge join inputs,
+  canvas note styles, an unused transform without effect, the unquoted-output
+  advice) no longer keep a file from being *Ready*.
 
 ### Changed
 
@@ -38,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nested` and similar fields, which the input reads as JSON text. A
   `geo_point` was refused.
 - `/` and `avg` of very large or very small quotients (from about 10^15, depending on the divisor) could keep fewer than 10 places, or be rounded twice; they are now calculated with 38 digits.
+- Pentaho import: `${Internal.Entry.Current.Directory}` in a transformation's
+  file paths, and it and `${Internal.Job.Filename.Directory}` in any job entry
+  setting, no longer stop the run with "no value".
 
 ### Internal
 

@@ -430,6 +430,16 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             &step.name,
             (**u).clone(),
         ))),
+        StepKind::ParquetRead {
+            file_column,
+            columns,
+            base_dir,
+        } => Some(Box::new(crate::parquet::ParquetRead::new(
+            &step.name,
+            file_column.clone(),
+            columns.clone(),
+            base_dir.clone(),
+        ))),
         StepKind::RunEach(r) => Some(Box::new(crate::run_each::RunEach::new(
             &step.name,
             (**r).clone(),

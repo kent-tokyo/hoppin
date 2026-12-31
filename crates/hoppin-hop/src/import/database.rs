@@ -10,6 +10,7 @@ pub(super) fn step(
     match s.type_id.as_str() {
         "TableInput" => table_input_step(s, notes, db),
         "DBJoin" => db_join_step(s, notes, db),
+        "Sequence" => db_sequence_step(s, notes, db),
         "ExecSql" | "ExecSQL" => exec_sql_step(s, notes, db),
         "ExecSqlRow" => exec_sql_row_step(s, notes, db),
         "PgVectorUpsert" => pgvector_upsert_step(s, notes, db),
@@ -354,6 +355,9 @@ fn db_lookup_step(
     let mut keys = Vec::new();
     // Conditions on the table alone filter it as it is read.
     let mut filters = Vec::new();
+    // A comparison other than `=` is asked of the database for each row.
+    let mut ranged = false;
+    let mut conditions = Vec::new();
     for k in l.children_named("key") {
         let kt = |n: &str| k.text_of(n).map(str::trim).filter(|x| !x.is_empty());
         let cond = kt("condition").unwrap_or("=");
@@ -367,11 +371,18 @@ fn db_lookup_step(
             filters.push(format!("{field} {cond}"));
             continue;
         }
-        if cond != "=" {
+        if matches!(cond, "<>" | "<" | "<=" | ">" | ">=") {
+            ranged = true;
+        } else if cond != "=" {
             return Err(format!(
-                "lookup condition `{cond}` is not supported yet (only =, IS NULL and IS NOT NULL)"
+                "lookup condition `{cond}` is not supported yet (only =, <>, <, <=, >, >=, IS NULL and IS NOT NULL)"
             ));
         }
+        conditions.push((
+            cond.to_string(),
+            kt("name").unwrap_or_default().to_string(),
+            kt("field").unwrap_or_default().to_string(),
+        ));
         let main = kt("name").ok_or("a key without a field")?;
         let field = kt("field").ok_or("a key without a table column")?;
         keys.push((main.to_string(), field.to_string()));
@@ -417,6 +428,20 @@ fn db_lookup_step(
         )
     });
     let url = db.url(conn, notes)?;
+    if ranged {
+        let order = t("orderby");
+        return ranged_lookup(
+            s,
+            url,
+            &table,
+            &conditions,
+            &filters,
+            order,
+            &values,
+            &defaults,
+            drop_missing,
+        );
+    }
     // “Do not pass the row if the lookup fails”: the key column is
     // looked up too and rows without it are dropped.
     let mut found = "_hoppin_lookup_found".to_string();
@@ -1522,4 +1547,120 @@ fn cratedb_loader_step(
         })),
         note: None,
     }])
+}
+
+/// Sequence that takes its values from a database sequence: one query per
+/// row, as Hop runs it.
+fn db_sequence_step(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let text = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let conn = s
+        .connection
+        .as_deref()
+        .ok_or("no database connection is set")?;
+    let url = db.url(conn, notes)?;
+    let param = url.trim_start_matches("${").trim_end_matches('}');
+    if !db
+        .urls
+        .iter()
+        .any(|(p, u)| p == param && u.starts_with("postgres:"))
+    {
+        return Err("database sequences are supported on PostgreSQL only".into());
+    }
+    let name = text("seqname").ok_or("no sequence name")?;
+    let name = match text("schema") {
+        Some(schema) => format!("{schema}.{name}"),
+        None => name.to_string(),
+    };
+    let column = text("valuename").ok_or("no field name for the sequence")?;
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        || column.contains(['"', '?', '$'])
+    {
+        return Err("this sequence or field name is not supported".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::DbQuery(Box::new(hoppin_engine::db_query::DbQueryOptions {
+            url,
+            query: format!("SELECT nextval('{name}') AS \"{column}\""),
+            ..Default::default()
+        })),
+        note: None,
+    }])
+}
+
+/// Database lookup with comparisons: the query Hop sends for each row, of
+/// which the first row is used.
+#[allow(clippy::too_many_arguments)]
+fn ranged_lookup(
+    s: &Step,
+    url: String,
+    table: &str,
+    conditions: &[(String, String, String)],
+    filters: &[String],
+    order: Option<&str>,
+    values: &[(String, String)],
+    defaults: &[(String, String)],
+    drop_missing: bool,
+) -> Result<Vec<StepDef>, String> {
+    if !drop_missing && !defaults.is_empty() {
+        return Err("default values with a comparison in the lookup are not supported yet".into());
+    }
+    let plain = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let mut wheres = filters.to_vec();
+    let mut params = Vec::new();
+    for (cond, field, column) in conditions {
+        if !plain(column) || field.is_empty() {
+            return Err(format!(
+                "lookup condition `{cond}` on column `{column}` is not supported yet"
+            ));
+        }
+        wheres.push(format!("{column} {cond} ?"));
+        params.push(field.clone());
+    }
+    let mut selected = Vec::new();
+    let mut renames = Vec::new();
+    for (i, (column, to)) in values.iter().enumerate() {
+        if !plain(column) {
+            return Err(format!(
+                "the returned column `{column}` is not supported here"
+            ));
+        }
+        let alias = format!("hoppin_{i}");
+        selected.push(format!("{column} AS \"{alias}\""));
+        renames.push((alias, to.clone()));
+    }
+    let mut query = format!(
+        "SELECT {} FROM {table} WHERE {}",
+        selected.join(", "),
+        wheres.join(" AND ")
+    );
+    if let Some(order) = order {
+        query.push_str(&format!(" ORDER BY {order}"));
+    }
+    Ok(vec![
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::DbQuery(Box::new(hoppin_engine::db_query::DbQueryOptions {
+                url,
+                query,
+                params,
+                outer: !drop_missing,
+                first_row: true,
+                ..Default::default()
+            })),
+            note: None,
+        },
+        StepDef {
+            name: named(&s.name, "names"),
+            kind: StepKind::Rename { columns: renames },
+            note: None,
+        },
+    ])
 }

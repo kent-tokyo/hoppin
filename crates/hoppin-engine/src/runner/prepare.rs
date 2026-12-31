@@ -385,6 +385,9 @@ pub(super) fn prepare(
                     .to_string_lossy()
                     .into_owned();
             }
+            if let StepKind::ParquetRead { base_dir, .. } = &mut s.kind {
+                *base_dir = opts.base_dir.clone();
+            }
             if let StepKind::RunEach(r) = &mut s.kind {
                 r.inherit = inherit.clone();
                 r.base_dir = opts.base_dir.clone();

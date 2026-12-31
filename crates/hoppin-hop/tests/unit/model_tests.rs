@@ -176,3 +176,18 @@ fn variable_references() {
     variables_in("${A}/x/${ B }%%C%% 100% and 50%% ${unclosed", &mut v);
     assert_eq!(v.into_iter().collect::<Vec<_>>(), ["A", "B", "C"]);
 }
+
+#[test]
+fn kettle_job_folder_variables_are_the_jobs_own_folder() {
+    let job = HopFile::parse_kettle(
+        b"<job><name>x</name><entries><entry><name>Start</name><type>SPECIAL</type><start>Y</start></entry><entry><name>w</name><type>WRITE_TO_FILE</type><filename>${Internal.Job.Filename.Directory}/a</filename></entry><entry><name>v</name><type>SET_VARIABLES</type><fields><field><variable_value>${Internal.Entry.Current.Directory}/b</variable_value></field></fields></entry></entries></job>",
+    )
+    .unwrap();
+    let text = format!("{job:?}");
+    assert!(!text.contains("Internal.Job.Filename.Directory"), "{text}");
+    assert!(!text.contains("Internal.Entry.Current.Directory"), "{text}");
+    assert!(
+        text.contains("${Internal.Entry.Current.Folder}/b"),
+        "{text}"
+    );
+}
