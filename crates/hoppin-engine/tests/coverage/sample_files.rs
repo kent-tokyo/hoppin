@@ -87,3 +87,206 @@ fn access_columns_of_every_type() {
     let error = csv(&d, input).unwrap_err();
     assert!(error.contains("not an Access database"), "{error}");
 }
+
+#[test]
+fn geojson_geometry_of_every_kind() {
+    let d = std::env::temp_dir().join(format!("hoppin-sample-geojson-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let line = "[[0,0],[1,1]]";
+    let ring = "[[[0,0],[1,0],[1,1],[0,0]]]";
+    let kinds = [
+        ("LineString", line.to_string(), "LINESTRING (0 0, 1 1)"),
+        (
+            "Polygon",
+            ring.to_string(),
+            "POLYGON ((0 0, 1 0, 1 1, 0 0))",
+        ),
+        ("MultiPoint", line.to_string(), "MULTIPOINT ((0 0), (1 1))"),
+        (
+            "MultiLineString",
+            format!("[{line}]"),
+            "MULTILINESTRING ((0 0, 1 1))",
+        ),
+        (
+            "MultiPolygon",
+            format!("[{ring}]"),
+            "MULTIPOLYGON (((0 0, 1 0, 1 1, 0 0)))",
+        ),
+        ("LineString", "[]".to_string(), "LINESTRING EMPTY"),
+        ("Point", "[1,2,3,4]".to_string(), "POINT ZM (1 2 3 4)"),
+    ];
+    let input = "type = \"geojson-input\"\nfile = \"a.geojson\"";
+    let read = |geometry: String| {
+        std::fs::write(
+            d.join("a.geojson"),
+            format!("\u{feff}{{\"type\":\"Feature\",\"geometry\":{geometry},\"properties\":null}}"),
+        )
+        .unwrap();
+        csv(&d, input)
+    };
+    for (kind, coordinates, want) in &kinds {
+        let text = read(format!(
+            "{{\"type\":\"{kind}\",\"coordinates\":{coordinates}}}"
+        ))
+        .unwrap();
+        assert!(text.contains(want), "{kind}: {text}");
+    }
+    let collection = "{\"type\":\"GeometryCollection\",\"geometries\":[{\"type\":\"Point\",\"coordinates\":[1,2]}]}";
+    let text = read(collection.into()).unwrap();
+    assert!(text.contains("GEOMETRYCOLLECTION (POINT (1 2))"), "{text}");
+    for (geometry, want) in [
+        (
+            "{\"type\":\"Circle\",\"coordinates\":[]}",
+            "unknown geometry",
+        ),
+        ("{\"type\":\"Point\",\"coordinates\":[1]}", "2 to 4 numbers"),
+        (
+            "{\"type\":\"Point\",\"coordinates\":[1,\"x\"]}",
+            "not a number",
+        ),
+        ("{\"type\":\"LineString\",\"coordinates\":5}", "are lists"),
+        ("{\"type\":\"GeometryCollection\"}", "without `geometries`"),
+    ] {
+        let error = read(geometry.into()).unwrap_err();
+        assert!(error.contains(want), "{geometry}: {error}");
+    }
+    for (file, want) in [
+        ("{\"type\":\"Feature\",\"properties\":5}", "not an object"),
+        (
+            "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Thing\"}]}",
+            "not a Feature",
+        ),
+        (
+            "{\"type\":\"FeatureCollection\",\"features\":5}",
+            "a list of features",
+        ),
+        ("5", "FeatureCollection or a Feature"),
+    ] {
+        std::fs::write(d.join("a.geojson"), file).unwrap();
+        let error = csv(&d, input).unwrap_err();
+        assert!(error.contains(want), "{file}: {error}");
+    }
+}
+
+/// A shape in well-known binary, little-endian.
+fn wkb(ty: u32, counts: &[u32], numbers: &[f64], parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![1];
+    out.extend(ty.to_le_bytes());
+    for c in counts {
+        out.extend(c.to_le_bytes());
+    }
+    for n in numbers {
+        out.extend(n.to_le_bytes());
+    }
+    for p in parts {
+        out.extend(p);
+    }
+    out
+}
+
+fn geopackage_blob(shape: Vec<u8>) -> Vec<u8> {
+    let mut out = b"GP\0\x01\0\0\0\0".to_vec();
+    out.extend(shape);
+    out
+}
+
+#[test]
+fn geopackage_shapes_of_every_kind() {
+    let d = std::env::temp_dir().join(format!("hoppin-sample-gpkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let xy = [0.0, 0.0, 1.0, 1.0];
+    let line = wkb(2, &[2], &xy, &[]);
+    let point = wkb(1, &[], &[1.0, 2.0], &[]);
+    // A polygon of one ring of two points.
+    let polygon = wkb(3, &[1, 2], &xy, &[]);
+    let shapes = [
+        (line.clone(), "LINESTRING (0 0, 1 1)"),
+        (polygon.clone(), "POLYGON ((0 0, 1 1))"),
+        (wkb(4, &[1], &[], &[point.clone()]), "MULTIPOINT ((1 2))"),
+        (
+            wkb(5, &[1], &[], &[line.clone()]),
+            "MULTILINESTRING ((0 0, 1 1))",
+        ),
+        (wkb(6, &[1], &[], &[polygon]), "MULTIPOLYGON (((0 0, 1 1)))"),
+        (
+            wkb(7, &[1], &[], &[point.clone()]),
+            "GEOMETRYCOLLECTION (POINT (1 2))",
+        ),
+        (wkb(1001, &[], &[1.0, 2.0, 3.0], &[]), "POINT Z (1 2 3)"),
+        (wkb(2001, &[], &[1.0, 2.0, 3.0], &[]), "POINT M (1 2 3)"),
+        (
+            wkb(3001, &[], &[1.0, 2.0, 3.0, 4.0], &[]),
+            "POINT ZM (1 2 3 4)",
+        ),
+    ];
+    let make = |blob: Vec<u8>, tables: &[&str]| {
+        let path = d.join("a.gpkg");
+        let _ = std::fs::remove_file(&path);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE gpkg_contents (table_name TEXT, data_type TEXT);
+             CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT);",
+        )
+        .unwrap();
+        for t in tables {
+            db.execute_batch(&format!(
+                "CREATE TABLE {t} (fid INTEGER PRIMARY KEY, ok BOOLEAN, n REAL, s TEXT, raw BLOB, geom BLOB);
+                 INSERT INTO gpkg_contents VALUES ('{t}', 'features');
+                 INSERT INTO gpkg_geometry_columns VALUES ('{t}', 'geom');"
+            ))
+            .unwrap();
+            db.execute(
+                &format!("INSERT INTO {t} VALUES (1, 1, 1.5, 'a', x'0aff', ?1)"),
+                [&blob],
+            )
+            .unwrap();
+        }
+    };
+    let input = "type = \"geopackage-input\"\nfile = \"a.gpkg\"";
+    for (shape, want) in shapes {
+        make(geopackage_blob(shape), &["t"]);
+        let text = csv(&d, input).unwrap();
+        assert!(text.contains(want), "{want}: {text}");
+        assert!(text.contains("1,true,1.5,a,0aff,"), "{text}");
+    }
+    for (blob, want) in [
+        (b"no".to_vec(), "not a GeoPackage geometry"),
+        (b"GP\0\x0f\0\0\0\0".to_vec(), "wrong header"),
+        (geopackage_blob(wkb(8, &[], &[], &[])), "curves"),
+        (
+            geopackage_blob(wkb(4001, &[], &[], &[])),
+            "unknown shape type",
+        ),
+        (
+            geopackage_blob(wkb(2, &[9], &[], &[])),
+            "shorter than its points",
+        ),
+        (
+            geopackage_blob(wkb(4, &[1], &[], &[line.clone()])),
+            "wrong type",
+        ),
+        (
+            geopackage_blob(wkb(5, &[1], &[], &[point.clone()])),
+            "wrong type",
+        ),
+        (geopackage_blob(wkb(6, &[1], &[], &[point])), "wrong type"),
+    ] {
+        make(blob, &["t"]);
+        let error = csv(&d, input).unwrap_err();
+        assert!(error.contains(want), "{want}: {error}");
+    }
+    let good = geopackage_blob(line);
+    make(good.clone(), &["t", "u"]);
+    let error = csv(&d, input).unwrap_err();
+    assert!(error.contains("several tables"), "{error}");
+    let error = csv(&d, &format!("{input}\ntable = \"t\"\ncolumns = [\"nope\"]")).unwrap_err();
+    assert!(error.contains("no column `nope`"), "{error}");
+    make(good, &[]);
+    let error = csv(&d, input).unwrap_err();
+    assert!(error.contains("no tables of features"), "{error}");
+    std::fs::write(d.join("a.gpkg"), "short").unwrap();
+    assert!(csv(&d, input).unwrap_err().contains("too short"));
+    std::fs::write(d.join("a.gpkg"), "x".repeat(200)).unwrap();
+    assert!(csv(&d, input).unwrap_err().contains("not an SQLite file"));
+}
