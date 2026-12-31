@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   business data, a Pentaho migration tutorial, and what to do in the Hop
   tutorial when a file does not import.
 - A record of the time from installation to the first run.
+- The `Performance history` workflow measures each task 11 times, records the
+  fastest and slowest run beside the median, and fails, after recording the
+  result, when a task is more than 10% slower than in the release before, also
+  when measured again (`compare_builds.py --slower`).
 
 ### Changed
 
