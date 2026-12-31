@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Importing: a REST or HTTP client with no hop leading to it makes its one
+  request, as in Hop; unfed blocking, lookup and XML-from-field transforms pass
+  no rows.
+
+- `csv-output`: `file-column` writes one file per value of a column (`{value}` in
+  `file`); `hop import` reads Text file output's file name from a field.
+
+- `csv-input`: `exclude-files` leaves files of a `*` pattern out; `hop import`
+  reads Text file input's exclusion mask.
+
+- Importing: a transform that no hop leads to, and that would do nothing in
+  Hop, no longer stops the import.
+
+- Importing: Hop's Java expression (Janino) for common expressions
+  (`hop_java`); others still need a rewrite.
+
+- Importing: Hop's Unique rows step that sends duplicates to error handling,
+  with the same error fields (`UNR001`).
+
+- `scripts/hop_public_projects.py` measures how many real Hop projects import,
+  groups why the rest do not, and ranks what to support next.
+
+- `mail` workflow action (SMTP); `hop import` reads the Mail action when it attaches no files. The run report Hop writes into the message is not sent.
+- `csv-input`: `file-name-column` and `refuse-text`.
+- `xml-input`: attributes of elements above the row (`../@id`, `/root/@id`) absolute attribute paths outside the rows, and `*[name()='x']` steps.
+- `hop import`: Text file input with a short file name column; Text file output with a mask on a string field or a `P;-P` number mask.
+- `pipeline-each-row` also runs a workflow once per result row, and `hop import` reads Hop's workflow actions set to run for every row.
+- `hop import`: Get file names with several folders, Parquet file names with copy and split numbers (one file; the run stops when Hop would start a second), and Text file input with a file name column or an escape character (the run stops at a value that holds it).
+
+- `hoppin run --memory SIZE` (or `HOPPIN_MEMORY`): the memory that the sort,
+  join, group by, lookup, append and diff steps of a pipeline share equally.
+- The `Performance history` workflow fails, after recording the result, when a
+  task is more than 5% slower than in the release before, also when measured
+  again (`compare_builds.py --slower`).
+
+### Changed
+
+- A `sql` `JOIN` or `LEFT JOIN` of two tables on equal columns is run without SQLite, and without `ORDER BY` gives the rows in the order of the first table, each with its matches in the order of the second.
+- A `sql` query run without SQLite calculates an expression written for several columns once.
+
+- `sort` holds its rows packed, so it uses less memory and sorts faster.
+  Outputs and row order are unchanged. On 4 CPUs, sorting 1,000,000 rows by
+  three text columns took 0.77 s instead of 1.15 s with 245 MB instead of
+  317 MB, by two numbers and a date 0.67 s instead of 1.70 s, and 10,000,000
+  rows 8.6 s instead of 13.2 s. Sorts on decimal or float columns, or
+  ignoring case, and the sorting inside joins work as before.
+
+### Fixed
+
+- Importing: a CSV row with more fields than declared is read, as Hop does
+  (`ignore-extra-fields`), instead of being rejected.
+
+- Importing: lazily converted CSV numbers are written as Hop writes them
+  (`1970.0`), and a number without a format has at most ten decimals.
+
+- Importing: a date changed by Select values is written with its mask.
+
+- Importing: a number cell of an Excel input read as String keeps Hop's decimal
+  point (`202501.0`; the `text-columns` key of `excel-input`).
+
+- Importing: a field name that begins with a byte order mark (saved by Hop's
+  "Get fields") no longer stops the run with "no column".
+
+- Importing: an Excel input whose sheet has no name reads every sheet, as Hop
+  does (only the first sheet was read).
+
+- Importing: a Text File Output number field with a decimal symbol and no
+  format is now written with that symbol, as Hop does (it was written with
+  `.`). A precision without a length, which Hop ignores, is accepted.
+
+- Importing: XML input fields with a repeated name are numbered `name_1` as in
+  Hop, and a pipeline with no hops between its transforms imports as one that
+  does nothing.
+
+- `hop import` reads an XML field path written as `<xpath>`, which was taken as empty.
+
 ## [0.8.40] - 2026-12-31
 
 ### Added
@@ -21,8 +99,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A `sql` `JOIN` or `LEFT JOIN` of two tables on equal columns is run without SQLite, and without `ORDER BY` gives the rows in the order of the first table, each with its matches in the order of the second.
-- A `sql` query run without SQLite calculates an expression written for several columns once.
 - `round` (and its variants), `floor`, `ceil`, `abs`, `to_number`, `to_text` with decimals and `power` with a whole-number exponent keep up to 38 digits (they stopped with an error above 28).
 
 ### Fixed

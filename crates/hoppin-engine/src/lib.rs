@@ -32,6 +32,7 @@ mod ftp;
 pub mod funcs;
 mod fuzzy;
 mod graph;
+mod held;
 pub mod hop_field_split;
 mod hop_number_format;
 mod http_service;

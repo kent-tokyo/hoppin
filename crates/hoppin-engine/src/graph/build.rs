@@ -46,6 +46,19 @@ impl Drop for Built {
     }
 }
 
+fn holds_rows(kind: &StepKind) -> bool {
+    matches!(
+        kind,
+        StepKind::Sort { memory: None, .. }
+            | StepKind::GroupBy { memory: None, .. }
+            | StepKind::GroupByAll { memory: None, .. }
+            | StepKind::Join { memory: None, .. }
+            | StepKind::Lookup { memory: None, .. }
+            | StepKind::Append { memory: None, .. }
+            | StepKind::Diff { memory: None, .. }
+    )
+}
+
 pub(super) fn step_report(s: &StepDef) -> StepReport {
     StepReport {
         name: s.name.clone(),
@@ -114,6 +127,8 @@ pub(crate) fn build_cached(
     }
     plan.schemas = vec![Schema::new(Vec::new()); n];
     plan.how = vec![None; n];
+    // The steps that hold rows share the memory asked for.
+    let holders = plan.steps.iter().filter(|s| holds_rows(&s.kind)).count();
     for i in 0..n {
         let step = plan.steps[i].clone();
         if step.kind.is_input() {
@@ -182,7 +197,7 @@ pub(crate) fn build_cached(
                 shared.result.clone(),
             ))
                 as Box<dyn crate::transform::Transform + Send>),
-            _ => transform(&step)?,
+            _ => hoppin_core::limits::with_step_share(holders, || transform(&step))?,
         };
         if let Some(t) = &mut t {
             let main: Vec<&str> = incoming

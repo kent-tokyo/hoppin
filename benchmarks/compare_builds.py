@@ -235,6 +235,8 @@ def main():
     parser.add_argument('--work-dir', default=tempfile.gettempdir())
     parser.add_argument('--max-slowdown', type=float, metavar='PERCENT',
                         help='exit with an error when a task is this much slower in the last build than in the first')
+    parser.add_argument('--slower', type=Path, metavar='FILE',
+                        help='with --max-slowdown, write the slowdowns to FILE (empty if none) and succeed')
     parser.add_argument('--output', type=Path, required=True, help='JSON report; must not exist')
     args = parser.parse_args()
     builds = {}
@@ -252,6 +254,7 @@ def main():
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     print(markdown(report))
     if args.max_slowdown is not None:
+        confirmed = {}
         slower = slowdowns(report, args.max_slowdown)
         if slower:
             # A shared runner can slow one task for a while, so a task fails
@@ -262,8 +265,10 @@ def main():
             report['remeasured'] = again['results']
             args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
             confirmed = slowdowns(again, args.max_slowdown)
-            if confirmed:
-                sys.exit('slower than allowed:\n' + '\n'.join(confirmed.values()))
+        if args.slower:
+            args.slower.write_text(''.join(f'{line}\n' for line in confirmed.values()), encoding='utf-8')
+        elif confirmed:
+            sys.exit('slower than allowed:\n' + '\n'.join(confirmed.values()))
 
 
 if __name__ == '__main__':

@@ -238,7 +238,7 @@ fn in_parts<T: Send>(rows: &[Row], threads: usize, of: impl Fn(&[Row]) -> T + Sy
 /// Rows below this are sorted on the calling thread.
 const PARALLEL_ROWS: usize = 50_000;
 
-fn sort_threads(rows: usize) -> usize {
+pub(crate) fn sort_threads(rows: usize) -> usize {
     if rows < PARALLEL_ROWS {
         return 1;
     }
@@ -252,7 +252,7 @@ fn sort_threads(rows: usize) -> usize {
 /// Sorts `items` in place on up to `threads` threads: the items are split
 /// around the middle one, and each side is sorted on its own. `cmp` must not
 /// call two items equal, so that the result does not depend on `threads`.
-fn sort_in_parts<T: Send>(
+pub(crate) fn sort_in_parts<T: Send>(
     items: &mut [T],
     threads: usize,
     cmp: impl Fn(&T, &T) -> std::cmp::Ordering + Copy + Send,
@@ -378,6 +378,25 @@ impl Run {
         rows: impl IntoIterator<Item = Row>,
     ) -> Result<Run, DataError> {
         Run::write_all(dir, what, rows.into_iter().map(Ok))
+    }
+
+    /// [`Run::write`] for rows already written as [`encode`] writes them.
+    pub(crate) fn write_encoded<'r>(
+        dir: &std::path::Path,
+        what: &str,
+        rows: impl IntoIterator<Item = &'r [u8]>,
+    ) -> Result<Run, DataError> {
+        let (file, f) = TempFile::create(dir, what)?;
+        let mut w = BufWriter::with_capacity(1 << 16, f);
+        let mut n = 0u64;
+        for r in rows {
+            w.write_all(&(r.len() as u32).to_le_bytes())
+                .and_then(|_| w.write_all(r))
+                .map_err(|e| io(&file.path, e))?;
+            n += 1;
+        }
+        w.flush().map_err(|e| io(&file.path, e))?;
+        Ok(Run { file, rows: n })
     }
 
     /// [`Run::write`] for rows that are themselves read from somewhere.
