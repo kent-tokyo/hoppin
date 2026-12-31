@@ -244,3 +244,49 @@ async fn schemas_are_followed_through_earlier_steps() {
     assert!(answer["error"].is_null(), "{answer}");
     assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
+
+/// What each reliability step adds, seen from a step after it.
+#[tokio::test]
+async fn reliability_columns_reach_later_steps() {
+    let tail = "column = \"x\"\ninto = \"km\"\nfrom = \"m\"\nto = \"km\"";
+    let fuzzy = "from = \"b\"\ncolumn = \"x\"\nlookup-column = \"y\"\nalgorithm = \"levenshtein\"\nmax = 2\nscore-column = \"d\"\nvalues = [{ column = \"y\", name = \"code\" }]";
+    let cases = [
+        ("reconcile", "from = \"a\"\nmetrics = [\"sum:x\"]", "metric"),
+        (
+            "schema-contract",
+            "columns = { id = \"string\" }\nallow-extra = true",
+            "x",
+        ),
+        ("fuzzy-cluster", "columns = [\"x\"]", "cluster_key"),
+        (
+            "hierarchy",
+            "id = \"id\"\nparent = \"x\"",
+            "hierarchy_depth",
+        ),
+        (
+            "external-udf",
+            "transport = \"wasm\"\nmodule = \"m.wasm\"\nmodule-sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\ncolumns = [\"x\"]\noutputs = { z = \"string\" }",
+            "z",
+        ),
+        ("text-chunk", "column = \"x\"", "chunk_text"),
+        ("fuzzy-lookup", fuzzy, "code"),
+    ];
+    let mut refused = Vec::new();
+    for (ty, body, made) in cases {
+        let mut links = vec![("a", "mid"), ("mid", "tail")];
+        if ty == "fuzzy-lookup" {
+            links.push(("b", "mid"));
+        }
+        let toml = chain(&[("mid", ty, body), ("tail", "unit-convert", tail)]) + &hops(&links);
+        if let Err(e) = hoppin_engine::definition::parse(&toml) {
+            refused.push(format!("{ty}: {e}"));
+            continue;
+        }
+        for column in [made, "id", "km", "nope"] {
+            let answer = lineage(&toml, "tail", column).await;
+            assert!(answer["error"].is_null(), "{ty} {column}: {answer}");
+            assert!(!answer["nodes"].as_array().unwrap().is_empty());
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}

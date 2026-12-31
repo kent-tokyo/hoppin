@@ -1035,3 +1035,60 @@ fn more_refusals_and_forms() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn casts_windows_and_comparisons_across_types() {
+    for (select, want) in [
+        ("CAST(数量 AS REAL)", "1|2|3|4"),
+        ("CAST(NULL AS TEXT)", "-|-|-|-"),
+        ("TRIM(BOTH FROM code)", "001|1|x|-"),
+        ("string_agg(DISTINCT code)", "001,1,x"),
+        ("cume_dist() OVER (ORDER BY 数量)", "0.25|0.5|0.75|1"),
+        (
+            "sum(数量) OVER (ORDER BY 数量 ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)",
+            "3|5|7|4",
+        ),
+        ("sum(数量) OVER (ORDER BY 数量 ROWS 1 PRECEDING)", "1|3|5|7"),
+        ("code IS NOT NULL", "true|true|true|false"),
+        ("数量 = TRUE", "true|false|false|false"),
+        ("FALSE = 数量", "false|false|false|false"),
+        (
+            "CAST('2026-01-01' AS DATE) <= CAST('2026-01-02' AS TIMESTAMP)",
+            "true|true|true|true",
+        ),
+        ("CAST(金額 AS FLOAT) || ''", "0.1|19.99|0.2|-"),
+        ("(数量 = 1) || ''", "true|false|false|false"),
+    ] {
+        assert_eq!(q(&format!("SELECT {select} x FROM 売上")), want, "{select}");
+    }
+    for (select, why) in [
+        ("CAST(数量 AS BOOLEAN)", "not a valid boolean"),
+        ("CAST(code AS smallint)", "not a valid integer"),
+        ("CAST(金額 AS varchar(20))", "length would not be applied"),
+        ("sum(数量) OVER w", "named window"),
+        ("sum(sum(数量) OVER ()) OVER ()", "of a window function"),
+        ("code IS TRUE", "not a condition"),
+        ("abs(1, 2)", "takes 1 arguments"),
+        ("coalesce()", "2 or more"),
+        ("nothing(1)", "unknown function"),
+        ("abs(*)", "not an aggregate"),
+    ] {
+        says(&format!("SELECT {select} x FROM 売上"), why);
+    }
+    for (sql, why) in [
+        ("SELECT code FROM 売上 GROUP BY 9", "has 1 columns"),
+        ("SELECT * FROM 売上 NATURAL JOIN 店", "did you mean `店舗`"),
+        ("SELECT * FROM 売上 SEMI JOIN 店 ON TRUE", "not supported"),
+        (
+            "SELECT * FROM (売上 CROSS JOIN 売上)",
+            "two tables are called",
+        ),
+        ("VALUES (code)", "write SELECT"),
+        (
+            "SELECT code FROM 売上 FOR UPDATE",
+            "what follows the SELECT",
+        ),
+    ] {
+        says(sql, why);
+    }
+}
