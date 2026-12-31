@@ -160,5 +160,86 @@
     "peak_rss_bytes": 48742400
    }
   }
+ },
+ {
+  "version": "0.8.39",
+  "previous": "0.8.38",
+  "date": "2026-12-31",
+  "commit": "df633b98fad9282a5d06a619b862f0323d6d9b6e",
+  "cpus": 4,
+  "tasks": {
+   "inspect utf-8": {
+    "rows": 1000000,
+    "seconds": 0.238,
+    "previous_seconds": 0.239,
+    "peak_rss_bytes": 22519808
+   },
+   "inspect cp932": {
+    "rows": 1000000,
+    "seconds": 0.2522,
+    "previous_seconds": 0.2569,
+    "peak_rss_bytes": 22630400
+   },
+   "convert utf-8 → utf-8": {
+    "rows": 1000000,
+    "seconds": 0.4449,
+    "previous_seconds": 0.4406,
+    "peak_rss_bytes": 20652032
+   },
+   "convert cp932 → utf-8": {
+    "rows": 1000000,
+    "seconds": 0.46,
+    "previous_seconds": 0.4322,
+    "peak_rss_bytes": 20852736
+   },
+   "convert utf-8 → cp932": {
+    "rows": 1000000,
+    "seconds": 0.5324,
+    "previous_seconds": 0.53,
+    "peak_rss_bytes": 20815872
+   },
+   "convert xlsx → csv": {
+    "rows": 300000,
+    "seconds": 0.6181,
+    "previous_seconds": 0.587,
+    "peak_rss_bytes": 19636224
+   },
+   "convert csv → xlsx": {
+    "rows": 300000,
+    "seconds": 0.3264,
+    "previous_seconds": 0.3168,
+    "peak_rss_bytes": 25550848
+   },
+   "run: SQLite → csv": {
+    "rows": 1000000,
+    "seconds": 0.88,
+    "previous_seconds": 0.8713,
+    "peak_rss_bytes": 38989824
+   },
+   "run: sort by two text columns, few values": {
+    "rows": 1000000,
+    "seconds": 1.4742,
+    "previous_seconds": 1.4332,
+    "peak_rss_bytes": 335486976
+   },
+   "run: sort by two text columns, all different": {
+    "rows": 1000000,
+    "seconds": 1.3828,
+    "previous_seconds": 1.3515,
+    "peak_rss_bytes": 334483456
+   },
+   "run: group by two columns": {
+    "rows": 1000000,
+    "seconds": 0.2857,
+    "previous_seconds": 0.2579,
+    "peak_rss_bytes": 32993280
+   },
+   "run: filter and calculate": {
+    "rows": 1000000,
+    "seconds": 0.6436,
+    "previous_seconds": 0.6472,
+    "peak_rss_bytes": 50049024
+   }
+  }
  }
 ]

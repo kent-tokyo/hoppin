@@ -9,6 +9,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.238 | -0% (0.8.38) | 21 MiB |
 | 0.8.38 | 2026-12-31 | 0.364 | +1% (0.8.37) | 21 MiB |
 | 0.8.37 | 2026-12-30 | 0.387 | +1% (0.8.36) | 21 MiB |
 
@@ -16,6 +17,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.252 | -2% (0.8.38) | 22 MiB |
 | 0.8.38 | 2026-12-31 | 0.371 | -2% (0.8.37) | 21 MiB |
 | 0.8.37 | 2026-12-30 | 0.425 | +4% (0.8.36) | 22 MiB |
 
@@ -23,6 +25,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.445 | +1% (0.8.38) | 20 MiB |
 | 0.8.38 | 2026-12-31 | 0.272 | +3% (0.8.37) | 19 MiB |
 | 0.8.37 | 2026-12-30 | 0.271 | +3% (0.8.36) | 20 MiB |
 
@@ -30,6 +33,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.460 | +6% (0.8.38) | 20 MiB |
 | 0.8.38 | 2026-12-31 | 0.283 | +6% (0.8.37) | 20 MiB |
 | 0.8.37 | 2026-12-30 | 0.252 | -13% (0.8.36) | 20 MiB |
 
@@ -37,6 +41,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.532 | +0% (0.8.38) | 20 MiB |
 | 0.8.38 | 2026-12-31 | 0.448 | +2% (0.8.37) | 19 MiB |
 | 0.8.37 | 2026-12-30 | 0.472 | -1% (0.8.36) | 20 MiB |
 
@@ -44,6 +49,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.618 | +5% (0.8.38) | 19 MiB |
 | 0.8.38 | 2026-12-31 | 0.681 | +1% (0.8.37) | 18 MiB |
 | 0.8.37 | 2026-12-30 | 0.723 | -2% (0.8.36) | 19 MiB |
 
@@ -51,6 +57,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.326 | +3% (0.8.38) | 24 MiB |
 | 0.8.38 | 2026-12-31 | 0.404 | +1% (0.8.37) | 24 MiB |
 | 0.8.37 | 2026-12-30 | 0.418 | -1% (0.8.36) | 24 MiB |
 
@@ -58,6 +65,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.880 | +1% (0.8.38) | 37 MiB |
 | 0.8.38 | 2026-12-31 | 0.767 | +1% (0.8.37) | 37 MiB |
 | 0.8.37 | 2026-12-30 | 0.771 | +3% (0.8.36) | 24 MiB |
 
@@ -65,6 +73,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 1.474 | +3% (0.8.38) | 320 MiB |
 | 0.8.38 | 2026-12-31 | 1.392 | -4% (0.8.37) | 317 MiB |
 | 0.8.37 | 2026-12-30 | 1.294 | -2% (0.8.36) | 318 MiB |
 
@@ -72,6 +81,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 1.383 | +2% (0.8.38) | 319 MiB |
 | 0.8.38 | 2026-12-31 | 1.341 | -3% (0.8.37) | 315 MiB |
 | 0.8.37 | 2026-12-30 | 1.253 | -6% (0.8.36) | 319 MiB |
 
@@ -79,6 +89,7 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.286 | +11% (0.8.38) | 31 MiB |
 | 0.8.38 | 2026-12-31 | 0.352 | +7% (0.8.37) | 30 MiB |
 | 0.8.37 | 2026-12-30 | 0.328 | -13% (0.8.36) | 31 MiB |
 
@@ -86,5 +97,6 @@ seconds of different releases come from different machines.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.39 | 2026-12-31 | 0.644 | -1% (0.8.38) | 48 MiB |
 | 0.8.38 | 2026-12-31 | 0.585 | -1% (0.8.37) | 46 MiB |
 | 0.8.37 | 2026-12-30 | 0.603 | -36% (0.8.36) | 37 MiB |
