@@ -47,6 +47,10 @@ fn matches(name: &str, step: &str) -> bool {
     // The part after the last `:`, compared without searching for it.
     // The `:` is looked at before comparing: most names that do not match
     // then cost no comparison.
+    // `*[name()='x']` asks for the name as written.
+    if let Some(exact) = step.strip_prefix('=') {
+        return name == exact;
+    }
     name == step
         || step == "*"
         || name.len() > step.len()
@@ -58,14 +62,64 @@ fn matches(name: &str, step: &str) -> bool {
 /// A field path, checked when the definition is read.
 #[derive(Debug, Clone, PartialEq)]
 struct FieldPath {
+    /// The attribute is on the element this many levels above the row's.
+    up: usize,
     steps: Vec<String>,
     attr: Option<String>,
+}
+
+/// `*[name()='x']` as the step `=x`.
+fn plain_names(p: &str) -> String {
+    let mut out = String::new();
+    let mut rest = p;
+    while let Some(at) = rest.find("*[name()=") {
+        let after = &rest[at + "*[name()=".len()..];
+        let quote = after.chars().next().filter(|c| matches!(c, '\'' | '"'));
+        let name = quote.and_then(|q| after[1..].split_once(q));
+        match name {
+            Some((name, tail))
+                if tail.starts_with(']')
+                    && !name.is_empty()
+                    && !name.contains(['/', '[', '(', '@', '*', '=']) =>
+            {
+                out.push_str(&rest[..at]);
+                out.push('=');
+                out.push_str(name);
+                rest = &tail[1..];
+            }
+            _ => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A field path of a row whose `loop` is given: `/root/@a` reads the root
+/// element's attribute, as XPath does from any row.
+fn field_path_at(p: &str, loop_steps: &[String], anchored: bool) -> Result<FieldPath, String> {
+    if let Some(rest) = p.trim().strip_prefix('/')
+        && let Some((root, attr)) = rest.split_once("/@")
+        && anchored
+        && loop_steps.len() > 1
+        && plain_names(root.trim()).trim_start_matches('=') == loop_steps[0].trim_start_matches('=')
+        && !attr.contains('/')
+        && !attr.is_empty()
+    {
+        return Ok(FieldPath {
+            up: loop_steps.len() - 1,
+            steps: Vec::new(),
+            attr: Some(attr.trim().to_string()),
+        });
+    }
+    field_path(p)
 }
 
 fn field_path(p: &str) -> Result<FieldPath, String> {
     let mut steps: Vec<String> = Vec::new();
     let mut attr = None;
-    let parts: Vec<&str> = p.trim().split('/').collect();
+    let mut up = 0;
+    let written = plain_names(p.trim());
+    let parts: Vec<&str> = written.split('/').collect();
     for (i, s) in parts.iter().enumerate() {
         let s = s.trim();
         if let Some(a) = s.strip_prefix('@') {
@@ -76,6 +130,8 @@ fn field_path(p: &str) -> Result<FieldPath, String> {
             }
             attr = Some(a.to_string());
         } else if s == "." || (s.is_empty() && parts.len() == 1) {
+        } else if s == ".." && i == up && parts.last().is_some_and(|l| l.starts_with('@')) {
+            up += 1;
         } else if s == ".." {
             return Err(format!(
                 "field path `{p}`: `..` (the parent element) is not supported; choose the parent in `loop` and use a longer path for the fields"
@@ -88,7 +144,12 @@ fn field_path(p: &str) -> Result<FieldPath, String> {
             steps.push(s.to_string());
         }
     }
-    Ok(FieldPath { steps, attr })
+    if up > 0 && !steps.is_empty() {
+        return Err(format!(
+            "field path `{p}`: after `..` only an attribute can follow, as in `../@id`"
+        ));
+    }
+    Ok(FieldPath { up, steps, attr })
 }
 
 /// The value of `path` in the row's element; `take` moves it out instead of
@@ -119,6 +180,18 @@ fn eval(node: &mut Node, path: &FieldPath, take: bool) -> Value {
     }
 }
 
+/// The attribute of the element `up` levels above the row's.
+fn ancestor(parents: &[Vec<(Arc<str>, String)>], up: usize, path: &FieldPath) -> Value {
+    parents
+        .len()
+        .checked_sub(up)
+        .and_then(|at| {
+            let name = path.attr.as_deref()?;
+            parents[at].iter().find(|(k, _)| matches(k, name))
+        })
+        .map_or(Value::Null, |(_, v)| Value::Text(v.clone()))
+}
+
 /// Whether two path steps can match the same name.
 fn overlap(a: &str, b: &str) -> bool {
     a == "*" || b == "*" || matches(a, b) || matches(b, a)
@@ -135,6 +208,7 @@ fn movable(paths: &[FieldPath]) -> Vec<bool> {
         .map(|(i, p)| {
             !paths.iter().enumerate().any(|(j, q)| {
                 i != j
+                    && p.up == q.up
                     && match (&p.attr, &q.attr) {
                         (Some(a), Some(b)) => {
                             overlap(a, b)
@@ -152,7 +226,7 @@ fn movable(paths: &[FieldPath]) -> Vec<bool> {
 
 /// Checks a `loop` path and field paths (for the definition parser).
 pub fn check(loop_path: &str, fields: &[(String, String)]) -> Result<(), String> {
-    loop_steps(loop_path)?;
+    let (steps, anchored) = loop_steps(loop_path)?;
     if fields.is_empty() {
         return Err(
             "`fields` is empty: name the columns and their paths, for example fields = { id = \"@id\", customer = \"customer\" }"
@@ -160,14 +234,15 @@ pub fn check(loop_path: &str, fields: &[(String, String)]) -> Result<(), String>
         );
     }
     for (_, p) in fields {
-        field_path(p)?;
+        field_path_at(p, &steps, anchored)?;
     }
     Ok(())
 }
 
 /// The element names of `loop` and whether it is anchored at the root.
 fn loop_steps(p: &str) -> Result<(Vec<String>, bool), String> {
-    let t = p.trim();
+    let written = plain_names(p.trim());
+    let t = written.as_str();
     let (anchored, rest) = if let Some(r) = t.strip_prefix("//") {
         (false, r)
     } else if let Some(r) = t.strip_prefix('/') {
@@ -198,6 +273,9 @@ pub struct XmlSource {
     movable: Vec<bool>,
     /// Names of the open elements outside the current row.
     stack: Vec<Arc<str>>,
+    /// Their attributes, when a field reads one.
+    keep_parents: bool,
+    parents: Vec<Vec<(Arc<str>, String)>>,
     shapes: Shapes,
     count: u64,
 }
@@ -226,7 +304,7 @@ impl XmlSource {
         let (loop_steps, anchored) = loop_steps(loop_path)?;
         let mut paths = Vec::new();
         for (_, p) in fields {
-            paths.push(field_path(p)?);
+            paths.push(field_path_at(p, &loop_steps, anchored)?);
         }
         // Skip a UTF-8 byte order mark.
         if inner
@@ -249,6 +327,8 @@ impl XmlSource {
             loop_steps,
             anchored,
             movable: movable(&paths),
+            keep_parents: paths.iter().any(|p| p.up > 0),
+            parents: Vec::new(),
             fields: paths,
             stack: Vec::new(),
             shapes: Shapes::default(),
@@ -344,6 +424,9 @@ impl XmlSource {
                         self.buf = buf;
                         return self.read_node(n).map(Some);
                     }
+                    if self.keep_parents {
+                        self.parents.push(n.attrs);
+                    }
                     self.stack.push(n.name);
                 }
                 Event::Empty(e) => {
@@ -355,6 +438,7 @@ impl XmlSource {
                 }
                 Event::End(_) => {
                     self.stack.pop();
+                    self.parents.truncate(self.stack.len());
                 }
                 Event::Eof => {
                     self.buf = buf;
@@ -463,9 +547,15 @@ impl RecordSource for XmlSource {
         Ok(node.map(|mut n| {
             self.count += 1;
             let fields = self.fields.iter().zip(&self.movable);
+            let parents = &self.parents;
             Item::Row(Row {
                 row: self.count,
-                values: fields.map(|(p, &take)| eval(&mut n, p, take)).collect(),
+                values: fields
+                    .map(|(p, &take)| match p.up {
+                        0 => eval(&mut n, p, take),
+                        up => ancestor(parents, up, p),
+                    })
+                    .collect(),
             })
         }))
     }

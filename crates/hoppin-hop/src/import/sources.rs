@@ -596,7 +596,13 @@ pub(super) fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec
             .filter(|n| !n.is_empty())
             .ok_or("a field without a name")?
             .to_string();
-        let mut path = fld.text_of("xPath").unwrap_or("").trim().to_string();
+        // Hop reads tag names ignoring case; files have both spellings.
+        let mut path = fld
+            .text_of("xPath")
+            .or_else(|| fld.text_of("xpath"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
         let attribute = fld
             .text_of("element_type")
             .is_some_and(|t| t.trim().to_ascii_lowercase().starts_with("attr"));
