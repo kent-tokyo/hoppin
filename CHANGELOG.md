@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hop analyze`: notes that do not change the result (sorted merge join inputs,
+  canvas note styles, an unused transform without effect, the unquoted-output
+  advice) no longer keep a file from being *Ready*.
+
 - Importing: a REST or HTTP client with no hop leading to it makes its one
   request, as in Hop; unfed blocking, lookup and XML-from-field transforms pass
   no rows.
