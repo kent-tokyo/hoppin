@@ -532,5 +532,134 @@
     "peak_rss_bytes": 49184768
    }
   }
+ },
+ {
+  "version": "0.8.43",
+  "previous": "0.8.42",
+  "date": "2027-01-01",
+  "commit": "feb888b37d8f0a8da7ff7b5a2cd24a9945fc503f",
+  "cpus": 4,
+  "tasks": {
+   "inspect utf-8": {
+    "fastest": 0.1707,
+    "slowest": 0.2007,
+    "previous_fastest": 0.1702,
+    "previous_slowest": 0.1951,
+    "rows": 1000000,
+    "seconds": 0.1885,
+    "previous_seconds": 0.1877,
+    "peak_rss_bytes": 22945792
+   },
+   "inspect cp932": {
+    "fastest": 0.1954,
+    "slowest": 0.2146,
+    "previous_fastest": 0.1924,
+    "previous_slowest": 0.2176,
+    "rows": 1000000,
+    "seconds": 0.1991,
+    "previous_seconds": 0.2103,
+    "peak_rss_bytes": 23089152
+   },
+   "convert utf-8 → utf-8": {
+    "fastest": 0.4108,
+    "slowest": 0.442,
+    "previous_fastest": 0.411,
+    "previous_slowest": 0.4462,
+    "rows": 1000000,
+    "seconds": 0.4222,
+    "previous_seconds": 0.4328,
+    "peak_rss_bytes": 20926464
+   },
+   "convert cp932 → utf-8": {
+    "fastest": 0.4135,
+    "slowest": 0.7535,
+    "previous_fastest": 0.4059,
+    "previous_slowest": 1.0624,
+    "rows": 1000000,
+    "seconds": 0.441,
+    "previous_seconds": 0.434,
+    "peak_rss_bytes": 21151744
+   },
+   "convert utf-8 → cp932": {
+    "fastest": 0.4557,
+    "slowest": 0.4902,
+    "previous_fastest": 0.4544,
+    "previous_slowest": 0.4985,
+    "rows": 1000000,
+    "seconds": 0.4751,
+    "previous_seconds": 0.476,
+    "peak_rss_bytes": 20717568
+   },
+   "convert xlsx → csv": {
+    "fastest": 0.369,
+    "slowest": 0.456,
+    "previous_fastest": 0.375,
+    "previous_slowest": 0.432,
+    "rows": 300000,
+    "seconds": 0.4312,
+    "previous_seconds": 0.412,
+    "peak_rss_bytes": 19865600
+   },
+   "convert csv → xlsx": {
+    "fastest": 0.2592,
+    "slowest": 0.3024,
+    "previous_fastest": 0.2587,
+    "previous_slowest": 0.2889,
+    "rows": 300000,
+    "seconds": 0.2688,
+    "previous_seconds": 0.2683,
+    "peak_rss_bytes": 25489408
+   },
+   "run: SQLite → csv": {
+    "fastest": 0.6728,
+    "slowest": 0.6945,
+    "previous_fastest": 0.6679,
+    "previous_slowest": 0.7272,
+    "rows": 1000000,
+    "seconds": 0.6824,
+    "previous_seconds": 0.6837,
+    "peak_rss_bytes": 39194624
+   },
+   "run: sort by two text columns, few values": {
+    "fastest": 0.7951,
+    "slowest": 0.8727,
+    "previous_fastest": 0.7868,
+    "previous_slowest": 0.8327,
+    "rows": 1000000,
+    "seconds": 0.8133,
+    "previous_seconds": 0.7954,
+    "peak_rss_bytes": 253394944
+   },
+   "run: sort by two text columns, all different": {
+    "fastest": 0.8321,
+    "slowest": 0.9161,
+    "previous_fastest": 0.826,
+    "previous_slowest": 0.9225,
+    "rows": 1000000,
+    "seconds": 0.846,
+    "previous_seconds": 0.8516,
+    "peak_rss_bytes": 233779200
+   },
+   "run: group by two columns": {
+    "fastest": 0.1877,
+    "slowest": 0.2089,
+    "previous_fastest": 0.1849,
+    "previous_slowest": 0.2019,
+    "rows": 1000000,
+    "seconds": 0.1937,
+    "previous_seconds": 0.1895,
+    "peak_rss_bytes": 32366592
+   },
+   "run: filter and calculate": {
+    "fastest": 0.5355,
+    "slowest": 0.6125,
+    "previous_fastest": 0.5311,
+    "previous_slowest": 0.6205,
+    "rows": 1000000,
+    "seconds": 0.5415,
+    "previous_seconds": 0.537,
+    "peak_rss_bytes": 51122176
+   }
+  }
  }
 ]
