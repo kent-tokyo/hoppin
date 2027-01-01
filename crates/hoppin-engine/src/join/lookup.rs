@@ -179,9 +179,10 @@ impl Lookup {
                     count = exact.count;
                     best = 1.0;
                 } else if threshold < 1.0 {
+                    let query = crate::fuzzy::Query::new(&terms, threshold);
                     for entry in entries.values() {
-                        let Some(score) = crate::fuzzy::score(&terms, &entry.terms, &mut remaining)
-                            .map_err(error)?
+                        let Some(score) =
+                            query.score(&entry.terms, &mut remaining).map_err(error)?
                         else {
                             continue;
                         };

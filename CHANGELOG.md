@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fuzzy matching is faster: `lookup` with `fuzzy-threshold` and `fuzzy-cluster`
+  prepare each row once and stop a comparison that cannot reach the threshold,
+  and `fuzzy-lookup` stops earlier on texts over 64 characters. Matches and
+  scores are unchanged.
+
 Outputs of `hop import` now match Apache Hop's in these cases:
 
 - A Text File Output that lists no fields cuts and pads String fields to the
