@@ -17,6 +17,7 @@ mod parse;
 pub mod record;
 pub mod sniff;
 pub mod structure;
+pub mod synth;
 mod verified;
 pub mod write;
 

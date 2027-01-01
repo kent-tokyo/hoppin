@@ -189,6 +189,32 @@
           </div>
         </dl>
 
+        {#if p.tables.length > 1}
+          <section class="panel" aria-labelledby="tables-title">
+            <h2 id="tables-title">{t('xl.tables.title')}<span class="count mono tabular">{p.tables.length}</span></h2>
+            <p class="help">{t('xl.tables.hint')}</p>
+            <ul class="found">
+              {#each p.tables as table (table.range)}
+                <li>
+                  <button
+                    type="button"
+                    class="btn"
+                    aria-pressed={p.range === table.range}
+                    onclick={() => onreread({ ...options, range: table.range, header: '', headerRows: 1 })}
+                  >
+                    <span class="mono">{table.range}</span>
+                    <span class="help">{t('xl.tables.size', { rows: i18n.number(table.rows), cols: i18n.number(table.columns) })}</span>
+                    <span class="c-name">{table.header.join(', ')}</span>
+                  </button>
+                  {#if table.possible_totals.length}
+                    <span class="help">{t('xl.tables.totals', { ranges: table.possible_totals.join(', ') })}</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+
         <section class="panel table-panel" aria-labelledby="sheet-title">
           <div class="panel-head">
             <h2 id="sheet-title">{t('xl.grid.title')}</h2>
@@ -853,6 +879,28 @@
     flex: none;
     margin-top: 3px;
     color: var(--positive);
+  }
+
+  .found {
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .found li {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .found button {
+    justify-content: flex-start;
+    gap: 12px;
+    min-width: 0;
+  }
+  .found button[aria-pressed='true'] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 
   .issues,

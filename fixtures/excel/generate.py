@@ -41,6 +41,26 @@ def sales(path, epoch=None):
     wb.save(path)
 
 
+def two_tables(path):
+    """A title, two tables side by side and a total row."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "報告"
+    ws["A1"] = "12月営業報告"
+    for r, row in enumerate(
+        [
+            ["商品", "数量", "売上", None, "支店", "売上"],
+            ["商品A", 10, 1000, None, "東京", 3000],
+            ["商品B", 20, 2000, None, "大阪", 5000],
+            ["合計", 30, 3000],
+        ],
+        start=3,
+    ):
+        for c, value in enumerate(row, start=1):
+            ws.cell(row=r, column=c, value=value)
+    wb.save(path)
+
+
 def rewrite(src, dst, fn):
     """Copies a zip, passing each part through fn(name, data), which returns
     the new data or a (new name, data) pair."""
@@ -260,6 +280,7 @@ if __name__ == "__main__":
     zero_padded("zero_padded.xlsx")
     merged_layout("merged_layout.xlsx")
     monthly_sheets("monthly_sheets.xlsx")
+    two_tables("two_tables.xlsx")
     report_layout("report_layout.xlsx")
     cjk_dates("cjk_dates.xlsx")
     sales("date1904.xlsx", CALENDAR_MAC_1904)

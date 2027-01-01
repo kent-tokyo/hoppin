@@ -27,3 +27,6 @@ hoppin convert --range E3:F5 report.xlsx branches.csv
 - Cell borders and colors are not used. Two tables that touch are read as one.
 - `--sheet` and `--merged` apply. Sheets with more than 2,000,000 filled cells
   are not searched.
+
+In the web UI (`hoppin serve`), a sheet with two or more tables lists them
+above the sheet; choose one to read its range.
