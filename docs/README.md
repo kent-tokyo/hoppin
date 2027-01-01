@@ -18,8 +18,11 @@ For installation and a first run, start with the [project README](../README.md).
 ## Files and data
 
 - [Excel files that Apache POI cannot read](excel-compat.md)
+- [Finding the tables on a sheet](excel-tables.md)
+- [Report-style CSV files](csv-structure.md)
 - [Matching, renaming and adding columns](columns.md)
 - [Suggested column renames](column-suggestions.md)
+- [Proposing column mappings](column-mapping.md)
 
 ## Loading data
 
@@ -46,6 +49,7 @@ For installation and a first run, start with the [project README](../README.md).
 - [Library of pipelines and workflows](library.md)
 - [AI chat](ai-chat.md)
 - [Comparing outputs](output-comparison.md)
+- [Testing your checks with known faults](mutate.md)
 - [Monitoring server runs](monitoring.md)
 - [Health and readiness](server-readiness.md)
 - [HTTP request logs](http-logging.md)

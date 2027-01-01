@@ -33,6 +33,9 @@ use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchR
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 
+mod range;
+pub use range::ParquetRange;
+
 /// Rows per record batch, read or written.
 pub(crate) const BATCH: usize = 8192;
 
@@ -68,13 +71,28 @@ pub struct ParquetSource {
     index: Vec<usize>,
     /// Next row in `batch`.
     at: usize,
-    /// Rows handed out so far.
+    /// Rows handed out so far; with a range, the number in the file of the
+    /// last row looked at.
     n: u64,
+    /// The range, and where its column is in a batch.
+    range: Option<(range::Bounds, usize)>,
+    /// First row number and length of each row group that is read.
+    spans: std::collections::VecDeque<(u64, u64)>,
 }
 
 impl ParquetSource {
     /// Opens `path`; `columns` picks columns in this order (empty: all).
     pub fn open(path: &Path, columns: &[String]) -> Result<ParquetSource, String> {
+        Self::open_range(path, columns, None)
+    }
+
+    /// [`ParquetSource::open`], keeping only the rows in `range`, whose
+    /// column must be one of those read.
+    pub fn open_range(
+        path: &Path,
+        columns: &[String],
+        range: Option<&ParquetRange>,
+    ) -> Result<ParquetSource, String> {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -83,6 +101,27 @@ impl ParquetSource {
         let builder = ParquetRecordBatchReaderBuilder::try_new(file)
             .map_err(|e| format!("not a Parquet file: {e}"))?;
         let all = builder.schema().clone();
+        let bounds = match range {
+            Some(r) => {
+                if !columns.is_empty() && !columns.contains(&r.column) {
+                    return Err(format!(
+                        "range column `{}` must be one of `columns`",
+                        r.column
+                    ));
+                }
+                Some(range::Bounds::new(r, &all)?)
+            }
+            None => None,
+        };
+        let mut spans = std::collections::VecDeque::new();
+        let builder = match &bounds {
+            Some(b) => {
+                let (keep, kept) = b.groups(builder.metadata());
+                spans = kept.into();
+                builder.with_row_groups(keep)
+            }
+            None => builder,
+        };
         let builder = if columns.is_empty() {
             builder
         } else {
@@ -133,6 +172,16 @@ impl ParquetSource {
             taken.push(f);
         }
         let schema = Schema::new(taken);
+        let range = bounds.map(|b| {
+            // A projection keeps the file's order, so the column's position
+            // among those read is found by name.
+            let name = all.field(b.root).name();
+            let at = fields
+                .iter()
+                .position(|f| &f.name == name)
+                .expect("checked");
+            (b, at)
+        });
         Ok(ParquetSource {
             name,
             schema,
@@ -141,6 +190,8 @@ impl ParquetSource {
             batch: None,
             at: 0,
             n: 0,
+            range,
+            spans,
         })
     }
 }
@@ -167,20 +218,17 @@ pub(crate) fn hoppin_type(t: &A) -> DataType {
     }
 }
 
-impl RecordSource for ParquetSource {
-    fn schema(&self) -> &Schema {
-        &self.schema
-    }
-
-    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+impl ParquetSource {
+    /// Makes `batch` hold the row at `at`; `false` at the end.
+    fn fill(&mut self) -> Result<bool, DataError> {
         loop {
             if let Some(b) = &self.batch
                 && self.at < b.num_rows()
             {
-                break;
+                return Ok(true);
             }
             match self.reader.next() {
-                None => return Ok(None),
+                None => return Ok(false),
                 Some(Err(e)) => {
                     return Err(DataError::new(
                         Location::file(&self.name).with_row(self.n + 1),
@@ -192,6 +240,38 @@ impl RecordSource for ParquetSource {
                     self.at = 0;
                 }
             }
+        }
+    }
+}
+
+impl RecordSource for ParquetSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        loop {
+            if !self.fill()? {
+                return Ok(None);
+            }
+            // Row numbers stay those of the file when groups are skipped.
+            if let Some(span) = self.spans.front_mut() {
+                if span.1 == 0 {
+                    self.spans.pop_front();
+                    continue;
+                }
+                self.n = span.0 - 1;
+                span.0 += 1;
+                span.1 -= 1;
+            }
+            let i = self.at;
+            if let (Some((bounds, at)), Some(b)) = (&self.range, &self.batch)
+                && !bounds.has(b, *at, i)
+            {
+                self.at += 1;
+                continue;
+            }
+            break;
         }
         let b = self.batch.as_ref().expect("a batch");
         let i = self.at;

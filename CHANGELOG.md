@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin inspect --structure` and `hoppin convert --structure` for report-style
+  CSV files: title lines, headers over several rows or repeated, footnotes and
+  total rows. See [docs/csv-structure.md](docs/csv-structure.md).
+- `hoppin inspect --tables` lists the tables on an Excel sheet with their ranges.
+  See [docs/excel-tables.md](docs/excel-tables.md).
+- `hoppin map-columns` proposes which column of a file goes to which column of
+  a destination. See [docs/column-mapping.md](docs/column-mapping.md).
+- `parquet-input` takes `range = { column, from, to }` on an integer or date
+  column and skips the row groups that cannot match.
+- `hoppin mutate` writes a copy of a CSV file with known faults, to test checks.
+  See [docs/mutate.md](docs/mutate.md).
 - Date patterns understand `X`, `XX` and `XXX` (ISO 8601 offsets, `Z` for UTC),
   in the machine's time zone like Java, when reading and writing.
 - `parquet-output`: `rows-per-file` splits the output into numbered files

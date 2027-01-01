@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use hoppin_core::data::{Item, RecordSink, RecordSource, Value};
 use hoppin_core::output::OutputFile;
 use hoppin_csv::record::CsvSource;
-use hoppin_csv::write::{ConvertOptions, convert};
+use hoppin_csv::structure::{StructureRules, StructuredReader, analyze};
+use hoppin_csv::write::{ConvertOptions, convert, convert_structured};
 use hoppin_csv::{ColumnType, CsvOptions, CsvReader, HeaderMode, inspect_with_types};
 use hoppin_encoding::{LangHint, TextEncoding};
 use hoppin_excel::XlsxSink;
@@ -52,6 +53,9 @@ Inspect options:
   --type COL=TYPE       use TYPE for column COL instead of inferring it, and count
                         values that do not fit (repeatable or comma-separated;
                         string, integer, decimal, date, timestamp, boolean)
+  --structure           report the layout instead: title lines, header rows,
+                        repeated headers, notes below the table, total rows
+  --structure-out FILE  save how to read this layout, for `convert --structure`
   --allow-no-match      a pattern that matches no file is not an error
   --json                print JSON (one object per file, in an array)
   --fail-on-invalid     exit with status 2 if any row is invalid or looks like mojibake
@@ -72,6 +76,13 @@ file (UTF-8 CSV: line, reason, fields...) when --reject is given. The exit
 status is 2 when any row was rejected.
 
 Options:
+  --structure auto|FILE read a report-style file by its layout: the header is
+                        found below title lines, and title lines, repeated
+                        headers and notes below the table are left out (counted,
+                        and written to --reject). FILE is what `hoppin inspect
+                        --structure-out` saved. Total rows are kept.
+  --header-join TEXT    between the parts of a name over several header rows
+                        (default _; with --structure)
   --to NAME             output encoding (default utf-8); same names as --encoding
   --out-delimiter D     output delimiter (default: comma)
   --reject FILE         write rejected rows here
@@ -104,6 +115,10 @@ struct Common {
     allow_no_match: bool,
     types: Vec<(String, ColumnType)>,
     files: Vec<String>,
+    /// `inspect --structure`, or `convert --structure auto|FILE`.
+    structure: Option<String>,
+    structure_out: Option<PathBuf>,
+    header_join: Option<String>,
 }
 
 /// Expands `*`, `?` and `[...]` patterns (the shell does not on Windows).
@@ -193,6 +208,10 @@ fn parse_args(args: &[String], convert: bool) -> Result<Common, String> {
                 }
             }
             "--json" if !convert => c.json = true,
+            "--structure" if !convert => c.structure = Some("auto".into()),
+            "--structure-out" if !convert => c.structure_out = Some(PathBuf::from(value(a)?)),
+            "--structure" if convert => c.structure = Some(value(a)?),
+            "--header-join" if convert => c.header_join = Some(value(a)?),
             "--allow-no-match" if !convert => c.allow_no_match = true,
             "--fail-on-invalid" if !convert => c.fail_on_invalid = true,
             "--to" if convert => c.to = Some(value(a)?.parse().map_err(|e| format!("{e}"))?),
@@ -223,6 +242,9 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
         return Err("no input file (see `hoppin inspect --help`)".into());
     }
     c.files = expand_patterns(&c.files, c.allow_no_match)?;
+    if c.structure.is_some() || c.structure_out.is_some() {
+        return inspect_structure(&c);
+    }
     let mut reports = Vec::new();
     let mut problems = false;
     for (i, f) in c.files.iter().enumerate() {
@@ -247,6 +269,219 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
     Ok(if c.fail_on_invalid && problems { 2 } else { 0 })
 }
 
+const MAP_HELP: &str = "\
+hoppin map-columns: propose which column of one CSV file goes to which column
+of another
+
+Usage:
+  hoppin map-columns [options] <source.csv> <target.csv>
+
+<target.csv> is a sample of the destination, or only its header line. Names
+are compared with a Japanese / English / Chinese word list; types and the
+shape of the first 1,000 values count when the target has rows. The score
+(0 to 1) ranks candidates and is not a probability. Columns marked `check`
+need a person. Nothing is changed.
+
+Options: --json, and the read options --encoding, --lang, --delimiter of
+`hoppin inspect --help` (applied to both files).
+";
+
+/// `hoppin map-columns`.
+pub fn run_map_columns(args: &[String]) -> Result<u8, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{MAP_HELP}");
+        return Ok(0);
+    }
+    let c = parse_args(args, false)?;
+    let [source, target] = c.files.as_slice() else {
+        return Err("give a source and a target file (see `hoppin map-columns --help`)".into());
+    };
+    let proposals = hoppin_csv::mapping::propose(Path::new(source), Path::new(target), &c.options)
+        .map_err(|e| e.to_string())?;
+    if c.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&proposals).map_err(|e| e.to_string())?
+        );
+        return Ok(0);
+    }
+    for p in &proposals {
+        let others: Vec<String> = p
+            .others
+            .iter()
+            .map(|(n, s)| format!("{n} {s:.2}"))
+            .collect();
+        println!(
+            "{}  ->  {}  {:.2}{}{}",
+            p.source,
+            p.target.as_deref().unwrap_or("(none)"),
+            p.score,
+            if p.review { "  check" } else { "" },
+            if p.review && !others.is_empty() {
+                format!("  (also: {})", others.join(", "))
+            } else {
+                String::new()
+            }
+        );
+    }
+    Ok(0)
+}
+
+const MUTATE_HELP: &str = "\
+hoppin mutate: write a copy of a CSV file with known faults, to test whether
+your checks catch them
+
+Usage:
+  hoppin mutate [options] <input.csv> <output.csv>
+
+Each fault is on another row: a dropped row, a doubled row, a number raised
+by one, a blanked value, a code that lost its leading zeros. The faults are
+printed as JSON. The output is UTF-8; the input is not changed.
+
+Options:
+  --count N     number of faults (default 5)
+  --seed N      the same seed gives the same faults (default 0)
+  and --encoding, --lang, --delimiter, --header of `hoppin inspect --help`
+";
+
+/// `hoppin mutate`.
+pub fn run_mutate(args: &[String]) -> Result<u8, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{MUTATE_HELP}");
+        return Ok(0);
+    }
+    let (mut count, mut seed, mut rest) = (5u64, 0u64, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--count" | "--seed" => {
+                let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+                let v = v
+                    .parse()
+                    .map_err(|_| format!("{a}: `{v}` is not a number"))?;
+                *(if a == "--count" {
+                    &mut count
+                } else {
+                    &mut seed
+                }) = v;
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    let c = parse_args(&rest, false)?;
+    let [input, output] = c.files.as_slice() else {
+        return Err("give one input and one output file (see `hoppin mutate --help`)".into());
+    };
+    hoppin_core::output::check_paths(&[Path::new(input)], &[Path::new(output)])
+        .map_err(|e| e.to_string())?;
+    let mut out = OutputFile::create(output).map_err(|e| format!("{output}: {e}"))?;
+    let faults = hoppin_csv::mutate::mutate(Path::new(input), &c.options, &mut out, count, seed)
+        .map_err(|e| format!("{input}: {e}"))?;
+    out.commit().map_err(|e| format!("{output}: {e}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&faults).map_err(|e| e.to_string())?
+    );
+    Ok(0)
+}
+
+/// `hoppin inspect --structure`.
+fn inspect_structure(c: &Common) -> Result<u8, String> {
+    if !c.types.is_empty() {
+        return Err("--type is not used with --structure".into());
+    }
+    if c.structure_out.is_some() && c.files.len() != 1 {
+        return Err("--structure-out takes one input file".into());
+    }
+    let mut reports = Vec::new();
+    let mut problems = false;
+    for (i, f) in c.files.iter().enumerate() {
+        let report = analyze(Path::new(f), c.options.clone()).map_err(|e| format!("{f}: {e}"))?;
+        problems |= report.invalid.count > 0;
+        if let Some(p) = &c.structure_out {
+            hoppin_core::output::check_paths(&[Path::new(f)], &[p.as_path()])
+                .map_err(|e| e.to_string())?;
+            let json = serde_json::to_string_pretty(&report.rules).map_err(|e| e.to_string())?;
+            let mut out = OutputFile::create(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            writeln!(out, "{json}").map_err(|e| format!("{}: {e}", p.display()))?;
+            out.commit().map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        if c.json {
+            reports.push(report);
+        } else {
+            if i > 0 {
+                println!();
+            }
+            println!("File               {f}");
+            print!("{}", report.to_text());
+        }
+    }
+    if c.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())?
+        );
+    }
+    Ok(if c.fail_on_invalid && problems { 2 } else { 0 })
+}
+
+/// `hoppin convert --structure`.
+fn convert_by_structure(c: &Common, source: &str, input: &str, output: &str) -> Result<u8, String> {
+    let rules = match source {
+        "auto" => None,
+        file => {
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            Some(
+                serde_json::from_str::<StructureRules>(&text)
+                    .map_err(|e| format!("{file}: {e}"))?,
+            )
+        }
+    };
+    let mut reader = StructuredReader::open(Path::new(input), c.options.clone(), rules)
+        .map_err(|e| format!("{input}: {e}"))?;
+    if let Some(join) = &c.header_join {
+        let mut rules = reader.rules().clone();
+        rules.header_join.clone_from(join);
+        reader = StructuredReader::open(Path::new(input), c.options.clone(), Some(rules))
+            .map_err(|e| format!("{input}: {e}"))?;
+    }
+    let mut out = OutputFile::create(output).map_err(|e| format!("{output}: {e}"))?;
+    let mut reject_file = match &c.reject {
+        Some(p) => Some(OutputFile::create(p).map_err(|e| format!("{}: {e}", p.display()))?),
+        None => None,
+    };
+    let options = ConvertOptions {
+        encoding: c.to.unwrap_or(TextEncoding::Utf8),
+        delimiter: c.out_delimiter.unwrap_or(b','),
+        cp932_compat: c.cp932_compat,
+        crlf: c.crlf,
+        ..ConvertOptions::default()
+    };
+    let (summary, excluded) = convert_structured(
+        &mut reader,
+        &mut out,
+        reject_file.as_mut().map(|w| w as &mut dyn Write),
+        &options,
+    )
+    .map_err(|e| format!("{input}: {e}"))?;
+    out.commit().map_err(|e| format!("{output}: {e}"))?;
+    if let (Some(w), Some(p)) = (reject_file, &c.reject) {
+        w.commit().map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    eprintln!(
+        "{input} -> {output} ({}): {} rows written, {} rejected, {} lines outside the table left out{}",
+        options.encoding,
+        hoppin_csv::inspect::thousands(summary.written),
+        hoppin_csv::inspect::thousands(summary.rejected),
+        hoppin_csv::inspect::thousands(excluded),
+        match &c.reject {
+            Some(p) if summary.rejected + excluded > 0 => format!(" (see {})", p.display()),
+            _ => String::new(),
+        }
+    );
+    Ok(if summary.rejected > 0 { 2 } else { 0 })
+}
+
 /// Returns the exit status.
 pub fn run_convert(args: &[String]) -> Result<u8, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -263,11 +498,20 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
     }
     hoppin_core::output::check_paths(&[Path::new(input)], &outputs).map_err(|e| e.to_string())?;
     match crate::excel_cmd::output_kind(output)? {
+        crate::excel_cmd::OutputKind::Xlsx if c.structure.is_some() => {
+            return Err("--structure writes CSV output, not .xlsx".into());
+        }
         crate::excel_cmd::OutputKind::Xlsx => return csv_to_xlsx(&c, input, output),
         crate::excel_cmd::OutputKind::Text => {}
     }
     if c.all_text {
         return Err("--all-text is for .xlsx output".into());
+    }
+    if let Some(source) = &c.structure {
+        return convert_by_structure(&c, source, input, output);
+    }
+    if c.header_join.is_some() {
+        return Err("--header-join needs --structure".into());
     }
     let mut reader =
         CsvReader::open(input, c.options.clone()).map_err(|e| format!("{input}: {e}"))?;

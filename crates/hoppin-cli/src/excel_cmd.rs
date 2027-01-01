@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use hoppin_encoding::LangHint;
+use hoppin_excel::tables::detect_tables;
 use hoppin_excel::{ExcelOptions, Password, inspect};
 
 use crate::csv_cmd::expand_patterns;
@@ -44,12 +45,15 @@ Options:
                         encrypted workbooks), e.g. 512M, 4G, none (default 2G)
   --password-env VAR    read the password of an encrypted .xlsx / .xlsb / .xls from
                         the environment variable VAR (never on the command line)
+  --tables              find the tables on the sheet instead: each one's range
+                        (for --range), header and rows that look like totals
   --allow-no-match      a pattern that matches no file is not an error
   --json                print JSON (one object per file, in an array)
 ";
 
 const EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "ods"];
-const EXCEL_OPTIONS: [&str; 11] = [
+const EXCEL_OPTIONS: [&str; 12] = [
+    "--tables",
     "--sheet",
     "--range",
     "--header-row",
@@ -201,6 +205,7 @@ struct Args {
     options: ExcelOptions,
     json: bool,
     allow_no_match: bool,
+    tables: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -209,6 +214,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         options: default_options(),
         json: false,
         allow_no_match: false,
+        tables: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -223,6 +229,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 out.options.password = Some(password_from(&var, |v| std::env::var(v).ok())?);
             }
             "--json" => out.json = true,
+            "--tables" => out.tables = true,
             "--skip-hidden" => out.options.skip_hidden = true,
             "--allow-no-match" => out.allow_no_match = true,
             s if s.starts_with('-') && s.len() > 1 && is_excel_value_option(s) => {
@@ -306,6 +313,9 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
         return Err("no input file (see `hoppin inspect --help`)".into());
     }
     a.files = expand_patterns(&a.files, a.allow_no_match)?;
+    if a.tables {
+        return inspect_tables(&a);
+    }
     let mut reports = Vec::new();
     for (i, f) in a.files.iter().enumerate() {
         let report = inspect(Path::new(f), a.options.clone()).map_err(|e| format!("{f}: {e}"))?;
@@ -316,6 +326,49 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
                 println!();
             }
             print!("{}", report.to_text());
+        }
+    }
+    if a.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())?
+        );
+    }
+    Ok(0)
+}
+
+/// `hoppin inspect --tables`.
+fn inspect_tables(a: &Args) -> Result<u8, String> {
+    let mut reports = Vec::new();
+    for (i, f) in a.files.iter().enumerate() {
+        let report =
+            detect_tables(Path::new(f), a.options.clone()).map_err(|e| format!("{f}: {e}"))?;
+        if a.json {
+            reports.push(report);
+            continue;
+        }
+        if i > 0 {
+            println!();
+        }
+        println!("File   {f}\nSheet  {}", report.sheet);
+        for (n, t) in report.tables.iter().enumerate() {
+            println!(
+                "Table {}  {}  {} rows x {} columns  {}",
+                n + 1,
+                t.range,
+                t.rows,
+                t.columns,
+                t.header.join(", ")
+            );
+            if !t.possible_totals.is_empty() {
+                println!("         possible total: {}", t.possible_totals.join(", "));
+            }
+        }
+        if report.tables.is_empty() {
+            println!("No table found");
+        }
+        for note in &report.notes {
+            println!("Text   {}  {}", note.cell, note.text);
         }
     }
     if a.json {

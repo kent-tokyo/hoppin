@@ -541,6 +541,7 @@ fn parquet_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Step
             file: file.to_string(),
             columns,
             headers: Vec::new(),
+            range: None,
         },
         note: None,
     }];

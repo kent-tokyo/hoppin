@@ -23,6 +23,7 @@ pub mod range;
 pub mod sniff;
 mod source;
 pub mod ssml;
+pub mod tables;
 
 mod layout;
 mod layout_fast;

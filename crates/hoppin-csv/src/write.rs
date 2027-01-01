@@ -10,6 +10,7 @@ use hoppin_encoding::normalize::cp932_compat;
 use hoppin_encoding::{TextEncoding, encode_strict};
 
 use crate::CsvReader;
+use crate::structure::{StructuredReader, StructuredRow};
 
 /// Output settings for [`convert`].
 #[derive(Debug, Clone)]
@@ -459,6 +460,72 @@ pub fn convert(
     }
     out.flush()?;
     Ok(summary)
+}
+
+/// [`convert`] for a file read by its layout. Rows left out (title lines,
+/// repeated headers, notes) are counted in the second result and written to
+/// `rejects` with the reason, but are not counted as rejected.
+pub fn convert_structured(
+    reader: &mut StructuredReader,
+    out: &mut dyn Write,
+    rejects: Option<&mut dyn Write>,
+    options: &ConvertOptions,
+) -> io::Result<(ConvertSummary, u64)> {
+    let mut summary = ConvertSummary::default();
+    let mut excluded = 0;
+    let mut rejects = rejects.map(|w| csv::WriterBuilder::new().flexible(true).from_writer(w));
+    if let Some(r) = rejects.as_mut() {
+        r.write_record(["line", "reason", "fields..."])?;
+    }
+    let mut encoder = LineEncoder::new(options);
+    out.write_all(options.encoding.bom())?;
+    if !reader.rules().header.is_empty()
+        && let Err(reason) = encoder.write_line(reader.headers(), out)?
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("header: {reason}"),
+        ));
+    }
+    while let Some(row) = reader.next_row()? {
+        let (line, reason, fields) = match row {
+            StructuredRow::Data { line, fields } => match encoder.write_line(&fields, out)? {
+                Ok(()) => {
+                    summary.written += 1;
+                    continue;
+                }
+                Err(reason) => {
+                    summary.rejected += 1;
+                    (line, reason, fields)
+                }
+            },
+            StructuredRow::Invalid {
+                line,
+                reason,
+                fields,
+            } => {
+                summary.rejected += 1;
+                (line, reason.to_string(), fields)
+            }
+            StructuredRow::Excluded { line, why, fields } => {
+                excluded += 1;
+                (line, why.as_str().to_string(), fields)
+            }
+        };
+        if let Some(r) = rejects.as_mut() {
+            r.write_field(line.to_string())?;
+            r.write_field(reason)?;
+            for f in &fields {
+                r.write_field(f)?;
+            }
+            r.write_record(None::<&[u8]>)?;
+        }
+    }
+    if let Some(r) = rejects.as_mut() {
+        r.flush()?;
+    }
+    out.flush()?;
+    Ok((summary, excluded))
 }
 
 #[cfg(test)]

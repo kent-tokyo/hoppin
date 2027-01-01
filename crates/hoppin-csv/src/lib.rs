@@ -11,9 +11,12 @@
 pub mod infer;
 pub mod inspect;
 mod lines;
+pub mod mapping;
+pub mod mutate;
 mod parse;
 pub mod record;
 pub mod sniff;
+pub mod structure;
 mod verified;
 pub mod write;
 
@@ -252,6 +255,22 @@ impl CsvReader {
         CsvReader::from_reader_threaded_window(file, options, window)
     }
 
+    /// Opens a plain file whose row lines count every line break, for
+    /// [`structure`].
+    pub(crate) fn open_exact_lines(path: &Path, options: CsvOptions) -> io::Result<CsvReader> {
+        let file = io::BufReader::with_capacity(READ_BUF, File::open(path)?);
+        let p = prepare(file, &options, RecordWindow::default(), Ok, true)?;
+        Ok(CsvReader::assemble(
+            p.detection,
+            p.delimiter,
+            p.has_header,
+            p.headers,
+            p.renamed,
+            options,
+            RowStream::inline(p.parser),
+        ))
+    }
+
     /// Reads `input` on the calling thread.
     pub fn from_reader<R: Read + 'static>(input: R, options: CsvOptions) -> io::Result<CsvReader> {
         Self::from_reader_window(input, options, RecordWindow::default())
@@ -262,7 +281,7 @@ impl CsvReader {
         options: CsvOptions,
         window: RecordWindow,
     ) -> io::Result<CsvReader> {
-        let p = prepare(input, &options, window, Ok)?;
+        let p = prepare(input, &options, window, Ok, false)?;
         Ok(CsvReader::assemble(
             p.detection,
             p.delimiter,
@@ -294,7 +313,7 @@ impl CsvReader {
             return Self::from_reader_window(input, options, window);
         }
         // Three threads: decoding, parsing, and the caller's.
-        let p = prepare(input, &options, window, DecodedChunks::spawn)?;
+        let p = prepare(input, &options, window, DecodedChunks::spawn, false)?;
         let stream = RowStream::spawn(p.parser)?;
         Ok(CsvReader::assemble(
             p.detection,
@@ -387,6 +406,7 @@ fn prepare<R: Read, S: TextSource>(
     options: &CsvOptions,
     window: RecordWindow,
     source: impl FnOnce(DecodeReader<Input<R>>) -> io::Result<S>,
+    exact_lines: bool,
 ) -> io::Result<Prepared<S>> {
     let (detection, sample) = match options.encoding {
         Some(e) => {
@@ -478,6 +498,9 @@ fn prepare<R: Read, S: TextSource>(
         delimiter,
         (quote != 0).then_some(quote),
     );
+    if exact_lines {
+        inner.exact_lines();
+    }
     let mut record = ParsedRecord::default();
     let mut ended = false;
     let mut next = |inner: &mut parse::Parser<_>, record: &mut ParsedRecord| {
@@ -1480,7 +1503,7 @@ fn mark_invalid(batch: &mut RawBatch) {
 /// U+FFFD in UTF-8.
 const REPLACEMENT: &[u8] = "\u{FFFD}".as_bytes();
 
-fn unique_names(raw: Vec<String>) -> Vec<String> {
+pub(crate) fn unique_names(raw: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(raw.len());
     for (i, name) in raw.into_iter().enumerate() {
         let base = if name.trim().is_empty() {

@@ -26,6 +26,14 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
                 Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
             },
             headers: file_headers()?,
+            range: match get("range") {
+                None => None,
+                Some(v) => Some(
+                    v.clone()
+                        .try_into()
+                        .map_err(|e| format!("{what}: `range`: {e}"))?,
+                ),
+            },
         },
         "parquet-output" => {
             let compression = opt("compression")?;

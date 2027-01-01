@@ -18,8 +18,11 @@
 ## ファイルとデータ
 
 - [Apache POI で読めない Excel](excel-compat.ja.md)
+- [シート内の表を見つける](excel-tables.ja.md)
+- [帳票形式のCSV](csv-structure.ja.md)
 - [列の対応付け・名前変更・追加](columns.ja.md)
 - [列名の対応の提案](column-suggestions.ja.md)
+- [列の対応の候補](column-mapping.ja.md)
 
 ## データの取り込み
 
@@ -46,6 +49,7 @@
 - [パイプラインとワークフローの一覧](library.ja.md)
 - [AI チャット](ai-chat.ja.md)
 - [出力の比較](output-comparison.ja.md)
+- [意図的な異常でチェックを試す](mutate.ja.md)
 - [サーバー実行の監視](monitoring.ja.md)
 - [ヘルスチェック](server-readiness.ja.md)
 - [HTTP ログ](http-logging.ja.md)
