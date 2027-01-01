@@ -2,6 +2,8 @@
 
 English | [Japanese](README.ja.md)
 
+[CSV reading accuracy on CSVStorm](csvstorm-2027-01-01.md): 69 irregular CSV files.
+
 [Advanced lookup acceptance baseline](reliability-lookup-2026-12-27.md): eight match modes and temporal lookup, 1M main rows, 100k master keys, exact full-output verification. This is a current-build baseline, separate from the Hop comparisons below.
 
 **Six typical Apache Hop pipelines run 6.4–25× faster in Hoppin** at
