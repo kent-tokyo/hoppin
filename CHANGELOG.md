@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a destination. See [docs/column-mapping.md](docs/column-mapping.md).
 - `parquet-input` takes `range = { column, from, to }` on an integer or date
   column and skips the row groups that cannot match.
+- `hoppin mutate` writes a copy of a CSV file with known faults, to test checks.
+  See [docs/mutate.md](docs/mutate.md).
 
 ## [0.8.42] - 2026-12-31
 

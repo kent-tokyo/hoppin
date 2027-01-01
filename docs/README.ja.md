@@ -49,6 +49,7 @@
 - [パイプラインとワークフローの一覧](library.ja.md)
 - [AI チャット](ai-chat.ja.md)
 - [出力の比較](output-comparison.ja.md)
+- [意図的な異常でチェックを試す](mutate.ja.md)
 - [サーバー実行の監視](monitoring.ja.md)
 - [ヘルスチェック](server-readiness.ja.md)
 - [HTTP ログ](http-logging.ja.md)

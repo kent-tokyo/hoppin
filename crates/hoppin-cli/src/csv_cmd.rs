@@ -327,6 +327,64 @@ pub fn run_map_columns(args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
+const MUTATE_HELP: &str = "\
+hoppin mutate: write a copy of a CSV file with known faults, to test whether
+your checks catch them
+
+Usage:
+  hoppin mutate [options] <input.csv> <output.csv>
+
+Each fault is on another row: a dropped row, a doubled row, a number raised
+by one, a blanked value, a code that lost its leading zeros. The faults are
+printed as JSON. The output is UTF-8; the input is not changed.
+
+Options:
+  --count N     number of faults (default 5)
+  --seed N      the same seed gives the same faults (default 0)
+  and --encoding, --lang, --delimiter, --header of `hoppin inspect --help`
+";
+
+/// `hoppin mutate`.
+pub fn run_mutate(args: &[String]) -> Result<u8, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{MUTATE_HELP}");
+        return Ok(0);
+    }
+    let (mut count, mut seed, mut rest) = (5u64, 0u64, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--count" | "--seed" => {
+                let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+                let v = v
+                    .parse()
+                    .map_err(|_| format!("{a}: `{v}` is not a number"))?;
+                *(if a == "--count" {
+                    &mut count
+                } else {
+                    &mut seed
+                }) = v;
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    let c = parse_args(&rest, false)?;
+    let [input, output] = c.files.as_slice() else {
+        return Err("give one input and one output file (see `hoppin mutate --help`)".into());
+    };
+    hoppin_core::output::check_paths(&[Path::new(input)], &[Path::new(output)])
+        .map_err(|e| e.to_string())?;
+    let mut out = OutputFile::create(output).map_err(|e| format!("{output}: {e}"))?;
+    let faults = hoppin_csv::mutate::mutate(Path::new(input), &c.options, &mut out, count, seed)
+        .map_err(|e| format!("{input}: {e}"))?;
+    out.commit().map_err(|e| format!("{output}: {e}"))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&faults).map_err(|e| e.to_string())?
+    );
+    Ok(0)
+}
+
 /// `hoppin inspect --structure`.
 fn inspect_structure(c: &Common) -> Result<u8, String> {
     if !c.types.is_empty() {
