@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin inspect --structure` and `hoppin convert --structure` for report-style
   CSV files: title lines, headers over several rows or repeated, footnotes and
   total rows. See [docs/csv-structure.md](docs/csv-structure.md).
+- `hoppin inspect --tables` lists the tables on an Excel sheet with their ranges.
+  See [docs/excel-tables.md](docs/excel-tables.md).
 
 ## [0.8.42] - 2026-12-31
 
