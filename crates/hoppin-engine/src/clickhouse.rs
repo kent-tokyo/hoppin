@@ -190,6 +190,27 @@ fn send(
     Ok(Box::new(reader))
 }
 
+/// The setting that makes a failing query break the answer off. By default
+/// ClickHouse writes the error as one more row, which a text column takes
+/// for data.
+const BREAK_ON_ERROR: (&str, &str) = ("http_write_exception_in_output_format", "0");
+
+/// Sends a query whose answer is read row by row.
+fn query(server: &Server, params: &[(&str, &str)], sql: &str) -> Result<Box<dyn Read>, String> {
+    let mut all = params.to_vec();
+    all.push(BREAK_ON_ERROR);
+    match send(server, &all, sql, None) {
+        // A server too old to know the setting never writes errors as rows.
+        Err(e) if e.contains("UNKNOWN_SETTING") && e.contains(BREAK_ON_ERROR.0) => {
+            send(server, params, sql, None)
+        }
+        Err(e) if e.contains("in readonly mode") => Err(format!(
+            "the user is readonly = 1, which does not let Hoppin choose the answer's format; give it readonly = 2 (it still cannot write). {e}"
+        )),
+        answer => answer,
+    }
+}
+
 /// `database.table` with each part quoted.
 fn quote_table(table: &str) -> String {
     let quote = |p: &str| {
@@ -358,7 +379,11 @@ fn encode(column: &Column, value: &Value) -> Result<String, String> {
             }
         }
         Kind::BigInt => json_text(&number(ColumnType::Integer)?),
-        Kind::Float => number(ColumnType::Float)?,
+        // ClickHouse floats hold these; JSON needs them as strings.
+        Kind::Float => match raw.trim().to_ascii_lowercase().as_str() {
+            special @ ("nan" | "inf" | "-inf") => json_text(special),
+            _ => number(ColumnType::Float)?,
+        },
         Kind::Decimal(p, s) => json_text(&number(ColumnType::Decimal {
             precision: Some(*p),
             scale: Some(*s),
@@ -406,6 +431,17 @@ fn read_line(r: &mut impl BufRead) -> Result<Option<String>, String> {
     let n = r
         .read_line(&mut line)
         .map_err(|e| format!("the answer from ClickHouse broke off: {e}"))?;
+    // What follows a failure in the middle of a result is its message.
+    if line.starts_with("__exception__") || line.starts_with("Code: ") {
+        let mut rest = Vec::new();
+        // Best effort: the connection is usually cut right after.
+        let _ = r.take(4096).read_to_end(&mut rest);
+        let text = format!("{line}{}", String::from_utf8_lossy(&rest));
+        let text = text.trim_start_matches("__exception__").trim();
+        return Err(format!(
+            "ClickHouse failed in the middle of the result: {text}"
+        ));
+    }
     Ok((n > 0).then_some(line))
 }
 
@@ -487,7 +523,7 @@ impl Source {
             ("output_format_json_quote_decimals", "1"),
             ("output_format_json_quote_denormals", "1"),
         ];
-        let body = send(&server, &params, sql.as_str(), None)?;
+        let body = query(&server, &params, &sql)?;
         let mut reader = BufReader::new(body);
         let (Some(names), Some(types)) = (read_line(&mut reader)?, read_line(&mut reader)?) else {
             return Err(

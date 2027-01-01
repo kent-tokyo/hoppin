@@ -7,7 +7,7 @@ they do not cover, is in [docs/data-integrity.md](../docs/data-integrity.md).
 | Directory | Tool | Subject |
 |---|---|---|
 | [tla/](tla/README.md) | TLA+ (TLC) | Incremental loads, checkpoints, recovery, schedules, the step graph, approval, promotion, staged Snowflake replacement |
-| [quint/](quint/README.md) | Quint, Quint Connect | Resuming a stopped run and atomic incremental loads, with traces of the models replayed on the `hoppin` command |
+| [quint/](quint/README.md) | Quint, Quint Connect | Resuming a stopped run, atomic incremental loads and two corrections of one rejected row, with traces of the models replayed on the `hoppin` command |
 | [period/](period/README.md) | Lean 4 | The intervals a period selection covers |
 | [replace/](replace/README.md) | Lean 4 | Rows kept and replaced by a period replace |
 | [missing/](missing/README.md) | Lean 4 | What happens to a month with no file |
@@ -22,7 +22,7 @@ they do not cover, is in [docs/data-integrity.md](../docs/data-integrity.md).
 | [gate/](gate/README.md) | Lean 4 | Rate limits of the quality gate |
 | [access/](access/README.md) | Lean 4 | Who may view, run, change and approve |
 | [rounding/](rounding/README.md) | Lean 4 | The rounding functions of expressions |
-| [kani/](kani/README.md) | Kani | The Rust code of dates, totals, quoted CSV values and Excel serial numbers |
+| [kani/](kani/README.md) | Kani | The Rust code of dates, totals, 38-digit rounding and sums, quoted CSV values and Excel serial numbers |
 
 Each directory has a `run.sh`. The Lean checks need Rust and elan; the TLA+
 check needs Java 11 or later, the Quint check Node.js and Java 17. CI runs them

@@ -21,6 +21,7 @@ engine. Read [the limits](#limits) with them.
 | An incremental load reads rows again, or skips rows added later with the same value or a NULL | On by default; give [`incremental-key`](pipelines.md#incremental-loads) to tell equal values apart | Lean 4 [checkpoint](../formal/checkpoint/README.md) |
 | Grouping, joins or `unique` count two different keys as one | Pipeline execution | Lean 4 [keys](../formal/keys/README.md) |
 | A stopped database load is resumed twice and writes twice | [`--recoverable` and `--resume`](recoverable-runs.md) | TLA+ `Recovery`, Quint [recovery](../formal/quint/README.md) |
+| Two people correct the same rejected row and both rows get in | [`rejects replay`](recoverable-runs.md) | Quint [corrections](../formal/quint/README.md) |
 | A staged Snowflake replacement stops and leaves half old, half new data | The [staged replacement](hop-snowflake-migration-safety.md) workflow action | TLA+ `SnowflakeReplace` |
 | A period replace deletes rows outside the chosen months, or a second run changes the result | [`hoppin replace` / `hoppin db load`](period-replace.md) | Lean 4 [period](../formal/period/README.md) and [replace](../formal/replace/README.md) |
 | A month with no file has its data deleted | `--on-missing` (default `skip`) | Lean 4 [missing periods](../formal/missing/README.md) |
@@ -82,6 +83,7 @@ flowchart LR
 | [TLA+ `Recovery`](../formal/tla/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | [tests](../formal/tla/tests.txt) for each broken design |
 | [Quint `atomic`](../formal/quint/README.md) | [`hoppin-engine/src/incremental.rs`](../crates/hoppin-engine/src/incremental.rs) | random traces of the model replayed on the `hoppin` command |
 | [Quint `recovery`](../formal/quint/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | random traces of the model replayed on the `hoppin` command |
+| [Quint `corrections`](../formal/quint/README.md) | [`hoppin-engine/src/recovery.rs`](../crates/hoppin-engine/src/recovery.rs) | random traces of the model replayed on the `hoppin` command |
 | [TLA+ `Scheduler`](../formal/tla/README.md) | [`hoppin-server/src/schedule/tick.rs`](../crates/hoppin-server/src/schedule/tick.rs) | [tests](../formal/tla/tests.txt) for each broken design |
 | [TLA+ `Graph`](../formal/tla/README.md) | [`hoppin-engine/src/graph.rs`](../crates/hoppin-engine/src/graph.rs) | [tests](../formal/tla/tests.txt) for each broken design |
 | [TLA+ `Approval`](../formal/tla/README.md) | [`hoppin-server/src/approval.rs`](../crates/hoppin-server/src/approval.rs) | [tests](../formal/tla/tests.txt) for each broken design |

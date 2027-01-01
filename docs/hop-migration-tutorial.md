@@ -90,4 +90,17 @@ hoppin hop compare --param YM=202612 \
 3. Run Hop and Hoppin with the same inputs and parameters and point both at test destinations. Compare row counts, totals, NULLs, dates, precision, and rejected rows. For database outputs, write to test tables and reconcile by key.
 4. Move workflows (`.hwf`) after verifying their child pipelines. Test action order, failure branches, and what happens when the workflow runs again.
 
+## When something does not import
+
+`hop analyze` gives every file one of five results. Start with what is `Ready` or `Ready with warnings`.
+
+| Result | What to do |
+| --- | --- |
+| `Ready` | Import, run and compare. |
+| `Ready with warnings` | Import, then check each note against your data. |
+| `Partial` | The note names what needs a manual change or behaves differently. Change it in Hop or in the imported definition, or keep this pipeline in Hop. |
+| `Planned` or `Unsupported` | Keep it in Hop, or rewrite the step with [Hoppin steps](pipelines.md). |
+
+`hoppin hop import --dry-run --json ./hop-project` checks a whole project without writing files. Count the pipelines that each missing feature blocks, so that you know which rewrites pay off first.
+
 See the [Apache Hop migration reference](hop-migration.md) for command details and supported transforms and actions. For editing imported definitions, see [Pipelines](pipelines.md) and [Workflows](workflows.md).

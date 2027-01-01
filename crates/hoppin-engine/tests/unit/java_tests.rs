@@ -83,3 +83,52 @@ fn what_java_compares_by_reference_is_refused() {
         Ok((vec!["b".to_string(), "a".to_string()], "String"))
     );
 }
+
+#[test]
+fn text_methods_and_literals() {
+    let s = [("s", "String")];
+    let value = [text(" Ab,c ")];
+    for (code, want) in [
+        ("s.trim().equals(\"Ab,c\")", Value::Bool(true)),
+        ("s.trim().isEmpty()", Value::Bool(false)),
+        ("s.trim().startsWith(\"A\")", Value::Bool(true)),
+        ("s.contains(\",\") && !false", Value::Bool(true)),
+        ("s.trim().toUpperCase()", text("AB,C")),
+        ("s.trim().toLowerCase()", text("ab,c")),
+        ("\"a\\n\\t\\r\"", text("a\n\t\r")),
+        ("true ? 1L : 2", Value::Int(1)),
+        ("false ? null : 3", Value::Int(3)),
+        ("true ? 1 : 2.5", Value::Float(1.0)),
+    ] {
+        assert_eq!(run(code, &s, &value), Ok(want), "{code}");
+    }
+}
+
+#[test]
+fn what_is_not_the_supported_java_says_why() {
+    let fields = [("s".to_string(), "String".to_string())];
+    let deep = "(".repeat(200) + "1" + &")".repeat(200);
+    for (code, why) in [
+        ("99999999999999999999", "is not supported"),
+        ("1.2.3", "is not supported"),
+        ("\"open", "closing quote"),
+        ("\"\\q\"", "escape"),
+        ("#", "is not supported"),
+        ("(1", "is expected"),
+        (deep.as_str(), "too deeply"),
+        ("s ? 1 : 2", "not a boolean"),
+        ("true ? s : 1", "different types"),
+        ("!s", "needs a boolean"),
+        ("-s", "needs a number"),
+        ("s.", "method name"),
+        ("s - 1", "not supported between"),
+        ("*", "not expected"),
+        ("Math.abs(1, 2)", "one argument"),
+        ("Math.round(s)", "not supported for this type"),
+        ("1.trim()", ""),
+        ("s.matches(s)", "literal pattern"),
+    ] {
+        let e = check_java_expression(code, &fields).expect_err(code);
+        assert!(e.contains(why), "{code}: {e}");
+    }
+}

@@ -32,6 +32,8 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) declared: HopTypes,
     /// Formats of the fields that reach each Text File Output.
     pub(crate) formats: std::collections::HashMap<String, super::formats::Formats>,
+    /// String lengths that reach outputs listing no fields.
+    pub(crate) lengths: std::collections::HashMap<String, Vec<(String, u64)>>,
     /// Canonical paths of mappings currently being expanded.
     pub(crate) mapping_paths: Vec<std::path::PathBuf>,
 }

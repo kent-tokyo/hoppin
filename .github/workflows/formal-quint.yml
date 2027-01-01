@@ -9,6 +9,7 @@ on:
       - 'crates/hoppin-engine/src/incremental/**'
       - 'crates/hoppin-engine/src/db_step.rs'
       - 'crates/hoppin-engine/src/db_step/writer.rs'
+      - 'crates/hoppin-cli/src/rejects_cmd.rs'
       - '.github/workflows/formal-quint.yml'
   pull_request:
     paths: *paths
@@ -24,6 +25,9 @@ jobs:
     env:
       # The same traces on a change, new ones every week.
       QUINT_SEED: ${{ github.event_name == 'schedule' && github.run_id || '1' }}
+      # Smaller builds, done sooner.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -32,6 +36,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             formal/quint/replay
@@ -39,5 +44,5 @@ jobs:
         run: formal/quint/run.sh models
       - name: Replay traces on the hoppin command
         run: formal/quint/run.sh replay
-      - name: Check injected regressions
-        run: python3 formal/quint/mutations.py
+      - name: Check that the injected bugs still apply
+        run: python3 formal/quint/mutations.py --anchors

@@ -421,7 +421,8 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
     }
     let mut most_rows = None;
     if yes(e, "filename_include_split") == Some(true) {
-        base.push_str("-0000");
+        // Hop counts files from 1.
+        base.push_str("-{split}");
         let size = e.text_of("filename_split_size").map_or("", str::trim);
         if size.contains("${") {
             return Err("the split size comes from a variable; not supported yet".into());
@@ -463,21 +464,6 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
         }
     };
     let mut out = Vec::new();
-    if let Some(threshold) = most_rows {
-        note(format!(
-            "Hop starts a second file after {threshold} rows; Hoppin writes one file, and stops with nothing written when there are more"
-        ));
-        out.push(StepDef {
-            name: named(&s.name, "one file"),
-            kind: StepKind::Abort {
-                threshold,
-                message: Some(format!(
-                    "more than {threshold} rows: Hop would split the Parquet file here"
-                )),
-            },
-            note: None,
-        });
-    }
     let mut keep = Vec::new();
     let mut rename = Vec::new();
     for fld in e
@@ -516,7 +502,11 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
     }
     out.push(StepDef {
         name: s.name.clone(),
-        kind: StepKind::ParquetOutput { file, compression },
+        kind: StepKind::ParquetOutput {
+            file,
+            compression,
+            rows_per_file: most_rows,
+        },
         note: None,
     });
     Ok(out)
@@ -526,10 +516,7 @@ fn parquet_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Step
     let e = &s.element;
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     let Some(file) = e.text_of("hoppin_file") else {
-        return Err(format!(
-            "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
-            e.text_of("filename_field").unwrap_or("?").trim()
-        ));
+        return parquet_read_step(s);
     };
     let mut columns = Vec::new();
     let mut rename = Vec::new();
@@ -565,6 +552,70 @@ fn parquet_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Step
         });
     }
     note("Hop's target types are not applied; Hoppin keeps the file's types".into());
+    Ok(out)
+}
+
+/// Parquet File Input that reads the files the incoming rows name.
+fn parquet_read_step(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let file_column = e
+        .text_of("filename_field")
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .ok_or("no field names the files")?
+        .to_string();
+    let mut columns = Vec::new();
+    let mut rename = Vec::new();
+    for f in e
+        .child("fields")
+        .into_iter()
+        .flat_map(|f| f.children_named("field"))
+    {
+        let source = f
+            .text_of("source_field")
+            .filter(|v| !v.is_empty())
+            .ok_or("a field without its name in the file")?;
+        let ty = match f.text_of("target_type").map(str::trim) {
+            Some("String") => "string",
+            Some("Integer") => "integer",
+            Some("Number") => "float",
+            Some("Boolean") => "boolean",
+            other => {
+                return Err(format!(
+                    "field `{source}`: the type {} of a Parquet field is not supported yet",
+                    other.unwrap_or("(none)")
+                ));
+            }
+        };
+        columns.push((
+            source.to_string(),
+            hoppin_engine::definition::parse_type(ty)?,
+        ));
+        if let Some(target) = f.text_of("target_field").filter(|t| !t.is_empty())
+            && target != source
+        {
+            rename.push((source.to_string(), target.to_string()));
+        }
+    }
+    if columns.is_empty() {
+        return Err("list the fields to read from the Parquet files".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::ParquetRead {
+            file_column,
+            columns,
+            base_dir: Default::default(),
+        },
+        note: None,
+    }];
+    if !rename.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "names"),
+            kind: StepKind::Rename { columns: rename },
+            note: None,
+        });
+    }
     Ok(out)
 }
 

@@ -744,6 +744,9 @@ pub(super) fn of_pipeline(def: &PipelineDef, env: &Env) -> Effects {
                     s.name
                 ));
             }
+            StepKind::ParquetRead { .. } => {
+                e.unknown(&format!("{}: file names from the rows", s.name));
+            }
             StepKind::RunEach(r) if r.file_column.is_some() => {
                 e.unknown(&format!("{}: file names from the rows", s.name));
             }

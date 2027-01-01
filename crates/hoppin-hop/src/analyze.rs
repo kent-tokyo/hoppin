@@ -153,11 +153,22 @@ pub struct WarningDetail {
     pub message: String,
 }
 
+/// Whether a note only says how the file was converted, and the result is
+/// the one Hop gives. Such notes leave a file *Ready*.
+fn same_result(note: &str) -> bool {
+    note == "Hop canvas note styles are approximated; other display settings are preserved but not displayed"
+        || note.ends_with(crate::import::LEFT_OUT_UNUSED)
+        || note.ends_with(crate::import_std::MERGE_SORTS_NOTE)
+        || note.ends_with(crate::import::UNQUOTED_NOTE)
+}
+
 fn classify_warning(message: &str) -> WarningDetail {
     let (code, impact) = if message
         == "Hop canvas note styles are approximated; other display settings are preserved but not displayed"
     {
         ("hop_note_style", "display")
+    } else if same_result(message) {
+        ("same_result", "none")
     } else if message
         == "XML comments are saved as metadata; exact XML layout cannot be restored. Keep the original file"
     {
@@ -983,7 +994,9 @@ fn trial_import(
     };
     match result {
         Ok(notes) if notes.iter().any(|note| semantic_mismatch(note)) => (Status::Partial, notes),
-        Ok(notes) if notes.is_empty() && warnings.is_empty() => (Status::Ready, notes),
+        Ok(notes) if notes.iter().chain(warnings).all(|note| same_result(note)) => {
+            (Status::Ready, notes)
+        }
         Ok(notes) => (Status::ReadyWithWarnings, notes),
         Err(e) => (
             Status::Partial,

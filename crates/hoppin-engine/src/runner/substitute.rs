@@ -374,9 +374,14 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             }
             StepKind::FormatOutput(out)
         }
-        StepKind::ParquetOutput { file, compression } => StepKind::ParquetOutput {
+        StepKind::ParquetOutput {
+            file,
+            compression,
+            rows_per_file,
+        } => StepKind::ParquetOutput {
             file: f(file),
             compression: o(compression, f),
+            rows_per_file: *rows_per_file,
         },
         StepKind::RestInput {
             url,
@@ -1129,6 +1134,15 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
                 ..(**u).clone()
             }))
         }
+        StepKind::ParquetRead {
+            file_column,
+            columns,
+            base_dir,
+        } => StepKind::ParquetRead {
+            file_column: file_column.clone(),
+            columns: columns.clone(),
+            base_dir: base_dir.clone(),
+        },
         StepKind::RunEach(r) => StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
             file: f(&r.file),
             values: r.values.iter().map(|(a, b)| (a.clone(), f(b))).collect(),

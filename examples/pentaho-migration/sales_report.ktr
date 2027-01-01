@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info><name>sales_report</name></info>
+  <order>
+    <hop><from>Read sales CSV</from><to>Keep positive sales</to><enabled>Y</enabled></hop>
+    <hop><from>Keep positive sales</from><to>Sort by store</to><enabled>Y</enabled></hop>
+    <hop><from>Sort by store</from><to>Write report</to><enabled>Y</enabled></hop>
+  </order>
+  <step>
+    <name>Read sales CSV</name><type>CsvInput</type>
+    <filename>${Internal.Transformation.Filename.Directory}/sales.csv</filename>
+    <separator>,</separator><enclosure>"</enclosure><header>Y</header><encoding>UTF-8</encoding>
+    <fields>
+      <field><name>order_id</name><type>String</type></field>
+      <field><name>store</name><type>String</type></field>
+      <field><name>amount</name><type>Integer</type></field>
+    </fields>
+  </step>
+  <step>
+    <name>Keep positive sales</name><type>FilterRows</type>
+    <compare><condition><negated>N</negated><leftvalue>amount</leftvalue><function>&gt;</function>
+      <value><name>constant</name><type>Integer</type><text>0</text><isnull>N</isnull></value>
+    </condition></compare>
+  </step>
+  <step>
+    <name>Sort by store</name><type>SortRows</type>
+    <fields>
+      <field><name>store</name><ascending>Y</ascending><case_sensitive>Y</case_sensitive></field>
+      <field><name>order_id</name><ascending>Y</ascending><case_sensitive>Y</case_sensitive></field>
+    </fields>
+  </step>
+  <step>
+    <name>Write report</name><type>TextFileOutput</type>
+    <file><name>${Internal.Transformation.Filename.Directory}/out/sales_report</name><extention>csv</extention></file>
+    <separator>,</separator><enclosure>"</enclosure><header>Y</header><encoding>UTF-8</encoding><format>UNIX</format>
+    <create_parent_folder>Y</create_parent_folder>
+  </step>
+</transformation>

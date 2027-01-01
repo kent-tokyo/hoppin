@@ -22,6 +22,14 @@
 | Neo4j | Neo4j 5 |
 | SFTP | OpenSSH サーバー |
 
+次は[クエリサーバー用のワークフロー](../.github/workflows/query-servers.yml)が同じように実行します。
+
+| コネクタ | テストで使うサーバー |
+|---|---|
+| ClickHouse | ClickHouse 25.8 |
+| Elasticsearch、OpenSearch | Elasticsearch 9.2、OpenSearch 3.3 |
+| Trino（入力のみ） | Trino 484 |
+
 ## エミュレーターで自動テストしている
 
 | コネクタ | サービスの代わり | 未確認 |
@@ -34,9 +42,6 @@ CI では実際のサーバーを動かしていない。「手作業の確認�
 
 | コネクタ | 手作業の確認 |
 |---|---|
-| ClickHouse | ClickHouse サーバー |
-| Elasticsearch、OpenSearch | Elasticsearch 9.2、OpenSearch 3.3 |
-| Trino | Trino サーバー |
 | FTP・FTPS | pyftpdlib と vsftpd |
 | Azure Blob Storage | Azurite エミュレーター（実アカウントではない） |
 | Google Cloud Storage | fake-gcs-server エミュレーター（実アカウントではない）。16 MB を超えるアップロードは試せていない |

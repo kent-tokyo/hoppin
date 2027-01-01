@@ -6,11 +6,12 @@ pub(super) fn step(
     s: &Step,
     notes: &mut Vec<String>,
     carried: Option<&super::formats::Formats>,
+    lengths: Option<&[(String, u64)]>,
 ) -> Result<Vec<StepDef>, String> {
     match s.type_id.as_str() {
         "CSVInput" | "CsvInput" => csv_input_step(s, notes, carried),
         "TextFileInput" | "TextFileInput2" => text_file_input_step(s, notes),
-        "TextFileOutput" => text_file_output_step(s, notes, carried),
+        "TextFileOutput" => text_file_output_step(s, notes, carried, lengths),
         other => unreachable!("`{other}` is imported elsewhere"),
     }
 }
@@ -483,10 +484,25 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
     Ok(steps)
 }
 
+/// A String cut to `length` characters and, with `pad`, padded with spaces to it.
+fn fixed_length(name: &str, length: u64, pad: bool) -> (String, String) {
+    let value = column(name);
+    let cut = if pad && length > 0 {
+        format!("substr(hop_pad_right(concat({value}, \" \"), {length}, \" \"), 1, {length})")
+    } else {
+        format!("substr({value}, 1, {length})")
+    };
+    (
+        name.to_string(),
+        format!("if({value} is null, null, {cut})"),
+    )
+}
+
 fn text_file_output_step(
     s: &Step,
     notes: &mut Vec<String>,
     carried: Option<&super::formats::Formats>,
+    lengths: Option<&[(String, u64)]>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
@@ -704,17 +720,10 @@ fn text_file_output_step(
                         "TextFileOutput field {name:?}: length with trimming or above 1000000 is not supported"
                     ));
                 }
-                let value = column(name);
-                let cut = if yes(f, "do_not_right_pad") == Some(true) || length == 0 {
-                    format!("substr({value}, 1, {length})")
-                } else {
-                    format!(
-                        "substr(hop_pad_right(concat({value}, \" \"), {length}, \" \"), 1, {length})"
-                    )
-                };
-                formats.push((
-                    name.to_string(),
-                    format!("if({value} is null, null, {cut})"),
+                formats.push(fixed_length(
+                    name,
+                    length as u64,
+                    yes(f, "do_not_right_pad") != Some(true),
                 ));
                 note(format!(
                     "output field {name:?} is cut to {length} characters{} as Hop does",
@@ -745,7 +754,7 @@ fn text_file_output_step(
         }
     }
     if !quote_all || enclosure.as_deref() == Some("") {
-        note("Hop output may leave delimiters, quotes or line breaks unquoted; use --guard-csv to reject ambiguous records".into());
+        note(crate::import::UNQUOTED_NOTE[2..].into());
     }
     if !null_tokens.is_empty() {
         note("a non-NULL value colliding with a configured NULL token is rejected".into());
@@ -810,6 +819,20 @@ fn text_file_output_step(
         };
         let expr = format!("hop_to_string({value}, {})", literal(mask, "String"));
         formats.push((name.to_string(), expr));
+    }
+    // With no fields listed, Hop writes each String to the length it was
+    // declared with.
+    if let Some(lengths) = lengths.filter(|_| fields_listed.is_empty()) {
+        let pad = yes(f, "do_not_right_pad") != Some(true);
+        for (name, length) in lengths {
+            if !formats.iter().any(|(n, _)| n == name) {
+                formats.push(fixed_length(name, *length, pad));
+            }
+        }
+        note(format!(
+            "String fields with a length are cut to it{} as Hop does",
+            if pad { " and padded with spaces" } else { "" }
+        ));
     }
     if !formats.is_empty() {
         out.push(StepDef {

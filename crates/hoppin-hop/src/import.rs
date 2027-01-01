@@ -18,6 +18,7 @@ use crate::project::Project;
 use crate::xml::Element;
 
 mod amounts;
+mod case;
 mod context;
 mod data;
 mod database;
@@ -163,7 +164,9 @@ fn convert_with_year_guards(
         file
     };
     let folded = fold_file_names(file, &mut notes);
+    let (folded, listed) = case::canonical(&folded);
     let file = &folded;
+    let marked = case::marked_headers(file);
     let mut problems = Vec::new();
     let mut steps = Vec::new();
     // Each Hop transform becomes one or more steps: (first, main, last).
@@ -180,7 +183,12 @@ fn convert_with_year_guards(
     let mut order: Vec<&Step> = Vec::new();
     for s in &file.steps {
         if file.steps.len() > 1 && !connected.contains(s.name.as_str()) {
-            notes.push(format!("{}: not connected to any hop; left out", s.name));
+            let note = if without_effect(&s.type_id) {
+                LEFT_OUT_UNUSED
+            } else {
+                ": not connected to any hop; left out"
+            };
+            notes.push(format!("{}{note}", s.name));
             continue;
         }
         order.push(s);
@@ -214,6 +222,30 @@ fn convert_with_year_guards(
         } else {
             step(s, &mut notes, &mut db).map(|mut v| {
                 v.extend(group_order(file, s));
+                if let Some(renames) = listed.get(&s.name) {
+                    v.insert(
+                        0,
+                        StepDef {
+                            name: named(&s.name, "names"),
+                            kind: StepKind::Rename {
+                                columns: renames.clone(),
+                            },
+                            note: None,
+                        },
+                    );
+                }
+                if let Some(renames) = marked.get(&s.name) {
+                    v.insert(
+                        v.len() - 1,
+                        StepDef {
+                            name: named(&s.name, "byte order mark"),
+                            kind: StepKind::Rename {
+                                columns: renames.clone(),
+                            },
+                            note: None,
+                        },
+                    );
+                }
                 v
             })
         };
@@ -396,6 +428,32 @@ fn convert_with_year_guards(
         spread(&mut i.definition.layout, &mut i.definition.canvas_notes);
         i
     })
+}
+
+pub(crate) const LEFT_OUT_UNUSED: &str =
+    ": not connected to any hop; left out (it changes nothing in Hop either)";
+pub(crate) const UNQUOTED_NOTE: &str = ": Hop output may leave delimiters, quotes or line breaks unquoted; use --guard-csv to reject ambiguous records";
+
+/// Transforms that change nothing outside the pipeline when no hop touches
+/// them: they only make or shape rows that go nowhere.
+fn without_effect(type_id: &str) -> bool {
+    matches!(
+        type_id,
+        "Dummy"
+            | "SelectValues"
+            | "Calculator"
+            | "SortRows"
+            | "FilterRows"
+            | "Formula"
+            | "Constant"
+            | "StringOperations"
+            | "RowGenerator"
+            | "DataGrid"
+            | "CSVInput"
+            | "TextFileInput2"
+            | "ExcelInput"
+            | "TableInput"
+    )
 }
 
 /// A source that makes no rows.
@@ -743,6 +801,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     if s.type_id == "ConcatFields" {
         return crate::import_std::concat_fields(s, notes, db.formats.get(&s.name));
     }
+    if s.type_id == "Sequence" && yes(e, "use_database") == Some(true) {
+        return database::step(s, notes, db);
+    }
     if s.type_id == "Janino" {
         return crate::import_std::java_expression(s, &db.declared);
     }
@@ -790,7 +851,12 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     match s.type_id.as_str() {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" | "TextFileOutput" => {
-            text::step(s, notes, db.formats.get(&s.name))
+            text::step(
+                s,
+                notes,
+                db.formats.get(&s.name),
+                db.lengths.get(&s.name).map(Vec::as_slice),
+            )
         }
         "JsonInput"
         | "YamlInput"

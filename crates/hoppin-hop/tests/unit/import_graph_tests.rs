@@ -27,6 +27,7 @@ fn other_graph_databases_are_not_neo4j() {
         typed_fields: Default::default(),
         declared: Default::default(),
         formats: Default::default(),
+        lengths: Default::default(),
         mapping_paths: Vec::new(),
     };
     ctx.neo4j_url("a", &mut vec![]).unwrap();
@@ -54,6 +55,7 @@ fn neo4j_output_writes_the_batch_statement() {
         typed_fields: Default::default(),
         declared: Default::default(),
         formats: Default::default(),
+        lengths: Default::default(),
         mapping_paths: Vec::new(),
     };
     let step = Step {
@@ -149,6 +151,7 @@ fn neo4j_graph_output_maps_the_model() {
         typed_fields: Default::default(),
         declared: Default::default(),
         formats: Default::default(),
+        lengths: Default::default(),
         mapping_paths: Vec::new(),
     };
     let mapping = |field: &str, node: &str, property: &str| {

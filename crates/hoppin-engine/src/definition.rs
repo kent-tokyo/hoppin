@@ -302,6 +302,9 @@ pub enum StepKind {
         file: String,
         /// `snappy` (default), `zstd` or `none`.
         compression: Option<String>,
+        /// A new file after this many rows; `file` then holds `{split}`,
+        /// which becomes `0001`, `0002`, ...
+        rows_per_file: Option<u64>,
     },
     /// A fixed-width, DBF, Avro or Access file (see [`crate::formats`]).
     FormatInput(Box<crate::formats::FormatInput>),
@@ -829,6 +832,14 @@ pub enum StepKind {
     Http(Box<crate::http::HttpOptions>),
     /// Runs a pipeline or workflow once per row (see [`crate::run_each`]).
     RunEach(Box<crate::run_each::RunEachOptions>),
+    /// Reads the Parquet file each row names (Hop Parquet file input).
+    ParquetRead {
+        file_column: String,
+        /// Columns of the file and the type each becomes.
+        columns: Vec<(String, hoppin_core::data::DataType)>,
+        /// Relative names are under this folder (set when the run starts).
+        base_dir: std::path::PathBuf,
+    },
     /// Send each row's file to an SFTP server.
     SftpUpload(Box<crate::sftp_upload::SftpUploadOptions>),
     /// Reads the records of a Kafka topic (see [`crate::kafka`]).
@@ -1179,6 +1190,7 @@ impl StepKind {
             StepKind::KafkaOutput(_) => "kafka-output",
             StepKind::Http(_) => "http",
             StepKind::RunEach(_) => "run-each",
+            StepKind::ParquetRead { .. } => "parquet-read",
             StepKind::SftpUpload(_) => "sftp-upload",
         }
     }
@@ -1310,6 +1322,7 @@ impl StepKind {
                 | StepKind::HopRowStatus { .. }
                 | StepKind::HopYearGuard { .. }
                 | StepKind::Http(_)
+                | StepKind::ParquetRead { .. }
                 | StepKind::RunEach(_)
                 | StepKind::SftpUpload(_)
                 | StepKind::KafkaOutput(_)

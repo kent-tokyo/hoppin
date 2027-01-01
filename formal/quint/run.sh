@@ -12,7 +12,10 @@ cache=${XDG_CACHE_HOME:-$HOME/.cache}/hoppin
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-npm ci --prefix tool --ignore-scripts --no-audit --no-fund --loglevel=error >&2
+# mutations.py runs this once for every bug: install only when needed.
+if [ ! tool/node_modules/.package-lock.json -nt tool/package-lock.json ]; then
+  npm ci --prefix tool --ignore-scripts --no-audit --no-fund --loglevel=error >&2
+fi
 quint=$PWD/tool/node_modules/.bin/quint
 for spec in *.qnt; do "$quint" typecheck "$spec"; done
 
@@ -89,5 +92,5 @@ replay() {
 case $part in
   all) models && replay ;;
   models | replay) "$part" ;;
-  *) echo "usage: run.sh [models|replay [recovery|atomic]]" >&2; exit 2 ;;
+  *) echo "usage: run.sh [models|replay [recovery|atomic|corrections]]" >&2; exit 2 ;;
 esac

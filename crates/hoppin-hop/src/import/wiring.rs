@@ -57,6 +57,7 @@ pub(super) fn db_context<'a>(
         typed_fields: typed_fields(file),
         declared: declared_types(file),
         formats: formats::incoming_formats(file),
+        lengths: formats::incoming_lengths(file),
         mapping_paths: Vec::new(),
     }
 }
@@ -130,6 +131,13 @@ pub(super) fn connect_hops(
             .any(|(a, b)| *a == h.from && *b == h.to);
         if is_error {
             error_route(file, h, from, to, steps, hops, notes);
+            continue;
+        }
+        if only_orders(file, &h.to) {
+            notes.push(format!(
+                "{}: its hop only made it wait, and nothing before it writes to a database, so the query reads the same without it",
+                h.to
+            ));
             continue;
         }
         if src.type_id == "FilterRows" {
@@ -434,4 +442,46 @@ pub(super) fn local_paths(steps: &mut [StepDef], notes: &mut Vec<String>) {
             "an sftp:// file name had a password; it is not written to the file: set HOPPIN_SFTP_PASSWORD, or sign in with a key (HOPPIN_SFTP_KEY)".into(),
         );
     }
+}
+
+/// Whether the hops into `name` only order the run: a Table input that takes
+/// no values from its rows, behind steps that cannot change what it reads.
+fn only_orders(file: &HopFile, name: &str) -> bool {
+    let Some(target) = file.step(name) else {
+        return false;
+    };
+    let e = &target.element;
+    if target.type_id != "TableInput"
+        || e.text_of("lookup").is_some_and(|l| !l.trim().is_empty())
+        || e.text_of("sql").is_none_or(|sql| sql.contains('?'))
+    {
+        return false;
+    }
+    let mut left = vec![name.to_string()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(next) = left.pop() {
+        for h in file.enabled_hops().filter(|h| h.to == next) {
+            if !seen.insert(h.from.clone()) {
+                continue;
+            }
+            if !file.step(&h.from).is_some_and(|s| {
+                matches!(
+                    s.type_id.as_str(),
+                    "RowGenerator"
+                        | "DataGrid"
+                        | "SystemInfo"
+                        | "Dummy"
+                        | "BlockUntilTransformsFinish"
+                        | "BlockingTransform"
+                        | "Neo4jCypherOutput"
+                        | "Neo4jOutput"
+                        | "Constant"
+                )
+            }) {
+                return false;
+            }
+            left.push(h.from.clone());
+        }
+    }
+    !seen.is_empty()
 }

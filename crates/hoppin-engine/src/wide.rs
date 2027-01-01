@@ -2,6 +2,8 @@
 //! a `DECIMAL` of most databases) holds. [`rust_decimal`] keeps 28; what
 //! fits there is calculated there, and only the rest here.
 
+use std::cmp::Ordering;
+
 use num_bigint::{BigInt, Sign};
 use rust_decimal::RoundingStrategy;
 
@@ -42,6 +44,34 @@ fn fit(mut m: BigInt, mut scale: u32) -> Result<Wide, Error> {
         mantissa: i128::try_from(m).map_err(|_| Error::TooLong)?,
         scale,
     })
+}
+
+/// Whether a number cut toward zero moves one unit away from it: `half` is
+/// how what was cut compares with half a unit (something was cut), `odd`
+/// whether the last digit kept is.
+fn rounds_away(strategy: RoundingStrategy, half: Ordering, odd: bool, negative: bool) -> bool {
+    match strategy {
+        RoundingStrategy::ToZero => false,
+        RoundingStrategy::AwayFromZero => true,
+        RoundingStrategy::ToNegativeInfinity => negative,
+        RoundingStrategy::ToPositiveInfinity => !negative,
+        RoundingStrategy::MidpointAwayFromZero => half.is_ge(),
+        RoundingStrategy::MidpointTowardZero => half.is_gt(),
+        _ => half.is_gt() || (half.is_eq() && odd),
+    }
+}
+
+/// The magnitude `m`, below 10^38, without its last `drop` digits, rounded.
+fn cut(m: u128, drop: u32, strategy: RoundingStrategy, negative: bool) -> u128 {
+    // Past 38 digits all of `m` is cut, and is less than half a unit.
+    let (mut q, rest, half) = match 10u128.checked_pow(drop) {
+        Some(unit) => (m / unit, m % unit, (m % unit).cmp(&(unit - m % unit))),
+        None => (0, m, Ordering::Less),
+    };
+    if rest != 0 && rounds_away(strategy, half, q % 2 != 0, negative) {
+        q += 1;
+    }
+    q
 }
 
 /// `n / d` rounded half away from zero.
@@ -135,7 +165,17 @@ impl Wide {
         (at(self), at(other), scale)
     }
 
+    /// The sum where 128 bits hold it as it is, which is almost always.
+    fn add_narrow(self, other: Wide) -> Option<Wide> {
+        let scale = self.scale.max(other.scale);
+        let at = |w: Wide| w.mantissa.checked_mul(10i128.checked_pow(scale - w.scale)?);
+        Wide::new(at(self)?.checked_add(at(other)?)?, scale)
+    }
+
     pub(crate) fn add(self, other: Wide) -> Result<Wide, Error> {
+        if let Some(sum) = self.add_narrow(other) {
+            return Ok(sum);
+        }
         let (a, b, scale) = self.aligned(other);
         fit(a + b, scale)
     }
@@ -197,32 +237,24 @@ impl Wide {
         }
         // Past all the digits, one more place changes nothing.
         let drop = u32::try_from(drop.min(i64::from(2 * DIGITS + 1))).unwrap_or(0);
-        let m = BigInt::from(self.mantissa);
-        let d = ten(drop);
-        let (mut q, r) = (&m / &d, &m % &d);
-        if r != BigInt::ZERO {
-            let half = (r.magnitude() * 2u32).cmp(d.magnitude());
-            let away = match strategy {
-                RoundingStrategy::ToZero => false,
-                RoundingStrategy::AwayFromZero => true,
-                RoundingStrategy::ToNegativeInfinity => self.is_negative(),
-                RoundingStrategy::ToPositiveInfinity => !self.is_negative(),
-                RoundingStrategy::MidpointAwayFromZero => half.is_ge(),
-                RoundingStrategy::MidpointTowardZero => half.is_gt(),
-                _ => half.is_gt() || (half.is_eq() && &q % 2u32 != BigInt::ZERO),
-            };
-            if away {
-                q += if self.is_negative() { -1 } else { 1 };
-            }
+        let q = cut(
+            self.mantissa.unsigned_abs(),
+            drop,
+            strategy,
+            self.is_negative(),
+        );
+        let mut q = i128::try_from(q).map_err(|_| Error::TooLong)?;
+        if self.is_negative() {
+            q = -q;
         }
-        if places < 0 && q != BigInt::ZERO {
-            let zeros = places.unsigned_abs();
-            if zeros > u64::from(DIGITS) {
-                return Err(Error::TooLong);
-            }
-            q *= ten(u32::try_from(zeros).unwrap_or(0));
+        if places < 0 && q != 0 {
+            let zeros = u32::try_from(places.unsigned_abs()).unwrap_or(u32::MAX);
+            q = 10i128
+                .checked_pow(zeros)
+                .and_then(|unit| q.checked_mul(unit))
+                .ok_or(Error::TooLong)?;
         }
-        fit(q, keep)
+        Wide::new(q, keep).ok_or(Error::TooLong)
     }
 
     pub(crate) fn to_f64(self) -> f64 {
@@ -247,3 +279,7 @@ impl std::fmt::Display for Wide {
 #[cfg(test)]
 #[path = "../tests/unit/wide_tests.rs"]
 mod tests;
+
+#[cfg(kani)]
+#[path = "../tests/kani/wide.rs"]
+mod proofs;

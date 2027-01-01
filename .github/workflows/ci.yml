@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      linux:
+        description: Also run CI (Linux), which an open pull request already runs
+        type: boolean
+        default: false
   schedule:
     - cron: "0 18 * * *" # nightly macOS / Windows run (03:00 JST)
 
@@ -28,6 +33,8 @@ jobs:
   # web/ did not change; the job still reports success.
   ci:
     name: CI (Linux)
+    # By hand on a branch it is for macOS and Windows: the pull request runs this.
+    if: github.event_name != 'workflow_dispatch' || inputs.linux || github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write # Codecov upload via OIDC (no token secret)
@@ -120,12 +127,22 @@ jobs:
           npm run build
       - name: CSV benchmark script tests
         run: python3 -m unittest discover -s benchmarks/tests -p test_csv_roundtrip_10m.py -v
+      # Before any build: it changes PKG_CONFIG_PATH and the like, after which
+      # Cargo builds aws-lc-sys and all that depends on it again.
+      - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
       - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy, llvm-tools-preview
       - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Only main saves: what a pull request saves, no other can use, and a
+          # repository has 10 GB for all its caches.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
       - if: steps.changes.outputs.rust == 'true'
@@ -144,14 +161,15 @@ jobs:
         with:
           tool: cargo-llvm-cov
       # Runs the test suite once, with coverage instrumentation.
+      # A volume of its own, small enough to fill: tests/full_volume.rs.
+      - if: steps.changes.outputs.rust == 'true'
+        run: sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=16m,mode=1777 tmpfs /mnt/small
       - if: steps.changes.outputs.rust == 'true'
         run: cargo llvm-cov --workspace --locked --features hoppin/javascript --lcov --output-path lcov.info
+        env:
+          HOPPIN_TEST_SMALL_VOLUME: /mnt/small
       # The Python package (crates/hoppin-python): clippy with the binding
       # code on, then a build with maturin and its tests.
-      - if: steps.changes.outputs.rust == 'true'
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
       - if: steps.changes.outputs.rust == 'true'
         name: Python package
         run: |
@@ -196,12 +214,19 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # Saving the cache took minutes and the next run rarely found it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
       - run: cargo test --workspace --locked --no-fail-fast --features hoppin/javascript
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      # The Intel runner is the slowest and came near the time limit: the
+      # package is built and tested there when a release builds its wheels.
+      - if: matrix.os != 'macos-15-intel'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Python package
+        if: matrix.os != 'macos-15-intel'
         shell: bash
         run: |
           python -m venv .venv

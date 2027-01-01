@@ -774,3 +774,83 @@ fn days(d: Date) -> i32 {
 #[cfg(test)]
 #[path = "../tests/unit/parquet_tests.rs"]
 mod tests;
+
+/// `parquet-read`: each row names a file, and the step yields the row once
+/// for every row of that file, with the file's columns added.
+pub(crate) struct ParquetRead {
+    step: String,
+    file_column: String,
+    columns: Vec<(String, DataType)>,
+    base_dir: std::path::PathBuf,
+    at: usize,
+}
+
+impl ParquetRead {
+    pub(crate) fn new(
+        step: &str,
+        file_column: String,
+        columns: Vec<(String, DataType)>,
+        base_dir: std::path::PathBuf,
+    ) -> ParquetRead {
+        ParquetRead {
+            step: step.to_string(),
+            file_column,
+            columns,
+            base_dir,
+            at: 0,
+        }
+    }
+
+    fn failed(&self, row: u64, why: impl std::fmt::Display) -> DataError {
+        DataError::new(
+            Location::default().with_row(row),
+            format!("step `{}` (parquet-read): {why}", self.step),
+        )
+    }
+}
+
+impl crate::Transform for ParquetRead {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.at = input.index_of(&self.file_column).ok_or_else(|| {
+            self.failed(0, crate::suggest::unknown_column(&self.file_column, input))
+        })?;
+        let mut out = input.clone();
+        for (name, ty) in &self.columns {
+            if out.index_of(name).is_some() {
+                return Err(self.failed(0, format!("the column `{name}` is already there")));
+            }
+            out.fields.push(Field::new(name.clone(), *ty));
+        }
+        Ok(out)
+    }
+
+    fn apply(&mut self, row: Row) -> Result<crate::Outcome, DataError> {
+        let file = match &row.values[self.at] {
+            // Hop passes over a row without a file name.
+            Value::Null => return Ok(crate::Outcome::Skip),
+            value => value.to_string(),
+        };
+        let path = crate::definition::resolve_path(&file, &self.base_dir);
+        let names: Vec<String> = self.columns.iter().map(|c| c.0.clone()).collect();
+        let mut source = ParquetSource::open(&path, &names)
+            .map_err(|e| self.failed(row.row, format!("{}: {e}", path.display())))?;
+        let mut out = Vec::new();
+        while let Some(item) = source.next_item()? {
+            let found = match item {
+                Item::Row(found) => found,
+                Item::Rejected(r) => return Err(self.failed(row.row, r.reason)),
+            };
+            let mut next = row.clone();
+            for (value, (_, ty)) in found.values.iter().zip(&self.columns) {
+                next.values
+                    .push(crate::transform::cast(value, *ty).map_err(|e| self.failed(row.row, e))?);
+            }
+            out.push(next);
+        }
+        Ok(match out.len() {
+            0 => crate::Outcome::Skip,
+            1 => crate::Outcome::Keep(out.remove(0)),
+            _ => crate::Outcome::Many(out),
+        })
+    }
+}

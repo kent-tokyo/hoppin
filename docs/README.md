@@ -55,6 +55,7 @@ For installation and a first run, start with the [project README](../README.md).
 
 - [Moving from another tool (start here)](migration.md)
 - [Pentaho (Kettle) import](pentaho.md)
+- [Pentaho migration tutorial](pentaho-migration-tutorial.md)
 - [Talend Studio import](talend.md)
 - [KNIME import](knime.md)
 - [Tutorial](hop-migration-tutorial.md)

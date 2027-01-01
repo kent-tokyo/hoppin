@@ -759,8 +759,8 @@ fn parquet_output_options() {
     ok_fed(
         "ParquetFileOutput",
         &body(&numbered),
-        &["out-00-0000.parquet", "threshold: 10"],
-        &["stops"],
+        &["out-00-{split}.parquet", "rows_per_file: Some(10)"],
+        &[],
     );
     refused_fed(
         "ParquetFileOutput",
@@ -794,7 +794,7 @@ fn parquet_and_excel_files() {
     refused(
         "ParquetFileInput",
         "<filename_field>f</filename_field>",
-        "from field `f`",
+        "list the fields",
     );
     let renamed = fields(&[
         &[("source_field", "a"), ("target_field", "b")],

@@ -73,6 +73,7 @@ const MAIN: Record<string, string[]> = {
   'file-list': ['folder', 'pattern', 'subfolders'],
   http: ['url', 'url-column', 'method', 'result'],
   'run-each': ['file', 'params'],
+  'parquet-read': ['file-column', 'columns'],
   'sftp-upload': ['host', 'port', 'user', 'password', 'source', 'folder'],
   'kafka-input': ['servers', 'topic', 'from'],
   pipeline: ['file', 'params'],

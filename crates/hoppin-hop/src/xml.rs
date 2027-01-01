@@ -81,6 +81,9 @@ pub fn parse(bytes: &[u8]) -> Result<Element, String> {
     parse_with_comments(bytes).map(|(root, _)| root)
 }
 
+/// Marks an element whose text started with a byte order mark.
+pub(crate) const BOM_ATTR: &str = "hoppin_bom";
+
 /// Comments retain source order, their parent path, and their position among
 /// child elements and parent text. This is not a lossless XML representation.
 pub fn parse_with_comments(
@@ -121,9 +124,11 @@ pub fn parse_with_comments(
                 let mut el = stack.pop().ok_or("unbalanced closing tag")?;
                 // Hop's "Get fields" keeps a CSV file's byte order mark in the
                 // first field's name; the reader here drops it from the header.
-                // Data Grid cells are values and stay as they are.
+                // The mark is noted, because a Text File Output writes it back
+                // into its header. Data Grid cells are values and stay as they are.
                 if el.name != "item" && el.text.starts_with('\u{feff}') {
                     el.text.remove(0);
+                    el.attrs.push((BOM_ATTR.into(), "Y".into()));
                 }
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(el),

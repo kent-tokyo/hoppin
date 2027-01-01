@@ -441,10 +441,7 @@ pub(super) fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDe
         "FULL OUTER" => "full",
         other => return Err(format!("join type {other} is not supported")),
     };
-    notes.push(format!(
-        "{}: Hoppin sorts both inputs itself, so the sort steps in front of the merge join are no longer needed (they do no harm)",
-        s.name
-    ));
+    notes.push(format!("{}{MERGE_SORTS_NOTE}", s.name));
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::Join {
