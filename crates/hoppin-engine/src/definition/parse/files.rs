@@ -31,9 +31,27 @@ pub(super) fn step(f: &Fields) -> Result<StepKind, String> {
             let compression = opt("compression")?;
             crate::parquet::ParquetCompression::parse(compression.as_deref())
                 .map_err(|e| format!("{what}: {e}"))?;
+            let file = file()?;
+            let rows_per_file = match get("rows-per-file") {
+                None => None,
+                Some(v) => Some(
+                    v.as_integer()
+                        .and_then(|n| u64::try_from(n).ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            format!("{what}: `rows-per-file` must be a whole number above 0")
+                        })?,
+                ),
+            };
+            if rows_per_file.is_some() && !file.contains("{split}") {
+                return Err(format!(
+                    "{what}: `rows-per-file` needs `{{split}}` in `file` for the file number"
+                ));
+            }
             StepKind::ParquetOutput {
-                file: file()?,
+                file,
                 compression,
+                rows_per_file,
             }
         }
         "data-grid" => data_grid_step(f)?,

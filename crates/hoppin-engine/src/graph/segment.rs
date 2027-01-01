@@ -507,9 +507,27 @@ impl Segment {
                 let name = step.name.clone();
                 start(Box::new(move || Box::new(XmlOut(writer, name))))?
             }
-            StepKind::ParquetOutput { compression, .. } => {
+            StepKind::ParquetOutput {
+                compression,
+                rows_per_file,
+                ..
+            } => {
                 let compression = crate::parquet::ParquetCompression::parse(compression.as_deref())
                     .map_err(real)?;
+                if path.to_string_lossy().contains("{split}") {
+                    let mut sink: Box<dyn FileOut> =
+                        Box::new(super::outputs::SplitParquetOut::new(
+                            path.clone(),
+                            compression,
+                            *rows_per_file,
+                        ));
+                    sink.begin(&spec.schema)?;
+                    return Ok(Sink::File {
+                        sink,
+                        rep,
+                        step: step.name.clone(),
+                    });
+                }
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
                 let writer = crate::parquet::ParquetWriter::new(file, compression);
                 let path = path.clone();

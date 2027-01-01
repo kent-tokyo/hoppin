@@ -353,6 +353,7 @@ export const SETTING_LABELS: Record<string, Names> = {
   'hide-endpoint': ['Hide the URL in errors', 'エラーに URL を出さない', '错误中隐藏 URL', '錯誤中隱藏 URL', '오류에서 URL 숨기기'],
   'fail-on-error': ['Fail on error status', 'エラー応答で失敗にする', '错误状态时失败', '錯誤狀態時失敗', '오류 상태면 실패'],
   'require-body': ['Require a response body', '応答の本文を必須にする', '要求有响应正文', '要求有回應內容', '응답 본문 필수'],
+  'rows-per-file': ['Rows per file', '1 ファイルの行数', '每个文件的行数', '每個檔案的列數', '파일당 행 수'],
   'file-column': ['Column with the file', 'ファイルの列', '文件列', '檔案欄', '파일 열'],
   'errors': ['Column for the error count', 'エラー数を入れる列', '错误数列', '錯誤數欄', '오류 수 열'],
   'group-size': ['Rows per run', '1 回で渡す行数', '每次执行的行数', '每次執行的列數', '한 번에 넘길 행 수'],

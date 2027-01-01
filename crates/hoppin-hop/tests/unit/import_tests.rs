@@ -1491,6 +1491,7 @@ fn oracle_connections_use_the_service_name() {
         typed_fields: Default::default(),
         declared: Default::default(),
         formats: Default::default(),
+        lengths: Default::default(),
         mapping_paths: Vec::new(),
     };
     let mut notes = vec![];
@@ -1531,6 +1532,7 @@ fn generic_connections_follow_their_jdbc_url() {
         typed_fields: Default::default(),
         declared: Default::default(),
         formats: Default::default(),
+        lengths: Default::default(),
         mapping_paths: Vec::new(),
     };
     ctx.url("g", &mut vec![]).unwrap();

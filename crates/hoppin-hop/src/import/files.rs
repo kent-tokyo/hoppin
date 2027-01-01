@@ -421,7 +421,8 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
     }
     let mut most_rows = None;
     if yes(e, "filename_include_split") == Some(true) {
-        base.push_str("-0000");
+        // Hop counts files from 1.
+        base.push_str("-{split}");
         let size = e.text_of("filename_split_size").map_or("", str::trim);
         if size.contains("${") {
             return Err("the split size comes from a variable; not supported yet".into());
@@ -463,21 +464,6 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
         }
     };
     let mut out = Vec::new();
-    if let Some(threshold) = most_rows {
-        note(format!(
-            "Hop starts a second file after {threshold} rows; Hoppin writes one file, and stops with nothing written when there are more"
-        ));
-        out.push(StepDef {
-            name: named(&s.name, "one file"),
-            kind: StepKind::Abort {
-                threshold,
-                message: Some(format!(
-                    "more than {threshold} rows: Hop would split the Parquet file here"
-                )),
-            },
-            note: None,
-        });
-    }
     let mut keep = Vec::new();
     let mut rename = Vec::new();
     for fld in e
@@ -516,7 +502,11 @@ fn parquet_file_output_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<Ste
     }
     out.push(StepDef {
         name: s.name.clone(),
-        kind: StepKind::ParquetOutput { file, compression },
+        kind: StepKind::ParquetOutput {
+            file,
+            compression,
+            rows_per_file: most_rows,
+        },
         note: None,
     });
     Ok(out)
