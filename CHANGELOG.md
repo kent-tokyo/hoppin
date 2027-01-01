@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin inspect --structure` and `hoppin convert --structure` for report-style
+  CSV files: title lines, headers over several rows or repeated, footnotes and
+  total rows. See [docs/csv-structure.md](docs/csv-structure.md).
+
 ## [0.8.42] - 2026-12-31
 
 ### Added

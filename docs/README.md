@@ -18,6 +18,7 @@ For installation and a first run, start with the [project README](../README.md).
 ## Files and data
 
 - [Excel files that Apache POI cannot read](excel-compat.md)
+- [Report-style CSV files](csv-structure.md)
 - [Matching, renaming and adding columns](columns.md)
 - [Suggested column renames](column-suggestions.md)
 

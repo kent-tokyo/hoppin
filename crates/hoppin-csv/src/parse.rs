@@ -27,6 +27,10 @@ pub(crate) struct Parser<R> {
     /// The last record ended with `\r`: a `\n` right after belongs to it.
     after_cr: bool,
     started: bool,
+    /// Report the line a record starts on, counting the line breaks before
+    /// it. Off, lines are those of the `csv` crate, which reports a record
+    /// after CRLF or empty lines on an earlier line.
+    exact_lines: bool,
 }
 
 /// Where the parser stands inside a record.
@@ -56,7 +60,12 @@ impl<R: Read> Parser<R> {
             line: 1,
             after_cr: false,
             started: false,
+            exact_lines: false,
         }
+    }
+
+    pub(crate) fn exact_lines(&mut self) {
+        self.exact_lines = true;
     }
 
     pub(crate) fn get_ref(&self) -> &R {
@@ -127,6 +136,7 @@ impl<R: Read> Parser<R> {
             }
             self.at += 1;
         }
+        let line = if self.exact_lines { self.line } else { line };
         let mut state = State::ValueStart;
         loop {
             if !self.more()? {
