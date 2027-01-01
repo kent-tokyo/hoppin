@@ -620,6 +620,7 @@ pub(super) fn simple_mapping(
         once_triggers: Default::default(),
         incoming: Default::default(),
         formats: Default::default(),
+        lengths: Default::default(),
         graph_feeds: Default::default(),
         pipeline_name: db.pipeline_name.clone(),
         integer_fields: db.integer_fields.clone(),

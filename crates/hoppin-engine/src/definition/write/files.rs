@@ -262,9 +262,16 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
                 let _ = writeln!(o, "range = {{ {} }}", parts.join(", "));
             }
         }
-        StepKind::ParquetOutput { file, compression } => {
+        StepKind::ParquetOutput {
+            file,
+            compression,
+            rows_per_file,
+        } => {
             let _ = writeln!(o, "file = {}", q(file));
             opt(o, "compression", compression);
+            if let Some(rows) = rows_per_file {
+                let _ = writeln!(o, "rows-per-file = {rows}");
+            }
         }
         StepKind::DataGrid {
             columns,

@@ -304,6 +304,9 @@ pub enum StepKind {
         file: String,
         /// `snappy` (default), `zstd` or `none`.
         compression: Option<String>,
+        /// A new file after this many rows; `file` then holds `{split}`,
+        /// which becomes `0001`, `0002`, ...
+        rows_per_file: Option<u64>,
     },
     /// A fixed-width, DBF, Avro or Access file (see [`crate::formats`]).
     FormatInput(Box<crate::formats::FormatInput>),

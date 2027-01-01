@@ -759,8 +759,8 @@ fn parquet_output_options() {
     ok_fed(
         "ParquetFileOutput",
         &body(&numbered),
-        &["out-00-0000.parquet", "threshold: 10"],
-        &["stops"],
+        &["out-00-{split}.parquet", "rows_per_file: Some(10)"],
+        &[],
     );
     refused_fed(
         "ParquetFileOutput",

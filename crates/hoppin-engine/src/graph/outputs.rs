@@ -333,6 +333,94 @@ impl FileOut for ParquetOut {
     }
 }
 
+/// Parquet files numbered `0001`, `0002`, ... in place of `{split}`, a new
+/// one after `rows` rows.
+pub(super) struct SplitParquetOut {
+    template: PathBuf,
+    compression: crate::parquet::ParquetCompression,
+    rows: Option<u64>,
+    schema: Schema,
+    current: Option<(crate::parquet::ParquetWriter, PathBuf)>,
+    written: u64,
+    files: Vec<OutputFile>,
+}
+
+/// Each finished file stays open until the run commits.
+const MOST_SPLITS: usize = 500;
+
+impl SplitParquetOut {
+    pub(super) fn new(
+        template: PathBuf,
+        compression: crate::parquet::ParquetCompression,
+        rows: Option<u64>,
+    ) -> Self {
+        SplitParquetOut {
+            template,
+            compression,
+            rows,
+            schema: Schema::default(),
+            current: None,
+            written: 0,
+            files: Vec::new(),
+        }
+    }
+
+    fn open(&mut self) -> Result<(), DataError> {
+        if self.files.len() >= MOST_SPLITS {
+            return Err(named(
+                &self.template,
+                format!("more than {MOST_SPLITS} files; raise `rows-per-file`"),
+            ));
+        }
+        let number = format!("{:04}", self.files.len() + 1);
+        let path = PathBuf::from(self.template.to_string_lossy().replace("{split}", &number));
+        let file = OutputFile::create(&path).map_err(|e| named(&path, e.to_string()))?;
+        let mut writer = crate::parquet::ParquetWriter::new(file, self.compression);
+        writer.begin(&self.schema).map_err(|e| named(&path, e))?;
+        self.current = Some((writer, path));
+        self.written = 0;
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<(), DataError> {
+        if let Some((mut writer, path)) = self.current.take() {
+            writer.finish().map_err(|e| named(&path, e))?;
+            self.files.extend(writer.into_file());
+        }
+        Ok(())
+    }
+}
+
+impl FileOut for SplitParquetOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.schema = schema.clone();
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        if self.rows.is_some_and(|rows| self.written >= rows) {
+            self.close()?;
+        }
+        if self.current.is_none() {
+            self.open()?;
+        }
+        let (writer, path) = self.current.as_mut().expect("just opened");
+        writer.write(row).map_err(|e| named(path, e))?;
+        self.written += 1;
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        // No rows still leave one empty file, like an unsplit output.
+        if self.current.is_none() && self.files.is_empty() {
+            self.open()?;
+        }
+        self.close()
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        let files = std::mem::take(&mut self.files);
+        (!files.is_empty()).then_some(Pending::Files(files))
+    }
+}
+
 pub(super) struct FormatOut(
     pub(super) Box<dyn crate::formats::Writer>,
     pub(super) PathBuf,

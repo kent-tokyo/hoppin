@@ -18,6 +18,7 @@ use crate::project::Project;
 use crate::xml::Element;
 
 mod amounts;
+mod case;
 mod context;
 mod data;
 mod database;
@@ -163,7 +164,9 @@ fn convert_with_year_guards(
         file
     };
     let folded = fold_file_names(file, &mut notes);
+    let (folded, listed) = case::canonical(&folded);
     let file = &folded;
+    let marked = case::marked_headers(file);
     let mut problems = Vec::new();
     let mut steps = Vec::new();
     // Each Hop transform becomes one or more steps: (first, main, last).
@@ -219,6 +222,30 @@ fn convert_with_year_guards(
         } else {
             step(s, &mut notes, &mut db).map(|mut v| {
                 v.extend(group_order(file, s));
+                if let Some(renames) = listed.get(&s.name) {
+                    v.insert(
+                        0,
+                        StepDef {
+                            name: named(&s.name, "names"),
+                            kind: StepKind::Rename {
+                                columns: renames.clone(),
+                            },
+                            note: None,
+                        },
+                    );
+                }
+                if let Some(renames) = marked.get(&s.name) {
+                    v.insert(
+                        v.len() - 1,
+                        StepDef {
+                            name: named(&s.name, "byte order mark"),
+                            kind: StepKind::Rename {
+                                columns: renames.clone(),
+                            },
+                            note: None,
+                        },
+                    );
+                }
                 v
             })
         };
@@ -824,7 +851,12 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     match s.type_id.as_str() {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" | "TextFileOutput" => {
-            text::step(s, notes, db.formats.get(&s.name))
+            text::step(
+                s,
+                notes,
+                db.formats.get(&s.name),
+                db.lengths.get(&s.name).map(Vec::as_slice),
+            )
         }
         "JsonInput"
         | "YamlInput"

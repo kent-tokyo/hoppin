@@ -78,18 +78,24 @@ fn declared_fields(s: &Step, out: &mut Formats) {
 
 /// The fields of a lazy CSV input that stay as the file wrote them. Hop writes
 /// every one of them that way into a joined field. For a Text File Output it
-/// converts numbers and integers, converts dates when the output lists its
-/// fields, and drops the trailing zeros of a BigNumber.
+/// converts numbers and integers, converts dates as `converts_dates` below
+/// says, and drops the trailing zeros of a BigNumber.
 fn text_as_read(file: &HopFile, s: &Step) -> Formats {
     let joined = reaches_concat(file, &s.name);
     // Hop writes the text of a field with a format as read, unless a length
     // makes it convert the value.
     let formatted =
         |f: &&Element| txt(f, "format").is_some() && txt(f, "length").is_none_or(|l| l == "-1");
-    let listed = file
-        .steps
-        .iter()
-        .any(|s| s.type_id == "TextFileOutput" && !list(&s.element, "fields", "field").is_empty());
+    // Listing the fields of an output makes Hop convert dates, unless the input
+    // names its encoding and no output that lists them names another one.
+    let encoding = txt(&s.element, "encoding");
+    let converts_dates = file.steps.iter().any(|out| {
+        out.type_id == "TextFileOutput"
+            && !list(&out.element, "fields", "field").is_empty()
+            && encoding.is_none_or(|read| {
+                txt(&out.element, "encoding").is_some_and(|write| !write.eq_ignore_ascii_case(read))
+            })
+    });
     list(&s.element, "fields", "field")
         .into_iter()
         .filter(|f| !matches!(txt(f, "type"), None | Some("String")))
@@ -101,7 +107,7 @@ fn text_as_read(file: &HopFile, s: &Step) -> Formats {
                         .any(|k| txt(f, k).is_some())
             }
             Some("Number") => joined || formatted(f),
-            Some("Date" | "Timestamp") => joined || !listed,
+            Some("Date" | "Timestamp") => joined || !converts_dates,
             _ => true,
         })
         .filter_map(|f| {
@@ -438,6 +444,61 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
         _ => out.clear(),
     }
     out
+}
+
+/// The String fields that reach a Text File Output with a length, when only
+/// transforms that keep it lie between them and the transform declaring it.
+/// An output that lists no fields cuts and pads them to it, as Hop does.
+pub(super) fn incoming_lengths(file: &HopFile) -> HashMap<String, Vec<(String, u64)>> {
+    let lengths = |name: &str| {
+        let mut name = name;
+        for _ in 0..200 {
+            let mut inputs = file.enabled_hops().filter(|h| h.to == name);
+            let step = file.step(&inputs.next()?.from)?;
+            if inputs.next().is_some() {
+                return None;
+            }
+            match step.type_id.as_str() {
+                "Dummy"
+                | "SortRows"
+                | "FilterRows"
+                | "SwitchCase"
+                | "Unique"
+                | "UniqueRowsByHashSet"
+                | "WriteToLog"
+                | "BlockingTransform"
+                | "BlockUntilTransformsFinish"
+                | "DetectLastRow"
+                | "CloneRow"
+                | "Delay" => {
+                    name = &step.name;
+                }
+                "DataGrid" | "RowGenerator" | "CSVInput" | "CsvInput" | "TextFileInput"
+                | "TextFileInput2" => {
+                    return Some(
+                        list(&step.element, "fields", "field")
+                            .into_iter()
+                            .filter(|f| txt(f, "type").is_none_or(|t| t == "String"))
+                            .filter_map(|f| {
+                                let length = txt(f, "length")?.trim().parse::<u64>().ok()?;
+                                (1..=1_000_000)
+                                    .contains(&length)
+                                    .then_some((txt(f, "name")?.to_string(), length))
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                _ => return None,
+            }
+        }
+        None
+    };
+    file.steps
+        .iter()
+        .filter(|s| s.type_id == "TextFileOutput")
+        .filter_map(|s| Some((s.name.clone(), lengths(&s.name)?)))
+        .filter(|(_, l)| !l.is_empty())
+        .collect()
 }
 
 /// The formats of the fields that reach each transform.
