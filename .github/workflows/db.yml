@@ -124,6 +124,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUSTFLAGS: -D warnings
+  # Without debuginfo the builds are smaller and done sooner.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
   db:
@@ -215,6 +218,9 @@ jobs:
           --health-cmd "cypher-shell -u neo4j -p Hoppin_pw1 'RETURN 1'"
           --health-interval 5s --health-timeout 10s --health-retries 40
     env:
+      # The same packages and features each time, or Cargo builds the
+      # libraries again for every step. `--test` picks the test.
+      PACKAGES: -p hoppin-engine -p hoppin --features hoppin/ldap,hoppin/mongodb
       HOPPIN_TEST_POSTGRES_URL: postgres://postgres:hoppin@127.0.0.1:5432/hoppin
       HOPPIN_TEST_MYSQL_URL: mysql://root:hoppin@127.0.0.1:3306/hoppin
       HOPPIN_TEST_MARIADB_URL: mariadb://root:hoppin@127.0.0.1:3307/hoppin
@@ -234,10 +240,16 @@ jobs:
       HOPPIN_TEST_NEO4J_URL: neo4j+http://neo4j:Hoppin_pw1@127.0.0.1:7474
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Before any build: it changes PKG_CONFIG_PATH and the like, after which
+      # Cargo builds aws-lc-sys and all that depends on it again.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: db
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The tests below run with coverage instrumentation and are uploaded to
       # Codecov under the `db` flag (codecov.yml).
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -252,22 +264,19 @@ jobs:
           docker exec ${{ job.services.sqlserver.id }} /opt/mssql-tools18/bin/sqlcmd
           -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo llvm-cov --no-report -p hoppin-db --locked
-      - run: cargo llvm-cov --no-report -p hoppin-engine --test db_steps --locked
-      - run: cargo llvm-cov --no-report -p hoppin-engine --lib --locked -- reconcile_snapshot::tests
-      - run: cargo llvm-cov --no-report -p hoppin --test incremental --features fault-injection --locked
+      - run: cargo llvm-cov --no-report $PACKAGES --test db_steps --locked
+      - run: cargo llvm-cov --no-report $PACKAGES --lib --locked -- reconcile_snapshot::tests
+      - run: cargo llvm-cov --no-report $PACKAGES,hoppin/fault-injection --test incremental --locked
       - name: Kill loads at arbitrary moments and start them again
         env:
           HOPPIN_KILL_SCENARIOS: ${{ github.event_name == 'schedule' && '20' || '3' }}
-        run: cargo llvm-cov --no-report -p hoppin --test kill_anywhere --locked
+        run: cargo llvm-cov --no-report $PACKAGES --test kill_anywhere --locked
       - name: Cut the connection while loading
-        run: cargo llvm-cov --no-report -p hoppin --test net_cut --locked
+        run: cargo llvm-cov --no-report $PACKAGES --test net_cut --locked
       - name: Resume one run several times at once
-        run: cargo llvm-cov --no-report -p hoppin --test recovery_together --locked
+        run: cargo llvm-cov --no-report $PACKAGES --test recovery_together --locked
       - name: Sample projects under examples/
-        run: cargo llvm-cov --no-report -p hoppin --test examples --locked
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
+        run: cargo llvm-cov --no-report $PACKAGES --test examples --locked
       - name: Python package against the databases
         run: |
           python -m venv .venv
@@ -279,7 +288,7 @@ jobs:
           pipx install 'moto[server]'
           nohup moto_server -p 5055 > moto.log 2>&1 &
           for i in $(seq 30); do curl -sf http://127.0.0.1:5055/ >/dev/null && break; sleep 1; done
-      - run: cargo llvm-cov --no-report -p hoppin --test s3 --locked
+      - run: cargo llvm-cov --no-report $PACKAGES --test s3 --locked
       - name: Start an SSH server for SFTP
         run: |
           sudo apt-get install -y -q openssh-server > /dev/null
@@ -296,9 +305,9 @@ jobs:
           for i in $(seq 20); do ssh-keyscan -p 2222 127.0.0.1 > known_hosts 2>/dev/null && [ -s known_hosts ] && break; sleep 1; done
           echo "HOPPIN_TEST_SFTP_KNOWN_HOSTS=$PWD/known_hosts" >> "$GITHUB_ENV"
           echo "HOPPIN_TEST_SFTP_KEY=$PWD/client_key" >> "$GITHUB_ENV"
-      - run: cargo llvm-cov --no-report -p hoppin --test sftp --locked
-      - run: cargo llvm-cov --no-report -p hoppin --test kafka --locked
-      - run: cargo llvm-cov --no-report -p hoppin --test nosql --features ldap,mongodb --locked
+      - run: cargo llvm-cov --no-report $PACKAGES --test sftp --locked
+      - run: cargo llvm-cov --no-report $PACKAGES --test kafka --locked
+      - run: cargo llvm-cov --no-report $PACKAGES --test nosql --locked
       - run: cargo llvm-cov report --lcov --output-path lcov.info
       - if: ${{ !github.event.pull_request.head.repo.fork }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
