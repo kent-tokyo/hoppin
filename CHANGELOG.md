@@ -42,6 +42,8 @@ now match Apache Hop's. See *Changed* below before you compare or load them.
   prepare each row once and stop a comparison that cannot reach the threshold,
   and `fuzzy-lookup` stops earlier on texts over 64 characters. Matches and
   scores are unchanged.
+- `zbus` (D-Bus, for the Linux keyring) is updated to 6.12.0, which fixes a
+  deadlock (RUSTSEC-2026-0752).
 
 Outputs of `hop import` now match Apache Hop's in these cases:
 
