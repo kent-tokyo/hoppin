@@ -55,6 +55,8 @@ pub struct ExcelPreview {
     pub profile: hoppin_engine::reliability::ProfileReport,
     pub schema: hoppin_engine::reliability::schema_drift::InputSchema,
     pub grid: Grid,
+    /// Tables found on the whole sheet, whatever range is being read.
+    pub tables: Vec<hoppin_excel::tables::Table>,
     pub issues: Vec<Issue>,
 }
 
@@ -221,6 +223,23 @@ fn read_grid(path: &Path, options: &ExcelOptions, sheet: &str) -> Result<Grid, E
     })
 }
 
+/// The tables on the sheet, or none when it is too large to search.
+fn find_tables(
+    path: &Path,
+    options: &ExcelOptions,
+    sheet: &str,
+) -> Vec<hoppin_excel::tables::Table> {
+    let whole = ExcelOptions {
+        sheet: Some(SheetRef::Name(sheet.to_string())),
+        range: None,
+        data_start: None,
+        skip_hidden: false,
+        header_rows: 1,
+        ..options.clone()
+    };
+    hoppin_excel::tables::detect_tables(path, whole).map_or_else(|_| Vec::new(), |t| t.tables)
+}
+
 /// Reads the sheet chosen by `options` and the raw grid of the same sheet.
 /// `display_name` replaces the temporary path in the answer.
 pub fn preview_excel(
@@ -270,6 +289,7 @@ pub(crate) fn preview_excel_profile(
     }
     let grid = read_grid(path, &options, &inspection.sheet)?;
     let profile = crate::data_api::finish_profile(profiler, inspection.rows);
+    let tables = find_tables(path, &options, &inspection.sheet);
     Ok(ExcelPreview {
         schema: hoppin_engine::reliability::schema_drift::InputSchema {
             version: 1,
@@ -288,6 +308,7 @@ pub(crate) fn preview_excel_profile(
         headers,
         sample,
         grid,
+        tables,
         inspection,
     })
 }

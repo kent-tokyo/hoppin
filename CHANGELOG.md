@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The web UI lists the tables on an Excel sheet and reads the one chosen.
+- `hoppin map-columns --history` remembers accepted column pairs
+  (`--accept`, `--remember`) and proposes them first.
+- `hoppin synth` writes made-up rows shaped like a CSV file, for tests that
+  must not carry the real data. See [docs/synth.md](docs/synth.md).
 - `hoppin inspect --structure` and `hoppin convert --structure` for report-style
   CSV files: title lines, headers over several rows or repeated, footnotes and
   total rows. See [docs/csv-structure.md](docs/csv-structure.md).

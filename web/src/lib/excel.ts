@@ -44,6 +44,8 @@ export interface ExcelPreview {
   headers: string[];
   sample: { line: number; fields: string[] }[];
   grid: { columns: string[]; rows: GridRow[]; more_rows: boolean; more_columns: boolean };
+  /** Tables found on the whole sheet. */
+  tables: { range: string; rows: number; columns: number; header: string[]; possible_totals: string[] }[];
   issues: Issue[];
 }
 

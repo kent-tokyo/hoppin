@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 
 use hoppin_core::data::{Item, RecordSink, RecordSource, Value};
 use hoppin_core::output::OutputFile;
+use hoppin_csv::mapping::History;
 use hoppin_csv::record::CsvSource;
 use hoppin_csv::structure::{StructureRules, StructuredReader, analyze};
+use hoppin_csv::synth::SynthOptions;
 use hoppin_csv::write::{ConvertOptions, convert, convert_structured};
 use hoppin_csv::{ColumnType, CsvOptions, CsvReader, HeaderMode, inspect_with_types};
 use hoppin_encoding::{LangHint, TextEncoding};
@@ -280,7 +282,14 @@ Usage:
 are compared with a Japanese / English / Chinese word list; types and the
 shape of the first 1,000 values count when the target has rows. The score
 (0 to 1) ranks candidates and is not a probability. Columns marked `check`
-need a person. Nothing is changed.
+need a person. The input files are not changed.
+
+Accepted pairs can be remembered:
+  --history FILE      propose the pairs saved in FILE first
+  --accept SRC=DST    this source column goes to this target column
+                      (repeatable; saved to the history)
+  --remember          also save the pairs not marked `check`
+--accept and --remember need --history.
 
 Options: --json, and the read options --encoding, --lang, --delimiter of
 `hoppin inspect --help` (applied to both files).
@@ -292,12 +301,67 @@ pub fn run_map_columns(args: &[String]) -> Result<u8, String> {
         print!("{MAP_HELP}");
         return Ok(0);
     }
-    let c = parse_args(args, false)?;
+    let (mut history_path, mut accepted, mut remember) = (None, Vec::new(), false);
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "--history" => history_path = Some(PathBuf::from(value()?)),
+            "--accept" => {
+                let v = value()?;
+                let (source, target) = v
+                    .split_once('=')
+                    .ok_or_else(|| format!("--accept expects SRC=DST, not `{v}`"))?;
+                accepted.push((source.to_string(), target.to_string()));
+            }
+            "--remember" => remember = true,
+            _ => rest.push(a.clone()),
+        }
+    }
+    if history_path.is_none() && (remember || !accepted.is_empty()) {
+        return Err("--accept and --remember need --history".into());
+    }
+    let c = parse_args(&rest, false)?;
     let [source, target] = c.files.as_slice() else {
         return Err("give a source and a target file (see `hoppin map-columns --help`)".into());
     };
-    let proposals = hoppin_csv::mapping::propose(Path::new(source), Path::new(target), &c.options)
+    let mut history = match &history_path {
+        Some(path) => History::load(path).map_err(|e| format!("{}: {e}", path.display()))?,
+        None => History::default(),
+    };
+    for (s, t) in &accepted {
+        history.remember(s, t);
+    }
+    let (source, target) = (Path::new(source), Path::new(target));
+    let proposals = hoppin_csv::mapping::propose(source, target, &c.options, &history)
         .map_err(|e| e.to_string())?;
+    // A mistyped name would otherwise be saved and never match.
+    for (s, t) in &accepted {
+        if !proposals
+            .iter()
+            .any(|p| p.remembered && p.source == *s && p.target.as_deref() == Some(t))
+        {
+            return Err(format!(
+                "--accept {s}={t}: give column names as they are in the two files, each target once"
+            ));
+        }
+    }
+    if let Some(path) = &history_path
+        && (remember || !accepted.is_empty())
+    {
+        for p in proposals.iter().filter(|p| !p.review) {
+            if let (true, Some(t)) = (remember, &p.target) {
+                history.remember(&p.source, t);
+            }
+        }
+        hoppin_core::output::check_paths(&[source, target], &[path.as_path()])
+            .map_err(|e| e.to_string())?;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let mut out = OutputFile::create(path).map_err(failed)?;
+        history.write(&mut out).map_err(failed)?;
+        out.commit().map_err(failed)?;
+    }
     if c.json {
         println!(
             "{}",
@@ -312,10 +376,11 @@ pub fn run_map_columns(args: &[String]) -> Result<u8, String> {
             .map(|(n, s)| format!("{n} {s:.2}"))
             .collect();
         println!(
-            "{}  ->  {}  {:.2}{}{}",
+            "{}  ->  {}  {:.2}{}{}{}",
             p.source,
             p.target.as_deref().unwrap_or("(none)"),
             p.score,
+            if p.remembered { "  remembered" } else { "" },
             if p.review { "  check" } else { "" },
             if p.review && !others.is_empty() {
                 format!("  (also: {})", others.join(", "))
@@ -382,6 +447,76 @@ pub fn run_mutate(args: &[String]) -> Result<u8, String> {
         "{}",
         serde_json::to_string_pretty(&faults).map_err(|e| e.to_string())?
     );
+    Ok(0)
+}
+
+const SYNTH_HELP: &str = "\
+hoppin synth: write made-up rows shaped like a CSV file, for tests that must
+not carry the real data
+
+Usage:
+  hoppin synth [options] <input.csv> <output.csv>
+
+Each column is made on its own: numbers and dates inside the range seen, text
+with the same length and punctuation but other letters and digits, empty
+values about as often. Column names are copied, as are columns that only hold
+true/false or yes/no. Links between columns are not kept. Check the output
+before you share it: ranges and punctuation come from the real data.
+
+Options:
+  --rows N            rows to write (default: as many as the input)
+  --seed N            the same seed gives the same rows (default 0)
+  --keep-categories   copy the real values of columns that hold 20 or fewer
+                      different values
+  and --encoding, --lang, --delimiter, --header of `hoppin inspect --help`
+";
+
+/// `hoppin synth`.
+pub fn run_synth(args: &[String]) -> Result<u8, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{SYNTH_HELP}");
+        return Ok(0);
+    }
+    let mut synth = SynthOptions::default();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--rows" | "--seed" => {
+                let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+                let v: u64 = v
+                    .parse()
+                    .map_err(|_| format!("{a}: `{v}` is not a number"))?;
+                if a == "--rows" {
+                    synth.rows = Some(v);
+                } else {
+                    synth.seed = v;
+                }
+            }
+            "--keep-categories" => synth.keep_categories = true,
+            _ => rest.push(a.clone()),
+        }
+    }
+    let c = parse_args(&rest, false)?;
+    let [input, output] = c.files.as_slice() else {
+        return Err("give one input and one output file (see `hoppin synth --help`)".into());
+    };
+    hoppin_core::output::check_paths(&[Path::new(input)], &[Path::new(output)])
+        .map_err(|e| e.to_string())?;
+    let mut out = OutputFile::create(output).map_err(|e| format!("{output}: {e}"))?;
+    let summary = hoppin_csv::synth::synthesize(Path::new(input), &c.options, &synth, &mut out)
+        .map_err(|e| format!("{input}: {e}"))?;
+    out.commit().map_err(|e| format!("{output}: {e}"))?;
+    eprintln!("{output}: {} made-up rows", summary.rows);
+    if summary.skipped > 0 {
+        eprintln!(
+            "{} invalid rows of the input were not used",
+            summary.skipped
+        );
+    }
+    if !summary.kept_values.is_empty() {
+        eprintln!("real values are in: {}", summary.kept_values.join(", "));
+    }
     Ok(0)
 }
 

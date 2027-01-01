@@ -27,3 +27,6 @@ hoppin convert --range E3:F5 report.xlsx branches.csv
 - 罫線と色は使いません。隣り合った2つの表は1つとして扱います。
 - `--sheet` と `--merged` が使えます。値のあるセルが200万を超えるシートは
   対象外です。
+
+Web画面（`hoppin serve`）では、表が2つ以上あるシートの上に一覧が出ます。
+選ぶとその範囲を読み込みます。

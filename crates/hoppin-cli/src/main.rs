@@ -70,6 +70,7 @@ Usage:
   hoppin convert [options] <input> <output>  (see `hoppin convert --help`)
   hoppin map-columns <source> <target>       propose which column goes where (see --help)
   hoppin mutate <input> <output>             a copy with known faults, to test checks
+  hoppin synth <input> <output>              made-up rows shaped like a file, for tests
   hoppin replace [options] <files...>        (see `hoppin replace-plan --help`)
   hoppin snowflake-copy [options]             load staged files (see --help)
   hoppin snowflake-schema [options]           inspect or update a table schema (see --help)
@@ -169,6 +170,13 @@ fn command(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("map-columns") => match csv_cmd::run_map_columns(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("synth") => match csv_cmd::run_synth(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

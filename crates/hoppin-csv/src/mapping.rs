@@ -1,13 +1,14 @@
 //! Proposing which column of a source file goes to which column of a target,
 //! from names, inferred types and the shape of the first values. A proposal
-//! only: nothing is renamed or loaded.
+//! only: nothing is renamed or loaded. Accepted pairs can be kept in a
+//! history file and are proposed first the next time.
 
-use std::collections::HashSet;
-use std::io;
+use std::collections::{BTreeMap, HashSet};
+use std::io::{self, Write};
 use std::path::Path;
 
 use hoppin_encoding::normalize::normalize_width;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::infer::{ColumnInference, ColumnStats, ColumnType};
 use crate::{CsvOptions, CsvReader, Row};
@@ -62,6 +63,58 @@ pub struct Proposal {
     pub review: bool,
     /// The next best targets.
     pub others: Vec<(String, f64)>,
+    /// Taken from the history of accepted pairs.
+    pub remembered: bool,
+}
+
+/// Accepted pairs: a source column name, compared without regard to case or
+/// character width, and the target column name it goes to.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    version: u32,
+    columns: BTreeMap<String, String>,
+}
+
+fn key(name: &str) -> String {
+    normalize_width(name).trim().to_lowercase()
+}
+
+impl History {
+    /// Reads a history file. A file that does not exist is an empty history.
+    pub fn load(path: &Path) -> io::Result<History> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(History::default()),
+            Err(e) => return Err(e),
+        };
+        let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidData, e);
+        let history: History = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
+        if history.version != 1 {
+            return Err(invalid(format!(
+                "history version {} is not supported",
+                history.version
+            )));
+        }
+        Ok(history)
+    }
+
+    pub fn write(&self, out: &mut dyn Write) -> io::Result<()> {
+        let file = History {
+            version: 1,
+            columns: self.columns.clone(),
+        };
+        serde_json::to_writer_pretty(&mut *out, &file)?;
+        out.write_all(b"\n")
+    }
+
+    pub fn remember(&mut self, source: &str, target: &str) {
+        self.columns.insert(key(source), target.to_string());
+    }
+
+    fn get(&self, source: &str) -> Option<&str> {
+        self.columns.get(&key(source)).map(String::as_str)
+    }
 }
 
 struct Column {
@@ -220,16 +273,21 @@ fn columns(path: &Path, options: &CsvOptions) -> io::Result<Vec<Column>> {
 
 /// Proposes a target column for each source column, each target at most once.
 /// `target` may be a sample of the destination table or only its header.
-pub fn propose(source: &Path, target: &Path, options: &CsvOptions) -> io::Result<Vec<Proposal>> {
+pub fn propose(
+    source: &Path,
+    target: &Path,
+    options: &CsvOptions,
+    history: &History,
+) -> io::Result<Vec<Proposal>> {
     // A file with only a header line is a list of names.
     let mut target_options = options.clone();
     target_options.header = crate::HeaderMode::Yes;
     let from = columns(source, options)?;
     let to = columns(target, &target_options)?;
-    Ok(assign(&from, &to))
+    Ok(assign(&from, &to, history))
 }
 
-fn assign(from: &[Column], to: &[Column]) -> Vec<Proposal> {
+fn assign(from: &[Column], to: &[Column], history: &History) -> Vec<Proposal> {
     let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
     let mut ranked = Vec::new();
     for (i, a) in from.iter().enumerate() {
@@ -245,6 +303,19 @@ fn assign(from: &[Column], to: &[Column]) -> Vec<Proposal> {
     pairs.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
     let mut chosen = vec![None; from.len()];
     let mut used = HashSet::new();
+    // Accepted pairs first, where the target still has that column.
+    let mut remembered = vec![false; from.len()];
+    for (i, a) in from.iter().enumerate() {
+        let found = history
+            .get(&a.stats.name)
+            .and_then(|name| to.iter().position(|b| b.stats.name == name));
+        if let Some(j) = found
+            && used.insert(j)
+        {
+            chosen[i] = Some((j, 1.0));
+            remembered[i] = true;
+        }
+    }
     for (s, i, j) in pairs {
         if s >= FLOOR && chosen[i].is_none() && used.insert(j) {
             chosen[i] = Some((j, s));
@@ -254,7 +325,8 @@ fn assign(from: &[Column], to: &[Column]) -> Vec<Proposal> {
     from.iter()
         .zip(chosen)
         .zip(ranked)
-        .map(|((a, chosen), ranked)| {
+        .zip(remembered)
+        .map(|(((a, chosen), ranked), remembered)| {
             let rest = |skip: Option<usize>| {
                 ranked
                     .iter()
@@ -266,7 +338,7 @@ fn assign(from: &[Column], to: &[Column]) -> Vec<Proposal> {
                 chosen.map_or((None, 0.0), |(j, s)| (Some(to[j].stats.name.clone()), s));
             Proposal {
                 source: a.stats.name.clone(),
-                review: target.is_none() || s < SURE || s - next < MARGIN,
+                review: !remembered && (target.is_none() || s < SURE || s - next < MARGIN),
                 target,
                 score: round(s),
                 others: rest(chosen.map(|c| c.0))
@@ -274,6 +346,7 @@ fn assign(from: &[Column], to: &[Column]) -> Vec<Proposal> {
                     .take(2)
                     .map(|(s, j)| (to[j].stats.name.clone(), round(s)))
                     .collect(),
+                remembered,
             }
         })
         .collect()

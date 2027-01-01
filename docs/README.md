@@ -50,6 +50,7 @@ For installation and a first run, start with the [project README](../README.md).
 - [AI chat](ai-chat.md)
 - [Comparing outputs](output-comparison.md)
 - [Testing your checks with known faults](mutate.md)
+- [Made-up test data](synth.md)
 - [Monitoring server runs](monitoring.md)
 - [Health and readiness](server-readiness.md)
 - [HTTP request logs](http-logging.md)
