@@ -292,10 +292,16 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             file,
             columns,
             headers,
+            range,
         } => StepKind::ParquetInput {
             file: f(file),
             columns: columns.iter().map(|c| f(c)).collect(),
             headers: map_pairs(headers, f),
+            range: range.as_ref().map(|r| crate::parquet::ParquetRange {
+                column: f(&r.column),
+                from: r.from.as_deref().map(&mut *f),
+                to: r.to.as_deref().map(&mut *f),
+            }),
         },
         StepKind::FormatInput(i) => {
             let mut i = i.clone();

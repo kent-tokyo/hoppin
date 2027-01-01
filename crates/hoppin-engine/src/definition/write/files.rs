@@ -244,12 +244,23 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             file,
             columns,
             headers,
+            range,
         } => {
             let _ = writeln!(o, "file = {}", q(file));
             if !columns.is_empty() {
                 arr(o, columns);
             }
             hdrs(o, headers);
+            if let Some(r) = range {
+                let mut parts = vec![format!("column = {}", q(&r.column))];
+                if let Some(v) = &r.from {
+                    parts.push(format!("from = {}", q(v)));
+                }
+                if let Some(v) = &r.to {
+                    parts.push(format!("to = {}", q(v)));
+                }
+                let _ = writeln!(o, "range = {{ {} }}", parts.join(", "));
+            }
         }
         StepKind::ParquetOutput { file, compression } => {
             let _ = writeln!(o, "file = {}", q(file));

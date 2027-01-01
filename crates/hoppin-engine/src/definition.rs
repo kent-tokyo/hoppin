@@ -297,6 +297,8 @@ pub enum StepKind {
         columns: Vec<String>,
         /// Request headers when `file` is an https:// URL.
         headers: Vec<(String, String)>,
+        /// Only the rows whose column is in this range.
+        range: Option<crate::parquet::ParquetRange>,
     },
     ParquetOutput {
         file: String,

@@ -640,9 +640,10 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
                     .map_err(err)?,
             )
         }
-        StepKind::ParquetInput { columns, .. } => {
-            Box::new(crate::parquet::ParquetSource::open(path, columns).map_err(err)?)
-        }
+        StepKind::ParquetInput { columns, range, .. } => Box::new(
+            crate::parquet::ParquetSource::open_range(path, columns, range.as_ref())
+                .map_err(err)?,
+        ),
         StepKind::FormatInput(i) => i.format.open(path).map_err(err)?,
         StepKind::XmlInput { r#loop, fields, .. } => {
             Box::new(crate::xml::XmlSource::open(path, r#loop, fields).map_err(err)?)
@@ -731,6 +732,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             headers: Vec::new(),
             file: String::new(),
             columns: Vec::new(),
+            range: None,
         },
         other => {
             return Err(format!(

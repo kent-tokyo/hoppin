@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   See [docs/excel-tables.md](docs/excel-tables.md).
 - `hoppin map-columns` proposes which column of a file goes to which column of
   a destination. See [docs/column-mapping.md](docs/column-mapping.md).
+- `parquet-input` takes `range = { column, from, to }` on an integer or date
+  column and skips the row groups that cannot match.
 
 ## [0.8.42] - 2026-12-31
 

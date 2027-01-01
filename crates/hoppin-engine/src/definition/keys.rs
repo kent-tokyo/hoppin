@@ -191,7 +191,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "xml-output" => &["file", "template", "compact", "empty-elements"],
         "xml-input" => &["file", "loop", "fields", "headers"],
-        "parquet-input" => &["file", "columns", "headers"],
+        "parquet-input" => &["file", "columns", "headers", "range"],
         "parquet-output" => &["file", "compression"],
         "fixed-width-input" => &[
             "file",
