@@ -6,7 +6,7 @@
 //! left out is returned with the reason.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 use std::path::Path;
 
 use hoppin_encoding::detect::{SAMPLE_SIZE, detect_reader};
@@ -14,6 +14,7 @@ use hoppin_encoding::{DecodeReader, Detection, DetectionReason, ErrorMode};
 use serde::{Deserialize, Serialize};
 
 use crate::infer::{ColumnType, classify};
+use crate::layout::{self, FixedLines};
 use crate::{BadReason, CsvOptions, CsvReader, HeaderMode, Row, delimiter_name, sniff};
 
 /// Records looked at to find the delimiter, the width and the header.
@@ -50,6 +51,17 @@ pub struct StructureRules {
     /// Text between the parts of a column name over several header rows.
     #[serde(default = "default_join")]
     pub header_join: String,
+    /// Inside quotes, this character makes a quote (or itself) literal:
+    /// `\\` or NUL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escape: Option<char>,
+    /// Spaces after a delimiter are not part of the value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_space: bool,
+    /// For columns lined up with spaces: where each one starts, counting
+    /// wide (CJK) characters as two. The delimiter is then not used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_starts: Vec<usize>,
 }
 
 fn default_join() -> String {
@@ -101,10 +113,10 @@ pub struct Structure {
 
 /// One record of the file as read.
 #[derive(Debug, Clone)]
-struct Record {
-    line: u64,
-    fields: Vec<String>,
-    bad: Option<BadReason>,
+pub(crate) struct Record {
+    pub(crate) line: u64,
+    pub(crate) fields: Vec<String>,
+    pub(crate) bad: Option<BadReason>,
 }
 
 impl From<Row> for Record {
@@ -162,8 +174,18 @@ pub enum StructuredRow {
     },
 }
 
+/// The file, unpacked if it is gzip.
+pub(crate) fn open_plain(path: &Path) -> io::Result<Box<dyn Read>> {
+    let mut file = io::BufReader::new(File::open(path)?);
+    Ok(if file.fill_buf()?.starts_with(&[0x1F, 0x8B]) {
+        Box::new(flate2::bufread::MultiGzDecoder::new(file))
+    } else {
+        Box::new(file)
+    })
+}
+
 fn detect(path: &Path, options: &CsvOptions) -> io::Result<(Detection, String)> {
-    let mut file = File::open(path)?;
+    let mut file = open_plain(path)?;
     let (detection, sample) = match options.encoding {
         Some(encoding) => {
             let mut sample = Vec::with_capacity(SAMPLE_SIZE);
@@ -180,12 +202,6 @@ fn detect(path: &Path, options: &CsvOptions) -> io::Result<(Detection, String)> 
         }
         None => detect_reader(&mut file, options.lang)?,
     };
-    if sample.starts_with(&[0x1F, 0x8B]) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "structure detection does not read gzip files; unpack the file first",
-        ));
-    }
     let complete = sample.len() < SAMPLE_SIZE;
     let mut text = String::new();
     DecodeReader::new(&sample[..], detection.encoding, ErrorMode::Replace)
@@ -208,31 +224,72 @@ fn modal_width(rows: &[Vec<String>]) -> (usize, usize) {
         .unwrap_or((1, rows.len()))
 }
 
+/// How the fields of a file are separated.
+struct Dialect {
+    delimiter: u8,
+    quote: u8,
+    escape: Option<u8>,
+    skip_space: bool,
+    column_starts: Vec<usize>,
+}
+
+/// Rows of the sample that have the most common width, in thousandths, and
+/// that width.
+fn shape(rows: &[Vec<String>]) -> (usize, usize) {
+    let (width, n) = modal_width(rows);
+    if width < 2 {
+        return (0, 0);
+    }
+    (n * 1000 / rows.len(), width)
+}
+
 /// Delimiter and quote that give the most rows of one width; `,` wins ties.
 /// `'` is the quote only when most rows have a field that starts with it, as
-/// it is also an apostrophe.
-fn dialect(text: &str, options: &CsvOptions) -> (u8, u8) {
+/// it is also an apostrophe. When none of the usual delimiters fits, spaces
+/// are tried: one space as the delimiter, then columns lined up with spaces.
+fn dialect(text: &str, options: &CsvOptions) -> Dialect {
     let delimiters: &[u8] = match &options.delimiter {
         Some(d) => std::slice::from_ref(d),
         None => b",\t;|",
     };
     let single = options.quote == b'"' && single_quoted(text, delimiters);
     let quote = if single { b'\'' } else { options.quote };
-    let mut best = (delimiters[0], 0usize);
+    let mut best = (delimiters[0], 0usize, 0usize);
     for &d in delimiters {
-        let rows = sniff::parse(text, d, quote, 200);
-        let (width, n) = modal_width(&rows);
-        if width < 2 {
-            continue;
-        }
+        let (share, width) = shape(&sniff::parse(text, d, quote, 200));
         // Share of the rows, then the width, so that a few wide rows of
         // text full of another delimiter do not win.
-        let score = n * 1000 / rows.len() * width;
+        let score = share * width;
         if score > best.1 {
-            best = (d, score);
+            best = (d, score, share);
         }
     }
-    (best.0, quote)
+    let mut found = Dialect {
+        delimiter: best.0,
+        quote,
+        escape: None,
+        skip_space: false,
+        column_starts: Vec::new(),
+    };
+    if options.delimiter.is_none()
+        && best.2 < 900
+        && !(best.2 >= 500 && layout::spaces_follow(text, best.0, quote))
+    {
+        let (share, width) = shape(&sniff::parse(text, b' ', quote, 200));
+        if share >= 900 && width >= 3 && width * share > best.1 {
+            found.delimiter = b' ';
+            return found;
+        }
+        let starts = layout::column_starts(text);
+        if best.2 < 600 && starts.len() >= 3 {
+            found.delimiter = b' ';
+            found.column_starts = starts;
+            return found;
+        }
+    }
+    found.escape = layout::escape(text, found.delimiter, quote);
+    found.skip_space = layout::spaces_follow(text, found.delimiter, quote);
+    found
 }
 
 /// Whether most lines have a field opened by `'`.
@@ -303,7 +360,7 @@ fn group_row(r: &Record, width: usize, options: &CsvOptions) -> bool {
         && (filled > 1 || r.fields.first().is_some_and(|v| is_empty(v, options)))
 }
 
-fn find_rules(sample: &[Record], delimiter: u8, quote: u8, options: &CsvOptions) -> StructureRules {
+fn find_rules(sample: &[Record], dialect: Dialect, options: &CsvOptions) -> StructureRules {
     let all: Vec<Vec<String>> = sample.iter().map(|r| r.fields.clone()).collect();
     let (width, _) = modal_width(&all);
     let typed = typed_columns(sample, width, options);
@@ -316,7 +373,14 @@ fn find_rules(sample: &[Record], delimiter: u8, quote: u8, options: &CsvOptions)
         })
         .flatten();
     let header = match header {
-        Some(at) => {
+        Some(mut at) => {
+            // A group heading with text over a column of values looks like
+            // the header itself; the fuller row under it is the header.
+            while sample.get(at + 1).is_some_and(|next| {
+                group_row(&sample[at], width, options) && header_like(next, &typed, options)
+            }) {
+                at += 1;
+            }
             let mut first = at;
             while first > 0
                 && at - first + 1 < MAX_HEADER_ROWS
@@ -332,11 +396,14 @@ fn find_rules(sample: &[Record], delimiter: u8, quote: u8, options: &CsvOptions)
         None => Vec::new(),
     };
     StructureRules {
-        delimiter: char::from(delimiter),
-        quote: char::from(quote),
+        delimiter: char::from(dialect.delimiter),
+        quote: char::from(dialect.quote),
         header,
         columns: width,
         header_join: default_join(),
+        escape: dialect.escape.map(char::from),
+        skip_space: dialect.skip_space,
+        column_starts: dialect.column_starts,
     }
 }
 
@@ -406,9 +473,24 @@ fn is_total(fields: &[String], options: &CsvOptions) -> bool {
         })
 }
 
+/// Where records come from.
+enum Source {
+    Delimited(CsvReader),
+    Fixed(FixedLines),
+}
+
+impl Source {
+    fn next_record(&mut self) -> Option<io::Result<Record>> {
+        match self {
+            Source::Delimited(r) => r.next().map(|row| row.map(Record::from)),
+            Source::Fixed(r) => r.next_record(),
+        }
+    }
+}
+
 /// Reads a file as a table, following [`StructureRules`].
 pub struct StructuredReader {
-    reader: CsvReader,
+    reader: Source,
     options: CsvOptions,
     rules: StructureRules,
     headers: Vec<String>,
@@ -436,34 +518,47 @@ impl StructuredReader {
         rules: Option<StructureRules>,
     ) -> io::Result<StructuredReader> {
         let (detection, text) = detect(path, &options)?;
-        let (delimiter, quote) = match &rules {
-            Some(r) if r.delimiter.is_ascii() && r.quote.is_ascii() => {
-                (r.delimiter as u8, r.quote as u8)
-            }
-            Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the delimiter and quote must be ASCII characters",
-                ));
-            }
+        let dialect = match &rules {
+            Some(r) if r.delimiter.is_ascii() && r.quote.is_ascii() => Dialect {
+                delimiter: r.delimiter as u8,
+                quote: r.quote as u8,
+                escape: match r.escape {
+                    Some(c) if !c.is_ascii() => return Err(not_ascii()),
+                    c => c.map(|c| c as u8),
+                },
+                skip_space: r.skip_space,
+                column_starts: r.column_starts.clone(),
+            },
+            Some(_) => return Err(not_ascii()),
             None => dialect(&text, &options),
         };
-        let mut read = options.clone();
-        read.encoding = Some(detection.encoding);
-        read.delimiter = Some(delimiter);
-        read.quote = quote;
-        read.header = HeaderMode::No;
-        let mut reader = CsvReader::open_exact_lines(path, read)?;
+        let mut reader = if dialect.column_starts.is_empty() {
+            let mut read = options.clone();
+            read.encoding = Some(detection.encoding);
+            read.delimiter = Some(dialect.delimiter);
+            read.quote = dialect.quote;
+            read.header = HeaderMode::No;
+            let extras = (dialect.escape, dialect.skip_space);
+            Source::Delimited(CsvReader::open_exact_lines(path, read, extras)?)
+        } else {
+            Source::Fixed(FixedLines::open(
+                path,
+                detection.encoding,
+                dialect.column_starts.clone(),
+                dialect.quote,
+                HEADER_SEARCH as u64,
+            )?)
+        };
         let mut sample = Vec::new();
         while sample.len() < SAMPLE_ROWS {
-            match reader.next() {
-                Some(row) => sample.push(Record::from(row?)),
+            match reader.next_record() {
+                Some(record) => sample.push(record?),
                 None => break,
             }
         }
         let rules = match rules {
             Some(r) => r,
-            None => find_rules(&sample, delimiter, quote, &options),
+            None => find_rules(&sample, dialect, &options),
         };
         let header_at = match rules.header.first() {
             None => None,
@@ -576,12 +671,7 @@ impl StructuredReader {
             return;
         }
         self.started = true;
-        if self
-            .rules
-            .header
-            .last()
-            .is_some_and(|h| same_row(h, &r.fields))
-        {
+        if self.rules.header.iter().any(|h| same_row(h, &r.fields)) {
             self.release();
             self.ready.push_back(excluded(r, Excluded::RepeatedHeader));
         } else if note_like(&r, self.rules.columns, &self.options) {
@@ -610,8 +700,8 @@ impl StructuredReader {
             if self.done {
                 return Ok(None);
             }
-            match self.reader.next() {
-                Some(row) => self.take(Record::from(row?)),
+            match self.reader.next_record() {
+                Some(record) => self.take(record?),
                 None => {
                     self.done = true;
                     for r in std::mem::take(&mut self.held) {
@@ -621,6 +711,13 @@ impl StructuredReader {
             }
         }
     }
+}
+
+fn not_ascii() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the delimiter, quote and escape must be ASCII characters",
+    )
 }
 
 fn excluded(r: Record, why: Excluded) -> StructuredRow {
@@ -705,8 +802,15 @@ impl Structure {
             v
         };
         kv("Encoding", self.encoding.clone());
-        kv("Delimiter", self.delimiter.clone());
+        if self.rules.column_starts.is_empty() {
+            kv("Delimiter", self.delimiter.clone());
+        } else {
+            kv("Delimiter", "none (columns lined up with spaces)".into());
+        }
         kv("Quote", self.rules.quote.to_string());
+        if let Some(e) = self.rules.escape {
+            kv("Escape", if e == '\0' { "NUL".into() } else { e.to_string() });
+        }
         kv("Columns", self.headers.join(", "));
         if self.header_lines.is_empty() {
             kv("Header", "none".into());

@@ -115,3 +115,51 @@ fn lines_of_a_crlf_file_with_empty_lines() {
     assert_eq!(s.header_lines, [3]);
     assert_eq!((s.first_data_line, s.last_data_line), (Some(4), Some(6)));
 }
+
+#[test]
+fn escaped_quotes_and_spaces_after_the_delimiter() {
+    let file = write("name,size,note\n\"A\",\"48\\\"\",\"x, y\"\nB,2,z\nC,3,w\n", "utf-8");
+    let (_, rows) = table(file.path(), None);
+    assert_eq!(rows[0], ["A", "48\"", "x, y"]);
+
+    let file = write("date, qty, name\n2026-12-01, 2, \"a, b\"\n2026-12-02, 3, c\n", "utf-8");
+    let (headers, rows) = table(file.path(), None);
+    assert_eq!(headers, ["date", "qty", "name"]);
+    assert_eq!(rows[0], ["2026-12-01", "2", "a, b"]);
+}
+
+#[test]
+fn columns_lined_up_with_spaces() {
+    let report = "売上一覧\n\
+商品コード  商品名        数量  金額\n\
+001         りんご        2     300\n\
+002         青森 ふじ     10    1500\n\
+003         みかん              900\n";
+    let file = write(report, "cp932");
+    let options = CsvOptions {
+        encoding: Some("cp932".parse().unwrap()),
+        ..CsvOptions::default()
+    };
+    let s = analyze(file.path(), options.clone()).unwrap();
+    assert_eq!(s.headers, ["商品コード", "商品名", "数量", "金額"]);
+    assert!(!s.rules.column_starts.is_empty());
+    let mut reader = StructuredReader::open(file.path(), options, Some(s.rules)).unwrap();
+    let mut rows = Vec::new();
+    while let Some(row) = reader.next_row().unwrap() {
+        if let StructuredRow::Data { fields, .. } = row {
+            rows.push(fields);
+        }
+    }
+    assert_eq!(rows[1], ["002", "青森 ふじ", "10", "1500"]);
+    assert_eq!(rows[2], ["003", "みかん", "", "900"]);
+}
+
+#[test]
+fn a_gzip_report_is_read() {
+    use std::io::Write as _;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    gz.write_all(REPORT.as_bytes()).unwrap();
+    std::fs::write(file.path(), gz.finish().unwrap()).unwrap();
+    assert_eq!(table(file.path(), None).1.len(), 4);
+}

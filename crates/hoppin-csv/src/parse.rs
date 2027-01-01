@@ -31,6 +31,10 @@ pub(crate) struct Parser<R> {
     /// it. Off, lines are those of the `csv` crate, which reports a record
     /// after CRLF or empty lines on an earlier line.
     exact_lines: bool,
+    /// Inside quotes, this byte makes a following quote or itself literal.
+    escape: Option<u8>,
+    /// Spaces before a value are not part of it.
+    skip_space: bool,
 }
 
 /// Where the parser stands inside a record.
@@ -39,6 +43,8 @@ enum State {
     ValueStart,
     Unquoted,
     Quoted,
+    /// After the escape byte inside a quoted value.
+    Escape,
     /// After a quote inside a quoted value.
     Quote,
 }
@@ -61,11 +67,18 @@ impl<R: Read> Parser<R> {
             after_cr: false,
             started: false,
             exact_lines: false,
+            escape: None,
+            skip_space: false,
         }
     }
 
     pub(crate) fn exact_lines(&mut self) {
         self.exact_lines = true;
+    }
+
+    pub(crate) fn dialect_extras(&mut self, escape: Option<u8>, skip_space: bool) {
+        self.escape = escape;
+        self.skip_space = skip_space;
     }
 
     pub(crate) fn get_ref(&self) -> &R {
@@ -146,6 +159,7 @@ impl<R: Read> Parser<R> {
             }
             let chunk = &self.buf[self.at..self.len];
             match state {
+                State::ValueStart if self.skip_space && chunk[0] == b' ' => self.at += 1,
                 State::ValueStart if self.quote == Some(chunk[0]) => {
                     self.at += 1;
                     state = State::Quoted;
@@ -170,15 +184,34 @@ impl<R: Read> Parser<R> {
                 }
                 State::Quoted => {
                     let quote = self.quote.unwrap_or_default();
-                    let n = memchr::memchr(quote, chunk);
+                    let n = match self.escape {
+                        Some(escape) => memchr::memchr2(quote, escape, chunk),
+                        None => memchr::memchr(quote, chunk),
+                    };
                     let value = &chunk[..n.unwrap_or(chunk.len())];
                     self.line += memchr::memchr_iter(b'\n', value).count() as u64;
                     text.extend_from_slice(value);
                     self.at += value.len();
-                    if n.is_some() {
+                    if let Some(n) = n {
                         self.at += 1;
-                        state = State::Quote;
+                        state = if chunk[n] == quote {
+                            State::Quote
+                        } else {
+                            State::Escape
+                        };
                     }
+                }
+                State::Escape => {
+                    // Only a quote or the escape byte is taken literally, so
+                    // that `C:\dir` keeps its backslash.
+                    let byte = chunk[0];
+                    if self.quote == Some(byte) || self.escape == Some(byte) {
+                        text.push(byte);
+                        self.at += 1;
+                    } else {
+                        text.extend(self.escape);
+                    }
+                    state = State::Quoted;
                 }
                 State::Quote => {
                     let byte = chunk[0];

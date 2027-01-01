@@ -45,10 +45,28 @@ if the file no longer has it.
   `_` or `--header-join`.
 - Data rows above a header that was moved down are kept.
 
+## Other layouts
+
+- Quotes escaped with `\` inside quoted values are read when that gives more
+  rows of one width.
+- When nearly every value after a delimiter starts with a space, the spaces are
+  left out.
+- When none of the usual delimiters fits, a single space is tried as the
+  delimiter, then columns lined up with spaces. Aligned columns need a run of
+  two or more spaces in most lines; wide (CJK) characters count as two.
+
+The rules file records which of these were used.
+
 ## Limits
 
-- `hoppin convert` only, with CSV output. Pipelines do not read these rules
-  yet.
-- Plain files only, not gzip.
-- Delimiters `,` `;` tab and `|`, quotes `"` and `'`. Escape characters,
-  space-aligned columns and mixed delimiters are not handled.
+- CSV output only.
+- Delimiters `,` `;` tab `|` and space, quotes `"` and `'`. Mixed delimiters,
+  a quote character that is not escaped, and values over several lines in
+  aligned columns are not handled.
+
+## Measurements
+
+[`benchmarks/csvstorm.py`](../benchmarks/csvstorm.py) scores the public
+CSVStorm files, and [`benchmarks/ja_reports.py`](../benchmarks/ja_reports.py)
+100 generated Japanese reports. The latter are made by the project, so they show
+that the listed layouts work, not how often real files are read correctly.

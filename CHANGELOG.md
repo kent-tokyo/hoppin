@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--structure` also reads gzip files, columns lined up with spaces, a space as
+  the delimiter, spaces after the delimiter and quotes escaped with `\`.
+
 ### Changed
+
 
 - Faster: a `javascript` step reads its script once instead of at every row
   (about 3x as fast at 1M rows), `join` (about 14% faster) and a `sql` step's
