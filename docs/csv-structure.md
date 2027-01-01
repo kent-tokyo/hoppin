@@ -28,6 +28,20 @@ hoppin inspect --structure --structure-out sales.rules.json sales.csv
 hoppin convert --structure sales.rules.json --reject left-out.csv sales.csv clean.csv
 ```
 
+In a pipeline, set `structure` on the `csv-input` step:
+
+```toml
+[[steps]]
+name = "sales"
+type = "csv-input"
+file = "sales.csv"
+structure = "sales.rules.json"   # or "auto"
+skip-total-rows = true           # totals are kept unless you say so
+```
+
+Title lines, repeated headers and notes are not rows there. Rows with the wrong
+number of fields are rejected rows of the run.
+
 `--structure auto` finds the layout again in every file. A saved rules file
 is safer for a monthly job: the header is found by its text, and the run stops
 if the file no longer has it.
@@ -59,7 +73,7 @@ The rules file records which of these were used.
 
 ## Limits
 
-- CSV output only.
+- `hoppin convert` writes CSV output only.
 - Delimiters `,` `;` tab `|` and space, quotes `"` and `'`. Mixed delimiters,
   a quote character that is not escaped, and values over several lines in
   aligned columns are not handled.

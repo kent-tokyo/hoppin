@@ -131,6 +131,9 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "skip-leading",
             "skip-trailing",
             "headers",
+            "structure",
+            "header-join",
+            "skip-total-rows",
         ],
         "excel-input" => &[
             "file",

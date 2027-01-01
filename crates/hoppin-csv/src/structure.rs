@@ -455,7 +455,7 @@ fn note_like(r: &Record, width: usize, options: &CsvOptions) -> bool {
     }
 }
 
-fn is_total(fields: &[String], options: &CsvOptions) -> bool {
+pub(crate) fn is_total(fields: &[String], options: &CsvOptions) -> bool {
     fields
         .iter()
         .filter(|v| !is_empty(v, options))

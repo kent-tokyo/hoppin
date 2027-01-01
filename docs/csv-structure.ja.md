@@ -28,6 +28,20 @@ hoppin inspect --structure --structure-out sales.rules.json sales.csv
 hoppin convert --structure sales.rules.json --reject left-out.csv sales.csv clean.csv
 ```
 
+パイプラインでは `csv-input` ステップに `structure` を指定します。
+
+```toml
+[[steps]]
+name = "sales"
+type = "csv-input"
+file = "sales.csv"
+structure = "sales.rules.json"   # または "auto"
+skip-total-rows = true           # 指定しなければ合計行は残ります
+```
+
+タイトル行、繰り返しヘッダー、注釈は行になりません。列数の合わない行は実行の
+rejectになります。
+
 `--structure auto` はファイルごとに構造を推定します。毎月の処理には保存した
 規則のほうが安全です。ヘッダーは文字列で探すため、行数が変わっても読めます。
 ヘッダーがなくなった場合は処理を停止します。
@@ -56,7 +70,7 @@ hoppin convert --structure sales.rules.json --reject left-out.csv sales.csv clea
 
 ## 制限
 
-- CSV出力のみです。
+- `hoppin convert` の出力はCSVのみです。
 - 区切り文字は `,` `;` タブ `|` 空白、引用符は `"` と `'` です。区切り文字の
   混在、エスケープされていない引用符、桁揃えの列で複数行にわたる値には対応して
   いません。

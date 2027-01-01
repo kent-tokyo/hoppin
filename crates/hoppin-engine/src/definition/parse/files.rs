@@ -108,7 +108,46 @@ fn csv_input_step(f: &Fields) -> Result<StepKind, String> {
             ));
         }
     }
+    let report = match opt("structure")? {
+        None => {
+            if get("header-join").is_some() || get("skip-total-rows").is_some() {
+                return Err(format!(
+                    "{what}: `header-join` and `skip-total-rows` need `structure`"
+                ));
+            }
+            None
+        }
+        Some(structure) => {
+            let skip_total_rows = match get("skip-total-rows") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `skip-total-rows` must be true or false")),
+            };
+            if let Some(key) = [
+                "missing-columns",
+                "blank-row-columns",
+                "quoted-empty",
+                "expected-sha256",
+                "expected-bytes",
+                "ignore-extra-fields",
+                "header",
+                "skip-leading",
+                "skip-trailing",
+            ]
+            .into_iter()
+            .find(|key| get(key).is_some())
+            {
+                return Err(format!("{what}: `{key}` cannot be used with `structure`"));
+            }
+            Some(Box::new(ReportLayout {
+                structure,
+                header_join: opt("header-join")?,
+                skip_total_rows,
+            }))
+        }
+    };
     Ok(StepKind::CsvInput {
+        report,
         window: RecordWindow {
             skip_leading: skip_records("skip-leading")?,
             skip_trailing: skip_records("skip-trailing")?,

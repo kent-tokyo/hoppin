@@ -35,6 +35,7 @@ fn csv_input_step(
     let mut steps = with_field_names(
         s,
         StepKind::CsvInput {
+            report: None,
             blank_row_columns: None,
             file_row_number: None,
             file_name_column: None,
@@ -222,6 +223,7 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
     let mut steps = with_field_names(
         s,
         StepKind::CsvInput {
+            report: None,
             blank_row_columns: (yes(e, "noempty") == Some(false)).then(|| {
                 e.child("fields")
                     .map_or(0, |f| f.children_named("field").count().max(1)) as u64

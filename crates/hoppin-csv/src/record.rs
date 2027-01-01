@@ -1,6 +1,7 @@
 //! [`RecordSource`] / [`RecordSink`] adapters, so CSV files plug into
 //! `hoppin-engine` pipelines.
 
+use crate::structure::{StructureRules, StructuredReader, StructuredRow, is_total};
 use std::io::Write;
 use std::path::Path;
 
@@ -111,6 +112,90 @@ impl RecordSource for CsvSource {
                     .collect())
             }),
         })
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+/// A report-style file read by its layout (see [`crate::structure`]). Title
+/// lines, repeated headers and notes are not rows; total rows are, unless
+/// `skip_totals` is set.
+pub struct StructuredSource {
+    reader: StructuredReader,
+    options: CsvOptions,
+    schema: Schema,
+    name: String,
+    skip_totals: bool,
+}
+
+impl StructuredSource {
+    pub fn open(
+        path: &Path,
+        options: CsvOptions,
+        rules: Option<StructureRules>,
+        header_join: Option<&str>,
+        skip_totals: bool,
+    ) -> Result<StructuredSource, DataError> {
+        let name = path.to_string_lossy().into_owned();
+        let err = |e: std::io::Error| DataError::new(Location::file(&name), e.to_string());
+        let mut reader = StructuredReader::open(path, options.clone(), rules).map_err(err)?;
+        if let Some(join) = header_join {
+            let mut rules = reader.rules().clone();
+            rules.header_join = join.to_string();
+            reader = StructuredReader::open(path, options.clone(), Some(rules)).map_err(err)?;
+        }
+        let schema = Schema::new(
+            reader
+                .headers()
+                .iter()
+                .map(|h| Field::new(h.clone(), DataType::String))
+                .collect(),
+        );
+        Ok(StructuredSource {
+            reader,
+            options,
+            schema,
+            name,
+            skip_totals,
+        })
+    }
+}
+
+impl RecordSource for StructuredSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        loop {
+            let row = self
+                .reader
+                .next_row()
+                .map_err(|e| DataError::new(Location::file(&self.name), e.to_string()))?;
+            return Ok(Some(match row {
+                None => return Ok(None),
+                Some(StructuredRow::Excluded { .. }) => continue,
+                Some(StructuredRow::Data { fields, .. })
+                    if self.skip_totals && is_total(&fields, &self.options) =>
+                {
+                    continue;
+                }
+                Some(StructuredRow::Data { line, fields }) => {
+                    Item::Row(data_row(Record { line, fields }, &self.options))
+                }
+                Some(StructuredRow::Invalid {
+                    line,
+                    reason,
+                    fields,
+                }) => Item::Rejected(Rejected {
+                    location: Location::file(&self.name).with_row(line),
+                    reason: reason.to_string(),
+                    raw: fields,
+                }),
+            }));
+        }
     }
 
     fn name(&self) -> String {

@@ -372,6 +372,15 @@ pub(super) fn prepare(
                     .to_string_lossy()
                     .into_owned();
             }
+            if let StepKind::CsvInput {
+                report: Some(r), ..
+            } = &mut s.kind
+                && r.structure != "auto"
+            {
+                r.structure = resolve_path(&r.structure, &opts.base_dir)
+                    .to_string_lossy()
+                    .into_owned();
+            }
             if let StepKind::FormatInput(i) = &mut s.kind
                 && let crate::formats::InputFormat::FixedWidth(r) = &mut i.format
                 && let Some(copybook) = &mut r.copybook

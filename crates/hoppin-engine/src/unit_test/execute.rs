@@ -284,6 +284,7 @@ pub(super) fn prepare(
             .expect("found");
         step.kind = StepKind::CsvInput {
             window: Default::default(),
+            report: None,
             null_values: None,
             missing_columns: None,
             blank_row_columns: None,
