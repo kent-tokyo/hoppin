@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   total rows. See [docs/csv-structure.md](docs/csv-structure.md).
 - `hoppin inspect --tables` lists the tables on an Excel sheet with their ranges.
   See [docs/excel-tables.md](docs/excel-tables.md).
+- `hoppin map-columns` proposes which column of a file goes to which column of
+  a destination. See [docs/column-mapping.md](docs/column-mapping.md).
 
 ## [0.8.42] - 2026-12-31
 

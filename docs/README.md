@@ -22,6 +22,7 @@ For installation and a first run, start with the [project README](../README.md).
 - [Report-style CSV files](csv-structure.md)
 - [Matching, renaming and adding columns](columns.md)
 - [Suggested column renames](column-suggestions.md)
+- [Proposing column mappings](column-mapping.md)
 
 ## Loading data
 

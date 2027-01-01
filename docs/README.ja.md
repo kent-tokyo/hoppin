@@ -22,6 +22,7 @@
 - [帳票形式のCSV](csv-structure.ja.md)
 - [列の対応付け・名前変更・追加](columns.ja.md)
 - [列名の対応の提案](column-suggestions.ja.md)
+- [列の対応の候補](column-mapping.ja.md)
 
 ## データの取り込み
 

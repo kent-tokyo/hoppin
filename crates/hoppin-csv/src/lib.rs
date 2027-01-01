@@ -11,6 +11,7 @@
 pub mod infer;
 pub mod inspect;
 mod lines;
+pub mod mapping;
 mod parse;
 pub mod record;
 pub mod sniff;

@@ -269,6 +269,64 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
     Ok(if c.fail_on_invalid && problems { 2 } else { 0 })
 }
 
+const MAP_HELP: &str = "\
+hoppin map-columns: propose which column of one CSV file goes to which column
+of another
+
+Usage:
+  hoppin map-columns [options] <source.csv> <target.csv>
+
+<target.csv> is a sample of the destination, or only its header line. Names
+are compared with a Japanese / English / Chinese word list; types and the
+shape of the first 1,000 values count when the target has rows. The score
+(0 to 1) ranks candidates and is not a probability. Columns marked `check`
+need a person. Nothing is changed.
+
+Options: --json, and the read options --encoding, --lang, --delimiter of
+`hoppin inspect --help` (applied to both files).
+";
+
+/// `hoppin map-columns`.
+pub fn run_map_columns(args: &[String]) -> Result<u8, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{MAP_HELP}");
+        return Ok(0);
+    }
+    let c = parse_args(args, false)?;
+    let [source, target] = c.files.as_slice() else {
+        return Err("give a source and a target file (see `hoppin map-columns --help`)".into());
+    };
+    let proposals = hoppin_csv::mapping::propose(Path::new(source), Path::new(target), &c.options)
+        .map_err(|e| e.to_string())?;
+    if c.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&proposals).map_err(|e| e.to_string())?
+        );
+        return Ok(0);
+    }
+    for p in &proposals {
+        let others: Vec<String> = p
+            .others
+            .iter()
+            .map(|(n, s)| format!("{n} {s:.2}"))
+            .collect();
+        println!(
+            "{}  ->  {}  {:.2}{}{}",
+            p.source,
+            p.target.as_deref().unwrap_or("(none)"),
+            p.score,
+            if p.review { "  check" } else { "" },
+            if p.review && !others.is_empty() {
+                format!("  (also: {})", others.join(", "))
+            } else {
+                String::new()
+            }
+        );
+    }
+    Ok(0)
+}
+
 /// `hoppin inspect --structure`.
 fn inspect_structure(c: &Common) -> Result<u8, String> {
     if !c.types.is_empty() {
