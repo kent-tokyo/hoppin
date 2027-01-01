@@ -9,7 +9,7 @@ fn grid(rows: &[(u32, &[&str])]) -> Grid {
                 .map(|(c, v)| {
                     let cell = v
                         .parse::<i64>()
-                        .map_or_else(|_| Cell::Text((*v).into()), |n| Cell::Int(n));
+                        .map_or_else(|_| Cell::Text((*v).into()), Cell::Int);
                     (c, cell)
                 })
                 .collect();
