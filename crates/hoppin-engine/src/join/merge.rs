@@ -71,8 +71,9 @@ impl Join {
     ) -> Join {
         // Each side gets half of the budget.
         let half = memory.unwrap_or_else(step_memory) / 2;
-        let sort =
-            |k: &[String]| Sort::new(k.iter().map(|c| SortKey::plain(c)).collect(), Some(half));
+        let sort = |k: &[String]| {
+            Sort::new(k.iter().map(|c| SortKey::plain(c)).collect(), Some(half)).packed()
+        };
         Join {
             how,
             left: sort(&left_keys),
@@ -109,6 +110,19 @@ pub(super) fn cmp_keys(a: &Row, ai: &[usize], b: &Row, bi: &[usize]) -> Ordering
         }
     }
     Ordering::Equal
+}
+
+/// A row like `row` with only its key columns, to compare other rows with:
+/// the rest of a row need not be copied for that.
+fn key_of(row: &Row, keys: &[usize]) -> Row {
+    let mut values = vec![Value::Null; row.values.len()];
+    for &i in keys {
+        values[i] = row.values[i].clone();
+    }
+    Row {
+        row: row.row,
+        values,
+    }
 }
 
 /// Rows in key order, taken one at a time while their key stays the same.
@@ -287,11 +301,13 @@ impl Transform for Join {
                         (Some(a), Some(b)) => cmp_keys(a, &li, b, &ri),
                     };
                     state = match order {
-                        Ordering::Less => State::LeftOnly(l.head().expect("a row").clone()),
-                        Ordering::Greater => State::RightOnly(r.head().expect("a row").clone()),
+                        Ordering::Less => State::LeftOnly(key_of(l.head().expect("a row"), &li)),
+                        Ordering::Greater => {
+                            State::RightOnly(key_of(r.head().expect("a row"), &ri))
+                        }
                         Ordering::Equal => {
-                            let key = l.head().expect("a row").clone();
-                            let right_key = r.head().expect("a row").clone();
+                            let key = key_of(l.head().expect("a row"), &li);
+                            let right_key = key_of(r.head().expect("a row"), &ri);
                             let right = Group::read(&mut r, &right_key, budget)?;
                             State::Pairs {
                                 key,
@@ -351,7 +367,12 @@ impl Transform for Join {
                             }
                         }
                     }
-                    let x = left.as_ref().expect("a left row");
+                    let x = left.as_mut().expect("a left row");
+                    // The last left row of its key can be moved into its
+                    // last pair instead of copied.
+                    let last_left = l
+                        .head()
+                        .is_none_or(|h| cmp_keys(h, &li, key, &li) != Ordering::Equal);
                     let mut rows = Vec::new();
                     while rows.len() < BATCH {
                         let Some(c) = right.chunk(*chunk)? else {
@@ -359,9 +380,16 @@ impl Transform for Join {
                             break;
                         };
                         let take = (c.len() - *at).min(BATCH - rows.len());
-                        for y in &c[*at..*at + take] {
-                            let mut values = Vec::with_capacity(lw + rw);
-                            values.extend(x.values.iter().cloned());
+                        let last_chunk = *chunk == right.runs.len();
+                        for (n, y) in c[*at..*at + take].iter().enumerate() {
+                            let mut values;
+                            if last_left && last_chunk && *at + n + 1 == c.len() {
+                                values = std::mem::take(&mut x.values);
+                                values.reserve_exact(rw);
+                            } else {
+                                values = Vec::with_capacity(lw + rw);
+                                values.extend(x.values.iter().cloned());
+                            }
                             values.extend(y.values.iter().cloned());
                             rows.push(Row { row: x.row, values });
                         }

@@ -1196,7 +1196,7 @@ impl Native {
                     ignore_case: false,
                 })
                 .collect();
-            let mut sort = Sort::new(keys, Some(self.memory / 2));
+            let mut sort = Sort::new(keys, Some(self.memory / 2)).packed();
             let schema = Schema::new(
                 names
                     .iter()

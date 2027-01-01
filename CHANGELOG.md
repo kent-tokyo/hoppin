@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Faster: a `javascript` step reads its script once instead of at every row
+  (about 3x as fast at 1M rows), `join` (about 14% faster) and a `sql` step's
+  `ORDER BY` (about 17% faster) hold the rows they sort packed. Outputs are
+  unchanged. A script that cannot be read still fails at the first row.
+
 ## [0.8.43] - 2027-01-01
 
 **Outputs change:** some outputs of `hop import` differ from 0.8.42, because they

@@ -131,6 +131,79 @@ function truncDate(date, level) {
 }
 "#;
 
+    /// The script of a step, compiled once and then run for each row: reading
+    /// the text again for every row took most of the step's time.
+    // The only way to run a script a second time without reading it again is
+    // through QuickJS's own calls, which Rust cannot check.
+    #[allow(unsafe_code)]
+    mod compiled {
+        use rquickjs::{Ctx, Error, qjs};
+
+        pub(super) struct Script {
+            bytecode: qjs::JSValue,
+            ctx: *mut qjs::JSContext,
+        }
+
+        // SAFETY: a script is only used with the context that compiled it,
+        // which the step owns and moves together with it.
+        unsafe impl Send for Script {}
+
+        impl Script {
+            /// Compiles `source` as a script in the global scope, not strict.
+            pub(super) fn compile(ctx: &Ctx<'_>, source: &str) -> Result<Self, Error> {
+                let raw = ctx.as_raw().as_ptr();
+                let length = source.len();
+                // QuickJS wants a zero after the text.
+                let mut text = Vec::with_capacity(length + 1);
+                text.extend_from_slice(source.as_bytes());
+                text.push(0);
+                let flags = qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY;
+                // SAFETY: the context is locked while `ctx` exists, and the
+                // text and the file name are zero-terminated.
+                let bytecode = unsafe {
+                    qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(raw));
+                    qjs::JS_Eval(
+                        raw,
+                        text.as_ptr().cast(),
+                        length as _,
+                        c"eval_script".as_ptr(),
+                        flags as _,
+                    )
+                };
+                // SAFETY: looking at the tag of a value.
+                if unsafe { qjs::JS_IsException(bytecode) } {
+                    return Err(Error::Exception);
+                }
+                Ok(Self { bytecode, ctx: raw })
+            }
+
+            pub(super) fn run(&self, ctx: &Ctx<'_>) -> Result<(), Error> {
+                let raw = ctx.as_raw().as_ptr();
+                assert_eq!(raw, self.ctx, "a script runs where it was compiled");
+                // SAFETY: the context is locked while `ctx` exists. Running
+                // a function takes one reference to it, so take another
+                // first; the result is released at once.
+                unsafe {
+                    qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(raw));
+                    let function = qjs::JS_DupValue(raw, self.bytecode);
+                    let result = qjs::JS_EvalFunction(raw, function);
+                    if qjs::JS_IsException(result) {
+                        return Err(Error::Exception);
+                    }
+                    qjs::JS_FreeValue(raw, result);
+                }
+                Ok(())
+            }
+        }
+
+        impl Drop for Script {
+            fn drop(&mut self) {
+                // SAFETY: the step drops its script before its context.
+                unsafe { qjs::JS_FreeValue(self.ctx, self.bytecode) }
+            }
+        }
+    }
+
     /// Runs the script of a `javascript` step.
     pub struct JavaScript {
         config: JavaScriptConfig,
@@ -138,6 +211,9 @@ function truncDate(date, level) {
         inputs: Vec<(usize, String)>,
         /// Where each output goes: the replaced column, or none to add one.
         targets: Vec<Option<usize>>,
+        /// Compiled at the first row. Declared before `context`, so that it
+        /// is dropped first.
+        script: Option<compiled::Script>,
         context: Option<Context>,
         /// Milliseconds after `born` at which the running script is stopped.
         deadline: Arc<AtomicU64>,
@@ -199,6 +275,7 @@ function truncDate(date, level) {
                 config,
                 inputs: Vec::new(),
                 targets: Vec::new(),
+                script: None,
                 context: None,
                 deadline: Arc::new(AtomicU64::new(u64::MAX)),
                 born: Instant::now(),
@@ -431,8 +508,9 @@ function truncDate(date, level) {
             if self.context.is_none() {
                 self.context = Some(self.open()?);
             }
-            let context = self.context.as_ref().expect("opened");
             self.arm();
+            let context = self.context.as_ref().expect("opened");
+            let script = &mut self.script;
             let started = Instant::now();
             let made = context.with(|ctx| -> Result<Vec<Value>, String> {
                 for (i, name) in &self.inputs {
@@ -441,7 +519,12 @@ function truncDate(date, level) {
                         as_object(&ctx, name)?;
                     }
                 }
-                run(&ctx, &self.config.script)?;
+                if script.is_none() {
+                    let compiled = compiled::Script::compile(&ctx, &self.config.script);
+                    *script = Some(compiled.map_err(|e| explain(&ctx, e))?);
+                }
+                let compiled = script.as_ref().expect("compiled");
+                compiled.run(&ctx).map_err(|e| explain(&ctx, e))?;
                 self.config.outputs.iter().map(|o| take(&ctx, o)).collect()
             });
             self.used += started.elapsed();
@@ -536,6 +619,39 @@ mod tests {
         assert!(says.contains("(line 3)"), "{says}");
         let thrown = run("\nreplace('a');", "integer").unwrap_err();
         assert!(thrown.contains("(line 2)"), "{thrown}");
+    }
+
+    #[test]
+    fn the_script_keeps_its_globals_from_row_to_row() {
+        let mut step = JavaScript::new(JavaScriptConfig {
+            script: "var seen; seen = (seen || 0) + 1; var r = seen * 10 + a;".into(),
+            start: String::new(),
+            outputs: vec![JsOutput {
+                variable: "r".into(),
+                column: String::new(),
+                kind: "integer".into(),
+                replace: false,
+            }],
+            time_limit: None,
+            hop_columns: false,
+        });
+        let input = Schema::new(vec![Field::new("a".to_string(), DataType::Integer)]);
+        step.output_schema(&input).unwrap();
+        for row in 1..=3 {
+            let values = vec![Value::Int(5)];
+            match step.apply(Row { row, values }).unwrap() {
+                crate::transform::Outcome::Keep(out) => {
+                    assert_eq!(out.values[1], Value::Int(row as i64 * 10 + 5));
+                }
+                _ => panic!("no row"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_script_that_cannot_be_read_says_its_line() {
+        let says = run("var r = 1;\nvar = ;", "integer").unwrap_err();
+        assert!(says.contains("(line 2)"), "{says}");
     }
 
     #[test]
