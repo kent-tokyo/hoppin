@@ -1,5 +1,6 @@
 //! Reading uploaded CSV and Excel files.
 
+use hoppin_csv::structure::Structure;
 use super::*;
 
 /// Query of `POST /api/inspect`. Empty or `auto` values mean "detect".
@@ -66,6 +67,22 @@ pub struct Preview {
     pub schema: hoppin_engine::reliability::schema_drift::InputSchema,
     /// Warnings, isolated rows and suspected mojibake as codes for the UI.
     pub issues: Vec<messages::Issue>,
+    /// Set when the file is laid out as a report: title lines, a moved or
+    /// repeated header, notes, totals or aligned columns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Structure>,
+}
+
+/// The layout of `path`, when reading it as a report differs from reading it
+/// as a plain table.
+fn report_layout(path: &Path, options: CsvOptions) -> Option<Structure> {
+    let s = hoppin_csv::structure::analyze(path, options).ok()?;
+    let moved = s.header_lines.len() > 1 || s.header_lines.first().is_some_and(|&l| l > 1);
+    (moved
+        || s.preamble.count + s.repeated_header.count + s.footer.count > 0
+        || s.possible_totals.count > 0
+        || !s.rules.column_starts.is_empty())
+    .then_some(s)
 }
 
 #[derive(Debug, Serialize)]
@@ -229,7 +246,7 @@ pub(crate) fn preview_file_profile(
 ) -> io::Result<Preview> {
     let mut inspection = hoppin_csv::inspect(path, options.clone())?;
     inspection.file = display_name.to_string();
-    let mut reader = CsvReader::open(path, options)?;
+    let mut reader = CsvReader::open(path, options.clone())?;
     let headers = reader.headers().to_vec();
     let delimiter_char = (reader.delimiter() as char).to_string();
     let schema = hoppin_engine::reliability::schema_drift::InputSchema {
@@ -264,7 +281,9 @@ pub(crate) fn preview_file_profile(
         }
     }
     let profile = finish_profile(profiler, inspection.rows);
+    let layout = report_layout(path, options.clone());
     Ok(Preview {
+        layout,
         schema,
         profile,
         issues: messages::issues(&inspection),

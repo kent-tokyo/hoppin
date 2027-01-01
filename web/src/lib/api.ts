@@ -59,6 +59,25 @@ export interface Preview {
   headers: string[];
   sample: { line: number; fields: string[] }[];
   issues: Issue[];
+  /** Set when the file is laid out as a report. */
+  layout?: ReportLayout;
+}
+
+/** A count and the first line numbers. */
+export interface LineList {
+  count: number;
+  lines: number[];
+}
+
+export interface ReportLayout {
+  headers: string[];
+  header_lines: number[];
+  data: number;
+  preamble: LineList;
+  repeated_header: LineList;
+  footer: LineList;
+  possible_totals: LineList;
+  invalid: LineList;
 }
 
 /** A warning, isolated row or suspected mojibake. `text` is the English original. */

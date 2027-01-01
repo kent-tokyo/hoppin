@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The web UI shows the layout of a report-style CSV file and makes a pipeline
+  that reads it that way.
 - `csv-input` takes `structure`, `header-join` and `skip-total-rows`, so
   pipelines read report-style files.
 - `--structure` also reads gzip files, columns lined up with spaces, a space as
