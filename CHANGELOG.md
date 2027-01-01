@@ -62,11 +62,6 @@ Outputs of `hop import` now match Apache Hop's in these cases:
 
 ### Changed
 
-- Fuzzy matching is faster: `lookup` with `fuzzy-threshold` and `fuzzy-cluster`
-  prepare each row once and stop a comparison that cannot reach the threshold,
-  and `fuzzy-lookup` stops earlier on texts over 64 characters. Matches and
-  scores are unchanged.
-
 - Rounding 38-digit values and adding two of them are faster.
 - Kani proofs cover 38-digit rounding and addition and the carry of `SUM`.
 - A Quint model of two `rejects replay` commands correcting the same row,
