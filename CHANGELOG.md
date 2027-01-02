@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `.xlsx` and `.xlsm` files are read with elixcee 1.11.0 only: Calamine is no
+  longer tried when elixcee can't open a file, and the error you see is
+  elixcee's. Both readers gave the same cells on 588 test sheets.
+  `xlsx-reader = "calamine"` is still accepted and does nothing, and
+  `hop import` no longer writes it. `.xls`, `.xlsb` and `.ods` are still read
+  with Calamine.
+- The minimum supported Rust version is 1.95 (required by elixcee 1.11.0).
 - The library features `csv` and `excel` (crates `hoppin-csv` and
   `hoppin-excel`) are pure Rust, dependencies included: they no longer need
   SQLite. `compare-csv --key` sorts the rows itself instead of through a

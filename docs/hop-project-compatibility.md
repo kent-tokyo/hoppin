@@ -205,7 +205,7 @@ Workflow conversion detects and stops on missing or duplicate names, missing or 
 | A4 ordering | Basic success, failure and unconditional hops, synchronous children | Actions reachable from SPECIAL; three paths checked. Inheritance of result files and rows is not verified for every form |
 | A5 fallback and duplicates | Branches run in order | Identical simultaneous hops stop with position and condition; several failure branches report order. Inserting the publish check into existing HWFs remains |
 | A6 notify and ABORT | Basic REST, SUCCESS, ABORT; response column and timeout differences | result/fieldname, per-call timeout, no resend, variable URLs not expanded. Check per action |
-| B1 input | Basic Excel, CSV, local masks, string columns | CSV enclosure and header count checked; names by position without header; XLSX POI to Calamine, SAX_POI to the row reader, with Calamine as a retry. XLS and others use their own reader. Automatic fallback setup and data comparison remain |
+| B1 input | Basic Excel, CSV, local masks, string columns | CSV enclosure and header count checked; names by position without header; XLSX is read with elixcee in both modes; XLS and others use their own reader. Automatic fallback setup and data comparison remain |
 | B2 columns | Basic select and rename; ordering differs for unlisted columns | Listed order then the rest |
 | B3 JavaScript | Simple assignments, conditions, some string methods | Appendix month-start completion converted. Java date-time and rowMeta row control; not all eight script families |
 | B4 output | Basic CSV and S3; forced quoting differs | Forced quoting converted, no period for an empty extension. Check NULL, line breaks and Japanese after S3 and COPY on a real account |
