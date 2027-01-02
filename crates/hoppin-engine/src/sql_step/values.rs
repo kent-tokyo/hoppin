@@ -490,27 +490,31 @@ pub(super) fn register(
     })?;
     let seen = places.clone();
     conn.create_scalar_function("hop_text", 2, plain, move |ctx| {
-        let scale: i64 = ctx.get(1)?;
-        Ok(match (ctx.get_raw(0), scale) {
-            (ValueRef::Null, _) => None,
-            (ValueRef::Integer(i), BOOLEAN) => Some((i != 0).to_string()),
-            (v, FLOAT) => Some(
-                from_sql(v, DataType::Float, &seen)
-                    .map_err(failed)?
-                    .to_string(),
-            ),
-            (v, scale) => {
-                let ty = DataType::Decimal {
-                    precision: 38,
-                    scale: scale.clamp(0, 38) as u8,
-                };
-                Some(from_sql(v, ty, &seen).map_err(failed)?.to_string())
-            }
-        })
+        as_text(ctx.get_raw(0), ctx.get(1)?, &seen).map_err(failed)
     })?;
     conn.create_window_function("hop_sum", 1, fixed, Total { average: false })?;
     conn.create_window_function("hop_avg", 1, fixed, Total { average: true })?;
     conn.create_aggregate_function("hop_one", 1, fixed, OnlyRow)
+}
+
+/// `hop_text`: a value as text, `scale` saying what it is.
+pub(super) fn as_text(
+    v: ValueRef<'_>,
+    scale: i64,
+    places: &Places,
+) -> Result<Option<String>, String> {
+    Ok(match (v, scale) {
+        (ValueRef::Null, _) => None,
+        (ValueRef::Integer(i), BOOLEAN) => Some((i != 0).to_string()),
+        (v, FLOAT) => Some(from_sql(v, DataType::Float, places)?.to_string()),
+        (v, scale) => {
+            let ty = DataType::Decimal {
+                precision: 38,
+                scale: scale.clamp(0, 38) as u8,
+            };
+            Some(from_sql(v, ty, places)?.to_string())
+        }
+    })
 }
 
 /// Second argument of `hop_text` for a value that is not a decimal.

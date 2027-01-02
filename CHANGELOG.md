@@ -27,6 +27,11 @@ now match Apache Hop's. See *Changed* below before you compare or load them.
   (about 3x as fast at 1M rows), `join` (about 14% faster) and a `sql` step's
   `ORDER BY` (about 17% faster) hold the rows they sort packed. Outputs are
   unchanged. A script that cannot be read still fails at the first row.
+- Faster: a `sql` step runs more queries itself: `row_number`, `rank`,
+  `dense_rank`, `lag`, `lead` and `sum`, `count`, `avg`, `min`, `max` over one
+  window (also filtered by a query around it, as for the top rows of each
+  group), `CASE`, `LIKE`, `CAST` and `HAVING`. At 1M rows, most window
+  functions take about 20% less time. Outputs are unchanged.
 
 Outputs of `hop import` now match Apache Hop's in these cases:
 

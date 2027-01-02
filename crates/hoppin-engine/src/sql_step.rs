@@ -269,6 +269,7 @@ impl SqlStep {
         .map_err(message)?;
         let tables_read = 1 + usize::from(self.second.is_some());
         let calcs = c.calcs.clone();
+        let conversions = c.conversions.clone();
         values::register(&conn, c.calcs, c.conversions, &self.places).map_err(message)?;
         for (i, used) in c.used.into_iter().enumerate() {
             let side = &mut self.sides[i];
@@ -306,7 +307,7 @@ impl SqlStep {
                             .collect()
                     })
                     .collect();
-                with_stack(|| Ok(native::Plan::read(&sql, &calcs, &used, names)))
+                with_stack(|| Ok(native::Plan::read(&sql, &calcs, &conversions, &used, names)))
             })
             .transpose()?
             .flatten();
@@ -431,7 +432,11 @@ impl SqlStep {
             }
         }
         s.waiting = waiting;
-        if native.is_some() {
+        if let Some(native) = native {
+            if native.gives_up()? {
+                let native = self.native.take().expect("just used");
+                self.replay(native)?;
+            }
             return Ok(());
         }
         let loader = self.loader.as_ref().ok_or_else(|| err("not prepared"))?;
