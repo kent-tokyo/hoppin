@@ -70,7 +70,7 @@ mod engine {
     use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
     use quickjs_oxide::engine::api::core::{
         Context, FunctionBytecodeRef, HeapLimits, Host, JsString, ObjectRef, PropertyKey, Runtime,
-        RuntimeConfig, RuntimeError, RuntimeOptions, Value as Js,
+        RuntimeConfig, RuntimeError, RuntimeOptions, Scope, Value as Js,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -280,6 +280,7 @@ function truncDate(date, level) {
             let make = || -> Result<Engine, RuntimeError> {
                 let global = context.global_object()?;
                 context.eval_with_filename(PRELUDE, "prelude")?;
+                same_mathematics(&context, &global)?;
                 let helper = |name| context.get_property(&global, &key(name)?);
                 let (date, object, take) =
                     (helper("__date")?, helper("__object")?, helper("__take")?);
@@ -318,6 +319,42 @@ function truncDate(date, level) {
             let until = (self.born.elapsed() + left).as_millis() as u64;
             self.deadline.store(until, Ordering::Relaxed);
         }
+    }
+
+    /// The engine's own `Math.log`, `exp`, `pow` and the like differ from
+    /// Hop's Java in the last digit for some values; the system's agree, as
+    /// tested. Not so for `sin`, `cos` and `tan`, which stay the engine's:
+    /// those of some systems differ (macOS: `Math.sin(4)`).
+    fn same_mathematics(context: &Context, global: &ObjectRef) -> Result<(), RuntimeError> {
+        let Js::Object(math) = context.get_property(global, &key("Math")?)? else {
+            return Err(RuntimeError::Invariant("Math is an object"));
+        };
+        let functions: [(&str, fn(f64) -> f64); 12] = [
+            ("acos", f64::acos),
+            ("asin", f64::asin),
+            ("atan", f64::atan),
+            ("cosh", f64::cosh),
+            ("sinh", f64::sinh),
+            ("tanh", f64::tanh),
+            ("exp", f64::exp),
+            ("expm1", f64::exp_m1),
+            ("log", f64::ln),
+            ("log1p", f64::ln_1p),
+            ("log2", f64::log2),
+            ("log10", f64::log10),
+        ];
+        for (name, f) in functions {
+            context.define_function(&math, name, 1, move |_: &mut Scope<'_>, x: f64| Ok(f(x)))?;
+        }
+        context.define_function(&math, "atan2", 2, |_: &mut Scope<'_>, y: f64, x: f64| {
+            Ok(y.atan2(x))
+        })?;
+        context.define_function(&math, "pow", 2, |_: &mut Scope<'_>, x: f64, y: f64| {
+            // JavaScript's one exception to the usual rules.
+            let undefined = y.is_nan() || (y.is_infinite() && x.abs() == 1.0);
+            Ok(if undefined { f64::NAN } else { x.powf(y) })
+        })?;
+        Ok(())
     }
 
     impl Engine {
@@ -648,6 +685,19 @@ mod tests {
                 }
                 _ => panic!("no row"),
             }
+        }
+    }
+
+    #[test]
+    fn mathematics_agree_with_hop_to_the_last_digit() {
+        for (script, says) in [
+            ("var r = '' + Math.log(3);", "1.0986122886681098"),
+            ("var r = '' + Math.sin(4);", "-0.7568024953079282"),
+            ("var r = '' + Math.pow(1, Infinity);", "NaN"),
+            ("var r = '' + Math.pow('2', 10);", "1024"),
+        ] {
+            let made = run(script, "string").unwrap();
+            assert_eq!(made[1], Value::Text(says.into()), "{script}");
         }
     }
 
