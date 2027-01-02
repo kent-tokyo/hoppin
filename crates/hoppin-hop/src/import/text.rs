@@ -35,6 +35,7 @@ fn csv_input_step(
     let mut steps = with_field_names(
         s,
         StepKind::CsvInput {
+            report: None,
             blank_row_columns: None,
             file_row_number: None,
             file_name_column: None,
@@ -222,6 +223,7 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
     let mut steps = with_field_names(
         s,
         StepKind::CsvInput {
+            report: None,
             blank_row_columns: (yes(e, "noempty") == Some(false)).then(|| {
                 e.child("fields")
                     .map_or(0, |f| f.children_named("field").count().max(1)) as u64
@@ -487,11 +489,10 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
 /// A String cut to `length` characters and, with `pad`, padded with spaces to it.
 fn fixed_length(name: &str, length: u64, pad: bool) -> (String, String) {
     let value = column(name);
-    let cut = if pad && length > 0 {
-        format!("substr(hop_pad_right(concat({value}, \" \"), {length}, \" \"), 1, {length})")
-    } else {
-        format!("substr({value}, 1, {length})")
-    };
+    let cut = format!(
+        "hop_fixed({value}, {length}, {})",
+        u8::from(pad && length > 0)
+    );
     (
         name.to_string(),
         format!("if({value} is null, null, {cut})"),

@@ -16,7 +16,7 @@
     formatPeriod,
     humanBytes,
     type Issue,
-    type Preview,
+    type Preview, type LineList,
     type ReadOptions,
   } from './api';
 
@@ -70,6 +70,23 @@
   function reason(r: string): string {
     const key = `reason.${r}`;
     return i18n.has(key) ? t(key) : r;
+  }
+
+  let skipTotals = $state(false);
+  const layoutLines = $derived<[string, LineList][]>(
+    p?.layout
+      ? [
+          ['layout.preamble', p.layout.preamble],
+          ['layout.repeated', p.layout.repeated_header],
+          ['layout.footer', p.layout.footer],
+          ['layout.totals', p.layout.possible_totals],
+          ['layout.invalid', p.layout.invalid],
+        ]
+      : [],
+  );
+
+  function lineText(l: LineList): string {
+    return l.count > l.lines.length ? `${l.lines.join(', ')}, …` : l.lines.join(', ');
   }
 
   function precision(c: Preview['columns'][number]): string {
@@ -211,6 +228,37 @@
             </select>
           </label>
         </section>
+
+        {#if p.layout}
+          <section class="panel" aria-labelledby="layout-title">
+            <h2 id="layout-title">{t('layout.title')}</h2>
+            <p class="help">{t('layout.hint')}</p>
+            <ul class="issues">
+              <li>{t('layout.header', { lines: p.layout.header_lines.join(', ') || '-' })}</li>
+              <li>{t('layout.rows', { count: i18n.number(p.layout.data) })}</li>
+              {#each layoutLines as [key, list] (key)}
+                {#if list.count > 0}
+                  <li class:caution={key === 'layout.totals' || key === 'layout.invalid'}>
+                    {t(key, { count: i18n.number(list.count), lines: lineText(list) })}
+                  </li>
+                {/if}
+              {/each}
+            </ul>
+            {#if p.layout.possible_totals.count > 0}
+              <label class="check">
+                <input type="checkbox" bind:checked={skipTotals} />
+                <span>{t('layout.skipTotals')}</span>
+              </label>
+            {/if}
+            <button
+              class="btn"
+              onclick={() =>
+                startPipeline('csv-input', t('st.csv-input'), { file: file.name, encoding: p.encoding, structure: 'auto', 'skip-total-rows': skipTotals || undefined }, () => confirm(t('pe.newConfirm')), contract)}
+            >
+              <Workflow size={16} strokeWidth={1.5} />{t('layout.make')}
+            </button>
+          </section>
+        {/if}
 
         <section class="panel" aria-labelledby="issues-title">
           <h2 id="issues-title">

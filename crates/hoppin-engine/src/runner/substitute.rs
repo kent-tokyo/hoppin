@@ -113,7 +113,15 @@ pub(super) fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> Step
             header,
             window,
             headers,
+            report,
         } => StepKind::CsvInput {
+            report: report.as_ref().map(|r| {
+                Box::new(crate::definition::ReportLayout {
+                    structure: f(&r.structure),
+                    header_join: r.header_join.clone(),
+                    skip_total_rows: r.skip_total_rows,
+                })
+            }),
             window: *window,
             blank_row_columns: *blank_row_columns,
             file_row_number: file_row_number.clone(),

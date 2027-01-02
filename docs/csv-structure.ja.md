@@ -28,6 +28,20 @@ hoppin inspect --structure --structure-out sales.rules.json sales.csv
 hoppin convert --structure sales.rules.json --reject left-out.csv sales.csv clean.csv
 ```
 
+パイプラインでは `csv-input` ステップに `structure` を指定します。
+
+```toml
+[[steps]]
+name = "sales"
+type = "csv-input"
+file = "sales.csv"
+structure = "sales.rules.json"   # または "auto"
+skip-total-rows = true           # 指定しなければ合計行は残ります
+```
+
+タイトル行、繰り返しヘッダー、注釈は行になりません。列数の合わない行は実行の
+rejectになります。
+
 `--structure auto` はファイルごとに構造を推定します。毎月の処理には保存した
 規則のほうが安全です。ヘッダーは文字列で探すため、行数が変わっても読めます。
 ヘッダーがなくなった場合は処理を停止します。
@@ -43,9 +57,27 @@ hoppin convert --structure sales.rules.json --reject left-out.csv sales.csv clea
 - 2〜3行のヘッダーは、列ごとに `_`（`--header-join` で変更可）で連結します。
 - ヘッダーが下にずれたファイルでは、ヘッダーより上のデータ行も残します。
 
+## そのほかのレイアウト
+
+- 引用符で囲んだ値の中の `\` によるエスケープは、列数のそろう行が増える場合に
+  解釈します。
+- 区切り文字の後がほぼ常に空白の場合、その空白は取り除きます。
+- 通常の区切り文字がどれも合わない場合、空白1つの区切り、次に空白で桁揃えした列を
+  試します。桁揃えは、多くの行に2つ以上連続する空白が必要です。全角文字は2桁と
+  数えます。
+
+使った方法は規則ファイルに記録されます。
+
 ## 制限
 
-- `hoppin convert` のCSV出力のみです。パイプラインはまだ対応していません。
-- 圧縮していないファイルのみです（gzipは非対応）。
-- 区切り文字は `,` `;` タブ `|`、引用符は `"` と `'` です。エスケープ文字、
-  空白で桁揃えした列、区切り文字の混在には対応していません。
+- `hoppin convert` の出力はCSVのみです。
+- 区切り文字は `,` `;` タブ `|` 空白、引用符は `"` と `'` です。区切り文字の
+  混在、エスケープされていない引用符、桁揃えの列で複数行にわたる値には対応して
+  いません。
+
+## 測定
+
+[`benchmarks/csvstorm.py`](../benchmarks/csvstorm.py) は公開データのCSVStormを、
+[`benchmarks/ja_reports.py`](../benchmarks/ja_reports.py) は生成した日本語帳票
+100件を採点します。後者は本プロジェクトで作ったものなので、挙げたレイアウトが
+読めることを示すだけで、実際のファイルをどの割合で正しく読めるかは示しません。

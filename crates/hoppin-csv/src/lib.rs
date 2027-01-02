@@ -10,6 +10,7 @@
 
 pub mod infer;
 pub mod inspect;
+mod layout;
 mod lines;
 pub mod mapping;
 pub mod mutate;
@@ -38,7 +39,7 @@ use hoppin_encoding::{
 
 pub use infer::{ColumnInference, ColumnType};
 pub use inspect::{Inspection, inspect, inspect_with_types};
-pub use record::{CsvLines, CsvSink, CsvSource};
+pub use record::{CsvLines, CsvSink, CsvSource, StructuredSource};
 
 /// Whether the first row holds column names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -258,9 +259,20 @@ impl CsvReader {
 
     /// Opens a plain file whose row lines count every line break, for
     /// [`structure`].
-    pub(crate) fn open_exact_lines(path: &Path, options: CsvOptions) -> io::Result<CsvReader> {
+    pub(crate) fn open_exact_lines(
+        path: &Path,
+        options: CsvOptions,
+        extras: (Option<u8>, bool),
+    ) -> io::Result<CsvReader> {
         let file = io::BufReader::with_capacity(READ_BUF, File::open(path)?);
-        let p = prepare(file, &options, RecordWindow::default(), Ok, true)?;
+        let mut file = file;
+        let input: Box<dyn Read> = if io::BufRead::fill_buf(&mut file)?.starts_with(&[0x1F, 0x8B]) {
+            Box::new(flate2::bufread::MultiGzDecoder::new(file))
+        } else {
+            Box::new(file)
+        };
+        let mut p = prepare(input, &options, RecordWindow::default(), Ok, true)?;
+        p.parser.inner.dialect_extras(extras.0, extras.1);
         Ok(CsvReader::assemble(
             p.detection,
             p.delimiter,

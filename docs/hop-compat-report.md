@@ -20,6 +20,10 @@ Measured on 2026-12-30 with the development version after 0.8.36 (commit `f760cb
 
 **<!-- hop-import-rate -->70.6 %<!-- /hop-import-rate -->** of files import (1,780 of 2,521), and 32.2 % (811) import without warnings. 91.2 % of transform uses (5,606 of 6,144) have an equivalent. This counts import analysis only; how outputs are compared with Hop's is described in [Differential checks](hop-differential.md). Approximate conversions that could give different results are not counted. The sections below are earlier measurements.
 
+## Run comparison of Hop's samples
+
+On 2027-01-01, 83 sample pipelines of the Apache Hop 2.20.0 client that import, use no outside service or script and have one end got a Text File Output there, and ran in Hop and in Hoppin. Outputs matched for 40 at first and for 44 after the differences found were fixed. The rest include pipelines that write random values, UUIDs or the current time, ones that cannot be compared (such as two outputs) and ones Hop fails on. Known differences: how a Timestamp without a format is written (Hop writes `2023/02/05 11:10:34.456456000`), the value Get data from XML returns for an element with children (Hop returns the XML text), and the row order of Memory group by.
+
 ## Public projects on GitHub
 
 The measure closest to a real migration: Hop projects that people have published. On 2026-12-31, 110 public repositories found by searching GitHub for `.hpl` / `.hwf` files were measured (course work as well as working projects). Copies of Apache Hop's own tests and samples, and files that appear twice, are left out. Of the 1,850 files that remain, 1,222 (66.1 %) import, 197 of them without warnings. Of the 94 projects with three or more files, 35 import completely and 50 import at least 80 %. `scripts/hop_public_projects.py` repeats this measurement on any folder of projects, groups the reasons and ranks what to support next. The "Public Hop projects" workflow repeats it every week on the pinned list in `scripts/hop_public_projects.txt`.

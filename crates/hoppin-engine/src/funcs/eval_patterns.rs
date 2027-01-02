@@ -95,6 +95,26 @@ impl Func {
                     t + &pad
                 })
             }
+            // A Java String cut to a length and, if asked, padded to it:
+            // lengths count UTF-16 units, and a cut through a surrogate pair
+            // leaves `?`, as Java writes it.
+            F::HopFixed => {
+                let (Some(value), Some(size)) = (c.text(0)?, c.int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let size = usize::try_from(size.max(0))
+                    .unwrap_or(usize::MAX)
+                    .min(1_000_000);
+                let mut units: Vec<u16> = value.encode_utf16().take(size).collect();
+                if c.int(2)?.unwrap_or(0) != 0 {
+                    units.resize(size, u16::from(b' '));
+                }
+                Value::Text(
+                    char::decode_utf16(units)
+                        .map(|c| c.unwrap_or('?'))
+                        .collect(),
+                )
+            }
             F::HopPadLeft | F::HopPadRight => {
                 let (Some(value), Some(size)) = (c.text(0)?, c.int(1)?) else {
                     return Ok(Value::Null);

@@ -349,6 +349,13 @@ pub(super) fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
         let set_na = txt(f, "set_na").is_some_and(|v| v.eq_ignore_ascii_case("Y"));
         let mut expr = crate::formula::translate_with_na(src, set_na)
             .map_err(|e| format!("formula of `{target}` ({src}): {e}"))?;
+        // A date as a Number or Integer result is its spreadsheet day number.
+        if matches!(txt(f, "value_type"), Some("1" | "5"))
+            && hoppin_engine::expr::parse(&expr)
+                .is_ok_and(|e| e.data_type() == hoppin_core::data::DataType::Date)
+        {
+            expr = format!("days_between(make_date(1899, 12, 30), {expr})");
+        }
         // Hop converts numeric formula results to Integer with Java's
         // Math.round (ties toward positive infinity), rather than truncation.
         if txt(f, "value_type") == Some("5") {

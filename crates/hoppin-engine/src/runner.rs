@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use hoppin_core::data::{RecordSource, Schema, Value};
 use hoppin_core::output::same_file;
-use hoppin_csv::{CsvOptions, CsvSource, HeaderMode};
+use hoppin_csv::{CsvOptions, CsvSource, HeaderMode, StructuredSource};
 use hoppin_encoding::TextEncoding;
 use hoppin_excel::{ExcelOptions, ExcelSource, HeaderRow, SheetRef, SheetSelection};
 

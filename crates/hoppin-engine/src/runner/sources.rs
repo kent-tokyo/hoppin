@@ -511,6 +511,7 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
             refuse_text,
             ignore_extra_fields,
             quoted_empty,
+            report,
             ..
         } => {
             let quote = crate::definition::csv_enclosure(enclosure.as_deref()).map_err(err)?;
@@ -539,7 +540,30 @@ fn open_plain(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Stri
             if let Some(values) = null_values {
                 options.null_values.clone_from(values);
             }
-            let source: Box<dyn RecordSource> = if let Some(hashes) = expected_sha256 {
+            let source: Box<dyn RecordSource> = if let Some(report) = report {
+                if options.separator_text.is_some() {
+                    return Err(err("`structure` takes a one-character delimiter".into()));
+                }
+                let rules = match report.structure.as_str() {
+                    "auto" => None,
+                    file => Some(
+                        std::fs::read_to_string(file)
+                            .map_err(|e| e.to_string())
+                            .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+                            .map_err(|e| err(format!("`structure` {file}: {e}")))?,
+                    ),
+                };
+                Box::new(
+                    StructuredSource::open(
+                        path,
+                        options,
+                        rules,
+                        report.header_join.as_deref(),
+                        report.skip_total_rows,
+                    )
+                    .map_err(|e| err(e.message))?,
+                )
+            } else if let Some(hashes) = expected_sha256 {
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -689,6 +713,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             ..
         } => StepKind::CsvInput {
             window: Default::default(),
+            report: None,
             missing_columns: None,
             blank_row_columns: None,
             file_row_number: None,

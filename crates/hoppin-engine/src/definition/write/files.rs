@@ -26,8 +26,18 @@ pub(super) fn step(o: &mut String, kind: &StepKind) {
             header,
             window,
             headers,
+            report,
         } => {
             let _ = writeln!(o, "file = {}", q(file));
+            if let Some(r) = report {
+                let _ = writeln!(o, "structure = {}", q(&r.structure));
+                if let Some(join) = &r.header_join {
+                    let _ = writeln!(o, "header-join = {}", q(join));
+                }
+                if r.skip_total_rows {
+                    let _ = writeln!(o, "skip-total-rows = true");
+                }
+            }
             opt(o, "encoding", encoding);
             opt(o, "delimiter", delimiter);
             opt(o, "enclosure", enclosure);

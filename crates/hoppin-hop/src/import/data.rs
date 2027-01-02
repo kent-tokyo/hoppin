@@ -279,6 +279,7 @@ pub(super) fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, Strin
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::CsvInput {
+            report: None,
             blank_row_columns: None,
             file_row_number: None,
             file_name_column: None,

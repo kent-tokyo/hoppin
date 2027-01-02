@@ -27,7 +27,18 @@ pub(super) fn step(s: &Step) -> Result<Vec<StepDef>, String> {
                     .to_string();
                 // Spaces around the value are part of it.
                 let value = f.raw_text_of("nullif").unwrap_or("").to_string();
-                if let Some(t) = f.text_of("type").filter(|t| *t != "String") {
+                // A Timestamp without a format may be written with dashes,
+                // which Hop accepts beside its default pattern.
+                let iso = f.text_of("type") == Some("Timestamp")
+                    && f.text_of("format").is_none_or(str::is_empty)
+                    && value.as_bytes().get(4) == Some(&b'-');
+                if iso {
+                    values.push((
+                        name.clone(),
+                        format!("hop_empty_to_null({})", column(&name)),
+                    ));
+                    casts.push((name.clone(), parse_type("timestamp")?));
+                } else if let Some(t) = f.text_of("type").filter(|t| *t != "String") {
                     match super::text::text_input_type(f, &name) {
                         Ok(typed) if typed.cast.is_some() => {
                             let (value, cast) = super::text::typed_value(column(&name), &typed);

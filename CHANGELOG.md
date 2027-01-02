@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The web UI shows the layout of a report-style CSV file and makes a pipeline
+  that reads it that way.
+- `csv-input` takes `structure`, `header-join` and `skip-total-rows`, so
+  pipelines read report-style files.
+- `--structure` also reads gzip files, columns lined up with spaces, a space as
+  the delimiter, spaces after the delimiter and quotes escaped with `\`.
+
 ### Changed
+
 
 - Faster: a `javascript` step reads its script once instead of at every row
   (about 3x as fast at 1M rows), `join` (about 14% faster) and a `sql` step's
@@ -893,6 +903,13 @@ If you converted Hop pipelines with 0.8.16 or earlier, `hoppin hop import --diff
 
 ### Changed
 
+- **Outputs change:** `hop import` now matches Apache Hop in these cases.
+  Fixed String lengths count UTF-16 units, as Java does (an emoji takes two).
+  String fields added by String Operations, Strings Cut, Number Range and
+  Value Mapper get the length Hop gives them in a Text File Output that lists
+  no fields. A Formula result of `TODAY()` declared as a Number is the
+  spreadsheet day number, and a Timestamp constant written `yyyy-MM-dd ...`
+  is accepted; both used to reject the row.
 - Faster loads into SQLite (about 1.3x for 200k rows): whole numbers for columns with a declared type are passed as numbers.
 - Faster JSON Lines input (about 1.4x for 200k rows): lines are parsed on several threads, at the cost of about 20 MB more memory.
 - Faster CSV input and Apache Hop number conversion (group, filter and lookup over 1M rows about 1.1-1.25x).

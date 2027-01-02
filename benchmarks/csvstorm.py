@@ -22,6 +22,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -61,7 +62,9 @@ def main():
     p.add_argument('--csvstorm', required=True, type=Path, help='clone of utndatasystems/csvstorm')
     p.add_argument('--tool', choices=['hoppin', 'clevercsv'], default='hoppin')
     p.add_argument('--hoppin', default='hoppin')
-    p.add_argument('--hoppin-args', type=lambda s: s.split(), default=[])
+    p.add_argument('--hoppin-args', type=shlex.split, default=[],
+                   help='options for hoppin convert, quoted as in a shell: '
+                        '\'--structure auto --header-join " "\'')
     p.add_argument('--metrics', type=Path, help='clone of utndatasystems/agentic-parsing')
     p.add_argument('--output', type=Path, help='write per-case results as JSON')
     args = p.parse_args()

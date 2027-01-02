@@ -142,6 +142,15 @@ pub struct StepDef {
 }
 
 /// What a step does. Every text setting may use `${PARAMETER}`.
+/// `structure`, `header-join` and `skip-total-rows` of a `csv-input`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportLayout {
+    /// `auto`, or a rules file from `inspect --structure-out`.
+    pub structure: String,
+    pub header_join: Option<String>,
+    pub skip_total_rows: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepKind {
     ReferenceInput(Box<crate::reference::Input>),
@@ -187,6 +196,8 @@ pub enum StepKind {
         window: RecordWindow,
         /// Request headers when `file` is an https:// URL.
         headers: Vec<(String, String)>,
+        /// Read a report-style file by its layout.
+        report: Option<Box<ReportLayout>>,
     },
     ExcelInput {
         file: String,
