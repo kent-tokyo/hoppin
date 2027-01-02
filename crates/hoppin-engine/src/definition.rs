@@ -201,7 +201,8 @@ pub enum StepKind {
     },
     ExcelInput {
         file: String,
-        /// Select Calamine for XLSX; false uses the default row reader.
+        /// No longer used (`xlsx-reader = "calamine"`): `.xlsx` is read
+        /// with elixcee either way.
         xlsx_calamine: bool,
         /// Sheet name (`None`: the first sheet).
         sheet: Option<String>,

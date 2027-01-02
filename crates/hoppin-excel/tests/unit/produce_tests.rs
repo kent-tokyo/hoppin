@@ -1,6 +1,54 @@
 use std::path::PathBuf;
 
+use calamine::Xlsx;
+
 use super::*;
+
+/// The reference reader: Calamine's cell reader, which read `.xlsx`
+/// until elixcee's row reader took over.
+fn calamine_xlsx(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
+    let mut wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(read_err)?;
+    let names = wb.sheet_names();
+    let sheet = pick_sheet(&names, options.sheet.as_ref())?;
+    let date1904 = wb.has_1904_epoch();
+    if !meta(tx, names, &sheet, date1904, None) {
+        return Ok(());
+    }
+    let mut cells = wb.worksheet_cells_reader(&sheet).map_err(read_err)?;
+    let kinds: Vec<FormatKind> = cells
+        .styles()
+        .iter()
+        .map(|s| format_kind(s.number_format.as_ref()))
+        .collect();
+    let mut rows = RowBuilder::new(tx);
+    while let Some((cell, style)) = cells.next_cell_with_style_id().map_err(read_err)? {
+        let (r, c) = cell.get_position();
+        let kind = kinds.get(style).copied();
+        if !rows.push(r, c, convert_ref(cell.get_value(), kind, date1904)) {
+            return Ok(());
+        }
+    }
+    rows.flush();
+    Ok(())
+}
+
+fn format_kind(nf: Option<&calamine::NumberFormat>) -> FormatKind {
+    match nf {
+        None => FormatKind::General,
+        Some(n) if n.format_code.trim().is_empty() => n
+            .format_id
+            .and_then(builtin_kind)
+            .unwrap_or(FormatKind::General),
+        Some(n) => {
+            let k = classify(&n.format_code);
+            if k == FormatKind::General {
+                n.format_id.and_then(builtin_kind).unwrap_or(k)
+            } else {
+                k
+            }
+        }
+    }
+}
 
 /// Everything the producer sends for one sheet, errors as text.
 fn produce(read: impl FnOnce(&Tx) -> Result<(), ExcelError>) -> String {
@@ -67,10 +115,10 @@ fn row_reader_matches_calamine() {
                 sheet: Some(SheetRef::Index(sheet)),
                 ..ExcelOptions::default()
             };
-            let calamine = produce(|tx| xlsx_with(&path, &options, tx, Engine::Calamine));
-            let rows = produce(|tx| xlsx_with(&path, &options, tx, Engine::Rows));
+            let calamine = produce(|tx| calamine_xlsx(&path, &options, tx));
+            let rows = produce(|tx| xlsx(&path, &options, tx));
             assert_eq!(rows, calamine, "{name} sheet {sheet}");
-            let in_memory = produce(|tx| xlsx_bytes(&bytes, &options, tx, Engine::Rows));
+            let in_memory = produce(|tx| xlsx_bytes(&bytes, &options, tx));
             assert_eq!(in_memory, calamine, "{name} sheet {sheet} from memory");
             checked += 1;
         }
@@ -79,7 +127,7 @@ fn row_reader_matches_calamine() {
 }
 
 /// What elixcee's row reader sends for one sheet of the file at `path`,
-/// failing the test if it leaves the sheet to Calamine.
+/// failing the test if it can't open it.
 fn rows_only(path: &Path, sheet: &str) -> String {
     let options = ExcelOptions {
         sheet: Some(SheetRef::Name(sheet.into())),
@@ -93,7 +141,6 @@ fn rows_only(path: &Path, sheet: &str) -> String {
             tx,
             &|_| None,
         )
-        .expect("read without Calamine")
     })
 }
 
@@ -115,9 +162,8 @@ fn row_reader_is_used_when_the_names_cannot_be_listed() {
                 tx,
                 &|_| None,
             )
-            .expect("read without Calamine")
         });
-        let calamine = produce(|tx| xlsx_with(&path, &options, tx, Engine::Calamine));
+        let calamine = produce(|tx| calamine_xlsx(&path, &options, tx));
         assert_eq!(got, calamine, "sheet {index}");
     }
 }
@@ -161,7 +207,7 @@ fn row_reader_reads_sheet_names_that_differ_in_case() {
             sheet: Some(SheetRef::Name(sheet.into())),
             ..ExcelOptions::default()
         };
-        let calamine = produce(|tx| xlsx_with(&path, &options, tx, Engine::Calamine));
+        let calamine = produce(|tx| calamine_xlsx(&path, &options, tx));
         assert_eq!(rows, calamine, "{sheet}");
     }
 }
