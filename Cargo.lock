@@ -2299,7 +2299,6 @@ dependencies = [
  "hoppin-core",
  "hoppin-encoding",
  "memchr",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -4874,6 +4873,7 @@ version = "0.66.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25af06e8bdcf60aef54e1aae1f26aa586eabdd7692c5167e15f7d5906c9963ec"
 dependencies = [
+ "aws-lc-rs",
  "bitflags",
  "byteorder",
  "bytes",
@@ -4894,7 +4894,6 @@ dependencies = [
  "pkcs8",
  "rand 0.10.5",
  "rand_core 0.10.1",
- "ring",
  "rsa",
  "russh-cryptovec",
  "russh-util",
@@ -5063,7 +5062,6 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

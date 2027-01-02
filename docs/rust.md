@@ -27,8 +27,9 @@ command needs, such as the web UI. `cargo install hoppin` uses the defaults.
 
 `hoppin::data` (values, columns and rows) is always there. `pipeline` contains
 every reader and connector a definition can name, so it is much larger than
-`csv` or `excel` alone. `pipeline`,
-`db` and `hop` need a C compiler to build.
+`csv` or `excel` alone. `csv` and `excel` are pure Rust, with everything they
+depend on. `pipeline`, `db` and `hop` need a C compiler to build: see
+[what is not pure Rust](native-code.md).
 
 ## Run a pipeline
 

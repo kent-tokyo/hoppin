@@ -367,3 +367,101 @@ fn keyed_numeric_columns_keep_codes_exact_and_report_nulls_and_duplicates() {
     assert_eq!(report.null_counts[3]["before"], 1);
     assert_eq!(report.null_counts[3]["after"], 0);
 }
+
+/// Every key twice or once, out of order, with values of several lengths.
+fn unsorted(rows: u64, seed: u64, repeat: bool) -> String {
+    let mut text = String::from("id,branch,memo\n");
+    for n in 0..rows {
+        let n = (n * 7919 + seed) % rows;
+        let id = if repeat { n % (rows * 9 / 10) } else { n };
+        let memo = "支".repeat((n % 50) as usize);
+        text.push_str(&format!(
+            "{id},\"b,{}\",{memo}{}\n",
+            n % 3,
+            u64::from(n % 97 == seed)
+        ));
+    }
+    text
+}
+
+fn keyed_within(
+    a: &Path,
+    b: &Path,
+    duplicates: bool,
+    memory: usize,
+) -> Result<serde_json::Value, String> {
+    let keys = ["branch".to_string(), "id".to_string()];
+    let options = Options {
+        report_duplicates: duplicates,
+        ..Default::default()
+    };
+    let policy = ComparePolicy::default();
+    keyed::compare_keyed_within(a, b, b',', &keys, &options, &policy, memory).map(|r| r.json())
+}
+
+#[test]
+fn rows_sorted_on_disk_compare_as_those_in_memory() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("before.csv");
+    let b = temp.path().join("after.csv");
+    for repeat in [false, true] {
+        std::fs::write(&a, unsorted(3000, 1, repeat)).unwrap();
+        std::fs::write(&b, unsorted(2900, 2, repeat)).unwrap();
+        let in_memory = keyed_within(&a, &b, true, usize::MAX).unwrap();
+        assert!(in_memory["differences"].as_u64().unwrap() > 20);
+        assert_eq!(in_memory["duplicate_before"].as_u64().unwrap() > 0, repeat);
+        // One row a run, a few, and only the larger file on the disk.
+        for memory in [1, 20_000, 340_000] {
+            assert_eq!(keyed_within(&a, &b, true, memory).unwrap(), in_memory);
+            assert_eq!(
+                keyed_within(&a, &b, false, memory),
+                keyed_within(&a, &b, false, usize::MAX)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_first_fault_of_unsorted_files_is_reported() {
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("before.csv");
+    let b = temp.path().join("after.csv");
+    let good = "id,branch,memo\n1,x,\n2,x,\n";
+    let cases = [
+        // A repeated key before a row without one, and the other way round.
+        (
+            "id,branch,memo\n9,x,\n1,x,\n9,x,\n1,x,\n,x,\n",
+            good,
+            "before.csv: duplicate key on data row 3",
+        ),
+        (
+            "id,branch,memo\n9,x,\n,x,\n9,x,\n",
+            good,
+            "before.csv: empty key on data row 2",
+        ),
+        // The first file's faults come first, then the second's.
+        (
+            "id,branch,memo\n9,x,\n9,x,\n",
+            "id,branch,memo\n,x,\n",
+            "before.csv: duplicate key on data row 2",
+        ),
+        (
+            good,
+            "id,branch,memo\n9,x,\n9,x,\n,x,\n",
+            "after.csv: duplicate key on data row 2",
+        ),
+        (
+            good,
+            "id,branch,memo\n9,x,\n,x,\n",
+            "after.csv: empty key on data row 2",
+        ),
+    ];
+    for (before, after, expected) in cases {
+        std::fs::write(&a, before).unwrap();
+        std::fs::write(&b, after).unwrap();
+        for memory in [1, usize::MAX] {
+            let error = keyed_within(&a, &b, false, memory).unwrap_err();
+            assert!(error.ends_with(expected), "{error}");
+        }
+    }
+}

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [Pure Rust, and what is not](docs/native-code.md): which dependencies still
+  contain C or assembly, and why.
+
+### Changed
+
+- The library features `csv` and `excel` (crates `hoppin-csv` and
+  `hoppin-excel`) are pure Rust, dependencies included: they no longer need
+  SQLite. `compare-csv --key` sorts the rows itself instead of through a
+  temporary SQLite database, and is about 10x as fast at 1M rows (1.1 s
+  instead of 11.9 s). Reports are unchanged.
+- One cryptography library instead of two: PostgreSQL, MySQL and SFTP
+  connections use AWS-LC, as the other connections do, and `ring` is no longer
+  built in.
+- The container image no longer installs OpenSSL and SQLite packages, which
+  Hoppin did not use.
+
 ## [0.8.44] - 2027-01-02
 
 **Outputs change:** some outputs of `hop import` differ from 0.8.43, because they

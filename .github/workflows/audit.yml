@@ -6,12 +6,13 @@ name: Audit
 on:
   push:
     branches: [main]
-    paths: ["**/Cargo.toml", "Cargo.lock", ".cargo/audit.toml"]
+    paths: ["**/Cargo.toml", "Cargo.lock", ".cargo/audit.toml", "scripts/check_native.py"]
   pull_request:
     paths:
       - "**/Cargo.toml"
       - "Cargo.lock"
       - ".cargo/audit.toml"
+      - "scripts/check_native.py"
       - ".github/workflows/audit.yml"
   schedule:
     - cron: "0 19 * * 0" # Monday 04:00 JST
@@ -27,6 +28,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Hoppin is meant to be pure Rust: docs/native-code.md.
+      - name: Dependencies with native code
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_check_native.py' -v
+          python3 scripts/check_native.py
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-audit

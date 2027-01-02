@@ -1,10 +1,11 @@
-//! Compare CSV records in order or by a disk-backed key.
+//! Compare CSV records in order or by key.
 
 use hoppin_encoding::{DecodeReader, ErrorMode, TextEncoding};
 use std::io::Read;
 use std::path::Path;
 
 mod keyed;
+mod rows;
 mod rules;
 mod sorted;
 use keyed::{KeyedInputs, open_keyed};

@@ -18,9 +18,9 @@ Usage:
 
 Both files must have a header and the same header names in the same order.
 Rows and fields are compared as text in order, without type inference or
-sorting. With --key, rows are matched by one or more named columns using a
-disk-backed index; --sorted uses a streaming merge for sorted keys. Empty keys
-are errors. JSON reports duplicate keys in keyed modes. CSV quoting
+sorting. With --key, rows are matched by one or more named columns,
+sorted on disk when large; --sorted uses a streaming merge for sorted keys.
+Empty keys are errors. JSON reports duplicate keys in keyed modes. CSV quoting
 and embedded newlines are parsed. Empty quoted and
 unquoted fields are equal. Output shows at most 20 differences; comparison
 continues through both files. Values in reports may contain sensitive data;

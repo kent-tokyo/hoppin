@@ -37,7 +37,7 @@ sqlx = { version = "0.9", default-features = false, features = [
     "mysql-rsa",
     "sqlite",
     "runtime-tokio",
-    "tls-rustls-ring-webpki",
+    "tls-rustls-aws-lc-rs",
     "chrono",
     "json",
 ] }
