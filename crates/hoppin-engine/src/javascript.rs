@@ -329,7 +329,8 @@ function truncDate(date, level) {
         let Js::Object(math) = context.get_property(global, &key("Math")?)? else {
             return Err(RuntimeError::Invariant("Math is an object"));
         };
-        let functions: [(&str, fn(f64) -> f64); 12] = [
+        type Function = fn(f64) -> f64;
+        let functions: [(&str, Function); 12] = [
             ("acos", f64::acos),
             ("asin", f64::asin),
             ("atan", f64::atan),
