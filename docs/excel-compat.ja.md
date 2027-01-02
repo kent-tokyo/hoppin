@@ -2,6 +2,8 @@
 
 [English](excel-compat.md)
 
+このページは読み込み機能を作る前の調査です。現在の Hoppin は `.xlsx` と `.xlsm` を [elixcee](https://github.com/kent-tokyo/elixcee) で読みます。`.xls`・`.xlsb`・`.ods` は引き続き Calamine です。
+
 Apache Hop の Excel 処理（Microsoft Excel input / Excel writer）は Apache POI を使っている。Hoppin の Excel 読み込み（0.2.0、`hoppin-excel`）は [Calamine](https://github.com/tafia/calamine) を使う。このページでは、POI（つまり Hop）が読めない、または正しく扱えないファイルを挙げ、Calamine で読めるか、Hoppin が上に何を足す必要があるかをまとめる。結果表は、断り書きのある行を除き、すべて実際に読ませて確かめた。
 
 ## まとめ

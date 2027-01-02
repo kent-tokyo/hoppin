@@ -266,15 +266,9 @@ fn excel_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, S
     let engine = e
         .text_of("spreadsheet_type")
         .or_else(|| e.text_of("excel_type"));
-    let xlsx_calamine = engine == Some("POI");
     if let Some(engine) = engine {
         note(format!(
-            "Excel reader {engine}: XLSX uses {}; other Excel formats use Hoppin's format-specific reader; compare results with Hop",
-            if xlsx_calamine {
-                "Calamine"
-            } else {
-                "the default row reader with Calamine fallback"
-            }
+            "Excel reader {engine}: Hoppin reads each Excel format with its own reader; compare results with Hop"
         ));
     }
     if yes(e, "stop_on_empty") == Some(true) {
@@ -360,7 +354,7 @@ fn excel_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, S
         columns,
         text_columns,
         file,
-        xlsx_calamine,
+        xlsx_calamine: false,
         sheet,
         header_row: Some(if header { row } else { 0 }),
         range,

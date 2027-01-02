@@ -2,6 +2,8 @@
 
 [日本語](excel-compat.ja.md)
 
+This page is the study made before the reader was written. Since then, Hoppin reads `.xlsx` and `.xlsm` with [elixcee](https://github.com/kent-tokyo/elixcee); `.xls`, `.xlsb` and `.ods` still use Calamine.
+
 Apache Hop reads Excel through Apache POI (Microsoft Excel input / Excel writer). Hoppin's Excel reader (0.2.0, `hoppin-excel`) is built on [Calamine](https://github.com/tafia/calamine). This page lists the files POI (and so Hop) fails on or handles badly, whether Calamine handles them, and what Hoppin has to add on top. Every row of the results table was run, not just read about, except where it says otherwise.
 
 ## Summary

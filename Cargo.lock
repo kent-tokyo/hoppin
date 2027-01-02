@@ -1537,13 +1537,15 @@ dependencies = [
 
 [[package]]
 name = "elixcee"
-version = "1.4.0"
+version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e81f8576cb7c3c3f8ce61e0233f551273f360d7231943b2e6b9ca8082bf63a06"
+checksum = "6e57468d0856ba10048a49749777ad53c515253438e9b1737be8ba004da21992"
 dependencies = [
  "crc32fast",
  "elixcee-types",
+ "elixcee-vba",
  "flate2",
+ "foldhash 0.2.0",
  "libc",
  "memchr",
  "regex",
@@ -1553,12 +1555,22 @@ dependencies = [
 
 [[package]]
 name = "elixcee-types"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e298a0f0a974afdb75f8832eb3fb82e98d1d42bc2d7bf5d116dc4d120799d652"
+checksum = "3db69762c2233d2ce2069a6362729745f698dd0ca5c3c7c33ea9834529807bac"
 dependencies = [
  "ecow",
  "thin-vec",
+]
+
+[[package]]
+name = "elixcee-vba"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a95a1ccd86a4fba35a37b45359cd6f94b949364ca626ff3dc12559c5691a87a0"
+dependencies = [
+ "elixcee-types",
+ "foldhash 0.2.0",
 ]
 
 [[package]]

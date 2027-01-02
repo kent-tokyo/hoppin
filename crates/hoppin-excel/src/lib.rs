@@ -109,7 +109,8 @@ impl FromStr for HeaderRow {
 /// Options for [`ExcelReader`].
 #[derive(Clone, Default)]
 pub struct ExcelOptions {
-    /// Use Calamine directly for XLSX files instead of the default row reader.
+    /// No longer used: every `.xlsx` file is read with elixcee. Kept so
+    /// that existing settings (`xlsx-reader = "calamine"`) still work.
     pub xlsx_calamine: bool,
     /// `None`: the first sheet.
     pub sheet: Option<SheetRef>,
@@ -384,8 +385,8 @@ impl ExcelReader {
         let mut decrypted = None;
         match format {
             FileFormat::EncryptedOoxml => {
-                // The encrypted file, the decrypted package and Calamine's
-                // reading of it are in memory together.
+                // The encrypted file, the decrypted package and the reading
+                // of it are in memory together.
                 produce::check_memory(&options, std::fs::metadata(&path)?.len().saturating_mul(3))?;
                 let (inner, bytes) = decrypt(&path, options.password.as_ref())?;
                 format = inner;

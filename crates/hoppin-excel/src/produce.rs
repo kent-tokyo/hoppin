@@ -9,9 +9,7 @@ use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::mpsc::SyncSender;
 
-use calamine::{
-    Data, DataRef, ExcelDateTime, Ods, Reader, Xls, XlsOptions, Xlsb, Xlsx, open_workbook,
-};
+use calamine::{Data, DataRef, ExcelDateTime, Ods, Reader, Xls, XlsOptions, Xlsb, open_workbook};
 use elixcee::reader::rows::{self, CellMeta, RowReader, RowReaderOptions};
 use elixcee::reader::{ReadLimits, SheetCell};
 use hoppin_core::date::{parse_date, parse_timestamp};
@@ -298,29 +296,11 @@ fn text(s: &str) -> Cell {
     }
 }
 
-fn format_kind(nf: Option<&calamine::NumberFormat>) -> FormatKind {
-    match nf {
-        None => FormatKind::General,
-        Some(n) if n.format_code.trim().is_empty() => n
-            .format_id
-            .and_then(builtin_kind)
-            .unwrap_or(FormatKind::General),
-        Some(n) => {
-            let k = classify(&n.format_code);
-            if k == FormatKind::General {
-                n.format_id.and_then(builtin_kind).unwrap_or(k)
-            } else {
-                k
-            }
-        }
-    }
-}
-
 /// Reads a workbook decrypted in memory (`.xlsx` or `.xlsb`).
 pub(crate) fn run_decrypted(bytes: Vec<u8>, format: FileFormat, options: &ExcelOptions, tx: &Tx) {
     let cursor = Cursor::new(bytes.as_slice());
     let result = match format {
-        FileFormat::Xlsx => xlsx_bytes(&bytes, options, tx, xlsx_engine(options)),
+        FileFormat::Xlsx => xlsx_bytes(&bytes, options, tx),
         FileFormat::Xlsb => Xlsb::new(cursor)
             .map_err(read_err)
             .and_then(|wb| xlsb_from(wb, options, tx)),
@@ -331,68 +311,24 @@ pub(crate) fn run_decrypted(bytes: Vec<u8>, format: FileFormat, options: &ExcelO
     }
 }
 
-/// Which library reads `.xlsx` cells: elixcee's row reader, with Calamine
-/// as the fallback, or Calamine alone (tests compare the two).
-#[derive(Clone, Copy, PartialEq)]
-enum Engine {
-    Rows,
-    Calamine,
-}
-
-fn xlsx_engine(options: &ExcelOptions) -> Engine {
-    if options.xlsx_calamine {
-        Engine::Calamine
-    } else {
-        Engine::Rows
-    }
-}
-
 fn xlsx(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
-    xlsx_with(path, options, tx, xlsx_engine(options))
-}
-
-fn xlsx_with(
-    path: &Path,
-    options: &ExcelOptions,
-    tx: &Tx,
-    engine: Engine,
-) -> Result<(), ExcelError> {
     let scan = |sheet: &str| layout::xlsx_layout(BufReader::new(File::open(path).ok()?), sheet);
-    if engine == Engine::Rows {
-        let names = || rows::sheet_names(path);
-        let open = |sheet: Option<&str>| RowReader::open(path, sheet, row_reader_options());
-        if let Some(result) = xlsx_rows(names, open, options, tx, &scan) {
-            return result;
-        }
-    }
-    let wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(read_err)?;
-    xlsx_from(wb, options, tx, &scan)
+    let names = || rows::sheet_names(path);
+    let open = |sheet: Option<&str>| RowReader::open(path, sheet, row_reader_options());
+    xlsx_rows(names, open, options, tx, &scan)
 }
 
-/// [`xlsx_with`] for a workbook in memory (decrypted).
-fn xlsx_bytes(
-    bytes: &[u8],
-    options: &ExcelOptions,
-    tx: &Tx,
-    engine: Engine,
-) -> Result<(), ExcelError> {
+/// [`xlsx`] for a workbook in memory (decrypted).
+fn xlsx_bytes(bytes: &[u8], options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     let scan = |sheet: &str| layout::xlsx_layout(Cursor::new(bytes), sheet);
-    if engine == Engine::Rows {
-        let names = || rows::sheet_names_from_reader(Cursor::new(bytes));
-        let open = |sheet: Option<&str>| {
-            RowReader::open_bytes(bytes.to_vec(), sheet, row_reader_options())
-        };
-        if let Some(result) = xlsx_rows(names, open, options, tx, &scan) {
-            return result;
-        }
-    }
-    Xlsx::new(Cursor::new(bytes))
-        .map_err(read_err)
-        .and_then(|wb| xlsx_from(wb, options, tx, &scan))
+    let names = || rows::sheet_names_from_reader(Cursor::new(bytes));
+    let open =
+        |sheet: Option<&str>| RowReader::open_bytes(bytes.to_vec(), sheet, row_reader_options());
+    xlsx_rows(names, open, options, tx, &scan)
 }
 
 /// elixcee's streaming reader without its size limits: the workbook is
-/// streamed row by row, as Calamine's cell reader does.
+/// streamed row by row.
 fn row_reader_options() -> RowReaderOptions {
     RowReaderOptions {
         limits: ReadLimits {
@@ -409,34 +345,23 @@ fn row_reader_options() -> RowReaderOptions {
     }
 }
 
-/// Reads an `.xlsx` sheet with elixcee's row reader, which is faster than
-/// Calamine's cell reader. `None` when it can't open the workbook: the
-/// caller then reads with Calamine, which reports any error.
+/// Reads an `.xlsx` sheet with elixcee's row reader.
 fn xlsx_rows(
     names: impl FnOnce() -> Result<Vec<String>, String>,
     open: impl Fn(Option<&str>) -> Result<RowReader, String>,
     options: &ExcelOptions,
     tx: &Tx,
     scan: &dyn Fn(&str) -> Option<Layout>,
-) -> Option<Result<(), ExcelError>> {
+) -> Result<(), ExcelError> {
     // `sheet_names` refuses a workbook with a worksheet over 256 MiB of XML
-    // and takes no limits (elixcee 1.4.0); the row reader gives them too.
-    let names = names()
-        .or_else(|_| open(None).map(|r| r.sheet_names().to_vec()))
-        .ok()?;
-    let sheet = match pick_sheet(&names, options.sheet.as_ref()) {
-        Ok(sheet) => sheet,
-        Err(e) => return Some(Err(e)),
+    // and takes no limits (elixcee 1.11.0); the row reader gives them too.
+    let names = match names() {
+        Ok(names) => names,
+        Err(_) => open(None).map_err(read_err)?.sheet_names().to_vec(),
     };
-    let mut reader = open(Some(&sheet)).ok()?;
-    Some(xlsx_rows_from(
-        &mut reader,
-        names,
-        &sheet,
-        options,
-        tx,
-        scan,
-    ))
+    let sheet = pick_sheet(&names, options.sheet.as_ref())?;
+    let mut reader = open(Some(&sheet)).map_err(read_err)?;
+    xlsx_rows_from(&mut reader, names, &sheet, options, tx, scan)
 }
 
 fn xlsx_rows_from(
@@ -505,7 +430,7 @@ fn xlsx_rows_from(
                 }
             });
         }
-        // Calamine sends no row without cells.
+        // A row element without cells is no row.
         if cells.is_empty() {
             continue;
         }
@@ -570,44 +495,6 @@ fn convert_sheet_cell(
         SheetCell::Bool(b) => Cell::Bool(b),
         SheetCell::Error(e) => Cell::Error(e.to_string()),
     }
-}
-
-fn xlsx_from<RS: Read + Seek>(
-    mut wb: Xlsx<RS>,
-    options: &ExcelOptions,
-    tx: &Tx,
-    scan: &dyn Fn(&str) -> Option<Layout>,
-) -> Result<(), ExcelError> {
-    let names = wb.sheet_names();
-    let sheet = pick_sheet(&names, options.sheet.as_ref())?;
-    let date1904 = wb.has_1904_epoch();
-    let layout =
-        if wants_layout(options) {
-            Some(scan(&sheet).ok_or_else(|| {
-                ExcelError::Read(format!("can't read the layout of sheet `{sheet}`"))
-            })?)
-        } else {
-            None
-        };
-    if !meta(tx, names, &sheet, date1904, layout) {
-        return Ok(());
-    }
-    let mut cells = wb.worksheet_cells_reader(&sheet).map_err(read_err)?;
-    let kinds: Vec<FormatKind> = cells
-        .styles()
-        .iter()
-        .map(|s| format_kind(s.number_format.as_ref()))
-        .collect();
-    let mut rows = RowBuilder::new(tx);
-    while let Some((cell, style)) = cells.next_cell_with_style_id().map_err(read_err)? {
-        let (r, c) = cell.get_position();
-        let kind = kinds.get(style).copied();
-        if !rows.push(r, c, convert_ref(cell.get_value(), kind, date1904)) {
-            return Ok(());
-        }
-    }
-    rows.flush();
-    Ok(())
 }
 
 fn xlsb(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
