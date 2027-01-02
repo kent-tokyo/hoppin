@@ -22,10 +22,15 @@ use sqlparser::ast::{
 use sqlparser::dialect::SQLiteDialect;
 use sqlparser::parser::Parser;
 
-use super::values::{self, Calc, Places, Sum, name_columns};
+use super::values::{self, Calc, Conversion, Places, Sum, name_columns};
 use crate::blocking::{Sort, SortKey};
 use crate::spill::{Key, Run, RunReader, row_size};
 use crate::transform::{Rows, Transform};
+
+mod window;
+
+/// Rows kept before guessing how many groups there will be.
+const SAMPLE: u64 = 100_000;
 
 /// The longest `ORDER BY ... LIMIT` result kept while the rows are read.
 const MOST_FIRST: usize = 100_000;
@@ -60,6 +65,83 @@ enum Node {
     Or(Box<Node>, Box<Node>),
     Not(Box<Node>),
     IsNull(bool, Box<Node>),
+    Case(Vec<(Node, Node)>, Option<Box<Node>>),
+    Like(Box<Node>, Vec<Tok>),
+    Concat(Box<Node>, Box<Node>),
+    /// `hop_cast`, by conversion.
+    Cast(usize, Box<Node>),
+    /// `hop_text`, with its second argument.
+    TextOf(i64, Box<Node>),
+    /// `hop_dec_of`.
+    DecOf(Box<Node>),
+    /// `hop_float`.
+    Float(Box<Node>),
+    /// In `HAVING`: a value of the group, by position.
+    Group(usize),
+}
+
+/// A piece of a `LIKE` pattern.
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Any,
+    One,
+    Lit(char),
+}
+
+/// SQLite takes no longer pattern.
+const MAX_PATTERN: usize = 50_000;
+
+/// `None` for a pattern that matches nothing: it ends with the escape.
+fn pattern(p: &str, escape: Option<char>) -> Option<Vec<Tok>> {
+    // SQLite reads text up to a NUL.
+    let mut chars = p.split('\0').next().unwrap_or_default().chars();
+    let mut out = Vec::new();
+    while let Some(c) = chars.next() {
+        out.push(if Some(c) == escape {
+            Tok::Lit(chars.next()?)
+        } else if c == '%' {
+            Tok::Any
+        } else if c == '_' {
+            Tok::One
+        } else {
+            Tok::Lit(c)
+        });
+    }
+    Some(out)
+}
+
+/// `LIKE`, with letters of different case being different.
+fn like(text: &str, pattern: &[Tok]) -> bool {
+    let text = text.split('\0').next().unwrap_or_default();
+    let (mut t, mut p) = (text.chars(), 0);
+    // Where to go on after the last `%`, should what follows it not fit.
+    let mut again: Option<(std::str::Chars<'_>, usize)> = None;
+    loop {
+        if pattern.get(p) == Some(&Tok::Any) {
+            p += 1;
+            again = Some((t.clone(), p));
+            continue;
+        }
+        let mut next = t.clone();
+        let fits = match (next.next(), pattern.get(p)) {
+            (None, None) => return true,
+            (None, Some(_)) => return false,
+            (Some(_), Some(Tok::One)) => true,
+            (Some(c), Some(Tok::Lit(l))) => c == *l,
+            (Some(_), _) => false,
+        };
+        if fits {
+            t = next;
+            p += 1;
+            continue;
+        }
+        let Some((from, at)) = &mut again else {
+            return false;
+        };
+        from.next();
+        t = from.clone();
+        p = *at;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +204,11 @@ pub(super) struct Plan {
     limit: Option<u64>,
     offset: u64,
     calcs: Vec<Calc>,
+    conversions: Vec<Conversion>,
+    /// `HAVING`, and what it reads of a group.
+    having: Option<(Node, Vec<Item>)>,
+    /// Set for a query with window functions, which has no `items`.
+    window: Option<Box<window::Window>>,
     /// Of the columns loaded, in order.
     columns: Vec<DataType>,
     names: Vec<(String, DataType)>,
@@ -131,6 +218,7 @@ pub(super) struct Plan {
 /// What the translation needs to know about the compiled query.
 struct Read<'a> {
     calcs: &'a [Calc],
+    conversions: &'a [Conversion],
     /// The columns of a row: table alias and name in the query (`r0`, `c3`)
     /// and type.
     columns: &'a [(String, String, DataType)],
@@ -190,33 +278,125 @@ impl Read<'_> {
                             .collect::<Option<Vec<_>>>()?;
                         (Node::Calc(i, args), Some(kind_of(c.ty)))
                     }
+                    "hop_cast" => {
+                        let [Expr::Value(v), x] = args[..] else {
+                            return None;
+                        };
+                        let ast::Value::Number(n, false) = &v.value else {
+                            return None;
+                        };
+                        let i: usize = n.parse().ok()?;
+                        let to = self.conversions.get(i)?.to;
+                        (Node::Cast(i, Box::new(self.node(x)?.0)), Some(kind_of(to)))
+                    }
+                    "hop_text" => {
+                        let [x, scale] = args[..] else {
+                            return None;
+                        };
+                        (
+                            Node::TextOf(signed(scale)?, Box::new(self.node(x)?.0)),
+                            Some(Kind::Text),
+                        )
+                    }
+                    "hop_dec_of" | "hop_float" => {
+                        let [x] = args[..] else {
+                            return None;
+                        };
+                        let x = Box::new(self.node(x)?.0);
+                        if name == "hop_float" {
+                            (Node::Float(x), Some(Kind::Real))
+                        } else {
+                            (Node::DecOf(x), Some(Kind::Blob))
+                        }
+                    }
                     _ => return None,
                 }
+            }
+            // Written by the compiler for whole numbers and text.
+            Expr::Cast {
+                kind: ast::CastKind::Cast,
+                expr,
+                data_type: ast::DataType::Text,
+                format: None,
+                ..
+            } => {
+                let (x, k) = self.node(expr)?;
+                if !matches!(k, None | Some(Kind::Text | Kind::Int)) {
+                    return None;
+                }
+                let empty = Node::Lit(Sql::Text(String::new()));
+                (Node::Concat(Box::new(x), Box::new(empty)), Some(Kind::Text))
+            }
+            Expr::Case {
+                operand: None,
+                conditions,
+                else_result,
+                ..
+            } => {
+                let mut kind = None;
+                let mut one = |(node, k): (Node, Option<Kind>)| {
+                    if k.is_some() && kind.is_some() && k != kind {
+                        return None;
+                    }
+                    kind = kind.or(k);
+                    Some(node)
+                };
+                let arms = conditions
+                    .iter()
+                    .map(|w| {
+                        let (c, k) = self.node(&w.condition)?;
+                        Some((*truth(c, k)?, one(self.node(&w.result)?)?))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let other = match else_result {
+                    Some(e) => Some(Box::new(one(self.node(e)?)?)),
+                    None => None,
+                };
+                (Node::Case(arms, other), kind)
+            }
+            Expr::Like {
+                negated,
+                any: false,
+                expr,
+                pattern: p,
+                escape_char,
+            } => {
+                let (x, k) = self.node(expr)?;
+                let Expr::Value(v) = &**p else {
+                    return None;
+                };
+                let ast::Value::SingleQuotedString(p) = &v.value else {
+                    return None;
+                };
+                if !matches!(k, None | Some(Kind::Text | Kind::Int)) || p.len() > MAX_PATTERN {
+                    return None;
+                }
+                let escape = match escape_char.as_deref() {
+                    None => None,
+                    Some(Expr::Value(v)) => match &v.value {
+                        ast::Value::SingleQuotedString(e) => {
+                            let mut c = e.chars();
+                            match (c.next(), c.next()) {
+                                (Some(c), None) if !matches!(c, '%' | '_' | '\0') => Some(c),
+                                _ => return None,
+                            }
+                        }
+                        _ => return None,
+                    },
+                    Some(_) => return None,
+                };
+                let node = Node::Like(Box::new(x), self::pattern(p, escape)?);
+                let node = if *negated {
+                    Node::Not(Box::new(node))
+                } else {
+                    node
+                };
+                (node, Some(Kind::Int))
             }
             Expr::BinaryOp { left, op, right } => {
                 let (a, ka) = self.node(left)?;
                 let (b, kb) = self.node(right)?;
-                let cmp = match op {
-                    Bin::And => {
-                        return Some((Node::And(truth(a, ka)?, truth(b, kb)?), Some(Kind::Int)));
-                    }
-                    Bin::Or => {
-                        return Some((Node::Or(truth(a, ka)?, truth(b, kb)?), Some(Kind::Int)));
-                    }
-                    Bin::Eq => Cmp::Eq,
-                    Bin::NotEq => Cmp::Ne,
-                    Bin::Lt => Cmp::Lt,
-                    Bin::LtEq => Cmp::Le,
-                    Bin::Gt => Cmp::Gt,
-                    Bin::GtEq => Cmp::Ge,
-                    _ => return None,
-                };
-                if let (Some(x), Some(y)) = (ka, kb)
-                    && x != y
-                {
-                    return None;
-                }
-                (Node::Cmp(cmp, Box::new(a), Box::new(b)), Some(Kind::Int))
+                combined(op, a, ka, b, kb)?
             }
             Expr::UnaryOp {
                 op: UnaryOperator::Not,
@@ -270,9 +450,104 @@ impl Read<'_> {
         self.key(e, group)
     }
 
+    /// A `HAVING` condition, whose aggregates and grouping expressions are
+    /// added to `read`.
+    fn having(
+        &self,
+        e: &Expr,
+        group: &[Node],
+        read: &mut Vec<Item>,
+    ) -> Option<(Node, Option<Kind>)> {
+        let mut side = |e: &Expr| self.having(e, group, read);
+        Some(match e {
+            Expr::Nested(x) => side(x)?,
+            Expr::Value(_) => self.node(e)?,
+            // A decimal written in the query.
+            Expr::Function(f) if f.name.to_string() == "hop_dec" => self.node(e)?,
+            Expr::BinaryOp { left, op, right } => {
+                let (a, ka) = side(left)?;
+                let (b, kb) = side(right)?;
+                combined(op, a, ka, b, kb)?
+            }
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => {
+                let (a, k) = side(expr)?;
+                (Node::Not(truth(a, k)?), Some(Kind::Int))
+            }
+            Expr::IsNull(x) | Expr::IsNotNull(x) => {
+                let negated = matches!(e, Expr::IsNotNull(_));
+                (Node::IsNull(negated, Box::new(side(x)?.0)), Some(Kind::Int))
+            }
+            _ => {
+                let item = self.aggregate(e, group)?;
+                let kind = match &item {
+                    Item::Agg(Aggregate::CountRows | Aggregate::Count, _) => Some(Kind::Int),
+                    Item::Agg(Aggregate::Min | Aggregate::Max, Some(Node::Col(i))) => {
+                        Some(kind_of(self.columns[*i].2))
+                    }
+                    // A sum is a whole number or a decimal, as what it adds.
+                    Item::Agg(Aggregate::Sum, Some(Node::Col(i))) => match self.columns[*i].2 {
+                        DataType::Integer => Some(Kind::Int),
+                        DataType::Decimal { .. } => Some(Kind::Blob),
+                        _ => return None,
+                    },
+                    Item::Agg(Aggregate::Avg, _) => Some(Kind::Blob),
+                    Item::Key(i) => match &group[*i] {
+                        Node::Col(c) => Some(kind_of(self.columns[*c].2)),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                read.push(item);
+                (Node::Group(read.len() - 1), kind)
+            }
+        })
+    }
+
     fn key(&self, e: &Expr, group: &[Node]) -> Option<Item> {
         let node = self.node(e)?.0;
         group.iter().position(|g| *g == node).map(Item::Key)
+    }
+}
+
+/// `a op b`, for the operators that are read.
+fn combined(
+    op: &Bin,
+    a: Node,
+    ka: Option<Kind>,
+    b: Node,
+    kb: Option<Kind>,
+) -> Option<(Node, Option<Kind>)> {
+    let cmp = match op {
+        Bin::And => return Some((Node::And(truth(a, ka)?, truth(b, kb)?), Some(Kind::Int))),
+        Bin::Or => return Some((Node::Or(truth(a, ka)?, truth(b, kb)?), Some(Kind::Int))),
+        Bin::Eq => Cmp::Eq,
+        Bin::NotEq => Cmp::Ne,
+        Bin::Lt => Cmp::Lt,
+        Bin::LtEq => Cmp::Le,
+        Bin::Gt => Cmp::Gt,
+        Bin::GtEq => Cmp::Ge,
+        _ => return None,
+    };
+    if let (Some(x), Some(y)) = (ka, kb)
+        && x != y
+    {
+        return None;
+    }
+    Some((Node::Cmp(cmp, Box::new(a), Box::new(b)), Some(Kind::Int)))
+}
+
+/// A whole number, which may be below zero.
+fn signed(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Nested(x) => signed(x),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => signed(expr).map(|n| -n),
+        e => number(e).and_then(|n| i64::try_from(n).ok()),
     }
 }
 
@@ -326,12 +601,32 @@ fn cut<'a>(
         .map(|(n, row)| row.map(|row| Row { row: n, ..row }))
 }
 
+/// Whether `n` has a calculation or conversion, which can fail.
 fn has_calc(n: &Node) -> bool {
+    matches!(n, Node::Calc(..) | Node::Cast(..) | Node::TextOf(..))
+        || children(n).into_iter().any(has_calc)
+}
+
+/// The nodes `n` is made of.
+fn children(n: &Node) -> Vec<&Node> {
     match n {
-        Node::Calc(..) => true,
-        Node::Col(_) | Node::Lit(_) => false,
-        Node::Cmp(_, a, b) | Node::And(a, b) | Node::Or(a, b) => has_calc(a) || has_calc(b),
-        Node::Not(a) | Node::IsNull(_, a) => has_calc(a),
+        Node::Col(_) | Node::Lit(_) | Node::Group(_) => Vec::new(),
+        Node::Calc(_, args) => args.iter().collect(),
+        Node::Cmp(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::Concat(a, b) => {
+            vec![a, b]
+        }
+        Node::Not(a)
+        | Node::IsNull(_, a)
+        | Node::Like(a, _)
+        | Node::Cast(_, a)
+        | Node::TextOf(_, a)
+        | Node::DecOf(a)
+        | Node::Float(a) => vec![a],
+        Node::Case(arms, other) => arms
+            .iter()
+            .flat_map(|(c, v)| [c, v])
+            .chain(other.as_deref())
+            .collect(),
     }
 }
 
@@ -455,6 +750,7 @@ impl Plan {
     pub(super) fn read(
         sql: &str,
         calcs: &[Calc],
+        conversions: &[Conversion],
         used: &[Vec<(String, DataType)>],
         names: Vec<(String, DataType)>,
     ) -> Option<Plan> {
@@ -480,7 +776,7 @@ impl Plan {
         let [from] = &s.from[..] else {
             return None;
         };
-        if s.having.is_some() || !s.named_window.is_empty() {
+        if !s.named_window.is_empty() {
             return None;
         }
         let distinct = match &s.distinct {
@@ -488,9 +784,15 @@ impl Plan {
             Some(ast::Distinct::Distinct) => true,
             Some(_) => return None,
         };
+        if window::reads_window(&s) {
+            let order = read_order(order_by.as_ref(), out.len())?;
+            let (limit, offset) = read_limit(limit_clause.as_ref())?;
+            return window::read(&s, order, limit, offset, calcs, conversions, used, names);
+        }
         let (columns, join) = source(from, used)?;
         let read = Read {
             calcs,
+            conversions,
             columns: &columns,
         };
         let filter = match &s.selection {
@@ -537,53 +839,26 @@ impl Plan {
             })
             .collect::<Option<Vec<_>>>()?;
 
-        let mut order = Vec::new();
-        if let Some(o) = &order_by {
-            let OrderByKind::Expressions(e) = &o.kind else {
-                return None;
-            };
-            for o in e {
-                let index = usize::try_from(number(&o.expr)?).ok()?.checked_sub(1)?;
-                let desc = match o.options.sort {
-                    None | Some(OrderBySort::Asc) => false,
-                    Some(OrderBySort::Desc) => true,
-                    Some(_) => return None,
-                };
-                // NULL is the smallest value unless the query says otherwise.
-                if o.with_fill.is_some() || o.options.nulls_first.is_some_and(|first| first == desc)
-                {
-                    return None;
-                }
-                if index >= out.len() {
-                    return None;
-                }
-                order.push(Key {
-                    index,
-                    desc,
-                    ignore_case: false,
+        let having = match &s.having {
+            Some(h) if grouped => {
+                let mut inputs = Vec::new();
+                let (node, kind) = read.having(h, &group, &mut inputs)?;
+                let node = *truth(node, kind)?;
+                let fine = inputs.iter().all(|i| match i {
+                    Item::Agg(_, Some(n)) => in_order(n),
+                    _ => true,
                 });
+                if !fine || !in_order(&node) {
+                    return None;
+                }
+                Some((node, inputs))
             }
-        }
-        let (limit, offset) = match &limit_clause {
-            None => (None, 0),
-            Some(LimitClause::LimitOffset {
-                limit,
-                offset,
-                limit_by,
-            }) if limit_by.is_empty() => {
-                let limit = match limit {
-                    Some(l) if l.to_string() == "-1" => None,
-                    Some(l) => Some(number(l)?),
-                    None => None,
-                };
-                let offset = match offset {
-                    Some(o) => number(&o.value)?,
-                    None => 0,
-                };
-                (limit, offset)
-            }
-            _ => return None,
+            Some(_) => return None,
+            None => None,
         };
+
+        let order = read_order(order_by.as_ref(), out.len())?;
+        let (limit, offset) = read_limit(limit_clause.as_ref())?;
         // SQLite leaves the columns of some rows uncalculated; an error in
         // one of them must not appear.
         let calculated = items
@@ -611,7 +886,10 @@ impl Plan {
             return None;
         }
         // A join has its rows only once both tables are read.
-        let early = join.is_none() && filter.as_ref().is_none_or(|f| !on_places(f, calcs));
+        let early = join.is_none()
+            && filter
+                .as_ref()
+                .is_none_or(|f| !on_places(f, calcs, conversions));
         let same = items
             .iter()
             .enumerate()
@@ -635,12 +913,71 @@ impl Plan {
             limit,
             offset,
             calcs: calcs.to_vec(),
+            conversions: conversions.to_vec(),
+            having,
+            window: None,
             columns: columns.iter().map(|c| c.2).collect(),
             join,
             names,
             out,
         })
     }
+}
+
+/// `ORDER BY` of the compiled query: columns of the result, by number.
+fn read_order(order_by: Option<&ast::OrderBy>, columns: usize) -> Option<Vec<Key>> {
+    let mut order = Vec::new();
+    let Some(o) = order_by else {
+        return Some(order);
+    };
+    let OrderByKind::Expressions(e) = &o.kind else {
+        return None;
+    };
+    for o in e {
+        let index = usize::try_from(number(&o.expr)?).ok()?.checked_sub(1)?;
+        let desc = match o.options.sort {
+            None | Some(OrderBySort::Asc) => false,
+            Some(OrderBySort::Desc) => true,
+            Some(_) => return None,
+        };
+        // NULL is the smallest value unless the query says otherwise.
+        if o.with_fill.is_some() || o.options.nulls_first.is_some_and(|first| first == desc) {
+            return None;
+        }
+        if index >= columns {
+            return None;
+        }
+        order.push(Key {
+            index,
+            desc,
+            ignore_case: false,
+        });
+    }
+    Some(order)
+}
+
+/// `LIMIT` and `OFFSET`.
+fn read_limit(limit_clause: Option<&LimitClause>) -> Option<(Option<u64>, u64)> {
+    Some(match limit_clause {
+        None => (None, 0),
+        Some(LimitClause::LimitOffset {
+            limit,
+            offset,
+            limit_by,
+        }) if limit_by.is_empty() => {
+            let limit = match limit {
+                Some(l) if l.to_string() == "-1" => None,
+                Some(l) => Some(number(l)?),
+                None => None,
+            };
+            let offset = match offset {
+                Some(o) => number(&o.value)?,
+                None => 0,
+            };
+            (limit, offset)
+        }
+        _ => return None,
+    })
 }
 
 /// Whether the condition `n` calculates what SQLite calculates, so that an
@@ -661,10 +998,7 @@ fn safe(n: &Node, top: bool) -> bool {
 fn in_order(n: &Node) -> bool {
     match n {
         Node::And(a, b) | Node::Or(a, b) => !has_calc(a) && !has_calc(b),
-        Node::Not(a) | Node::IsNull(_, a) => in_order(a),
-        Node::Cmp(_, a, b) => in_order(a) && in_order(b),
-        Node::Calc(_, args) => args.iter().all(in_order),
-        Node::Col(_) | Node::Lit(_) => true,
+        _ => children(n).into_iter().all(in_order),
     }
 }
 
@@ -682,15 +1016,7 @@ pub(super) fn why_not(sql: &str) -> &'static str {
     } else if has("(SELECT ") {
         "a subquery"
     } else if has(" HAVING ") {
-        "HAVING"
-    } else if has("CASE ") {
-        "CASE"
-    } else if has(" LIKE ") || has(" GLOB ") {
-        "LIKE"
-    } else if has(" || ") {
-        "||"
-    } else if has("hop_cast(") {
-        "CAST"
+        "this HAVING"
     } else if has(" LIMIT ") && has("hop_calc(") {
         "calculated columns with LIMIT and ORDER BY or OFFSET"
     } else if has(" JOIN ") {
@@ -701,21 +1027,17 @@ pub(super) fn why_not(sql: &str) -> &'static str {
 }
 
 /// Whether what `n` gives depends on the places of the decimals of all rows.
-fn on_places(n: &Node, calcs: &[Calc]) -> bool {
-    match n {
-        Node::Calc(i, args) => {
-            calcs[*i]
-                .args
-                .iter()
-                .any(|t| matches!(t, DataType::Decimal { .. }))
-                || args.iter().any(|a| on_places(a, calcs))
-        }
-        Node::Col(_) | Node::Lit(_) => false,
-        Node::Cmp(_, a, b) | Node::And(a, b) | Node::Or(a, b) => {
-            on_places(a, calcs) || on_places(b, calcs)
-        }
-        Node::Not(a) | Node::IsNull(_, a) => on_places(a, calcs),
-    }
+fn on_places(n: &Node, calcs: &[Calc], conversions: &[Conversion]) -> bool {
+    let decimal = |t: &DataType| matches!(t, DataType::Decimal { .. });
+    let own = match n {
+        Node::Calc(i, _) => calcs[*i].args.iter().any(decimal),
+        Node::Cast(i, _) => decimal(&conversions[*i].from),
+        Node::TextOf(scale, _) => *scale >= 0,
+        _ => false,
+    };
+    own || children(n)
+        .into_iter()
+        .any(|n| on_places(n, calcs, conversions))
 }
 
 /// Whether two nodes give the same value for every row, and the same error.
@@ -733,6 +1055,15 @@ fn alike(a: &Node, b: &Node, calcs: &[Calc]) -> bool {
                 && x.iter().zip(y).all(|(x, y)| alike(x, y, calcs))
         }
         _ => a == b,
+    }
+}
+
+/// Text or a whole number as SQLite writes it in `||`.
+fn written(v: Sql) -> Option<String> {
+    match v {
+        Sql::Text(t) => Some(t),
+        Sql::Integer(i) => Some(i.to_string()),
+        _ => None,
     }
 }
 
@@ -777,59 +1108,95 @@ fn key_bytes(values: &[Sql]) -> Vec<u8> {
 /// The rows kept until the last one is read, in memory or in temporary files.
 #[derive(Default)]
 pub(super) struct Kept {
+    /// Rows that are looked up by position.
     rows: Vec<Row>,
+    /// Other rows, as the bytes they would have in a temporary file: this
+    /// takes far less memory, so that fewer rows go to one.
+    chunks: Vec<Vec<u8>>,
+    /// Where each row of `chunks` ends, chunk by chunk.
+    ends: Vec<Vec<usize>>,
     size: usize,
     runs: Vec<Run>,
 }
 
+/// Bytes of packed rows allocated at a time.
+const CHUNK: usize = 1 << 20;
+
 impl Kept {
-    fn push(&mut self, row: Row, budget: usize) -> Result<(), DataError> {
-        self.size += row_size(&row);
-        self.rows.push(row);
+    /// `by_position`: the row is looked up later, and so kept as it is.
+    fn push(&mut self, row: Row, budget: usize, by_position: bool) -> Result<(), DataError> {
+        if by_position {
+            self.size += row_size(&row);
+            self.rows.push(row);
+        } else {
+            if self.chunks.last().is_none_or(|c| c.len() >= CHUNK) {
+                self.chunks.push(Vec::with_capacity(CHUNK));
+                self.ends.push(Vec::new());
+            }
+            let (Some(chunk), Some(ends)) = (self.chunks.last_mut(), self.ends.last_mut()) else {
+                return Err(err("the rows could not be kept"));
+            };
+            let from = chunk.len();
+            crate::spill::encode(&row, chunk);
+            self.size += chunk.len() - from + std::mem::size_of::<usize>();
+            ends.push(chunk.len());
+        }
         if self.size > budget {
-            let run = Run::write(&std::env::temp_dir(), "sql", self.rows.drain(..))?;
+            let run = if by_position {
+                Run::write(&std::env::temp_dir(), "sql", self.rows.drain(..))?
+            } else {
+                let run = Run::write_encoded(&std::env::temp_dir(), "sql", self.packed_bytes())?;
+                self.chunks.clear();
+                self.ends.clear();
+                run
+            };
             self.runs.push(run);
             self.size = 0;
         }
         Ok(())
     }
 
-    /// The rows in the order they came.
-    pub(super) fn iter(&self) -> KeptRows<'_> {
-        KeptRows {
-            runs: self.runs.iter(),
-            reader: None,
-            rows: self.rows.iter(),
-        }
+    fn packed_bytes(&self) -> impl Iterator<Item = &[u8]> {
+        self.chunks
+            .iter()
+            .zip(&self.ends)
+            .flat_map(|(chunk, ends)| {
+                let mut from = 0;
+                ends.iter().map(move |&end| {
+                    let row = &chunk[from..end];
+                    from = end;
+                    row
+                })
+            })
     }
-}
 
-pub(super) struct KeptRows<'a> {
-    runs: std::slice::Iter<'a, Run>,
-    reader: Option<RunReader<'a>>,
-    rows: std::slice::Iter<'a, Row>,
-}
-
-impl<'a> Iterator for KeptRows<'a> {
-    type Item = Result<Cow<'a, Row>, DataError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(reader) = &mut self.reader {
-                match reader.next_row() {
-                    Ok(Some(row)) => return Some(Ok(Cow::Owned(row))),
-                    Ok(None) => self.reader = None,
+    /// The rows in the order they came.
+    pub(super) fn iter(&self) -> impl Iterator<Item = Result<Cow<'_, Row>, DataError>> {
+        let mut runs = self.runs.iter();
+        let mut reader: Option<RunReader<'_>> = None;
+        let spilled = std::iter::from_fn(move || {
+            loop {
+                if let Some(r) = &mut reader {
+                    match r.next_row() {
+                        Ok(Some(row)) => return Some(Ok(Cow::Owned(row))),
+                        Ok(None) => reader = None,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                match runs.next()?.reader() {
+                    Ok(r) => reader = Some(r),
                     Err(e) => return Some(Err(e)),
                 }
             }
-            match self.runs.next() {
-                Some(run) => match run.reader() {
-                    Ok(reader) => self.reader = Some(reader),
-                    Err(e) => return Some(Err(e)),
-                },
-                None => return self.rows.next().map(|r| Ok(Cow::Borrowed(r))),
-            }
-        }
+        });
+        let packed = self.packed_bytes().map(|bytes| {
+            crate::spill::decode(bytes)
+                .map(Cow::Owned)
+                .ok_or_else(|| err("unreadable kept row"))
+        });
+        spilled
+            .chain(packed)
+            .chain(self.rows.iter().map(|r| Ok(Cow::Borrowed(r))))
     }
 }
 
@@ -895,6 +1262,8 @@ pub(super) struct Native {
     sort: Option<Sort>,
     /// The result of a grouped or `DISTINCT` query.
     ready: Option<Vec<Row>>,
+    /// Whether the number of groups has been looked at.
+    sampled: bool,
 }
 
 struct Group {
@@ -921,10 +1290,12 @@ impl Native {
             failed: false,
             sort: None,
             ready: None,
+            sampled: false,
         }
     }
 
-    fn eval(&self, n: &Node, row: &[Value]) -> Result<Sql, String> {
+    /// `row`: the columns of a row; `group`: what `HAVING` reads of a group.
+    fn eval(&self, n: &Node, row: &[Value], group: &[Sql]) -> Result<Sql, String> {
         Ok(match n {
             Node::Col(i) => values::to_sql(row[*i].clone(), self.plan.columns[*i])?,
             Node::Lit(v) => v.clone(),
@@ -935,14 +1306,17 @@ impl Native {
                     .args
                     .iter()
                     .zip(args)
-                    .map(|(ty, a)| self.value(a, row, *ty).map_err(at))
+                    .map(|(ty, a)| {
+                        let v = self.eval(a, row, group).map_err(at)?;
+                        values::from_sql(ValueRef::from(&v), *ty, &self.places).map_err(at)
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 let v = c.expr.value(&args).map_err(at)?.into_owned();
                 values::to_sql(v, c.ty).map_err(at)?
             }
             Node::Cmp(op, a, b) => {
-                let a = self.eval(a, row)?;
-                let b = self.eval(b, row)?;
+                let a = self.eval(a, row, group)?;
+                let b = self.eval(b, row, group)?;
                 if matches!(a, Sql::Null) || matches!(b, Sql::Null) {
                     Sql::Null
                 } else {
@@ -957,36 +1331,92 @@ impl Native {
                     }))
                 }
             }
-            Node::And(a, b) => match self.truth(a, row)? {
+            Node::And(a, b) => match self.truth(a, row, group)? {
                 Some(false) => Sql::Integer(0),
                 // SQLite does not read on under NULL in a condition.
                 None if has_calc(b) => Sql::Null,
-                x => match (x, self.truth(b, row)?) {
+                x => match (x, self.truth(b, row, group)?) {
                     (_, Some(false)) => Sql::Integer(0),
                     (Some(true), Some(true)) => Sql::Integer(1),
                     _ => Sql::Null,
                 },
             },
-            Node::Or(a, b) => match self.truth(a, row)? {
+            Node::Or(a, b) => match self.truth(a, row, group)? {
                 Some(true) => Sql::Integer(1),
-                x => match (x, self.truth(b, row)?) {
+                x => match (x, self.truth(b, row, group)?) {
                     (_, Some(true)) => Sql::Integer(1),
                     (Some(false), Some(false)) => Sql::Integer(0),
                     _ => Sql::Null,
                 },
             },
-            Node::Not(a) => match self.truth(a, row)? {
+            Node::Not(a) => match self.truth(a, row, group)? {
                 Some(v) => Sql::Integer(i64::from(!v)),
                 None => Sql::Null,
             },
             Node::IsNull(negated, a) => Sql::Integer(i64::from(
-                matches!(self.eval(a, row)?, Sql::Null) != *negated,
+                matches!(self.eval(a, row, group)?, Sql::Null) != *negated,
             )),
+            Node::Case(arms, other) => {
+                for (when, then) in arms {
+                    if self.truth(when, row, group)? == Some(true) {
+                        return self.eval(then, row, group);
+                    }
+                }
+                match other {
+                    Some(n) => self.eval(n, row, group)?,
+                    None => Sql::Null,
+                }
+            }
+            Node::Like(a, tokens) => match self.eval(a, row, group)? {
+                Sql::Text(t) => Sql::Integer(i64::from(like(&t, tokens))),
+                Sql::Integer(i) => Sql::Integer(i64::from(like(&i.to_string(), tokens))),
+                _ => Sql::Null,
+            },
+            Node::Concat(a, b) => {
+                let a = self.eval(a, row, group)?;
+                let b = self.eval(b, row, group)?;
+                match (written(a), written(b)) {
+                    (Some(mut a), Some(b)) => {
+                        a.push_str(&b);
+                        Sql::Text(a)
+                    }
+                    _ => Sql::Null,
+                }
+            }
+            Node::Cast(i, a) => {
+                let c = &self.plan.conversions[*i];
+                let v = self.eval(a, row, group)?;
+                let v = values::from_sql(ValueRef::from(&v), c.from, &self.places)
+                    .and_then(|v| crate::transform::cast(&v, c.to))
+                    .and_then(|v| values::to_sql(v, c.to));
+                match v {
+                    Err(_) if c.lenient => Sql::Null,
+                    v => v.map_err(|e| format!("{}: {e}", c.label))?,
+                }
+            }
+            Node::TextOf(scale, a) => {
+                let v = self.eval(a, row, group)?;
+                values::as_text(ValueRef::from(&v), *scale, &self.places)?
+                    .map_or(Sql::Null, Sql::Text)
+            }
+            Node::DecOf(a) => match self.eval(a, row, group)? {
+                Sql::Integer(i) => Sql::Blob(values::encode(&i.to_string())?),
+                v => v,
+            },
+            Node::Float(a) => match self.eval(a, row, group)? {
+                Sql::Blob(b) => {
+                    let d = values::decode(&b)?;
+                    Sql::Real(d.parse().map_err(|_| format!("`{d}` is not a number"))?)
+                }
+                Sql::Integer(i) => Sql::Real(i as f64),
+                v => v,
+            },
+            Node::Group(i) => group[*i].clone(),
         })
     }
 
-    fn truth(&self, n: &Node, row: &[Value]) -> Result<Option<bool>, String> {
-        Ok(match self.eval(n, row)? {
+    fn truth(&self, n: &Node, row: &[Value], group: &[Sql]) -> Result<Option<bool>, String> {
+        Ok(match self.eval(n, row, group)? {
             Sql::Integer(i) => Some(i != 0),
             _ => None,
         })
@@ -1007,14 +1437,14 @@ impl Native {
         {
             return Ok(row[*i].clone());
         }
-        let v = self.eval(n, row)?;
+        let v = self.eval(n, row, &[])?;
         values::from_sql(ValueRef::from(&v), ty, &self.places)
     }
 
     /// Whether the row passes. A row with NULL for the condition does not.
     fn passes(&self, row: &[Value]) -> Result<bool, DataError> {
         match &self.plan.filter {
-            Some(f) => Ok(self.truth(f, row).map_err(err)? == Some(true)),
+            Some(f) => Ok(self.truth(f, row, &[]).map_err(err)? == Some(true)),
             None => Ok(true),
         }
     }
@@ -1022,7 +1452,7 @@ impl Native {
     /// Rows after these cannot be part of the result, nor give an error.
     fn enough(&self) -> Option<u64> {
         let p = &self.plan;
-        let whole = p.join.is_some() || p.group.is_some() || p.distinct;
+        let whole = p.join.is_some() || p.group.is_some() || p.distinct || p.window.is_some();
         (!whole && p.order.is_empty())
             .then(|| p.limit.map(|l| l.saturating_add(p.offset)))
             .flatten()
@@ -1046,7 +1476,38 @@ impl Native {
         // held, so that a join takes little more memory than SQLite would.
         let outer = self.plan.join.as_ref().is_some_and(|j| j.outer == side);
         let budget = self.memory / if outer { 8 } else { 2 };
-        self.kept[side].push(row, budget)
+        // A join looks up the rows of its second table by position.
+        let by_position = self.plan.join.as_ref().is_some_and(|j| j.inner == side);
+        self.kept[side].push(row, budget, by_position)
+    }
+
+    /// Whether, going by the first rows, there are so many groups that the
+    /// query is better SQLite's from here on: it would not fit in memory, and
+    /// rows handed over later are rows loaded twice. Looks once.
+    pub(super) fn gives_up(&mut self) -> Result<bool, DataError> {
+        let Some(group) = &self.plan.group else {
+            return Ok(false);
+        };
+        if self.sampled || self.passed < SAMPLE || group.is_empty() || self.plan.join.is_some() {
+            return Ok(false);
+        }
+        self.sampled = true;
+        let mut keys = HashSet::new();
+        let mut read = 0;
+        for row in self.kept[0].iter() {
+            let row = row?;
+            // A key that cannot be calculated is SQLite's to report.
+            let values: Result<Vec<_>, _> = group
+                .iter()
+                .map(|n| self.eval(n, &row.values, &[]))
+                .collect();
+            let Ok(values) = values else {
+                return Ok(true);
+            };
+            keys.insert(key_bytes(&values));
+            read += 1;
+        }
+        Ok(keys.len() * 2 > read)
     }
 
     /// The key of a row, or `None` for one with NULL in it, which matches
@@ -1172,7 +1633,9 @@ impl Native {
     pub(super) fn prepare(&mut self, stop: &[Arc<AtomicBool>]) -> Result<(), Failure> {
         let cancelled = || stop.iter().any(|s| s.load(Memory::Relaxed));
         self.match_rows()?;
-        if self.plan.group.is_some() || self.plan.distinct {
+        if self.plan.window.is_some() {
+            self.sort = Some(self.windowed(stop)?);
+        } else if self.plan.group.is_some() || self.plan.distinct {
             if self.failed {
                 return Err(Failure::Left);
             }
@@ -1324,10 +1787,12 @@ impl Native {
     }
 
     fn grouped(&self, group: &[Node], stop: &dyn Fn() -> bool) -> Result<Vec<Row>, Failure> {
+        let inputs = self.plan.having.as_ref().map_or(&[][..], |h| &h.1);
         let aggregates: Vec<(Aggregate, Option<&Node>)> = self
             .plan
             .items
             .iter()
+            .chain(inputs)
             .filter_map(|i| match i {
                 Item::Agg(a, n) => Some((*a, n.as_ref())),
                 _ => None,
@@ -1369,7 +1834,7 @@ impl Native {
             } else {
                 let keys = group
                     .iter()
-                    .map(|n| self.eval(n, row))
+                    .map(|n| self.eval(n, row, &[]))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(err)?;
                 let bytes = key_bytes(&keys);
@@ -1391,7 +1856,7 @@ impl Native {
             };
             for ((a, node), state) in aggregates.iter().zip(&mut groups[index].states) {
                 let v = match node {
-                    Some(n) => self.eval(n, row).map_err(err)?,
+                    Some(n) => self.eval(n, row, &[]).map_err(err)?,
                     None => Sql::Integer(1),
                 };
                 if matches!(v, Sql::Null) {
@@ -1424,27 +1889,42 @@ impl Native {
         let mut result = Vec::with_capacity(groups.len());
         for g in groups {
             let mut states = g.states.into_iter().zip(&aggregates);
+            let mut next = |item: &Item| -> Result<Sql, String> {
+                Ok(match item {
+                    Item::Key(i) => g.keys[*i].clone(),
+                    _ => {
+                        let (state, (a, _)) = states.next().ok_or("no aggregate")?;
+                        match state {
+                            State::Count(n) => Sql::Integer(n),
+                            State::Sum(s) if *a == Aggregate::Avg => s.average()?,
+                            State::Sum(s) => s.sum()?,
+                            State::Best(v) => v,
+                            State::None => Sql::Null,
+                        }
+                    }
+                })
+            };
             let values = self
                 .plan
                 .items
                 .iter()
+                .map(&mut next)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?;
+            if let Some((having, inputs)) = &self.plan.having {
+                let read = inputs
+                    .iter()
+                    .map(&mut next)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(err)?;
+                if self.truth(having, &[], &read).map_err(err)? != Some(true) {
+                    continue;
+                }
+            }
+            let values = values
+                .iter()
                 .zip(&self.plan.out)
-                .map(|(item, ty)| {
-                    let v = match item {
-                        Item::Key(i) => g.keys[*i].clone(),
-                        _ => {
-                            let (state, (a, _)) = states.next().ok_or("no aggregate")?;
-                            match state {
-                                State::Count(n) => Sql::Integer(n),
-                                State::Sum(s) if *a == Aggregate::Avg => s.average()?,
-                                State::Sum(s) => s.sum()?,
-                                State::Best(v) => v,
-                                State::None => Sql::Null,
-                            }
-                        }
-                    };
-                    values::from_sql(ValueRef::from(&v), *ty, &self.places)
-                })
+                .map(|(v, ty)| values::from_sql(ValueRef::from(v), *ty, &self.places))
                 .collect::<Result<Vec<_>, String>>()
                 .map_err(err)?;
             result.push(Row { row: 0, values });

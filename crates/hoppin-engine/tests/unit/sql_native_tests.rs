@@ -116,6 +116,39 @@ const QUERIES: &[&str] = &[
     "SELECT name, sum(f) FROM input GROUP BY name",
     "SELECT name FROM input GROUP BY name",
     "SELECT id, price * qty AS a, price * qty AS b, t + 1 AS c, t + 1 AS d FROM input",
+    "SELECT id, CASE WHEN qty > 1 THEN 'big' WHEN qty = 1 THEN name ELSE t END AS c FROM input",
+    "SELECT id, CASE qty WHEN 1 THEN price WHEN 2 THEN id END AS c FROM input",
+    "SELECT id, CASE WHEN qty > 0 THEN price ELSE 0 END AS c, CASE WHEN b THEN f ELSE price END AS g FROM input",
+    "SELECT id, CASE WHEN name = 'a' THEN t + 1 ELSE 0 END AS c FROM input",
+    "SELECT name, sum(CASE WHEN qty > 1 THEN price ELSE 0 END) AS s FROM input GROUP BY name",
+    "SELECT id FROM input WHERE name LIKE 'a%' OR t LIKE '_0%1'",
+    "SELECT id, name LIKE '%京', name NOT LIKE '_' FROM input",
+    "SELECT id FROM input WHERE t LIKE '%0!%%' ESCAPE '!' OR qty LIKE '1%' OR price LIKE '%.%'",
+    "SELECT id, name ILIKE 'B%' FROM input",
+    "SELECT id, name || '-' || t AS a, id || qty AS c, price || '円' AS p, b || name AS q, f || '' AS r FROM input",
+    "SELECT id, CAST(price AS varchar) AS a, CAST(qty AS decimal) AS b, CAST(d AS timestamp) AS c FROM input",
+    "SELECT id, CAST(t AS integer) AS a FROM input",
+    "SELECT id, TRY_CAST(t AS integer) AS a, TRY_CAST(name AS date) AS b FROM input WHERE CAST(qty AS varchar) = '1'",
+    "SELECT name, count(*) AS n FROM input GROUP BY name HAVING count(*) > 2",
+    "SELECT name, sum(price) AS s FROM input GROUP BY name HAVING sum(price) > 3 AND name <> 'a' ORDER BY name",
+    "SELECT name FROM input GROUP BY name HAVING sum(qty) >= 4 OR max(t) IS NULL OR avg(price) < 1",
+    "SELECT count(*) FROM input HAVING count(*) > 5",
+    "SELECT qty, min(name), count(name) FROM input GROUP BY qty HAVING min(name) < 'b' AND NOT count(name) = 1",
+    "SELECT t, sum(t) FROM input GROUP BY t HAVING count(*) > 1",
+    "SELECT id, row_number() OVER (ORDER BY id) AS n FROM input",
+    "SELECT *, row_number() OVER (PARTITION BY name ORDER BY price DESC, id) AS n FROM input",
+    "SELECT id, name, qty, rank() OVER (PARTITION BY name ORDER BY qty) AS r, dense_rank() OVER (PARTITION BY name ORDER BY qty) AS d FROM input",
+    "SELECT id, name, lag(price) OVER (PARTITION BY name ORDER BY d) AS a, lag(qty, 3, 0) OVER (PARTITION BY name ORDER BY d) AS b FROM input ORDER BY name, id",
+    "SELECT id, lead(id) OVER (PARTITION BY name ORDER BY qty DESC) AS a, lead(t, 2, 'z') OVER (PARTITION BY name ORDER BY qty DESC) AS b, lag(id, 0) OVER (PARTITION BY name ORDER BY qty DESC) AS c FROM input",
+    "SELECT id, sum(qty) OVER (PARTITION BY name ORDER BY d) AS s, count(*) OVER (PARTITION BY name ORDER BY d) AS n, count(qty) OVER (PARTITION BY name ORDER BY d) AS m FROM input",
+    "SELECT id, sum(price) OVER (PARTITION BY name) AS s, avg(price) OVER (PARTITION BY name) AS a, min(t) OVER (PARTITION BY name) AS lo, max(price) OVER (PARTITION BY name) AS hi FROM input",
+    "SELECT id, sum(qty) OVER () AS s FROM input",
+    "SELECT id, sum(price) OVER (ORDER BY name, f) AS s FROM input ORDER BY 2, 1",
+    "SELECT name, sum(qty) OVER (PARTITION BY name ORDER BY d DESC) AS s, d FROM input WHERE qty > 0",
+    "SELECT name, qty, row_number() OVER (PARTITION BY name ORDER BY qty) AS n FROM input ORDER BY qty LIMIT 12 OFFSET 2",
+    "SELECT id, row_number() OVER (PARTITION BY name ORDER BY t) AS n FROM input WHERE t > 2 LIMIT 5",
+    "SELECT * FROM (SELECT id, name, row_number() OVER (PARTITION BY name ORDER BY price DESC, id) AS p FROM input) AS x WHERE p <= 3",
+    "SELECT id, p FROM (SELECT id, name, rank() OVER (ORDER BY qty) AS p FROM input) AS x WHERE p > 2 AND name = 'a' ORDER BY 2, 1 LIMIT 4",
 ];
 
 /// The result, or the error; and whether SQLite was left out.
@@ -166,7 +199,8 @@ fn the_same_with_and_without_sqlite() {
         }
     }
     let all = QUERIES.len() as u32 * 24;
-    assert!(simple > all * 3 / 4, "{simple} of {all} without SQLite");
+    // Only a handful of these are left to SQLite.
+    assert!(simple > all * 9 / 10, "{simple} of {all} without SQLite");
 }
 
 const JOINS: &[&str] = &[
@@ -271,6 +305,22 @@ fn joins_the_same_with_and_without_sqlite() {
     }
 }
 
+/// With many groups, the rows go to SQLite part way through.
+#[test]
+fn the_same_when_given_up_part_way() {
+    let data = rows(3, 130_000, false);
+    for query in [
+        "SELECT id, count(*), sum(price) FROM input WHERE id % 7 <> 0 GROUP BY id HAVING count(*) > 0",
+        "SELECT id, sum(qty) FROM input GROUP BY id ORDER BY 1 DESC LIMIT 20",
+        "SELECT name, count(*) FROM input GROUP BY name",
+    ] {
+        let (with, _) = run(query, &data, None, true);
+        let (without, _) = run(query, &data, None, false);
+        assert!(with.is_ok(), "{query}: {with:?}");
+        assert_eq!(without, with, "{query}");
+    }
+}
+
 #[test]
 fn says_how_a_query_runs() {
     for (query, how) in [
@@ -282,17 +332,24 @@ fn says_how_a_query_runs() {
         ),
         (
             "SELECT id, row_number() OVER (ORDER BY id) AS n FROM input",
+            "without SQLite",
+        ),
+        (
+            "SELECT id, ntile(3) OVER (ORDER BY id) AS n FROM input",
             "a window function",
         ),
         (
-            "SELECT name FROM input GROUP BY name HAVING count(*) > 1",
+            "SELECT name FROM input GROUP BY name HAVING count(DISTINCT id) > 1",
             "HAVING",
         ),
         (
             "SELECT CASE WHEN id > 0 THEN 1 ELSE 0 END AS c FROM input",
-            "CASE",
+            "without SQLite",
         ),
-        ("SELECT name FROM input WHERE name LIKE ' JOIN %'", "LIKE"),
+        (
+            "SELECT name FROM input WHERE name LIKE ' JOIN %'",
+            "without SQLite",
+        ),
         (
             "SELECT id FROM input WHERE id IN (SELECT id FROM input)",
             "a subquery",
