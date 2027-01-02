@@ -1,0 +1,17 @@
+case,blocks,expected,hoppin_before,reader_before,typed_before,hoppin_after,reader_after,typed_after,cpp,java,python,ruby_rows,ruby_error,sha256
+null_control,2|2,4,4,4,4,4,4,4,4,4,4,4,none,808d77a8caf98b1c1c0efea4600cc90f7a2a4a9d83bd693e3055de9589a5f537
+null_first,0|1,1,0,0,0,1,1,1,1,0,1,0,EOFError,d2fac23b9b28ff844333f2b8b7caba49a881901972e4163f09cf9359b8dacaab
+null_middle,2|0|2,4,2,2,2,4,4,4,4,2,4,2,EOFError,13d381e684f7368cd3b1f2e01d221d99701315fea08a7061b5af19fde0a3a33a
+null_double,1|0|0|1,2,1,1,1,2,2,2,2,1,2,1,EOFError,7c861c327227b7ee72196c24fdf5d7165a98b0b3b4fc1eab85b7d2eaa3f5b8c7
+null_last,2|0,2,2,2,2,2,2,2,2,2,2,2,EOFError,e3a8b856fcee2b3c1ae53ec18db0d5228079947550dadc052815fb53c470faad
+null_only,0,0,0,0,0,0,0,0,0,0,0,0,EOFError,c961baf606665922e8d0c1cfce8fce3acc1d216467aa3727bde87c65f9d97fec
+null_header,header,0,0,0,0,0,0,0,0,0,0,0,none,e97779be7c5608a73a7ab6c8518a32da89994105587d8a07cc804ac1cc12da1b
+null_bulk,100|0|200,300,100,100,100,300,300,300,300,100,300,100,EOFError,bb2258a88e4e84ef2224995fe89e3632a18002c578ecb99ac039c33996292991
+deflate_control,2|2,4,4,4,4,4,4,4,4,4,4,4,none,5b3ae5029a6e262cfbf287e11c3e7f0eda5bf632c1687117f054ebf3b3ca99b2
+deflate_first,0|1,1,0,0,0,1,1,1,1,0,1,0,EOFError,93ac45970fb14de9cbc74c2e8cd997de2a8f8931b095e0086f30039d27f79839
+deflate_middle,2|0|2,4,2,2,2,4,4,4,4,2,4,2,EOFError,11f48da767aaa6cbbac4bf564a3bd0fbd3c65c2faac61a42f2541e66c4926d00
+deflate_double,1|0|0|1,2,1,1,1,2,2,2,2,1,2,1,EOFError,b32d27e05fa6b69bdfbe2cc9d8ffe2efb6f53780cce7135c8270b466615a325a
+deflate_last,2|0,2,2,2,2,2,2,2,2,2,2,2,EOFError,806785cdc10c5312b20bfa6562e0ebd6621db8d77feb01119ea37d4e69b3b538
+deflate_only,0,0,0,0,0,0,0,0,0,0,0,0,EOFError,458a28bd3f5e55e8d50b1afb61065e4e5e0d972ea4f93f82bcc044fcc2a712a6
+deflate_header,header,0,0,0,0,0,0,0,0,0,0,0,none,e0d7451e5ecab5f8d8944ee08550321110516545e63dae065196b31cfc284601
+deflate_bulk,100|0|200,300,100,100,100,300,300,300,300,100,300,100,EOFError,05ed038548320dfad0a801e9ad8e35a758d2dd467c497854b75ee20d6b8ff702

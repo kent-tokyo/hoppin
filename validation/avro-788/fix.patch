@@ -1,0 +1,72 @@
+--- a/avro/src/reader/block.rs
++++ b/avro/src/reader/block.rs
+@@ -139,7 +139,7 @@
+
+     /// Try to read a data block, also performing schema resolution for the objects contained in
+     /// the block. The objects are stored in an internal buffer to the `Reader`.
+-    fn read_block_next(&mut self) -> AvroResult<()> {
++    fn read_block_next(&mut self) -> AvroResult<bool> {
+         assert!(self.is_empty(), "Expected self to be empty!");
+         match util::read_usize(&mut self.reader).map_err(Error::into_details) {
+             Ok(block_len) => {
+@@ -174,12 +174,12 @@
+                 if self.message_count > self.buf.len() {
+                     util::safe_collection_len::<Value>(self.message_count)?;
+                 }
+-                Ok(())
++                Ok(true)
+             }
+             Err(Details::ReadVariableIntegerBytes(io_err)) => {
+                 if let ErrorKind::UnexpectedEof = io_err.kind() {
+                     // to not return any error in case we only finished to read cleanly from the stream
+-                    Ok(())
++                    Ok(false)
+                 } else {
+                     Err(Details::ReadVariableIntegerBytes(io_err).into())
+                 }
+@@ -188,6 +188,17 @@
+         }
+     }
+
++    // An empty data block is not the end of the container. Consume and
++    // validate each block, including its sync marker, before moving on.
++    fn ensure_datum(&mut self) -> AvroResult<bool> {
++        while self.is_empty() {
++            if !self.read_block_next()? {
++                return Ok(false);
++            }
++        }
++        Ok(true)
++    }
++
+     fn len(&self) -> usize {
+         self.message_count
+     }
+@@ -197,11 +208,8 @@
+     }
+
+     pub(super) fn read_next(&mut self, read_schema: Option<&Schema>) -> AvroResult<Option<Value>> {
+-        if self.is_empty() {
+-            self.read_block_next()?;
+-            if self.is_empty() {
+-                return Ok(None);
+-            }
++        if !self.ensure_datum()? {
++            return Ok(None);
+         }
+
+         let mut block_bytes = &self.buf[self.buf_idx..];
+@@ -232,11 +240,8 @@
+         &mut self,
+         reader_schema: Option<&Schema>,
+     ) -> AvroResult<Option<T>> {
+-        if self.is_empty() {
+-            self.read_block_next()?;
+-            if self.is_empty() {
+-                return Ok(None);
+-            }
++        if !self.ensure_datum()? {
++            return Ok(None);
+         }
+
+         let mut block_bytes = &self.buf[self.buf_idx..];
