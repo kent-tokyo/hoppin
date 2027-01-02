@@ -1,6 +1,7 @@
 //! The `javascript` step: a script run for each row, as Hop's Modified
-//! JavaScript does. The engine (QuickJS, cargo feature `javascript`) has no
-//! file, network or process access, and a memory and time limit.
+//! JavaScript does. The engine (quickjs-oxide, cargo feature `javascript`) is
+//! written in Rust without `unsafe`. Scripts have no file, network or process
+//! access, and a memory and time limit.
 
 use serde::{Deserialize, Serialize};
 
@@ -67,15 +68,18 @@ mod engine {
     use crate::missing_column;
     use crate::transform::{Outcome, Transform};
     use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
-    use rquickjs::context::EvalOptions;
-    use rquickjs::function::Opt;
-    use rquickjs::{Array, Coerced, Context, Ctx, Function, Object, Runtime};
+    use quickjs_oxide::engine::api::core::{
+        Context, FunctionBytecodeRef, HeapLimits, Host, JsString, ObjectRef, PropertyKey, Runtime,
+        RuntimeConfig, RuntimeError, RuntimeOptions, Scope, Value as Js,
+    };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     const MEMORY_LIMIT: usize = 256 << 20;
     const ROW_TIME_LIMIT: Duration = Duration::from_secs(10);
+    /// The name of the script in stack traces.
+    const SCRIPT: &str = "eval_script";
     /// Integers past this lose digits as JavaScript numbers.
     const EXACT: i64 = 1 << 53;
 
@@ -100,12 +104,11 @@ function __take(v) {
   if (v === undefined || v === null) return null;
   if (v instanceof Date) {
     if (isNaN(v.getTime())) return null;
-    return ["d", v.getFullYear(), v.getMonth() + 1, v.getDate(),
+    return [v.getFullYear(), v.getMonth() + 1, v.getDate(),
             v.getHours(), v.getMinutes(), v.getSeconds(), v.getMilliseconds()];
   }
-  if (typeof v === "number") return ["n", v];
-  if (typeof v === "boolean") return ["b", v];
-  return ["s", String(v)];
+  if (typeof v === "number" || typeof v === "boolean") return v;
+  return String(v);
 }
 function replace(text) {
   if (arguments.length < 3 || arguments.length % 2 !== 1)
@@ -131,78 +134,52 @@ function truncDate(date, level) {
 }
 "#;
 
-    /// The script of a step, compiled once and then run for each row: reading
-    /// the text again for every row took most of the step's time.
-    // The only way to run a script a second time without reading it again is
-    // through QuickJS's own calls, which Rust cannot check.
-    #[allow(unsafe_code)]
-    mod compiled {
-        use rquickjs::{Ctx, Error, qjs};
+    /// What the engine asks of the system: the time, and whether to stop.
+    struct Clock {
+        /// Milliseconds after `born` at which the running script is stopped.
+        deadline: Arc<AtomicU64>,
+        born: Instant,
+    }
 
-        pub(super) struct Script {
-            bytecode: qjs::JSValue,
-            ctx: *mut qjs::JSContext,
+    impl Host for Clock {
+        /// UTC minus local time, in minutes.
+        fn local_tz_offset_minutes(&mut self, utc_ms: f64) -> i32 {
+            use chrono::{Local, Offset, TimeZone};
+            Local
+                .timestamp_millis_opt(utc_ms as i64)
+                .single()
+                .map_or(0, |t| -t.offset().fix().local_minus_utc() / 60)
         }
 
-        // SAFETY: a script is only used with the context that compiled it,
-        // which the step owns and moves together with it.
-        unsafe impl Send for Script {}
-
-        impl Script {
-            /// Compiles `source` as a script in the global scope, not strict.
-            pub(super) fn compile(ctx: &Ctx<'_>, source: &str) -> Result<Self, Error> {
-                let raw = ctx.as_raw().as_ptr();
-                let length = source.len();
-                // QuickJS wants a zero after the text.
-                let mut text = Vec::with_capacity(length + 1);
-                text.extend_from_slice(source.as_bytes());
-                text.push(0);
-                let flags = qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY;
-                // SAFETY: the context is locked while `ctx` exists, and the
-                // text and the file name are zero-terminated.
-                let bytecode = unsafe {
-                    qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(raw));
-                    qjs::JS_Eval(
-                        raw,
-                        text.as_ptr().cast(),
-                        length as _,
-                        c"eval_script".as_ptr(),
-                        flags as _,
-                    )
-                };
-                // SAFETY: looking at the tag of a value.
-                if unsafe { qjs::JS_IsException(bytecode) } {
-                    return Err(Error::Exception);
-                }
-                Ok(Self { bytecode, ctx: raw })
-            }
-
-            pub(super) fn run(&self, ctx: &Ctx<'_>) -> Result<(), Error> {
-                let raw = ctx.as_raw().as_ptr();
-                assert_eq!(raw, self.ctx, "a script runs where it was compiled");
-                // SAFETY: the context is locked while `ctx` exists. Running
-                // a function takes one reference to it, so take another
-                // first; the result is released at once.
-                unsafe {
-                    qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(raw));
-                    let function = qjs::JS_DupValue(raw, self.bytecode);
-                    let result = qjs::JS_EvalFunction(raw, function);
-                    if qjs::JS_IsException(result) {
-                        return Err(Error::Exception);
-                    }
-                    qjs::JS_FreeValue(raw, result);
-                }
-                Ok(())
-            }
-        }
-
-        impl Drop for Script {
-            fn drop(&mut self) {
-                // SAFETY: the step drops its script before its context.
-                unsafe { qjs::JS_FreeValue(self.ctx, self.bytecode) }
-            }
+        fn interrupt(&mut self) -> bool {
+            self.born.elapsed().as_millis() as u64 > self.deadline.load(Ordering::Relaxed)
         }
     }
+
+    /// An engine, and everything of it that the step holds.
+    struct Engine {
+        /// Read once and then run for each row.
+        script: Option<FunctionBytecodeRef>,
+        global: ObjectRef,
+        /// The input columns, then the outputs, as the engine's names.
+        inputs: Vec<PropertyKey>,
+        outputs: Vec<PropertyKey>,
+        date: Js,
+        object: Js,
+        take: Js,
+        context: Context,
+    }
+
+    /// An engine that can go to another thread with its step.
+    struct Movable(Engine);
+
+    // SAFETY: the engine shares its state between its handles with `Rc`, which
+    // is why it is not `Send`. Every handle is a field of this one `Engine`:
+    // none is given out, and the engine keeps none in thread-local storage
+    // after a call returns. So they only move together, and `&mut` on the step
+    // keeps two threads from using them at once.
+    #[allow(unsafe_code)]
+    unsafe impl Send for Movable {}
 
     /// Runs the script of a `javascript` step.
     pub struct JavaScript {
@@ -211,10 +188,8 @@ function truncDate(date, level) {
         inputs: Vec<(usize, String)>,
         /// Where each output goes: the replaced column, or none to add one.
         targets: Vec<Option<usize>>,
-        /// Compiled at the first row. Declared before `context`, so that it
-        /// is dropped first.
-        script: Option<compiled::Script>,
-        context: Option<Context>,
+        /// Made at the first row.
+        engine: Option<Movable>,
         /// Milliseconds after `born` at which the running script is stopped.
         deadline: Arc<AtomicU64>,
         born: Instant,
@@ -226,38 +201,46 @@ function truncDate(date, level) {
         DataError::new(Location::default(), message)
     }
 
-    fn explain(ctx: &Ctx<'_>, e: rquickjs::Error) -> String {
-        if matches!(e, rquickjs::Error::Exception) {
-            let thrown = ctx.catch();
-            if let Some(x) = thrown.as_exception() {
-                let message = x.message().unwrap_or_else(|| "error".into());
-                return match x.stack().as_deref().and_then(script_line) {
-                    Some(line) => format!("{message} (line {line})"),
-                    None => message,
-                };
+    fn explain(context: &Context, e: RuntimeError) -> String {
+        let thrown = match e {
+            RuntimeError::Exception(thrown) => thrown,
+            RuntimeError::OutOfMemory => return "out of memory".into(),
+            e => return e.to_string(),
+        };
+        let Js::Object(object) = &thrown else {
+            return match &thrown {
+                Js::String(s) => s.to_utf8_lossy(),
+                _ => "the script threw a value".into(),
+            };
+        };
+        let text = |name: &str| -> Option<String> {
+            let value = context.get_property(object, &key(name).ok()?).ok()?;
+            match value {
+                Js::String(s) => Some(s.to_utf8_lossy()),
+                _ => None,
             }
-            if let Some(s) = thrown.as_string().and_then(|s| s.to_string().ok()) {
-                return s;
-            }
+        };
+        if !context.is_error_object(object).unwrap_or(false) {
             return "the script threw a value".into();
         }
-        e.to_string()
+        let message = text("message").unwrap_or_else(|| "error".into());
+        match text("stack").as_deref().and_then(script_line) {
+            Some(line) => format!("{message} (line {line})"),
+            None => message,
+        }
     }
 
     /// The line of the script a stack trace starts from: the outermost
     /// frame, as the inner ones may be in the step's own helpers.
     fn script_line(stack: &str) -> Option<u32> {
-        let frame = stack.lines().rfind(|l| l.contains("eval_script"))?;
+        let frame = stack.lines().rfind(|l| l.contains(SCRIPT))?;
         let mut parts = frame.trim_end().trim_end_matches(')').rsplit(':');
         let (_column, line) = (parts.next()?, parts.next()?);
         line.parse().ok()
     }
 
-    fn run(ctx: &Ctx<'_>, code: &str) -> Result<(), String> {
-        let mut options = EvalOptions::default();
-        options.strict = false;
-        ctx.eval_with_options::<(), _>(code, options)
-            .map_err(|e| explain(ctx, e))
+    fn key(name: &str) -> Result<PropertyKey, RuntimeError> {
+        Ok(PropertyKey::from_js_string(JsString::try_from_utf8(name)?))
     }
 
     /// Whether `name` stands as a word in `code`.
@@ -275,31 +258,54 @@ function truncDate(date, level) {
                 config,
                 inputs: Vec::new(),
                 targets: Vec::new(),
-                script: None,
-                context: None,
+                engine: None,
                 deadline: Arc::new(AtomicU64::new(u64::MAX)),
                 born: Instant::now(),
                 used: Duration::ZERO,
             }
         }
 
-        fn open(&self) -> Result<Context, DataError> {
-            let runtime = Runtime::new().map_err(|e| error(e.to_string()))?;
-            runtime.set_memory_limit(MEMORY_LIMIT);
-            let (deadline, born) = (self.deadline.clone(), self.born);
-            runtime.set_interrupt_handler(Some(Box::new(move || {
-                born.elapsed().as_millis() as u64 > deadline.load(Ordering::Relaxed)
-            })));
-            let context = Context::full(&runtime).map_err(|e| error(e.to_string()))?;
+        fn open(&self) -> Result<Engine, DataError> {
+            let clock = Clock {
+                deadline: self.deadline.clone(),
+                born: self.born,
+            };
+            let options = RuntimeOptions::from(HeapLimits {
+                max_bytes: MEMORY_LIMIT,
+            });
+            let runtime = Runtime::try_with_host_config(clock, RuntimeConfig::from(options))
+                .map_err(|e| error(e.to_string()))?;
+            let context = runtime.context();
             self.arm();
-            context
-                .with(|ctx| {
-                    same_trigonometry(&ctx)?;
-                    run(&ctx, PRELUDE)?;
-                    run(&ctx, &self.config.start)
+            let make = || -> Result<Engine, RuntimeError> {
+                let global = context.global_object()?;
+                context.eval_with_filename(PRELUDE, "prelude")?;
+                same_mathematics(&context, &global)?;
+                let helper = |name| context.get_property(&global, &key(name)?);
+                let (date, object, take) =
+                    (helper("__date")?, helper("__object")?, helper("__take")?);
+                context.eval_with_filename(&self.config.start, SCRIPT)?;
+                Ok(Engine {
+                    script: None,
+                    inputs: self
+                        .inputs
+                        .iter()
+                        .map(|(_, name)| key(name))
+                        .collect::<Result<_, _>>()?,
+                    outputs: self
+                        .config
+                        .outputs
+                        .iter()
+                        .map(|o| key(&o.variable))
+                        .collect::<Result<_, _>>()?,
+                    date,
+                    object,
+                    take,
+                    global,
+                    context: context.clone(),
                 })
-                .map_err(|e| error(format!("JavaScript start script: {e}")))?;
-            Ok(context)
+            };
+            make().map_err(|e| error(format!("JavaScript start script: {}", explain(&context, e))))
         }
 
         fn total(&self) -> Option<Duration> {
@@ -315,146 +321,186 @@ function truncDate(date, level) {
         }
     }
 
-    /// QuickJS takes `Math.sin`, `cos` and `tan` from the system's maths
-    /// library, whose last digit differs between systems (macOS:
-    /// `Math.sin(4)`). libm's are the same everywhere and, as tested, what
-    /// Hop's Java gives. Not so for its `exp` and `log`.
-    fn same_trigonometry(ctx: &Ctx<'_>) -> Result<(), String> {
-        let install = || -> rquickjs::Result<()> {
-            let math: Object = ctx.globals().get("Math")?;
-            let give = |name: &str, f: fn(f64) -> f64| -> rquickjs::Result<()> {
-                let call = move |x: Opt<Coerced<f64>>| f(x.0.map_or(f64::NAN, |x| x.0));
-                math.set(name, Function::new(ctx.clone(), call)?.with_name(name)?)
-            };
-            give("sin", libm::sin)?;
-            give("cos", libm::cos)?;
-            give("tan", libm::tan)
+    /// The engine's own `Math.log`, `exp`, `pow` and the like differ from
+    /// Hop's Java in the last digit for some values; the system's agree, as
+    /// tested. Not so for `sin`, `cos` and `tan`, which stay the engine's:
+    /// those of some systems differ (macOS: `Math.sin(4)`).
+    fn same_mathematics(context: &Context, global: &ObjectRef) -> Result<(), RuntimeError> {
+        let Js::Object(math) = context.get_property(global, &key("Math")?)? else {
+            return Err(RuntimeError::Invariant("Math is an object"));
         };
-        install().map_err(|e| explain(ctx, e))
-    }
-
-    fn set<'js>(ctx: &Ctx<'js>, name: &str, value: &Value) -> Result<(), String> {
-        let globals = ctx.globals();
-        let date = |y: i32, m: u8, d: u8, h: u8, mi: u8, s: u8, ms: u32| {
-            let make: Function = globals.get("__date")?;
-            let v: rquickjs::Value = make.call((y, m, d, h, mi, s, ms))?;
-            globals.set(name, v)
-        };
-        match value {
-            Value::Null => globals.set(name, rquickjs::Value::new_null(ctx.clone())),
-            Value::Bool(b) => globals.set(name, *b),
-            Value::Int(n) => {
-                if n.unsigned_abs() > EXACT as u64 {
-                    return Err(format!("{name}: {n} is too large for a JavaScript number"));
-                }
-                globals.set(name, *n as f64)
-            }
-            Value::Float(f) => globals.set(name, *f),
-            Value::Decimal(d) => globals.set(
-                name,
-                d.parse::<f64>()
-                    .map_err(|_| format!("{name}: `{d}` is not a number"))?,
-            ),
-            Value::Text(s) => globals.set(name, s.as_str()),
-            Value::Date(d) => date(d.year.into(), d.month, d.day, 0, 0, 0, 0),
-            Value::Timestamp(t) => date(
-                t.date.year.into(),
-                t.date.month,
-                t.date.day,
-                t.hour,
-                t.minute,
-                t.second,
-                t.nanos / 1_000_000,
-            ),
+        type Function = fn(f64) -> f64;
+        let functions: [(&str, Function); 12] = [
+            ("acos", f64::acos),
+            ("asin", f64::asin),
+            ("atan", f64::atan),
+            ("cosh", f64::cosh),
+            ("sinh", f64::sinh),
+            ("tanh", f64::tanh),
+            ("exp", f64::exp),
+            ("expm1", f64::exp_m1),
+            ("log", f64::ln),
+            ("log1p", f64::ln_1p),
+            ("log2", f64::log2),
+            ("log10", f64::log10),
+        ];
+        for (name, f) in functions {
+            context.define_function(&math, name, 1, move |_: &mut Scope<'_>, x: f64| Ok(f(x)))?;
         }
-        .map_err(|e| explain(ctx, e))
+        context.define_function(&math, "atan2", 2, |_: &mut Scope<'_>, y: f64, x: f64| {
+            Ok(y.atan2(x))
+        })?;
+        context.define_function(&math, "pow", 2, |_: &mut Scope<'_>, x: f64, y: f64| {
+            // JavaScript's one exception to the usual rules.
+            let undefined = y.is_nan() || (y.is_infinite() && x.abs() == 1.0);
+            Ok(if undefined { f64::NAN } else { x.powf(y) })
+        })?;
+        Ok(())
     }
 
-    /// Wrap the column just set, as Hop hands columns to a script.
-    fn as_object(ctx: &Ctx<'_>, name: &str) -> Result<(), String> {
-        let wrap = || -> rquickjs::Result<()> {
-            let globals = ctx.globals();
-            let object: Function = globals.get("__object")?;
-            let value: rquickjs::Value = globals.get(name)?;
-            globals.set(name, object.call::<_, rquickjs::Value>((value,))?)
-        };
-        wrap().map_err(|e| explain(ctx, e))
-    }
+    impl Engine {
+        fn call(&self, function: &Js, arguments: &[Js]) -> Result<Js, RuntimeError> {
+            let Js::Object(function) = function else {
+                return Err(RuntimeError::Invariant("a helper is a function"));
+            };
+            let function = self
+                .context
+                .as_callable(function)?
+                .ok_or(RuntimeError::Invariant("a helper is a function"))?;
+            self.context.call(&function, Js::Undefined, arguments)
+        }
 
-    fn take<'js>(ctx: &Ctx<'js>, output: &JsOutput) -> Result<Value, String> {
-        let take: Function = ctx.globals().get("__take").map_err(|e| explain(ctx, e))?;
-        // A variable the script never set is empty.
-        let held: rquickjs::Value = ctx
-            .globals()
-            .get(output.variable.as_str())
-            .map_err(|e| explain(ctx, e))?;
-        let tagged: Option<Array> = take.call((held,)).map_err(|e| explain(ctx, e))?;
-        let Some(tagged) = tagged else {
-            return Ok(Value::Null);
-        };
-        let at = |i| -> Result<rquickjs::Value<'js>, String> {
-            tagged.get(i).map_err(|e| explain(ctx, e))
-        };
-        let tag = at(0)?
-            .as_string()
-            .and_then(|s| s.to_string().ok())
-            .unwrap_or_default();
-        let wrong = || {
-            format!(
-                "{}: the script's value is not a {}",
-                output.variable, output.kind
-            )
-        };
-        let v = at(1)?;
-        let number = v.as_number();
-        let text = v.as_string().and_then(|s| s.to_string().ok());
-        Ok(match (output.kind.as_str(), tag.as_str()) {
-            ("string", "s") => Value::Text(text.ok_or_else(wrong)?),
-            ("string", "n") => {
-                let n = number.ok_or_else(wrong)?;
-                Value::Text(if n.fract() == 0.0 && n.abs() < EXACT as f64 {
-                    format!("{}", n as i64)
+        fn explain(&self, e: RuntimeError) -> String {
+            explain(&self.context, e)
+        }
+
+        fn set(&self, at: usize, name: &str, value: &Value, wrap: bool) -> Result<(), String> {
+            let date = |parts: [i32; 7]| self.call(&self.date, &parts.map(Js::Int));
+            let made = match value {
+                Value::Null => Ok(Js::Null),
+                Value::Bool(b) => Ok(Js::Bool(*b)),
+                Value::Int(n) => {
+                    if n.unsigned_abs() > EXACT as u64 {
+                        return Err(format!("{name}: {n} is too large for a JavaScript number"));
+                    }
+                    Ok(Js::number(*n as f64))
+                }
+                Value::Float(f) => Ok(Js::number(*f)),
+                Value::Decimal(d) => Ok(Js::number(
+                    d.parse::<f64>()
+                        .map_err(|_| format!("{name}: `{d}` is not a number"))?,
+                )),
+                Value::Text(s) => JsString::try_from_utf8(s)
+                    .map(Js::String)
+                    .map_err(Into::into),
+                Value::Date(d) => date([d.year.into(), d.month.into(), d.day.into(), 0, 0, 0, 0]),
+                Value::Timestamp(t) => date([
+                    t.date.year.into(),
+                    t.date.month.into(),
+                    t.date.day.into(),
+                    t.hour.into(),
+                    t.minute.into(),
+                    t.second.into(),
+                    (t.nanos / 1_000_000) as i32,
+                ]),
+            };
+            made.and_then(|v| {
+                // As Hop hands columns to a script.
+                if wrap {
+                    self.call(&self.object, &[v])
                 } else {
-                    n.to_string()
-                })
-            }
-            ("string", "b") => {
-                Value::Text(if v.as_bool() == Some(true) { "Y" } else { "N" }.into())
-            }
-            ("integer", "n") => {
-                let n = number.ok_or_else(wrong)?;
-                if !n.is_finite() || n.abs() > EXACT as f64 {
-                    return Err(wrong());
+                    Ok(v)
                 }
-                Value::Int(n.round() as i64)
+            })
+            .and_then(|v| self.context.set_property(&self.global, &self.inputs[at], v))
+            .map(|_| ())
+            .map_err(|e| self.explain(e))
+        }
+
+        fn run(&mut self, source: &str) -> Result<(), String> {
+            if self.script.is_none() {
+                let compiled = self.context.compile_with_filename(source, SCRIPT);
+                self.script = Some(compiled.map_err(|e| self.explain(e))?);
             }
-            ("number", "n") => Value::Float(number.ok_or_else(wrong)?),
-            ("integer" | "number", "s") => {
-                let s = text.ok_or_else(wrong)?;
-                if output.kind == "integer" {
-                    Value::Int(s.trim().parse().map_err(|_| wrong())?)
-                } else {
-                    Value::Float(s.trim().parse().map_err(|_| wrong())?)
-                }
+            let script = self.script.as_ref().expect("compiled");
+            self.context
+                .execute(script)
+                .map(|_| ())
+                .map_err(|e| self.explain(e))
+        }
+
+        fn take(&self, at: usize, output: &JsOutput) -> Result<Value, String> {
+            // A variable the script never set is empty.
+            let held = self
+                .context
+                .get_property(&self.global, &self.outputs[at])
+                .map_err(|e| self.explain(e))?;
+            let held = match held {
+                Js::Undefined | Js::Null => return Ok(Value::Null),
+                v @ (Js::Bool(_) | Js::Int(_) | Js::Float(_) | Js::String(_)) => v,
+                v => self.call(&self.take, &[v]).map_err(|e| self.explain(e))?,
+            };
+            let wrong = || {
+                format!(
+                    "{}: the script's value is not a {}",
+                    output.variable, output.kind
+                )
+            };
+            let kind = output.kind.as_str();
+            let number = match &held {
+                Js::Int(n) => Some(f64::from(*n)),
+                Js::Float(n) => Some(*n),
+                _ => None,
+            };
+            if let Some(n) = number {
+                return Ok(match kind {
+                    "string" => Value::Text(if n.fract() == 0.0 && n.abs() < EXACT as f64 {
+                        format!("{}", n as i64)
+                    } else {
+                        n.to_string()
+                    }),
+                    "integer" if n.is_finite() && n.abs() <= EXACT as f64 => {
+                        Value::Int(n.round() as i64)
+                    }
+                    "number" => Value::Float(n),
+                    _ => return Err(wrong()),
+                });
             }
-            ("boolean", "b") => Value::Bool(v.as_bool().ok_or_else(wrong)?),
-            ("date" | "timestamp", "d") => {
-                let mut part = [0i64; 7];
-                for (i, p) in part.iter_mut().enumerate() {
-                    *p = at(i + 1)?.as_number().ok_or_else(wrong)? as i64;
+            Ok(match (kind, held) {
+                (_, Js::Null) => Value::Null,
+                ("string", Js::String(s)) => Value::Text(s.to_utf8_lossy()),
+                ("string", Js::Bool(b)) => Value::Text(if b { "Y" } else { "N" }.into()),
+                ("integer", Js::String(s)) => {
+                    Value::Int(s.to_utf8_lossy().trim().parse().map_err(|_| wrong())?)
                 }
-                let iso = format!(
-                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
-                    part[0], part[1], part[2], part[3], part[4], part[5], part[6]
-                );
-                if output.kind == "date" {
-                    Value::Date(hoppin_core::date::parse_date(&iso[..10]).ok_or_else(wrong)?)
-                } else {
-                    Value::Timestamp(hoppin_core::date::parse_timestamp(&iso).ok_or_else(wrong)?)
+                ("number", Js::String(s)) => {
+                    Value::Float(s.to_utf8_lossy().trim().parse().map_err(|_| wrong())?)
                 }
-            }
-            _ => return Err(wrong()),
-        })
+                ("boolean", Js::Bool(b)) => Value::Bool(b),
+                // `__take` gives a date's parts as an array.
+                ("date" | "timestamp", Js::Object(parts)) => {
+                    let mut part = [0i64; 7];
+                    for (i, p) in part.iter_mut().enumerate() {
+                        let held = key(&i.to_string())
+                            .and_then(|k| self.context.get_property(&parts, &k))
+                            .map_err(|e| self.explain(e))?;
+                        *p = held.as_number().ok_or_else(wrong)? as i64;
+                    }
+                    let iso = format!(
+                        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+                        part[0], part[1], part[2], part[3], part[4], part[5], part[6]
+                    );
+                    if kind == "date" {
+                        Value::Date(hoppin_core::date::parse_date(&iso[..10]).ok_or_else(wrong)?)
+                    } else {
+                        Value::Timestamp(
+                            hoppin_core::date::parse_timestamp(&iso).ok_or_else(wrong)?,
+                        )
+                    }
+                }
+                _ => return Err(wrong()),
+            })
+        }
     }
 
     fn data_type(kind: &str) -> DataType {
@@ -505,28 +551,23 @@ function truncDate(date, level) {
         }
 
         fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
-            if self.context.is_none() {
-                self.context = Some(self.open()?);
+            if self.engine.is_none() {
+                self.engine = Some(Movable(self.open()?));
             }
             self.arm();
-            let context = self.context.as_ref().expect("opened");
-            let script = &mut self.script;
+            let config = &self.config;
+            let engine = &mut self.engine.as_mut().expect("opened").0;
             let started = Instant::now();
-            let made = context.with(|ctx| -> Result<Vec<Value>, String> {
-                for (i, name) in &self.inputs {
-                    set(&ctx, name, &row.values[*i])?;
-                    if self.config.hop_columns {
-                        as_object(&ctx, name)?;
-                    }
+            let inputs = &self.inputs;
+            let mut each = || -> Result<Vec<Value>, String> {
+                for (at, (column, name)) in inputs.iter().enumerate() {
+                    engine.set(at, name, &row.values[*column], config.hop_columns)?;
                 }
-                if script.is_none() {
-                    let compiled = compiled::Script::compile(&ctx, &self.config.script);
-                    *script = Some(compiled.map_err(|e| explain(&ctx, e))?);
-                }
-                let compiled = script.as_ref().expect("compiled");
-                compiled.run(&ctx).map_err(|e| explain(&ctx, e))?;
-                self.config.outputs.iter().map(|o| take(&ctx, o)).collect()
-            });
+                engine.run(&config.script)?;
+                let outputs = config.outputs.iter().enumerate();
+                outputs.map(|(at, o)| engine.take(at, o)).collect()
+            };
+            let made = each();
             self.used += started.elapsed();
             if let Some(limit) = self.total()
                 && self.used >= limit
@@ -645,6 +686,19 @@ mod tests {
                 }
                 _ => panic!("no row"),
             }
+        }
+    }
+
+    #[test]
+    fn mathematics_agree_with_hop_to_the_last_digit() {
+        for (script, says) in [
+            ("var r = '' + Math.log(3);", "1.0986122886681098"),
+            ("var r = '' + Math.sin(4);", "-0.7568024953079282"),
+            ("var r = '' + Math.pow(1, Infinity);", "NaN"),
+            ("var r = '' + Math.pow('2', 10);", "1024"),
+        ] {
+            let made = run(script, "string").unwrap();
+            assert_eq!(made[1], Value::Text(says.into()), "{script}");
         }
     }
 

@@ -207,7 +207,7 @@ dependencies = [
  "arrow-schema",
  "chrono",
  "half",
- "hashbrown 0.17.2",
+ "hashbrown 0.17.1",
  "libc",
  "num-complex",
  "num-integer",
@@ -2099,9 +2099,9 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.17.2"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "allocator-api2",
  "equivalent",
@@ -2266,13 +2266,13 @@ dependencies = [
  "hoppin-server",
  "hoppin-snowflake",
  "libloading",
- "mimalloc",
  "percent-encoding",
  "rskafka",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "stoolap-jemalloc",
  "tempfile",
  "tokio",
  "toml",
@@ -2367,7 +2367,6 @@ dependencies = [
  "jiff-tzdb",
  "ldap3",
  "lettre",
- "libm",
  "lzma-rust2 0.25.0",
  "md-5 0.10.6",
  "mongodb",
@@ -2377,8 +2376,8 @@ dependencies = [
  "parquet",
  "process-wrap",
  "quick-xml 0.42.0",
+ "quickjs-oxide",
  "regex",
- "rquickjs",
  "rsfbclient",
  "rskafka",
  "rusqlite",
@@ -2459,9 +2458,9 @@ dependencies = [
  "hoppin-core",
  "hoppin-engine",
  "hoppin-hop",
- "mimalloc",
  "pyo3",
  "serde_json",
+ "stoolap-jemalloc",
 ]
 
 [[package]]
@@ -2788,7 +2787,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.2",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -3188,15 +3187,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
-name = "libmimalloc-sys"
-version = "0.1.49"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3214,6 +3204,16 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "libzstd-rs-sys"
+version = "0.0.1-prerelease.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3d32cb930247d5359c4229b1a4c9244536a5402c9e9ed86451803450a47b25c"
+dependencies = [
+ "cc",
+ "libc",
 ]
 
 [[package]]
@@ -3395,15 +3395,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "mimalloc"
-version = "0.1.52"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
-dependencies = [
- "libmimalloc-sys",
 ]
 
 [[package]]
@@ -4020,7 +4011,7 @@ dependencies = [
  "bytes",
  "chrono",
  "half",
- "hashbrown 0.17.2",
+ "hashbrown 0.17.1",
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
@@ -4383,6 +4374,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "quickjs-oxide"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d9977ddb8948ae719f006dc2851c220299159100573fc8f5983dd9b146f5755"
+dependencies = [
+ "num-bigint 0.5.1",
+ "num-traits",
+ "quickjs-oxide-core",
+ "quickjs-oxide-regexp",
+]
+
+[[package]]
+name = "quickjs-oxide-core"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "159f2530ba752e089bc9e69b7a6b765e789dd366da5b340cda211ece5cb0fe43"
+dependencies = [
+ "hashbrown 0.17.1",
+ "libm",
+ "quickjs-oxide-regexp",
+]
+
+[[package]]
+name = "quickjs-oxide-regexp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aefe00cb42db265b3ea5ceaba781a83ea738873c53959f7b144882d3a6bf88a3"
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4640,15 +4660,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "relative-path"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4708,35 +4719,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rquickjs"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
-dependencies = [
- "rquickjs-core",
-]
-
-[[package]]
-name = "rquickjs-core"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
-dependencies = [
- "hashbrown 0.17.2",
- "relative-path",
- "rquickjs-sys",
-]
-
-[[package]]
-name = "rquickjs-sys"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -5212,7 +5194,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "futures",
- "hashbrown 0.17.2",
+ "hashbrown 0.17.1",
  "itertools",
  "rand 0.9.5",
  "rand_pcg 0.9.0",
@@ -6017,6 +5999,16 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stoolap-jemalloc"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad627d2d264b861fcd9319eb48673185d7682e47b89b59dfa2b92b2219249b30"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "string-interner"
@@ -7732,5 +7724,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
+ "libzstd-rs-sys",
  "pkg-config",
 ]

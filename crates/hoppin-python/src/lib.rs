@@ -9,9 +9,8 @@ mod py;
 #[cfg(feature = "python")]
 mod stream;
 
-// Rows can be allocated and freed on different threads. On macOS use
-// mimalloc v2 without malloc overrides: it uses thread-local storage
-// instead of the fixed slot used by other mimalloc copies in Python.
+// Rows can be allocated and freed on different threads: see the `hoppin`
+// command's main.rs.
 #[cfg(feature = "python")]
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: stoolap_jemalloc::Jemalloc = stoolap_jemalloc::Jemalloc::new();

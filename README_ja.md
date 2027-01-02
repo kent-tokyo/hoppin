@@ -33,7 +33,7 @@
 ## Hoppin の特長
 
 - **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.ja.md)では Apache Hop のパイプライン 6 種類が、無修正の取り込みで 100 万行（Excel は 10 万行）で 6.4〜25 倍、1,000 万行で 3.6〜7.0 倍速く動き、10 GB の CSV も 13 MiB のメモリで 42 秒で変換
-- **pure Rust で設計**: Hoppin 自身のコードはすべて Rust。CSV と Excel の読み込みは、依存ライブラリーを含めて C コンパイラーなしでビルド可能。コマンド全体には、SQLite や AWS-LC など 5 つの C ライブラリーが依存を通じて残る。[内訳と理由](docs/native-code.ja.md)
+- **pure Rust で設計**: Hoppin 自身のコードはすべて Rust。CSV と Excel の読み込みは、依存ライブラリーを含めて C コンパイラーなしでビルド可能。コマンド全体には、SQLite や AWS-LC など 3 つの C ライブラリーが依存を通じて残る。[内訳と理由](docs/native-code.ja.md)
 - **Apache Hop からの移行先**: `hoppin hop analyze` で Hop プロジェクトの移行に必要な作業を報告し、`hoppin hop import` で `.hpl` / `.hwf` を Hoppin のパイプライン・ワークフローに変換、`hoppin hop compare` で出力が一致するかを確認
 - **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、Avro、固定長、DBF、Access、Arrow、SAS、SPSS、Stata、Shapefile、GeoJSON、GeoPackage、LTSV、ホスト(EBCDIC)ファイル(COBOL コピー句)、ログファイル、zip / 7z / tar / LZH、Elasticsearch / OpenSearch、Trino、REST API、S3、Azure Blob、Google Cloud Storage、SFTP、FTP(S) から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite、ClickHouse、Firebird、Cassandra / ScyllaDB、DynamoDB へ。一括ロード、upsert、増分読み込みに対応
 - **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き

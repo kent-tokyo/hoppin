@@ -35,7 +35,7 @@ cli = [
     "dep:flate2",
     "dep:glob",
     "dep:libloading",
-    "dep:mimalloc",
+    "dep:stoolap-jemalloc",
     "dep:percent-encoding",
     "dep:serde",
     "dep:serde_json",
@@ -58,13 +58,15 @@ hop = ["pipeline", "dep:hoppin-hop"]
 ldap = ["pipeline", "hoppin-engine/ldap"]
 javascript = ["pipeline", "hoppin-engine/javascript"]
 mongodb = ["pipeline", "hoppin-engine/mongodb"]
+# Experimental: read and write zstd with the Rust port, not the C library.
+rust-zstd = ["pipeline", "hoppin-engine/rust-zstd"]
 # For Hoppin's own tests.
 fault-injection = ["pipeline", "hoppin-engine/fault-injection"]
 
 [dependencies]
 libloading = { version = "0.9.1", optional = true }
 zip = { workspace = true, optional = true }
-mimalloc = { version = "0.1", default-features = false, features = ["no_thp"], optional = true }
+stoolap-jemalloc = { version = "0.1.7", default-features = false, optional = true }
 percent-encoding = { version = "2", optional = true }
 csv = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }

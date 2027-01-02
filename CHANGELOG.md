@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [Pure Rust, and what is not](docs/native-code.md): which dependencies still
   contain C or assembly, and why.
+- Cargo feature `rust-zstd`, experimental: reads and writes zstd with the Rust
+  port of the library instead of the C one.
 
 ### Changed
 
@@ -22,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One cryptography library instead of two: PostgreSQL, MySQL and SFTP
   connections use AWS-LC, as the other connections do, and `ring` is no longer
   built in.
+- The `javascript` step runs on quickjs-oxide, written in Rust, instead of
+  QuickJS, and takes about a third less time. `with` statements stop the run,
+  the wording of some errors differs, `**` can give another last digit
+  (`Math.pow` does not), and building with the feature
+  `javascript` needs Rust 1.99.
+- The command and the Python package allocate memory with stoolap-jemalloc,
+  written in Rust, instead of mimalloc. Speed is the same within the noise, and
+  peak memory was between 20% lower and 8% higher.
 - The container image no longer installs OpenSSL and SQLite packages, which
   Hoppin did not use.
 
