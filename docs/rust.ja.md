@@ -23,7 +23,7 @@ hoppin = { version = "0.8", default-features = false, features = ["pipeline"] }
 | `full` | 上のすべて |
 | `ldap`、`mongodb` | パイプラインにこのコネクタを追加 |
 
-`hoppin::data`（値、列、行）は常に使えます。`pipeline` には、定義に書けるすべての読み込み機能とコネクタが入るため、`csv` や `excel` だけの場合よりかなり大きくなります。`pipeline`、`db`、`hop` のビルドには C コンパイラが必要です。
+`hoppin::data`（値、列、行）は常に使えます。`pipeline` には、定義に書けるすべての読み込み機能とコネクタが入るため、`csv` や `excel` だけの場合よりかなり大きくなります。`csv` と `excel` は、依存ライブラリーを含めて pure Rust です。`pipeline`、`db`、`hop` のビルドには C コンパイラが必要です（[pure Rust の範囲](native-code.ja.md)）。
 
 ## パイプラインを実行する
 

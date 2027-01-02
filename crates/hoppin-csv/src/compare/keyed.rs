@@ -1,5 +1,6 @@
 //! Comparing two files by key.
 
+use super::rows::{Entry, MEMORY, Sorted, Sorter, fields};
 use super::*;
 
 pub(super) fn key_indices(
@@ -79,7 +80,8 @@ pub(super) fn open_keyed(
     }))
 }
 
-/// Index parsed records on disk so memory does not grow with input row count.
+/// Sort parsed records by key, through temporary files when they are large, so
+/// memory does not grow with input row count.
 pub fn compare_keyed(
     before: &Path,
     after: &Path,
@@ -128,6 +130,19 @@ pub fn compare_keyed_with_options_policy(
     options: &Options<'_>,
     policy: &ComparePolicy,
 ) -> Result<Report, String> {
+    compare_keyed_within(before, after, delimiter, keys, options, policy, MEMORY)
+}
+
+/// `memory` is what each file may take before its rows go to the disk.
+pub(super) fn compare_keyed_within(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    keys: &[String],
+    options: &Options<'_>,
+    policy: &ComparePolicy,
+    memory: usize,
+) -> Result<Report, String> {
     let Some(KeyedInputs {
         mut a,
         mut b,
@@ -142,122 +157,296 @@ pub fn compare_keyed_with_options_policy(
         .prefix("hoppin-compare-csv-")
         .tempdir()
         .map_err(|e| format!("cannot create comparison directory: {e}"))?;
-    let mut db =
-        rusqlite::Connection::open(temp.path().join("rows.sqlite")).map_err(|e| e.to_string())?;
-    db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; PRAGMA cache_size=-8192; CREATE TABLE before_rows (key TEXT PRIMARY KEY, row TEXT NOT NULL, duplicate INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID; CREATE TABLE after_rows (key TEXT PRIMARY KEY, row TEXT NOT NULL, duplicate INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;").map_err(|e| format!("cannot create comparison index: {e}"))?;
     let mut report = Report::new();
     report.ignored_columns.clone_from(&policy.ignored_columns);
-    for (side, (source, file, table)) in [
-        (&mut a, before, "before_rows"),
-        (&mut b, after, "after_rows"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let tx = db.transaction().map_err(|e| e.to_string())?;
-        {
-            let sql = format!(
-                "INSERT INTO {table} (key, row) VALUES (?1, ?2) \
-                 ON CONFLICT(key) DO UPDATE SET duplicate = 1 RETURNING duplicate"
-            );
-            let mut insert = tx.prepare(&sql).map_err(|e| e.to_string())?;
-            let mut record = csv::StringRecord::new();
-            let mut number = 0u64;
-            while source
-                .read_record(&mut record)
-                .map_err(|e| format!("{}: {e}", file.display()))?
-            {
-                number += 1;
-                rules.validate(file, number, side, &record)?;
-                if side == 0 {
-                    report.before_rows += 1;
-                } else {
-                    report.after_rows += 1;
-                }
-                rules.count(side, &record);
-                let key: Vec<_> = indices
-                    .iter()
-                    .map(|&i| record.get(i).unwrap_or(""))
-                    .collect();
-                if key
-                    .iter()
-                    .zip(&indices)
-                    .any(|(part, &index)| part.is_empty() || rules.is_null(side, index, part))
-                {
-                    return Err(format!(
-                        "{}: empty key on data row {number}",
-                        file.display()
-                    ));
-                }
-                let encoded = serde_json::to_string(&key).map_err(|e| e.to_string())?;
-                let values = serde_json::to_string(&record.iter().collect::<Vec<_>>())
-                    .map_err(|e| e.to_string())?;
-                let duplicate: bool = insert
-                    .query_row(rusqlite::params![encoded, values], |row| row.get(0))
-                    .map_err(|e| {
-                        format!("{}: cannot index data row {number}: {e}", file.display())
-                    })?;
-                if duplicate {
-                    if !options.report_duplicates {
-                        return Err(format!(
-                            "{}: duplicate key on data row {number}",
-                            file.display()
-                        ));
-                    }
-                    let kind = if side == 0 {
-                        report.duplicate_before += 1;
-                        "duplicate_before"
-                    } else {
-                        report.duplicate_after += 1;
-                        "duplicate_after"
-                    };
-                    report.difference(|| serde_json::json!({
-                        "kind": kind, "row": number,
-                        "key": key.iter().map(|value| shown(value).0).collect::<Vec<_>>(),
-                        "key_truncated": key.iter().map(|value| shown(value).1).collect::<Vec<_>>(),
-                    }));
-                }
-            }
-        }
-        tx.commit()
-            .map_err(|e| format!("cannot finish comparison index: {e}"))?;
+
+    let mut left_rows = Sorter::new(temp.path().join("before"), memory);
+    let read = sort_rows(
+        &mut a,
+        before,
+        0,
+        &indices,
+        &mut rules,
+        &mut report,
+        &mut left_rows,
+    );
+    let mut left = Side::new(before, left_rows, options.report_duplicates)?;
+    if let Err(e) = read {
+        return Err(left.first_error(e));
     }
-    let mut stmt = db.prepare("SELECT a.row, b.row, a.duplicate OR COALESCE(b.duplicate, 0) FROM before_rows a LEFT JOIN after_rows b ON a.key = b.key ORDER BY a.key").map_err(|e| e.to_string())?;
-    let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
-    while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
-        let left: String = row.get(0).map_err(|e| e.to_string())?;
-        let right: Option<String> = row.get(1).map_err(|e| e.to_string())?;
-        let left: Vec<String> = serde_json::from_str(&left).map_err(|e| e.to_string())?;
-        let Some(right) = right else {
-            report.missing_after += 1;
-            report.difference(|| serde_json::json!({"kind":"missing_after", "key":indices.iter().map(|&i| shown(&left[i]).0).collect::<Vec<_>>(), "key_truncated":indices.iter().map(|&i| shown(&left[i]).1).collect::<Vec<_>>()}));
-            continue;
+    let mut right_rows = Sorter::new(temp.path().join("after"), memory);
+    let read = sort_rows(
+        &mut b,
+        after,
+        1,
+        &indices,
+        &mut rules,
+        &mut report,
+        &mut right_rows,
+    );
+    let mut right = Side::new(after, right_rows, options.report_duplicates)?;
+    if let Err(e) = read {
+        // The first file's repeated keys come before any fault of the second.
+        let e = right.first_error(e);
+        return Err(left.first_error(e));
+    }
+
+    let mut differences = Found::default();
+    let mut missing_before = Found::default();
+    let mut has_left = left.next()?;
+    let mut has_right = right.next()?;
+    while has_left || has_right {
+        let order = match (has_left, has_right) {
+            (true, true) => left.entry.key.cmp(&right.entry.key),
+            (true, false) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
         };
-        if row.get::<_, bool>(2).map_err(|e| e.to_string())? {
-            continue;
-        }
-        let right: Vec<String> = serde_json::from_str(&right).map_err(|e| e.to_string())?;
-        report.compared_rows += 1;
-        for (i, (x, y)) in left.iter().zip(right.iter()).enumerate() {
-            if !rules.equal(i, x, y) {
-                report.difference(|| {
-                let (column, ct) = shown(headers.get(i).unwrap_or(""));
-                let (before, bt) = shown(x); let (after, at) = shown(y);
-                serde_json::json!({"kind":"value", "key":indices.iter().map(|&j| shown(&left[j]).0).collect::<Vec<_>>(), "key_truncated":indices.iter().map(|&j| shown(&left[j]).1).collect::<Vec<_>>(), "column":i+1,"column_name":column,"column_name_truncated":ct,"before":before,"after":after,"before_truncated":bt,"after_truncated":at})
-            });
+        match order {
+            std::cmp::Ordering::Less => {
+                differences.add(|| missing_row("missing_after", &indices, &left.entry));
+                report.missing_after += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                missing_before.add(|| missing_row("missing_before", &indices, &right.entry));
+                report.missing_before += 1;
+            }
+            // Which of the rows of a repeated key belong together is not known.
+            std::cmp::Ordering::Equal if left.repeated || right.repeated => {}
+            std::cmp::Ordering::Equal => {
+                report.compared_rows += 1;
+                let pairs = fields(&left.entry.row).zip(fields(&right.entry.row));
+                for (i, (x, y)) in pairs.enumerate() {
+                    if !rules.equal(i, x, y) {
+                        differences.add(|| {
+                            let (key, key_truncated) = shown_key(&indices, &left.entry.row);
+                            let (column, ct) = shown(headers.get(i).unwrap_or(""));
+                            let (before, bt) = shown(x);
+                            let (after, at) = shown(y);
+                            serde_json::json!({"kind":"value", "key":key, "key_truncated":key_truncated, "column":i+1, "column_name":column, "column_name_truncated":ct, "before":before, "after":after, "before_truncated":bt, "after_truncated":at})
+                        });
+                    }
+                }
             }
         }
+        if order.is_le() {
+            has_left = left.next()?;
+        }
+        if order.is_ge() {
+            has_right = right.next()?;
+        }
     }
-    drop(cursor);
-    drop(stmt);
-    let mut stmt = db.prepare("SELECT b.row FROM after_rows b LEFT JOIN before_rows a ON a.key = b.key WHERE a.key IS NULL ORDER BY b.key").map_err(|e| e.to_string())?;
-    let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
-    while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
-        let right: String = row.get(0).map_err(|e| e.to_string())?;
-        let right: Vec<String> = serde_json::from_str(&right).map_err(|e| e.to_string())?;
-        report.missing_before += 1;
-        report.difference(|| serde_json::json!({"kind":"missing_before", "key":indices.iter().map(|&i| shown(&right[i]).0).collect::<Vec<_>>(), "key_truncated":indices.iter().map(|&i| shown(&right[i]).1).collect::<Vec<_>>() }));
-    }
+    left.no_duplicates()?;
+    right.no_duplicates()?;
+    report.duplicate_before = left.duplicates.count;
+    report.duplicate_after = right.duplicates.count;
+    left.duplicates
+        .report("duplicate_before", &indices, &mut report);
+    right
+        .duplicates
+        .report("duplicate_after", &indices, &mut report);
+    differences.report(&mut report);
+    missing_before.report(&mut report);
     rules.finish(&mut report, &headers);
     Ok(report)
+}
+
+/// Reads one file into `rows`, checking each row.
+fn sort_rows(
+    source: &mut CsvReader,
+    file: &Path,
+    side: usize,
+    indices: &[usize],
+    rules: &mut Rules,
+    report: &mut Report,
+    rows: &mut Sorter,
+) -> Result<(), String> {
+    let mut record = csv::StringRecord::new();
+    let mut encoded = Vec::new();
+    let mut number = 0u64;
+    while source
+        .read_record(&mut record)
+        .map_err(|e| format!("{}: {e}", file.display()))?
+    {
+        number += 1;
+        rules.validate(file, number, side, &record)?;
+        if side == 0 {
+            report.before_rows += 1;
+        } else {
+            report.after_rows += 1;
+        }
+        rules.count(side, &record);
+        let key: Vec<_> = indices
+            .iter()
+            .map(|&i| record.get(i).unwrap_or(""))
+            .collect();
+        if key
+            .iter()
+            .zip(indices)
+            .any(|(part, &index)| part.is_empty() || rules.is_null(side, index, part))
+        {
+            return Err(format!(
+                "{}: empty key on data row {number}",
+                file.display()
+            ));
+        }
+        encoded.clear();
+        serde_json::to_writer(&mut encoded, &key).map_err(|e| e.to_string())?;
+        rows.push(&encoded, number, &record).map_err(|e| {
+            format!(
+                "{}: cannot store data row {number} for the comparison: {e}",
+                file.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// The rows of one file by key, one for each key.
+struct Side<'a> {
+    file: &'a Path,
+    rows: Sorted,
+    /// The first row of the current key.
+    entry: Entry,
+    repeated: bool,
+    /// The row after it, already read.
+    following: Entry,
+    has_following: bool,
+    duplicates: Duplicates,
+    allow_duplicates: bool,
+}
+
+impl<'a> Side<'a> {
+    fn new(file: &'a Path, rows: Sorter, allow_duplicates: bool) -> Result<Self, String> {
+        let mut side = Self {
+            file,
+            rows: rows.finish().map_err(|e| unreadable(file, &e))?,
+            entry: Entry::default(),
+            repeated: false,
+            following: Entry::default(),
+            has_following: false,
+            duplicates: Duplicates::default(),
+            allow_duplicates,
+        };
+        side.has_following = side.read_following()?;
+        Ok(side)
+    }
+
+    fn read_following(&mut self) -> Result<bool, String> {
+        self.rows
+            .next(&mut self.following)
+            .map_err(|e| unreadable(self.file, &e))
+    }
+
+    /// Moves to the next key; `false` at the end.
+    fn next(&mut self) -> Result<bool, String> {
+        if !self.has_following {
+            return Ok(false);
+        }
+        std::mem::swap(&mut self.entry, &mut self.following);
+        self.repeated = false;
+        loop {
+            self.has_following = self.read_following()?;
+            if !self.has_following || self.following.key != self.entry.key {
+                return Ok(true);
+            }
+            self.repeated = true;
+            self.duplicates.add(&self.following);
+        }
+    }
+
+    /// An error for the first row with a repeated key, unless they are allowed.
+    fn no_duplicates(&self) -> Result<(), String> {
+        match self.duplicates.first.first_key_value() {
+            Some((number, _)) if !self.allow_duplicates => Err(format!(
+                "{}: duplicate key on data row {number}",
+                self.file.display()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// What is wrong first in this file when reading stopped with `error`: a
+    /// key repeated in the rows before that, if there is one.
+    fn first_error(&mut self, error: String) -> String {
+        if self.allow_duplicates {
+            return error;
+        }
+        loop {
+            match self.next() {
+                Ok(true) => {}
+                Ok(false) => return self.no_duplicates().err().unwrap_or(error),
+                Err(e) => return e,
+            }
+        }
+    }
+}
+
+fn unreadable(file: &Path, e: &std::io::Error) -> String {
+    format!("{}: cannot sort the rows by key: {e}", file.display())
+}
+
+/// The rows that repeat a key, of which a report shows the first.
+#[derive(Default)]
+struct Duplicates {
+    count: u64,
+    first: std::collections::BTreeMap<u64, Vec<u8>>,
+}
+
+impl Duplicates {
+    fn add(&mut self, entry: &Entry) {
+        self.count += 1;
+        let last = self.first.last_key_value().map(|(&number, _)| number);
+        if self.first.len() < MAX_DETAILS || last.is_some_and(|last| entry.number < last) {
+            self.first.insert(entry.number, entry.row.clone());
+            if self.first.len() > MAX_DETAILS {
+                self.first.pop_last();
+            }
+        }
+    }
+
+    fn report(self, kind: &str, indices: &[usize], report: &mut Report) {
+        let mut found = Found {
+            count: self.count,
+            first: Vec::new(),
+        };
+        for (number, row) in self.first {
+            let (key, key_truncated) = shown_key(indices, &row);
+            found.first.push(serde_json::json!({
+                "kind": kind, "row": number, "key": key, "key_truncated": key_truncated,
+            }));
+        }
+        found.report(report);
+    }
+}
+
+/// Differences of one kind: how many, and the first ones.
+#[derive(Default)]
+struct Found {
+    count: u64,
+    first: Vec<serde_json::Value>,
+}
+
+impl Found {
+    fn add(&mut self, make: impl FnOnce() -> serde_json::Value) {
+        self.count += 1;
+        if self.first.len() < MAX_DETAILS {
+            self.first.push(make());
+        }
+    }
+
+    fn report(self, report: &mut Report) {
+        report.differences += self.count;
+        let room = MAX_DETAILS - report.details.len();
+        report.details.extend(self.first.into_iter().take(room));
+    }
+}
+
+fn missing_row(kind: &str, indices: &[usize], entry: &Entry) -> serde_json::Value {
+    let (key, key_truncated) = shown_key(indices, &entry.row);
+    serde_json::json!({"kind":kind, "key":key, "key_truncated":key_truncated})
+}
+
+fn shown_key(indices: &[usize], row: &[u8]) -> (Vec<String>, Vec<bool>) {
+    let row: Vec<&str> = fields(row).collect();
+    indices.iter().map(|&i| shown(row[i])).unzip()
 }

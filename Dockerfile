@@ -11,7 +11,7 @@ RUN npm run build
 FROM rust:1-bookworm AS build
 WORKDIR /src
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsqlite3-dev libssl-dev pkg-config python3 \
+    && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/* \
     && rustup component add llvm-tools
 COPY Cargo.toml Cargo.lock ./
@@ -23,7 +23,7 @@ RUN python3 scripts/pgo_build.py build
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libssl3 libsqlite3-0 \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /work \
     && chown 65532:65532 /work
