@@ -35,7 +35,7 @@ Hop 的覆盖范围最广；Talend 和 KNIME 仅支持基本的文件与数据�
 在 Apache Hop 2.20 自带的集成测试中，`hop import` 能导入 <!-- hop-import-rate -->70.6 %<!-- /hop-import-rate --> 的管道和工作流（[兼容性报告](docs/hop-compat-report.md)）。
 
 - **轻量、高速**：单一可执行文件，无需 JVM；在我们的[基准测试](benchmarks/README.md)中，六个未经修改直接导入的 Apache Hop 管道在 100 万行（Excel 为 10 万行）时快 6.4–25 倍，1000 万行时快 3.6–7.0 倍；10 GB 的 CSV 只需 42 秒、13 MiB 内存即可完成转换。
-- **以纯 Rust 为设计目标**：Hoppin 自身的代码全部用 Rust 编写；CSV 和 Excel 读取功能连同其依赖，无需 C 编译器即可构建。完整的命令行工具仍通过依赖包含 SQLite、AWS-LC 等五个 C 库，[详情与原因](docs/native-code.md)（英语）。
+- **以纯 Rust 为设计目标**：Hoppin 自身的代码全部用 Rust 编写；CSV 和 Excel 读取功能连同其依赖，无需 C 编译器即可构建。完整的命令行工具仍通过依赖包含 SQLite、AWS-LC 等三个 C 库，[详情与原因](docs/native-code.md)（英语）。
 - **Apache Hop 的迁移目标**：`hoppin hop analyze` 报告迁移 Hop 项目所需的工作，`hoppin hop import` 把 `.hpl` / `.hwf` 转换为 Hoppin 的管道和工作流，`hoppin hop compare` 检查输出是否一致。
 - **从文件到数据库和数据仓库**：从 CSV、Excel（包括 Apache POI 无法打开的文件）、JSON、Parquet、Avro、定长文本、DBF、Access、Arrow、SAS、SPSS、Stata、Shapefile、GeoJSON、GeoPackage、LTSV、大型机 (EBCDIC) 文件（支持 COBOL copybook）、日志文件、zip / 7z / tar / LZH 压缩包、Elasticsearch / OpenSearch、Trino、REST API、S3、Azure Blob、Google Cloud Storage、SFTP 和 FTP(S) 加载到 Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite、ClickHouse、Firebird、Cassandra / ScyllaDB 和 DynamoDB，支持批量加载、upsert 和增量读取。
 - **安全的重新加载**：先检查新数据，再在一个事务中只替换指定的月份（或日期），并保留加载历史和 Webhook 通知。

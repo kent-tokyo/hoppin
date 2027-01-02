@@ -17,7 +17,9 @@ readme = "README.md"
 fault-injection = []
 # Connectors with their own client libraries.
 ldap = ["dep:ldap3"]
-javascript = ["dep:rquickjs", "dep:libm"]
+javascript = ["dep:quickjs-oxide"]
+# Experimental: the Rust port of zstd for every use of it, not the C library.
+rust-zstd = ["zstd/rust-backend"]
 mongodb = ["dep:mongodb", "dep:bson"]
 
 [dependencies]
@@ -92,10 +94,8 @@ ldap3 = { version = "0.12", default-features = false, features = ["sync", "tls-r
 mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls-aws-lc", "dns-resolver"], optional = true }
 bson = { version = "3", features = ["serde_json-1"], optional = true }
 # The `javascript` step (Hop's Modified JavaScript). No file or network access:
-# the module loader and the std modules are not enabled.
-# The same last digit of Math.sin and the like on every system.
-libm = { version = "0.2", optional = true }
-rquickjs = { version = "0.15", default-features = false, features = ["std", "parallel"], optional = true }
+# the step installs no module loader and none of its `print` or file helpers.
+quickjs-oxide = { version = "0.6", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["signal"] }

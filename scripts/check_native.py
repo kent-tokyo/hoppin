@@ -14,7 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # Optional features included.
-ALLOWED = {'aws-lc-sys', 'libmimalloc-sys', 'libsqlite3-sys', 'rquickjs-sys', 'zstd-sys'}
+# libzstd-rs-sys: one assembly file on x86-64, feature `rust-zstd` only.
+ALLOWED = {'aws-lc-sys', 'libsqlite3-sys', 'libzstd-rs-sys', 'zstd-sys'}
 # Features of the `hoppin` library that build without a C compiler.
 PURE = ['', 'csv', 'excel', 'csv,excel']
 # A crate with one of these in its build script compiles or links native code.
