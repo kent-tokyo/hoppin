@@ -14,6 +14,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.243 (0.233–0.280) | +2%, runs overlap (0.8.43) | 22 MiB |
 | 0.8.43 | 2027-01-01 | 0.189 (0.171–0.201) | +0%, runs overlap (0.8.42) | 22 MiB |
 | 0.8.42 | 2026-12-31 | 0.252 (0.247–0.260) | +1%, runs overlap (0.8.41) | 22 MiB |
 | 0.8.41 | 2026-12-31 | 0.413 | +9% (0.8.40) | 22 MiB |
@@ -26,6 +27,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.251 (0.246–0.281) | +1%, runs overlap (0.8.43) | 23 MiB |
 | 0.8.43 | 2027-01-01 | 0.199 (0.195–0.215) | -5%, runs overlap (0.8.42) | 22 MiB |
 | 0.8.42 | 2026-12-31 | 0.266 (0.252–0.328) | -1%, runs overlap (0.8.41) | 23 MiB |
 | 0.8.41 | 2026-12-31 | 0.413 | +5% (0.8.40) | 22 MiB |
@@ -38,6 +40,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.463 (0.433–0.486) | -1%, runs overlap (0.8.43) | 20 MiB |
 | 0.8.43 | 2027-01-01 | 0.422 (0.411–0.442) | -2%, runs overlap (0.8.42) | 20 MiB |
 | 0.8.42 | 2026-12-31 | 0.290 (0.170–0.291) | +0%, runs overlap (0.8.41) | 20 MiB |
 | 0.8.41 | 2026-12-31 | 0.282 | +2% (0.8.40) | 20 MiB |
@@ -50,6 +53,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.464 (0.450–0.518) | -4%, runs overlap (0.8.43) | 21 MiB |
 | 0.8.43 | 2027-01-01 | 0.441 (0.413–0.753) | +2%, runs overlap (0.8.42) | 20 MiB |
 | 0.8.42 | 2026-12-31 | 0.288 (0.287–0.292) | -0%, runs overlap (0.8.41) | 20 MiB |
 | 0.8.41 | 2026-12-31 | 0.307 | +10% (0.8.40) | 20 MiB |
@@ -62,6 +66,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.543 (0.520–0.571) | +1%, runs overlap (0.8.43) | 20 MiB |
 | 0.8.43 | 2027-01-01 | 0.475 (0.456–0.490) | -0%, runs overlap (0.8.42) | 20 MiB |
 | 0.8.42 | 2026-12-31 | 0.319 (0.287–0.334) | +0%, runs overlap (0.8.41) | 20 MiB |
 | 0.8.41 | 2026-12-31 | 0.445 | -3% (0.8.40) | 20 MiB |
@@ -74,6 +79,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.564 (0.540–0.619) | +3%, runs overlap (0.8.43) | 19 MiB |
 | 0.8.43 | 2027-01-01 | 0.431 (0.369–0.456) | +5%, runs overlap (0.8.42) | 19 MiB |
 | 0.8.42 | 2026-12-31 | 0.483 (0.474–0.531) | -3%, runs overlap (0.8.41) | 19 MiB |
 | 0.8.41 | 2026-12-31 | 0.731 | +1% (0.8.40) | 19 MiB |
@@ -86,6 +92,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.328 (0.325–0.334) | +1%, runs overlap (0.8.43) | 25 MiB |
 | 0.8.43 | 2027-01-01 | 0.269 (0.259–0.302) | +0%, runs overlap (0.8.42) | 24 MiB |
 | 0.8.42 | 2026-12-31 | 0.284 (0.281–0.287) | +0%, runs overlap (0.8.41) | 25 MiB |
 | 0.8.41 | 2026-12-31 | 0.424 | +3% (0.8.40) | 24 MiB |
@@ -98,6 +105,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.885 (0.846–0.966) | +2%, runs overlap (0.8.43) | 38 MiB |
 | 0.8.43 | 2027-01-01 | 0.682 (0.673–0.695) | -0%, runs overlap (0.8.42) | 37 MiB |
 | 0.8.42 | 2026-12-31 | 0.619 (0.581–0.655) | +3%, runs overlap (0.8.41) | 38 MiB |
 | 0.8.41 | 2026-12-31 | 0.753 | -3% (0.8.40) | 39 MiB |
@@ -110,6 +118,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 1.019 (0.995–1.067) | +1%, runs overlap (0.8.43) | 244 MiB |
 | 0.8.43 | 2027-01-01 | 0.813 (0.795–0.873) | +2%, runs overlap (0.8.42) | 242 MiB |
 | 0.8.42 | 2026-12-31 | 0.712 (0.684–0.740) | +0%, runs overlap (0.8.41) | 242 MiB |
 | 0.8.41 | 2026-12-31 | 0.834 | -40% (0.8.40) | 240 MiB |
@@ -122,6 +131,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 1.058 (1.032–1.089) | +1%, runs overlap (0.8.43) | 226 MiB |
 | 0.8.43 | 2027-01-01 | 0.846 (0.832–0.916) | -1%, runs overlap (0.8.42) | 223 MiB |
 | 0.8.42 | 2026-12-31 | 0.727 (0.707–0.754) | +1%, runs overlap (0.8.41) | 224 MiB |
 | 0.8.41 | 2026-12-31 | 0.883 | -30% (0.8.40) | 223 MiB |
@@ -134,6 +144,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.257 (0.251–0.273) | +1%, runs overlap (0.8.43) | 32 MiB |
 | 0.8.43 | 2027-01-01 | 0.194 (0.188–0.209) | +2%, runs overlap (0.8.42) | 31 MiB |
 | 0.8.42 | 2026-12-31 | 0.266 (0.254–0.275) | +1%, runs overlap (0.8.41) | 32 MiB |
 | 0.8.41 | 2026-12-31 | 0.354 | +8% (0.8.40) | 31 MiB |
@@ -146,6 +157,7 @@ changes of several releases must not be added up.
 
 | Version | Date | Seconds | Change from the one before | Peak memory |
 |---|---|---:|---:|---:|
+| 0.8.44 | 2027-01-02 | 0.665 (0.656–0.713) | -2%, runs overlap (0.8.43) | 48 MiB |
 | 0.8.43 | 2027-01-01 | 0.541 (0.535–0.613) | +1%, runs overlap (0.8.42) | 49 MiB |
 | 0.8.42 | 2026-12-31 | 0.447 (0.441–0.458) | +1%, runs overlap (0.8.41) | 47 MiB |
 | 0.8.41 | 2026-12-31 | 0.608 | +3% (0.8.40) | 47 MiB |
