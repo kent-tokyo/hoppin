@@ -235,10 +235,10 @@ impl FixedLines {
                 if spaces >= 2 {
                     into = Some(column(at));
                     runs += 1;
-                } else if spaces == 1 {
-                    if let Some(i) = into {
-                        fields[i].push(' ');
-                    }
+                } else if spaces == 1
+                    && let Some(i) = into
+                {
+                    fields[i].push(' ');
                 }
                 if let Some(i) = into {
                     fields[i].push(c);
@@ -271,10 +271,7 @@ impl FixedLines {
             .strip_prefix(self.quote)
             .and_then(|v| v.strip_suffix(self.quote))
         {
-            Some(inner) => inner.replace(
-                &format!("{0}{0}", self.quote),
-                &self.quote.to_string(),
-            ),
+            Some(inner) => inner.replace(&format!("{0}{0}", self.quote), &self.quote.to_string()),
             None => v.to_string(),
         }
     }

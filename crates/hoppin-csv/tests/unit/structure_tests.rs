@@ -118,11 +118,17 @@ fn lines_of_a_crlf_file_with_empty_lines() {
 
 #[test]
 fn escaped_quotes_and_spaces_after_the_delimiter() {
-    let file = write("name,size,note\n\"A\",\"48\\\"\",\"x, y\"\nB,2,z\nC,3,w\n", "utf-8");
+    let file = write(
+        "name,size,note\n\"A\",\"48\\\"\",\"x, y\"\nB,2,z\nC,3,w\n",
+        "utf-8",
+    );
     let (_, rows) = table(file.path(), None);
     assert_eq!(rows[0], ["A", "48\"", "x, y"]);
 
-    let file = write("date, qty, name\n2026-12-01, 2, \"a, b\"\n2026-12-02, 3, c\n", "utf-8");
+    let file = write(
+        "date, qty, name\n2026-12-01, 2, \"a, b\"\n2026-12-02, 3, c\n",
+        "utf-8",
+    );
     let (headers, rows) = table(file.path(), None);
     assert_eq!(headers, ["date", "qty", "name"]);
     assert_eq!(rows[0], ["2026-12-01", "2", "a, b"]);

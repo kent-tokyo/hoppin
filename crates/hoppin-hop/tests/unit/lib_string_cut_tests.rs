@@ -23,7 +23,7 @@ fn imported_string_cut_runs_with_hop_index_rules() {
           <hop><from>cut</from><to>output</to><enabled>Y</enabled></hop></order>
           <transform><name>input</name><type>DataGrid</type><fields><field><name>x</name><type>String</type></field></fields><data><line><item>東京大阪京都</item></line></data></transform>
           <transform><name>cut</name><type>StringCut</type><fields><field><in_stream_name>x</in_stream_name><out_stream_name>result</out_stream_name><cut_from>{from}</cut_from><cut_to>{to}</cut_to></field></fields></transform>
-          <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>result</name><extention>csv</extention></file></transform></pipeline>"#
+          <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>result</name><extention>csv</extention></file><fields><field><name>x</name></field><field><name>result</name></field></fields></transform></pipeline>"#
         );
         let file = HopFile::parse(xml.as_bytes()).unwrap();
         let result = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();

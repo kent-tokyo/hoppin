@@ -10,13 +10,13 @@
 
 pub mod infer;
 pub mod inspect;
+mod layout;
 mod lines;
 pub mod mapping;
 pub mod mutate;
 mod parse;
 pub mod record;
 pub mod sniff;
-mod layout;
 pub mod structure;
 pub mod synth;
 mod verified;
@@ -39,7 +39,7 @@ use hoppin_encoding::{
 
 pub use infer::{ColumnInference, ColumnType};
 pub use inspect::{Inspection, inspect, inspect_with_types};
-pub use record::{StructuredSource, CsvLines, CsvSink, CsvSource};
+pub use record::{CsvLines, CsvSink, CsvSource, StructuredSource};
 
 /// Whether the first row holds column names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

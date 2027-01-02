@@ -12,7 +12,7 @@ fn imported_mapper_distinguishes_padded_codes_and_preserves_targets() {
     <transform><name>input</name><type>DataGrid</type><fields><field><name>code</name><type>String</type></field></fields><data><line><item> X </item></line><line><item>X</item></line><line><item> </item></line><line><item>unknown</item></line></data></transform>
     <transform><name>map</name><type>ValueMapper</type><field_to_use>code</field_to_use><target_field>category</target_field><keep_original_value_on_non_match>N</keep_original_value_on_non_match><non_match_default> 未分類 </non_match_default><fields>
     <field><source_value> X </source_value><target_value> 連結 </target_value></field><field><source_value>X</source_value><target_value>単体</target_value></field><field><source_value> </source_value><target_value> 空白 </target_value></field>
-    </fields></transform><transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>out</name><extention>csv</extention></file></transform></pipeline>"#;
+    </fields></transform><transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>out</name><extention>csv</extention></file><fields><field><name>code</name></field><field><name>category</name></field></fields></transform></pipeline>"#;
     let imported = import::convert(
         &HopFile::parse(xml.as_bytes()).unwrap(),
         &Project::find(&dir),

@@ -809,7 +809,14 @@ impl Structure {
         }
         kv("Quote", self.rules.quote.to_string());
         if let Some(e) = self.rules.escape {
-            kv("Escape", if e == '\0' { "NUL".into() } else { e.to_string() });
+            kv(
+                "Escape",
+                if e == '\0' {
+                    "NUL".into()
+                } else {
+                    e.to_string()
+                },
+            );
         }
         kv("Columns", self.headers.join(", "));
         if self.header_lines.is_empty() {

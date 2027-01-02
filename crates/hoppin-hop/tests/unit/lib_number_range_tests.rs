@@ -11,7 +11,7 @@ fn number_range_import_executes_finance_brackets() {
     <order><hop><from>input</from><to>classify</to><enabled>Y</enabled></hop><hop><from>classify</from><to>output</to><enabled>Y</enabled></hop></order>
     <transform><name>input</name><type>DataGrid</type><fields><field><name>amount</name><type>Integer</type></field></fields><data><line><item>4</item></line><line><item>5</item></line><line><item>10</item></line><line><item>20</item></line></data></transform>
     <transform><name>classify</name><type>NumberRange</type><inputField>amount</inputField><outputField>band</outputField><fallBackValue>other</fallBackValue><rules><rule><lower_bound>0</lower_bound><upper_bound>10</upper_bound><value>small</value></rule><rule><lower_bound>5</lower_bound><upper_bound>20</upper_bound><value>review</value></rule></rules></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>result</name><extention>csv</extention></file></transform></pipeline>"#;
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>result</name><extention>csv</extention></file><fields><field><name>amount</name></field><field><name>band</name></field></fields></transform></pipeline>"#;
     let file = HopFile::parse(xml.as_bytes()).unwrap();
     let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
     assert!(imported.notes.iter().any(|n| n.contains("floating-point")));

@@ -452,6 +452,8 @@ fn after(s: &Step, inputs: Vec<(&str, Formats)>, keeps_text: Option<Formats>) ->
 pub(super) fn incoming_lengths(file: &HopFile) -> HashMap<String, Vec<(String, u64)>> {
     let lengths = |name: &str| {
         let mut name = name;
+        // Fields that transforms on the way add with a length of their own.
+        let mut added: Vec<(String, u64)> = Vec::new();
         for _ in 0..200 {
             let mut inputs = file.enabled_hops().filter(|h| h.to == name);
             let step = file.step(&inputs.next()?.from)?;
@@ -470,26 +472,29 @@ pub(super) fn incoming_lengths(file: &HopFile) -> HashMap<String, Vec<(String, u
                 | "BlockUntilTransformsFinish"
                 | "DetectLastRow"
                 | "CloneRow"
-                | "Delay" => {
-                    name = &step.name;
+                | "Delay" => {}
+                "StringOperations" | "StringCut" | "NumberRange" | "ValueMapper" => {
+                    added.extend(new_lengths(step));
                 }
                 "DataGrid" | "RowGenerator" | "CSVInput" | "CsvInput" | "TextFileInput"
                 | "TextFileInput2" => {
-                    return Some(
-                        list(&step.element, "fields", "field")
-                            .into_iter()
-                            .filter(|f| txt(f, "type").is_none_or(|t| t == "String"))
-                            .filter_map(|f| {
-                                let length = txt(f, "length")?.trim().parse::<u64>().ok()?;
-                                (1..=1_000_000)
-                                    .contains(&length)
-                                    .then_some((txt(f, "name")?.to_string(), length))
-                            })
-                            .collect::<Vec<_>>(),
-                    );
+                    let mut all: Vec<(String, u64)> = list(&step.element, "fields", "field")
+                        .into_iter()
+                        .filter(|f| txt(f, "type").is_none_or(|t| t == "String"))
+                        .filter_map(|f| {
+                            let length = txt(f, "length")?.trim().parse::<u64>().ok()?;
+                            (1..=1_000_000)
+                                .contains(&length)
+                                .then_some((txt(f, "name")?.to_string(), length))
+                        })
+                        .collect();
+                    all.retain(|(n, _)| added.iter().all(|(a, _)| a != n));
+                    all.extend(added);
+                    return Some(all);
                 }
                 _ => return None,
             }
+            name = &step.name;
         }
         None
     };
@@ -499,6 +504,36 @@ pub(super) fn incoming_lengths(file: &HopFile) -> HashMap<String, Vec<(String, u
         .filter_map(|s| Some((s.name.clone(), lengths(&s.name)?)))
         .filter(|(_, l)| !l.is_empty())
         .collect()
+}
+
+/// The lengths Hop gives the String fields these transforms add.
+fn new_lengths(s: &Step) -> Vec<(String, u64)> {
+    let e = &s.element;
+    match s.type_id.as_str() {
+        "StringOperations" | "StringCut" => list(e, "fields", "field")
+            .into_iter()
+            .filter_map(|f| Some((txt(f, "out_stream_name")?.to_string(), 100)))
+            .collect(),
+        "NumberRange" => txt(e, "outputField")
+            .map(|n| (n.to_string(), 255))
+            .into_iter()
+            .collect(),
+        "ValueMapper" => {
+            let longest = list(e, "fields", "field")
+                .into_iter()
+                .filter_map(|f| f.text_of("target_value"))
+                .chain(e.text_of("non_match_default"))
+                .map(|v| v.chars().count() as u64)
+                .max()
+                .unwrap_or(0);
+            txt(e, "target_field")
+                .filter(|_| longest > 0)
+                .map(|n| (n.to_string(), longest))
+                .into_iter()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The formats of the fields that reach each transform.

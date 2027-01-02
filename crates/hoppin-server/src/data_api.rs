@@ -1,7 +1,7 @@
 //! Reading uploaded CSV and Excel files.
 
-use hoppin_csv::structure::Structure;
 use super::*;
+use hoppin_csv::structure::Structure;
 
 /// Query of `POST /api/inspect`. Empty or `auto` values mean "detect".
 #[derive(Debug, Default, Deserialize)]

@@ -14,7 +14,7 @@ fn imported_padding_keeps_multicharacter_filler_and_spaces() {
     <field><in_stream_name>code</in_stream_name><out_stream_name>left</out_stream_name><padding_type>left</padding_type><pad_len>5</pad_len><pad_char>ab</pad_char></field>
     <field><in_stream_name>code</in_stream_name><out_stream_name>right</out_stream_name><padding_type>right</padding_type><pad_len>5</pad_len><pad_char>ab</pad_char></field>
     <field><in_stream_name>code</in_stream_name><out_stream_name>space</out_stream_name><padding_type>left</padding_type><pad_len>5</pad_len><pad_char> 0</pad_char></field>
-    </fields></transform><transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>out</name><extention>csv</extention></file></transform></pipeline>"#;
+    </fields></transform><transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>out</name><extention>csv</extention></file><fields><field><name>code</name></field><field><name>left</name></field><field><name>right</name></field><field><name>space</name></field></fields></transform></pipeline>"#;
     let imported = import::convert(
         &HopFile::parse(xml.as_bytes()).unwrap(),
         &Project::find(&dir),

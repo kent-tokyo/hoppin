@@ -489,11 +489,10 @@ fn text_file_input_step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef
 /// A String cut to `length` characters and, with `pad`, padded with spaces to it.
 fn fixed_length(name: &str, length: u64, pad: bool) -> (String, String) {
     let value = column(name);
-    let cut = if pad && length > 0 {
-        format!("substr(hop_pad_right(concat({value}, \" \"), {length}, \" \"), 1, {length})")
-    } else {
-        format!("substr({value}, 1, {length})")
-    };
+    let cut = format!(
+        "hop_fixed({value}, {length}, {})",
+        u8::from(pad && length > 0)
+    );
     (
         name.to_string(),
         format!("if({value} is null, null, {cut})"),

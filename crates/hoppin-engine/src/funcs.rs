@@ -99,6 +99,7 @@ enum F {
     PadRight,
     HopPadLeft,
     HopPadRight,
+    HopFixed,
     HopNumberFormat,
     HopStringMask,
     Concat,
@@ -248,6 +249,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("hop_pad_left", &[], F::HopPadLeft, 3, 3),
     ("hop_pad_right", &[], F::HopPadRight, 3, 3),
+    ("hop_fixed", &[], F::HopFixed, 3, 3),
     ("hop_number_format", &[], F::HopNumberFormat, 4, 4),
     ("hop_string_mask", &[], F::HopStringMask, 1, 1),
     ("concat", &[], F::Concat, 1, 64),
@@ -591,6 +593,7 @@ impl Func {
             | F::PadRight
             | F::HopPadLeft
             | F::HopPadRight
+            | F::HopFixed
             | F::Concat
             | F::HopNumberRange
             | F::Md5
@@ -819,6 +822,7 @@ impl Func {
             | F::PadRight
             | F::HopPadLeft
             | F::HopPadRight
+            | F::HopFixed
             | F::HopNumberRange
             | F::Concat
             | F::CsvLine

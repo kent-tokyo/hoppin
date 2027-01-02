@@ -5,7 +5,8 @@ use hoppin_engine::{
     runner::{RunOptions, run},
 };
 
-const REPORT: &str = "株式会社サンプル\n2026年12月\n商品,数量\nA,1\n商品,数量\nB,2\nC\n合計,3\n※注\n";
+const REPORT: &str =
+    "株式会社サンプル\n2026年12月\n商品,数量\nA,1\n商品,数量\nB,2\nC\n合計,3\n※注\n";
 
 fn convert(name: &str, settings: &str) -> Result<String, String> {
     let dir = tempfile::tempdir().unwrap();
